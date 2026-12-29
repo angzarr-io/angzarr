@@ -28,8 +28,10 @@ fn an_address_is_enough() {
     assert!(settings.unusable.is_empty());
     let (_, interval) = settings.measures.as_ref().expect("they are sent");
     assert_eq!(*interval, Duration::from_secs(60));
-    let sampler = &settings.traces.as_ref().expect("they are sent").1;
-    assert_eq!(format!("{sampler:?}"), "ParentBased(AlwaysOn)");
+    let recorded = &settings.traces.as_ref().expect("they are sent").1;
+    let sampler = format!("{:?}", recorded.sampler);
+    assert_eq!(sampler, "ParentBased(AlwaysOn)");
+    assert_eq!(recorded.delay, Duration::from_secs(5));
     let to = traces_to(settings);
     assert_eq!(
         (to.address.as_str(), to.place.as_str()),
@@ -92,6 +94,7 @@ fn each_variable_is_checked() {
         ("COMPRESSION", "zstd", Takes::Compression),
         ("TIMEOUT", "10s", Takes::Milliseconds),
         ("TIMEOUT", "0", Takes::Milliseconds),
+        ("TIMEOUT", "86400001", Takes::Milliseconds),
         ("HEADERS", "authorization", Takes::Headers),
         ("HEADERS", "=x", Takes::Headers),
         ("HEADERS", "a b=x", Takes::Headers),
@@ -111,13 +114,16 @@ fn each_variable_is_checked() {
     let alone = [
         ("OTEL_TRACES_SAMPLER", "some", Takes::Sampler),
         ("OTEL_METRIC_EXPORT_INTERVAL", "-1", Takes::Milliseconds),
+        ("OTEL_BSP_SCHEDULE_DELAY", "0", Takes::Milliseconds),
         ("OTEL_RESOURCE_ATTRIBUTES", "team", Takes::Attributes),
     ];
     for (variable, value, takes) in alone {
         let settings = told(&[ADDRESS, (variable, value)]);
         assert_eq!(settings.unusable, [unusable(variable, takes)]);
-        assert_eq!(settings.traces.is_some(), takes == Takes::Milliseconds);
-        assert_eq!(settings.measures.is_some(), takes == Takes::Sampler);
+        let is_of_measures = variable == "OTEL_METRIC_EXPORT_INTERVAL";
+        assert_eq!(settings.traces.is_some(), is_of_measures, "{variable}");
+        let is_of_traces = variable == SAMPLER || variable == DELAY;
+        assert_eq!(settings.measures.is_some(), is_of_traces, "{variable}");
     }
     let settings = told(&[(ADDRESS.0, encrypted), HTTP]);
     assert_eq!(settings.unusable, [unusable(ADDRESS.0, Takes::Unencrypted)]);
@@ -154,8 +160,8 @@ fn a_certificate_is_read_before_it_is_needed() {
 fn the_standards_samplers_are_known() {
     let sampler = |name: &str, ratio: &str| {
         let told = told(&[ADDRESS, (SAMPLER, name), (RATIO, ratio)]);
-        let (_, sampler) = told.traces.ok_or(told.unusable)?;
-        Ok::<_, Vec<Unusable>>(format!("{sampler:?}"))
+        let (_, recorded) = told.traces.ok_or(told.unusable)?;
+        Ok::<_, Vec<Unusable>>(format!("{:?}", recorded.sampler))
     };
     let named = [
         ("always_on", "AlwaysOn"),

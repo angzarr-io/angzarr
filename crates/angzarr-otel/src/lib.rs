@@ -17,8 +17,12 @@
 //! | `OTEL_EXPORTER_OTLP_CERTIFICATE` | the file by which the collector's certificate is checked | the system's |
 //! | `OTEL_METRIC_EXPORT_INTERVAL` | how often measures are collected, in milliseconds | 60000 |
 //! | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | which traces are recorded | all, or as the sender decided |
+//! | `OTEL_BSP_SCHEDULE_DELAY` | how long a step waits at most for others to be sent with it, in milliseconds | 5000 |
 //! | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | who sends | as the program says ([`Service`]) |
 //! | `OTEL_SDK_DISABLED` | `true`: nothing is sent | |
+//!
+//! No other is heeded, but `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`, which the
+//! exporter reads itself. A time is a day at most.
 //!
 //! Each `OTEL_EXPORTER_OTLP_` one may be given for one of the two alone, with `TRACES_` or
 //! `METRICS_` after that, and then holds for it.
@@ -47,7 +51,7 @@ use angzarr_ports::Time;
 use file_system::Fs;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::{MetricExporter, SpanExporter};
-use opentelemetry_sdk::trace::SdkTracerProvider;
+use opentelemetry_sdk::trace::{SdkTracerProvider, SpanLimits};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tracing::{Level, Metadata, Subscriber};
@@ -94,6 +98,8 @@ pub struct Telemetry {
 /// The steps recorded, and what sends them once their service has a name.
 struct Steps {
     exporter: Exporter<SpanExporter>,
+    /// How long a step waits for more to go with it.
+    delay: Duration,
     provider: SdkTracerProvider,
     later: Later,
 }
@@ -111,15 +117,17 @@ impl Telemetry {
             let made = settings.used(made.map(Some))?;
             Some((Exporter::new(made, Signal::Measures, &to, on), interval))
         });
-        let traces = settings.traces.take().and_then(|(to, sampler)| {
+        let traces = settings.traces.take().and_then(|(to, recorded)| {
             let made = exporters::of_traces(&to, &host.runtime);
             let made = settings.used(made.map(Some))?;
             let later = Later::default();
             let provider = SdkTracerProvider::builder()
-                .with_sampler(sampler)
+                .with_sampler(recorded.sampler)
+                .with_span_limits(SpanLimits::default())
                 .with_span_processor(later.clone());
             Some(Steps {
                 exporter: Exporter::new(made, Signal::Traces, &to, on),
+                delay: recorded.delay,
                 provider: provider.build(),
                 later,
             })

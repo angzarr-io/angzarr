@@ -12,8 +12,8 @@ use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::resource::TelemetryResourceDetector;
 use opentelemetry_sdk::trace::{
-    BatchConfig, BatchSpanProcessor, IdGenerator as _, RandomIdGenerator, SdkTracerProvider, Span,
-    SpanData, SpanProcessor,
+    BatchConfig, BatchConfigBuilder, BatchSpanProcessor, IdGenerator as _, RandomIdGenerator,
+    SdkTracerProvider, Span, SpanData, SpanProcessor,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -33,7 +33,7 @@ impl Telemetry {
             provider.with_reader(reader.build()).build()
         });
         let traces = self.traces.map(|steps| {
-            let mut sends = BatchSpanProcessor::new(steps.exporter, BatchConfig::default());
+            let mut sends = BatchSpanProcessor::new(steps.exporter, batches(steps.delay));
             sends.set_resource(&resource);
             steps.later.begins(sends);
             steps.provider
@@ -81,6 +81,17 @@ impl Telemetry {
         };
         tracing::debug!("OpenTelemetry is built in and off: {why}");
     }
+}
+
+/// How the steps are sent together: as the standard has it unless something is set, but for
+/// the `delay`. Each is given, or the SDK reads its variable itself, unchecked: a queue of
+/// too many places ends the program.
+fn batches(delay: Duration) -> BatchConfig {
+    BatchConfigBuilder::default()
+        .with_max_queue_size(2048)
+        .with_max_export_batch_size(512)
+        .with_scheduled_delay(delay)
+        .build()
 }
 
 /// Who sends: `service`, new at each start, and over it what `settings` say.

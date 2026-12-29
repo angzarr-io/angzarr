@@ -82,6 +82,58 @@ async fn a_collector_that_cannot_be_is_an_error_and_no_end() {
     assert!(program.terminated().await.success());
 }
 
+/// Why: what is sent beside the work must not stop the work, whatever is set for it. The
+/// SDK would make room for as many steps as it is told, and die of it.
+// @spec MANAGE-MEASURE-007
+#[tokio::test(flavor = "multi_thread")]
+async fn no_value_of_the_standards_keeps_the_program_from_starting() {
+    let most = u64::MAX.to_string();
+    let values = [most.as_str(), "9999999999999999", "0", "-1", "marker"];
+    let each = |value| [&HEEDED[..], &OTHERS[..]].map(|variables| (value, variables));
+    let started = values.into_iter().flat_map(each).map(|(value, variables)| {
+        let mut command = elsewhere(&[
+            (ADDRESS, "http://127.0.0.1:9"),
+            ("OTEL_SERVICE_NAME", "order-of-the-shop"),
+        ]);
+        command.envs(variables.iter().map(|variable| (variable, value)));
+        let lines = Lines::default();
+        (value, Program::started(&mut command, &lines), lines)
+    });
+    // All of them at once: each tries its database for some seconds.
+    for (value, mut program, lines) in started.collect::<Vec<_>>() {
+        let waits = async || {
+            let mut said = lines.all().into_iter();
+            said.any(|line| line.contains("database")).then_some(())
+        };
+        until("it waits for its database", waits).await;
+        assert!(program.runs(), "{value}");
+        assert!(program.terminated().await.success(), "{value}");
+        assert!(!lines.all().join("\n").contains("marker"));
+    }
+}
+
+/// The variables of the standard that hold a number or a word: those that are heeded, a
+/// wrong one of which has its signal not sent, and the others.
+const HEEDED: [&str; 5] = [
+    "OTEL_BSP_SCHEDULE_DELAY",
+    "OTEL_METRIC_EXPORT_INTERVAL",
+    "OTEL_EXPORTER_OTLP_TIMEOUT",
+    "OTEL_EXPORTER_OTLP_COMPRESSION",
+    "OTEL_TRACES_SAMPLER_ARG",
+];
+const OTHERS: [&str; 10] = [
+    "OTEL_BSP_MAX_QUEUE_SIZE",
+    "OTEL_BSP_MAX_EXPORT_BATCH_SIZE",
+    "OTEL_BSP_EXPORT_TIMEOUT",
+    "OTEL_BSP_MAX_CONCURRENT_EXPORTS",
+    "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT",
+    "OTEL_SPAN_EVENT_COUNT_LIMIT",
+    "OTEL_SPAN_LINK_COUNT_LIMIT",
+    "OTEL_METRIC_EXPORT_TIMEOUT",
+    "OTEL_EXPORTER_OTLP_INSECURE",
+    "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+];
+
 /// The shop with real servers around it.
 #[cfg(feature = "server")]
 mod shop {

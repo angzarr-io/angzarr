@@ -18,6 +18,9 @@ const ATTRIBUTES: &str = "OTEL_RESOURCE_ATTRIBUTES";
 const INTERVAL: &str = "OTEL_METRIC_EXPORT_INTERVAL";
 const SAMPLER: &str = "OTEL_TRACES_SAMPLER";
 const RATIO: &str = "OTEL_TRACES_SAMPLER_ARG";
+const DELAY: &str = "OTEL_BSP_SCHEDULE_DELAY";
+/// The longest time that a variable takes: above some, what sends panics.
+const DAY: Duration = Duration::from_hours(24);
 /// The attribute that names a service.
 pub(crate) const NAME: &str = "service.name";
 
@@ -65,10 +68,16 @@ pub(crate) struct To {
 
 pub(crate) type Headers = Vec<(MetadataKey<Ascii>, MetadataValue<Ascii>)>;
 
+/// Which steps are sent, and how long one waits for more to go with it.
+pub(crate) struct Recorded {
+    pub sampler: Sampler,
+    pub delay: Duration,
+}
+
 /// All of it, checked.
 pub(crate) struct Settings {
     pub measures: Option<(To, Duration)>,
-    pub traces: Option<(To, Sampler)>,
+    pub traces: Option<(To, Recorded)>,
     /// What the service is told by, over what its program says of it.
     pub attributes: BTreeMap<String, String>,
     pub unusable: Vec<Unusable>,
@@ -153,18 +162,23 @@ impl<'a> Told<'a> {
         let Some(to) = self.to(Signal::Measures)? else {
             return Ok(None);
         };
-        let interval = self
-            .set(INTERVAL)
-            .map(|value| (INTERVAL.to_string(), value));
-        let interval = milliseconds(interval, Duration::from_mins(1))?;
-        Ok(Some((to, interval)))
+        Ok(Some((to, self.time(INTERVAL, Duration::from_mins(1))?)))
     }
 
-    fn traces(&self) -> Result<Option<(To, Sampler)>, Unusable> {
+    fn time(&self, variable: &str, unless: Duration) -> Result<Duration, Unusable> {
+        let set = self.set(variable);
+        milliseconds(set.map(|value| (variable.to_string(), value)), unless)
+    }
+
+    fn traces(&self) -> Result<Option<(To, Recorded)>, Unusable> {
         let Some(to) = self.to(Signal::Traces)? else {
             return Ok(None);
         };
-        Ok(Some((to, self.sampler()?)))
+        let recorded = Recorded {
+            sampler: self.sampler()?,
+            delay: self.time(DELAY, Duration::from_secs(5))?,
+        };
+        Ok(Some((to, recorded)))
     }
 
     /// Where `signal` goes; none where no address is given: the standard's own,
@@ -283,8 +297,8 @@ fn milliseconds(set: Option<Set<'_>>, unless: Duration) -> Result<Duration, Unus
     let Some((variable, value)) = set else {
         return Ok(unless);
     };
-    let read = value.parse().ok().filter(|time| *time > 0);
-    let read = read.map(Duration::from_millis);
+    let read = value.parse().ok().map(Duration::from_millis);
+    let read = read.filter(|time| !time.is_zero() && *time <= DAY);
     read.ok_or_else(|| unusable(&variable, Takes::Milliseconds))
 }
 
