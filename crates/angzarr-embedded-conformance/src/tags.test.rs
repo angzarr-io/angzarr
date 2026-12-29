@@ -651,6 +651,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2495#5", PARKED),
     ("C-2496", PARKED),
     ("C-2497", PARKED),
+    ("C-2502", PARKED),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

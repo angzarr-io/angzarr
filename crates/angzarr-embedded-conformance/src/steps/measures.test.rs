@@ -77,7 +77,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^of a try that failed before, or of an event passed over for its type, they hold no such time$",
+        r"^of a try that failed before, they hold no such time$",
         |w, _| {
             let measures = w.metrics.measures();
             let its = |handler: &str| w.row["handler"].contains(handler);
