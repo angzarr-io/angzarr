@@ -172,9 +172,9 @@ mod shop {
         let collector = Collector::grpc(|usual| usual).await;
         let said = ordered(&mut world, sent_to(&collector), 1).await;
         let name = collector.sees("the order's step", who_was_asked).await;
-        assert_eq!(name, "order");
+        assert_eq!(name, "agg-order");
         let name = collector.sees("the order's measures", who_measured).await;
-        assert_eq!(name, "order");
+        assert_eq!(name, "agg-order");
         let on = format!(
             "sent to http://{} (off: OTEL_SDK_DISABLED=true)",
             collector.at

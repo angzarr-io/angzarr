@@ -247,10 +247,15 @@ async fn started(
     let mut registry = Registry::new();
     host.register(&mut registry).map_err(report)?;
     let descriptor = registry.descriptors()[0].clone();
-    if let Some(telemetry) = telemetry {
-        opened.sends(telemetry, &descriptor.name);
-    }
     let inputs = inputs(&descriptor);
+    if let Some(telemetry) = telemetry {
+        // An aggregate's service, by which the others find it too (src/addresses.rs).
+        let name = match inputs {
+            None => format!("agg-{}", descriptor.name),
+            Some(_) => descriptor.name.clone(),
+        };
+        opened.sends(telemetry, &name);
+    }
     if let Some(inputs) = inputs {
         let elsewhere = Elsewhere::at(settings.addresses.clone(), on.time.clone());
         for aggregate in inputs {

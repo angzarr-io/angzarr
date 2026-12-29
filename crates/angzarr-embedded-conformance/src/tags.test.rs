@@ -194,6 +194,12 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
+/// What the coordinator's own program sends to a collector, and measures of its broker.
+const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
+    name: "unbound_coordinator_program",
+    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it/telemetry.rs holds it to them, with a collector and both brokers",
+};
+
 /// A reactor whose business logic runs in a child process.
 const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
     name: "unsupported_child_reactor",
@@ -623,13 +629,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2408", UNBOUND_TRACED_CONTENTS),
     ("C-2409", UNBOUND_TRACE_PLATFORMS),
     ("C-2493#2", UNBUILT_RUNTIME_HEALTH),
-    ("C-2493#3", PARKED),
-    ("C-2493#4", PARKED),
+    ("C-2493#3", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2493#4", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2495#3", PARKED),
     ("C-2495#4", PARKED),
     ("C-2495#5", PARKED),
-    ("C-2496", PARKED),
-    ("C-2497", PARKED),
+    ("C-2496", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2497", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2502", PARKED),
     // upcasting.feature
     ("C-0586#4", PARKED),
