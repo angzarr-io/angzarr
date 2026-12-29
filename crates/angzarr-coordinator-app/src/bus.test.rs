@@ -10,6 +10,17 @@ fn the_alert_comes_at_half() {
     assert_eq!(taken, [false, false, true, true]);
 }
 
+/// Why (C-2500): a server that is started again calls nobody at night, and one that stays
+/// away does, from the first try on that fails after that.
+// @spec BUS-AWAY-001
+#[test]
+fn rabbitmq_is_away_once_the_quick_tries_are_spent() {
+    let mut away = Away::default();
+    let tried = [100_000, 104_999, 105_000, 200_000];
+    let stays = tried.map(|now| away.stays(Duration::from_millis(now)));
+    assert_eq!(stays, [false, false, true, true]);
+}
+
 /// What is measured of `system` once it was told all of `changes`.
 async fn measured(changes: Changes) -> Vec<Measure> {
     let recorder = Arc::new(Recorder::new());

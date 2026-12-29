@@ -299,17 +299,19 @@ impl Rabbit {
     /// Connected, and again whenever the connection is lost.
     async fn kept(&self) -> Infallible {
         let mut failed = 0;
+        let mut away = Away::default();
         loop {
             match self.connected().await {
                 Ok(connections) => {
                     failed = 0;
+                    away = Away::default();
                     // Closed where the program ends already.
                     let _ = self.stands.send(true);
                     self.while_connected(&connections).await;
                     let _ = self.stands.send(false);
-                    told("the connection is lost");
+                    away.told("the connection is lost", self.time.steady());
                 }
-                Err(why) => told(&why),
+                Err(why) => away.told(&why, self.time.steady()),
             }
             self.time.backoff(&RETRY, failed).await;
             failed = failed.saturating_add(1);
@@ -353,6 +355,31 @@ impl Rabbit {
             publishes: Arc::new(one().await?),
             consumes: Arc::new(one().await?),
         })
+    }
+}
+
+/// How long the tries are quick before a person is told, as of NATS
+/// ([`ConnectionWatch`]): a server that is started again is back by then.
+const QUICK: Duration = Duration::from_secs(5);
+
+/// Since when RabbitMQ is away, by [`Time::steady`]; none while it is there.
+#[derive(Default)]
+struct Away(Option<Duration>);
+
+impl Away {
+    /// Whether it is for longer, `now`, than the quick tries take.
+    fn stays(&mut self, now: Duration) -> bool {
+        now.saturating_sub(*self.0.get_or_insert(now)) >= QUICK
+    }
+
+    /// That a try failed `now`, and `why`: an alert once it stays away, whether an event
+    /// waits for it or not.
+    // @spec BUS-AWAY-001
+    fn told(&mut self, why: &str, now: Duration) {
+        match self.stays(now) {
+            true => tracing::error!(why, "the event bus is away, and tried again"),
+            false => told(why),
+        }
     }
 }
 
