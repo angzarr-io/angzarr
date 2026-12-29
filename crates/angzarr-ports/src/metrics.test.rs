@@ -124,6 +124,19 @@ fn a_recorder_keeps_durations_and_suspensions() {
     assert_eq!(recorder.measures(), expected);
 }
 
+/// Why (MANAGE-MEASURE-004): a test tells what cost nothing from work thrown away.
+#[test]
+fn a_recorder_adds_up_the_events_that_came_twice_by_what_became_of_them() {
+    let recorder = Recorder::new();
+    recorder.duplicates("a", SKIPPED, 2);
+    recorder.duplicates("a", DISCARDED, 1);
+    recorder.duplicates("b", SKIPPED, 4);
+    recorder.duplicates("a", SKIPPED, 1);
+    assert_eq!(recorder.came_twice("a", "skipped"), 3);
+    assert_eq!(recorder.came_twice("a", "discarded"), 1);
+    assert_eq!(recorder.came_twice("b", "discarded"), 0);
+}
+
 /// A runtime's handlers, saying what a test has them say; counts how often it is asked.
 #[derive(Default)]
 struct Says {
@@ -503,7 +516,7 @@ mod opentelemetry_api {
         assert_eq!(names, ["angzarr.refusals"]);
     }
 
-    /// Why (MANAGE-MEASURE-001 and -002, ruling 625): an operator's alert on what grew
+    /// Why (MANAGE-MEASURE-001, -002 and -004, ruling 625): an operator's alert on what grew
     /// slow, or on a handler that nobody has resumed, names the measure and its
     /// attributes. No root or id is among them: each would be a series of its own.
     #[test]
@@ -514,6 +527,7 @@ mod opentelemetry_api {
             metrics.event_took("stock-levels", "handled", took);
             metrics.suspended("stock-levels", true);
             metrics.suspended("stock-levels", false);
+            metrics.duplicates("stock-levels", SKIPPED, 2);
         };
         let named = |name: &str, value, with: &[(&str, &str)]| {
             let with = with.iter().map(|(key, value)| pair(key, value));
@@ -537,6 +551,11 @@ mod opentelemetry_api {
             ),
             named("angzarr.handler.suspended", 1, &[handler]),
             named("angzarr.handler.suspended", 0, &[handler]),
+            named(
+                "angzarr.event.duplicates",
+                2,
+                &[handler, ("outcome", "skipped")],
+            ),
         ];
         let taking = Taking::default();
         measured(&OpenTelemetry::of(&taking));

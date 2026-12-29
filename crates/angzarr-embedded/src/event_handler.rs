@@ -42,6 +42,7 @@ use angzarr_bus::event_hub::{
     positions_of, Book, Called, Handled, Handler, Missed, Positions, StreamKey, Turned,
 };
 use angzarr_bus::{Failed, Outcome, Report};
+use angzarr_ports::metrics::{DISCARDED, SKIPPED};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
@@ -516,22 +517,26 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         };
         match self.positions.save(&[mark]).await {
             Ok(()) => Ok(true),
-            Err(error) if self.moved(&error, book.next()) => Ok(false),
+            Err(error) if self.moved(&error, book) => Ok(false),
             Err(error) => Err(on_write(self.name(), book.stream.cover(), error)),
         }
     }
 
-    /// Whether `error` says that another instance moved the position a write
-    /// for the events below `next` expected, which is told.
-    fn moved(&self, error: &StoreError, next: u64) -> bool {
+    /// Whether `error` says that another instance moved the position that the write for
+    /// `book` expected, which is told; and measured, where that one handled its events too.
+    fn moved(&self, error: &StoreError, book: &Book) -> bool {
         if !matches!(error.first(), StoreError::PositionMoved { .. }) {
             return false;
         }
-        let lost = match error.covers_mark(next) {
+        let lost = match error.covers_mark(book.next()) {
             true => log::Lost::Covered,
             false => log::Lost::Rerun,
         };
         log::contention(self.name(), error, lost);
+        if lost == log::Lost::Covered {
+            let events = book.pages.len() as u64;
+            (self.kernel.measured_by()).duplicates(self.name(), DISCARDED, events);
+        }
         true
     }
 
@@ -586,7 +591,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 }
                 Handled::Stopped(coded(&tried.error))
             }
-            Err(error) if self.moved(&error, book.next()) => Handled::Moved,
+            Err(error) if self.moved(&error, book) => Handled::Moved,
             Err(error) => Handled::Away(self.coded(&error), tried.tries.get()),
         }
     }
@@ -670,6 +675,16 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
 
     fn traces(&self) -> bool {
         self.kernel.settings().traced_by().is_on()
+    }
+
+    /// None of them where the handler begins the stream behind it: it had none of those.
+    fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
+        let begins = (self.start.as_ref()).map_or(0, |start| start.begins(stream));
+        let events = sequences.iter().filter(|one| **one >= begins).count();
+        if events > 0 {
+            let measures = self.kernel.measured_by();
+            measures.duplicates(self.name(), SKIPPED, events as u64);
+        }
     }
 
     fn missed(&self, stream: &StreamKey, sequence: u64, trace: Option<&TraceContext>) -> Missed {
@@ -842,3 +857,7 @@ mod hangs_tests;
 #[cfg(test)]
 #[path = "given_alone.test.rs"]
 mod given_alone_tests;
+
+#[cfg(test)]
+#[path = "duplicates.test.rs"]
+mod duplicates_tests;

@@ -10,6 +10,7 @@
 //! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002) |
 //! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`OUTCOME`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002) |
 //! | [`Metrics::suspended`] | gauge [`SUSPENDED`], 1 or 0 | [`HANDLER`] | a suspended handler is handed nothing until somebody resumes it, and a missed alert must not hide it (MANAGE-MEASURE-001) |
+//! | [`Metrics::duplicates`] | counter [`EVENT_DUPLICATES`] | [`HANDLER`], [`OUTCOME`] | how many events came to a handler twice: many say that events are sent twice for nothing ([`SKIPPED`]), or that its copies get in each other's way ([`DISCARDED`]) (MANAGE-MEASURE-004) |
 //! | [`Metrics::outbox`] | gauges [`OUTBOX_ENTRIES`] and [`OUTBOX_OLDEST_AGE`], seconds | [`HANDLER`] | how many events wait for a handler, and for how long: one that is behind for good is suspended, stands behind a dead letter, or needs something that is away (MANAGE-MEASURE-003). Several copies over one store each report all of it: take the highest, never the sum |
 //! | [`Metrics::outbox`] | gauges [`DEAD_LETTERS_ENTRIES`] and [`DEAD_LETTERS_OLDEST_AGE`], seconds | [`HANDLER`] | what waits for a person, who may have missed the alert (MANAGE-MEASURE-001) |
 //!
@@ -69,6 +70,8 @@ pub const REASON: &str = "reason";
 pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
 /// The histogram of how long handlers took with an event: one for each try.
 pub const EVENT_DURATION: &str = "angzarr.event.duration";
+/// The counter of the events that came to a handler twice: one for each time too many.
+pub const EVENT_DUPLICATES: &str = "angzarr.event.duplicates";
 /// The gauge of the suspended handlers.
 pub const SUSPENDED: &str = "angzarr.handler.suspended";
 /// The command's or fact's type, a [`MESSAGE_DURATION`] attribute; [`UNDECLARED`] for one
@@ -79,9 +82,14 @@ pub const MESSAGE_TYPE: &str = "message_type";
 /// conventions have for whatever is not on a known list.
 pub const UNDECLARED: &str = "_OTHER";
 /// How it ended, a [`MESSAGE_DURATION`] attribute (as the log's: `accepted`,
-/// `repeated`, `refused`, `sequence_error` or `failed`) and an [`EVENT_DURATION`]
-/// attribute (`handled` or `failed`).
+/// `repeated`, `refused`, `sequence_error` or `failed`), an [`EVENT_DURATION`]
+/// attribute (`handled` or `failed`) and an [`EVENT_DUPLICATES`] attribute ([`SKIPPED`] or
+/// [`DISCARDED`]).
 pub const OUTCOME: &str = "outcome";
+/// Nothing was done for an event that a broker brought: it was handled, or waited, already.
+pub const SKIPPED: &str = "skipped";
+/// The handler's logic ran, and what it came to was thrown away: another copy was first.
+pub const DISCARDED: &str = "discarded";
 /// The gauge of the events that wait for each handler in the outbox.
 pub const OUTBOX_ENTRIES: &str = "angzarr.outbox.entries";
 /// The gauge of how long ago the oldest of them was recorded.
@@ -123,6 +131,11 @@ pub trait Metrics: MaybeSend + MaybeSync {
 
     /// Whether `handler` is suspended, as is known now.
     fn suspended(&self, handler: &str, suspended: bool);
+
+    /// `events` of `handler` came to it twice, and ended as `outcome`: [`SKIPPED`] or
+    /// [`DISCARDED`]. One that is given again because it failed, what it needs was away or
+    /// an operator asked did not come twice.
+    fn duplicates(&self, handler: &str, outcome: &str, events: u64);
 
     /// `waits` says what each handler of a runtime has yet to do. A runtime hands it over
     /// as it starts and lets go of it as it stops: to be asked at each collection, and
@@ -201,6 +214,11 @@ pub enum Measure {
         handler: String,
         suspended: bool,
     },
+    Duplicates {
+        handler: String,
+        outcome: String,
+        events: u64,
+    },
 }
 
 /// Every measure, kept in memory in the order recorded: a test's
@@ -265,6 +283,20 @@ impl Recorder {
                 if c == component && r == reason)
         });
         counted.count() as u64
+    }
+
+    /// How many events came to `handler` twice and ended as `outcome`.
+    pub fn came_twice(&self, handler: &str, outcome: &str) -> u64 {
+        let held = self.held();
+        let counted = held.iter().filter_map(|measure| match measure {
+            Measure::Duplicates {
+                handler: h,
+                outcome: o,
+                events,
+            } if h == handler && o == outcome => Some(*events),
+            _ => None,
+        });
+        counted.sum()
     }
 
     /// What every runtime that measures through it says now of what waits: a collection.
@@ -337,6 +369,14 @@ impl Metrics for Recorder {
         });
     }
 
+    fn duplicates(&self, handler: &str, outcome: &str, events: u64) {
+        self.keep(Measure::Duplicates {
+            handler: handler.to_string(),
+            outcome: outcome.to_string(),
+            events,
+        });
+    }
+
     fn outbox(&self, waits: &Arc<dyn OutboxWaits>) {
         let mut outboxes = self.outboxes.lock().unwrap_or_else(PoisonError::into_inner);
         outboxes.push(Arc::downgrade(waits));
@@ -362,6 +402,8 @@ impl Metrics for Unmeasured {
     fn event_took(&self, _handler: &str, _outcome: &str, _took: Duration) {}
 
     fn suspended(&self, _handler: &str, _suspended: bool) {}
+
+    fn duplicates(&self, _handler: &str, _outcome: &str, _events: u64) {}
 
     fn outbox(&self, _waits: &Arc<dyn OutboxWaits>) {}
 }
@@ -395,9 +437,9 @@ mod otel {
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, OutboxWaits, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, EVENT_DURATION,
-        HANDLER, MESSAGE_DURATION, MESSAGE_TYPE, OUTCOME, PUBLISH_FAILED, REASON, REFUSALS,
-        REFUSAL_TYPE, RELAUNCH_FAILED, SUSPENDED,
+        Metrics, OutboxWaits, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT,
+        EVENT_DUPLICATES, EVENT_DURATION, HANDLER, MESSAGE_DURATION, MESSAGE_TYPE, OUTCOME,
+        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED, SUSPENDED,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -423,6 +465,7 @@ mod otel {
         messages: Histogram<f64>,
         events: Histogram<f64>,
         suspended: Gauge<u64>,
+        duplicates: Counter<u64>,
         waits: outbox::Sources,
     }
 
@@ -470,6 +513,11 @@ mod otel {
                     .with_unit("s")
                     .with_boundaries(SECONDS.to_vec())
                     .with_description("how long one try of an event took, per handler and outcome")
+                    .build(),
+                duplicates: meter
+                    .u64_counter(EVENT_DUPLICATES)
+                    .with_unit("{event}")
+                    .with_description("events that came twice, per handler and outcome")
                     .build(),
                 suspended: meter
                     .u64_gauge(SUSPENDED)
@@ -535,6 +583,14 @@ mod otel {
         fn suspended(&self, handler: &str, suspended: bool) {
             let attributes = [KeyValue::new(HANDLER, handler.to_string())];
             self.suspended.record(u64::from(suspended), &attributes);
+        }
+
+        fn duplicates(&self, handler: &str, outcome: &str, events: u64) {
+            let attributes = [
+                KeyValue::new(HANDLER, handler.to_string()),
+                KeyValue::new(OUTCOME, outcome.to_string()),
+            ];
+            self.duplicates.add(events, &attributes);
         }
 
         fn outbox(&self, waits: &Arc<dyn OutboxWaits>) {
@@ -613,6 +669,10 @@ mod otel {
 
         fn suspended(&self, handler: &str, suspended: bool) {
             GlobalOpenTelemetry::measure(|on| on.suspended(handler, suspended));
+        }
+
+        fn duplicates(&self, handler: &str, outcome: &str, events: u64) {
+            GlobalOpenTelemetry::measure(|on| on.duplicates(handler, outcome, events));
         }
 
         fn outbox(&self, waits: &Arc<dyn OutboxWaits>) {

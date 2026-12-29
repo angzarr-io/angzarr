@@ -38,12 +38,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// What an operator measures of the events that came twice (MANAGE-MEASURE-004).
-const PENDING_DUPLICATES: Tag = Tag {
-    name: "pending_duplicates",
-    why: "events that came to a handler twice are not counted",
-};
-
 /// An ingester's fact that fails is reported and stops its feed until the
 /// next serve, the ingester's position left before the record: no
 /// dead letter is kept of it (ruling 430).
@@ -580,7 +574,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1184", PARKED),
     ("C-2487", PARKED),
     ("C-2488", PARKED),
-    ("C-2489", PENDING_DUPLICATES),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),

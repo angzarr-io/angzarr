@@ -254,6 +254,16 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
         let _ = (stream, next, waits);
     }
 
+    /// A message of a broker's came for each of the events at `sequences` of `stream`
+    /// that needed none: the event was handled before, by this copy, another one or a
+    /// read of the store, or another message of it waited already. Nothing was done for
+    /// it. Not told of a message that the hub had asked for again, nor of one whose event
+    /// this copy was at when it came to be handled elsewhere ([`Handled::Moved`]). For the
+    /// handler's host; nothing is done here.
+    fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
+        let _ = (stream, sequences);
+    }
+
     /// What waits for it since before the hub started cannot be read
     /// ([`Positions::open`]), for `error`, `failures` reads in a row having failed
     /// before this one. It is read again after a delay. For the handler's host;
@@ -733,6 +743,10 @@ mod events_tests;
 #[cfg(test)]
 #[path = "event_hub_feed.test.rs"]
 mod feed_tests;
+
+#[cfg(test)]
+#[path = "event_hub_twice.test.rs"]
+mod twice_tests;
 
 #[cfg(test)]
 #[path = "event_hub_copies.test.rs"]

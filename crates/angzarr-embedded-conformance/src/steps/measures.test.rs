@@ -1,6 +1,7 @@
 //! What an operator measures of the events that wait for a handler, and of its dead
 //! letters (readiness.feature, MANAGE-MEASURE-003; dead_letter_queue.feature,
-//! MANAGE-MEASURE-001), on an App whose handlers run on tasks of their own. The
+//! MANAGE-MEASURE-001), and that what is given again for a reason did not come twice
+//! (MANAGE-MEASURE-004), on an App whose handlers run on tasks of their own. The
 //! recorder stands in for whatever collects: "the measures are read" once what the
 //! scenario has happen is done.
 //!
@@ -8,11 +9,15 @@
 //! told what is so.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::metrics::OutboxWait;
-use angzarr_embedded::angzarr_router::error::AngzarrReason;
-use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_embedded::angzarr_ports::metrics::{OutboxWait, DISCARDED, SKIPPED};
+use angzarr_embedded::angzarr_ports::{SignedDuration, Timestamp};
+use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
+use angzarr_proto_transport_distributed::v1::{
+    catch_up_request::Scope, replay_dead_letters_request::Which,
+};
 
 use crate::tests::away_targets::{ships, turns_away, SHIPMENT};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -23,7 +28,7 @@ use crate::tests::on_tasks::{
 };
 use crate::tests::policies::{last_policy, reacts};
 use crate::tests::policy::internal;
-use crate::tests::projecting::{inline_named, run_inline};
+use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::suspension::suspended;
 use crate::tests::world::Coordinator;
 
@@ -225,7 +230,63 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2489
+    given(r#"^the projector "(\w+)" of aggregate "order"$"#, |w, c| {
+        run_inline(w, c.text(0), "order");
+        w.speak_of("order-1");
+        done()
+    }),
+    then(
+        r#"^they report no event that came twice for the (?:projector|policy) "(\w+)"$"#,
+        |w, c| {
+            assert!(!w.pages(&w.order()).is_empty(), "it had nothing to handle");
+            for outcome in [SKIPPED, DISCARDED] {
+                assert_eq!(w.metrics.came_twice(c.text(0), outcome), 0, "{outcome}");
+            }
+            done()
+        },
+    ),
 ];
+
+/// An event recorded before the time that the scenario's policy starts at, which is given
+/// none of it.
+fn older_than_its_start(w: &mut Coordinator) {
+    w.speak_of("order-1");
+    let policy = last_policy(w).name;
+    let start = Timestamp::UNIX_EPOCH + SignedDuration::try_from(NOW).expect("a time");
+    w.apps.on_tasks.start_time = Some((policy.clone(), start));
+    says(w, THEN);
+    starts_by_commits(w);
+    let order = w.order();
+    records(w, &order, PLACED);
+    quiet(w);
+    assert_eq!(w.position(&policy, &order), 0, "it is not for it");
+}
+
+/// The scenario's projector is at an event when an operator asks for it to be caught up
+/// on the order, and more is recorded before that is answered.
+fn caught_up_beside_new_events(w: &mut Coordinator) {
+    let (order, name) = (w.order(), w.projecting[0].name.clone());
+    let pace = Pace::hangs();
+    w.projecting[0].paced(None, pace.clone());
+    starts_by_commits(w);
+    records(w, &order, PLACED);
+    let in_hand = Arc::clone(&w.projecting[0].in_hand);
+    until("it is at it", || in_hand.load(Ordering::SeqCst) == 1);
+    records(w, &order, ADDED);
+    let (app, scope) = (app(w), Scope::Stream(order.clone()));
+    let last = w.command(&order, &format!("Record{CONFIRMED}"));
+    block_on(w, "the catch-up", async {
+        let mut caught = app.catch_up(&(), &name, scope).await.expect("answered");
+        app.handle(last).await.expect("recorded");
+        pace.open();
+        while let Some(one) = caught.next().await {
+            one.expect("caught up");
+        }
+    });
+    quiet(w);
+    assert_eq!(w.position(&name, &order), 3);
+}
 
 /// What `happens` before the measures are read, which is at [`NOW`].
 fn what(w: &mut Coordinator, happens: &str) {
@@ -251,6 +312,28 @@ fn what(w: &mut Coordinator, happens: &str) {
             block_on(w, "the delete", purged).expect("deleted");
         }
         "the older of them is put back and handled" => puts_back_the_first(w),
+        "it fails on an event in a way that can pass, and handles it at the second try" => {
+            let order = w.order();
+            let away = CodedError::new(Code::Unavailable, "LEDGER_BUSY", []);
+            w.projecting[0].fails_once_on(&order, away);
+            starts_by_commits(w);
+            records(w, &order, PLACED);
+            quiet(w);
+            assert_eq!(w.projecting[0].handed.lock().unwrap().len(), 2);
+        }
+        "a dead letter of it is put back, and it handles the event" => {
+            let order = w.order();
+            w.projecting[0].sticks_on(&order, Some(internal(FAULT)));
+            starts_by_commits(w);
+            records(w, &order, PLACED);
+            quiet(w);
+            puts_back_the_first(w);
+            assert_eq!(w.position(&w.projecting[0].name, &order), 1);
+        }
+        "an operator asks for it to be caught up while events of the same order are recorded" => {
+            caught_up_beside_new_events(w);
+        }
+        "an event is recorded that is older than its start time" => older_than_its_start(w),
         other => panic!("nothing happens so: {other}"),
     }
     says(w, NOW);

@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::{Backoff, CommitSignal, Touched};
+use angzarr_embedded::angzarr_ports::{Backoff, CommitSignal, Timestamp, Touched};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{event_page, CommandBook, Cover, EventPage};
 use angzarr_embedded::OnRetryable;
@@ -44,6 +44,8 @@ pub(crate) struct OnTasks {
     before: usize,
     /// What the App's clock reads as it starts, since the epoch.
     reads: Duration,
+    /// The handler that its host gives a start time, and that.
+    pub(crate) start_time: Option<(String, Timestamp)>,
     /// The first event of it that the handler had not handled.
     from: u64,
 }
@@ -635,6 +637,10 @@ fn starts_as_it_is(w: &mut Coordinator, told: Told) {
             reported(report);
         })
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())));
+    let builder = match w.apps.on_tasks.start_time.clone() {
+        Some((name, start)) => builder.component_handles_from(name, start),
+        None => builder,
+    };
     let app = runtime.block_on(builder.start());
     let app = Arc::new(app.expect("the App starts"));
     w.apps.on_tasks.running = Some(Running {

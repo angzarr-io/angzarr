@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use angzarr_ports::trace::Causes;
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
@@ -86,7 +87,8 @@ impl Through {
 /// An instance has the stream until this is ended. Dropped before, by a caller
 /// that left or an executor that drops the task, the messages wait for the
 /// stream's next turn.
-struct Turn<'a> {
+struct Turn<'a, H: Handler> {
+    handler: &'a H,
     mail: &'a Mail,
     time: &'a dyn Time,
     stream: &'a StreamKey,
@@ -97,20 +99,23 @@ struct Turn<'a> {
     ended: Option<Ended>,
 }
 
-impl Drop for Turn<'_> {
+impl<H: Handler> Drop for Turn<'_, H> {
     fn drop(&mut self) {
-        let (answered, answer) = {
+        let (settled, answer) = {
             let mut mail = locked(self.mail);
             let Some(ended) = &self.ended else {
                 mail.dropped(self.stream);
                 return;
             };
             let later = TimeLimit::from(self.later).into();
-            let answered = mail.end(self.stream, ended, self.time.steady(), later);
-            (answered, ended.answer(self.later))
+            let settled = mail.end(self.stream, ended, self.time.steady(), later);
+            (settled, ended.answer(self.later))
         };
         // Outside the lock: a task is woken by each.
-        (answered.into_iter()).for_each(|ticket| ticket.give(answer));
+        (settled.answered.into_iter()).for_each(|ticket| ticket.give(answer));
+        if !settled.skipped.is_empty() {
+            self.handler.skipped(self.stream, &settled.skipped);
+        }
     }
 }
 
@@ -210,6 +215,15 @@ impl Ended {
         match at {
             Some(next) if head <= next => Turned::To { next },
             _ => met,
+        }
+    }
+
+    /// How long the messages that it settles are given back for, where they are: `later`,
+    /// unless it knows better.
+    pub(super) fn again_after(&self, later: Duration) -> Duration {
+        match self {
+            Ended::Away { after, .. } => TimeLimit::from(*after).into(),
+            Ended::At { .. } | Ended::Stopped { .. } | Ended::Paused { .. } => later,
         }
     }
 
@@ -346,7 +360,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             missed,
         } = book;
         let first = pages.first().map_or(position, EventPage::plain_sequence);
-        let handed = locked(&self.mail).handing(stream, first..whole);
+        let handed = locked(&self.mail).handing(stream, position, first..whole);
         let brokered = locked(&self.mail).is_brokered();
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
@@ -428,9 +442,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 
     /// `stream`'s turn, begun: what ends it.
-    fn begin<'a>(&'a self, stream: &'a StreamKey) -> Turn<'a> {
+    fn begin<'a>(&'a self, stream: &'a StreamKey) -> Turn<'a, H> {
         locked(&self.mail).begin(stream);
         Turn {
+            handler: &*self.handler,
             mail: &self.mail,
             time: &*self.time,
             stream,

@@ -501,6 +501,7 @@ pub(crate) struct Ledger {
     /// Beside each book, whether its stream had waited.
     waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
+    skipped: Mutex<Vec<(Cover, u64)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
@@ -539,6 +540,7 @@ impl Ledger {
             traces: Mutex::default(),
             waited: Mutex::default(),
             held: Mutex::default(),
+            skipped: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
@@ -615,6 +617,13 @@ impl Ledger {
     /// for what, and how many attempts had failed.
     pub(crate) fn held(&self) -> Vec<(Option<u64>, String, u32)> {
         locked(&self.held).clone()
+    }
+
+    /// The events of the ledger of `root` that it was told of as brought for nothing.
+    pub(crate) fn skipped(&self, root: u8) -> Vec<u64> {
+        let skipped = locked(&self.skipped);
+        let of = skipped.iter().filter(|(stream, _)| *stream == ledger(root));
+        of.map(|(_, sequence)| *sequence).collect()
     }
 
     /// This happened to `stream` now.
@@ -810,6 +819,11 @@ impl Handler for Ledger {
 
     fn held(&self, _: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         locked(&self.held).push((next, error.key.clone(), failures));
+    }
+
+    fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
+        let of = |sequence: &u64| (stream.cover().clone(), *sequence);
+        locked(&self.skipped).extend(sequences.iter().map(of));
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {
