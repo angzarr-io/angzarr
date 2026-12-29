@@ -429,7 +429,7 @@ async fn a_jump_of_the_time_is_noticed_at_the_pause() {
 }
 
 /// Why (C-1930, SCHED-FIRE-004): one alarm that cannot be fired, its scheduler's
-/// stream deleted for instance, is no reason for another to wait. The operator is
+/// store away for instance, is no reason for another to wait. The operator is
 /// told which, and why, each time: the row stays, and nobody else would say that
 /// the target waits in vain. It is tried once in a pause, however often the list
 /// changes meanwhile, or a list that is busy would make it spin.

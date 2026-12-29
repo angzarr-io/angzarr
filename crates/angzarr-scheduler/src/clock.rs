@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::Stop;
-use angzarr_embedded::coded_diagnostic::Report;
+use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::markup::AggregateRoot as _;
-use angzarr_embedded::v1::{Sequence, Uuid};
+use angzarr_embedded::v1::{AngzarrReason, Sequence, Uuid};
 use angzarr_embedded::{SendOptions, Time, TimeLimit, Timestamp};
 use tokio::sync::watch;
 
@@ -107,6 +107,8 @@ impl Clock {
     /// scheduler's events take its row away. A row that is still there a pause later is
     /// confirmed once more and then taken away here: a copy of the application that
     /// stood still may have put it back after those events, and none would come for it.
+    /// So may one of a scheduler's stream that was deleted or has ended, which confirms
+    /// nothing: it is reported once and taken away.
     ///
     /// The alarms are told of one at a time, so one that the scheduler does not
     /// answer about holds up the others until it is given up, after ten seconds, or
@@ -178,11 +180,7 @@ impl Clock {
         rested.retain(|(until, _)| *until <= begun);
         rested.sort_by_key(|(until, _)| *until);
         for (_, alarm) in rested {
-            if self.tell(alarm.clone(), report).await
-                && let Err(error) = self.list.forget(&alarm).await
-            {
-                report(&error);
-            }
+            self.tell(alarm, report).await;
             if self.time.steady().saturating_sub(begun) >= self.limit() {
                 return;
             }
@@ -205,22 +203,24 @@ impl Clock {
         first.map_or(self.pause, |first| first.min(self.pause))
     }
 
-    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it:
-    /// whether it did. The alarm rests for a pause from the answer on: then it failed, or its row waits for
+    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it. The
+    /// row goes that is still there after an earlier word, or whose stream is over. The
+    /// alarm rests for a pause from the answer on: then it failed, or its row waits for
     /// the list to follow.
-    async fn tell(
-        &mut self,
-        alarm: SetAlarm,
-        report: &mut (impl FnMut(&SchedulerError) + Send),
-    ) -> bool {
+    async fn tell(&mut self, alarm: SetAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
         let setting = setting(&alarm);
-        let confirmed = self.confirmed(alarm).await;
-        if let Err(error) = &confirmed {
-            report(error);
+        let gone = match self.confirmed(alarm.clone()).await {
+            Ok(()) => self.told.contains_key(&setting),
+            Err(error) => {
+                report(&error);
+                is_over(&error)
+            }
+        };
+        if gone && let Err(error) = self.list.forget(&alarm).await {
+            report(&error);
         }
         let until = self.time.steady().saturating_add(self.pause);
         self.told.insert(setting, until);
-        confirmed.is_ok()
     }
 
     async fn confirmed(&self, alarm: SetAlarm) -> Result<(), SchedulerError> {
@@ -241,6 +241,14 @@ impl Clock {
             cause: Report::of(&cause),
         })
     }
+}
+
+/// Whether the scheduler did not confirm an alarm because its stream was deleted or has
+/// ended: it takes no word of it any more, and no event will take its row away.
+fn is_over(error: &SchedulerError) -> bool {
+    let over = [AngzarrReason::StreamPurged, AngzarrReason::StreamEnded];
+    let over = over.map(|reason| reason.as_str_name());
+    matches!(error, SchedulerError::NotFired { cause, .. } if over.contains(&cause.code()))
 }
 
 fn setting(alarm: &SetAlarm) -> Setting {
