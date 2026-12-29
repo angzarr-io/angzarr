@@ -11,7 +11,7 @@ use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, MetaEvent, Str
 use super::deleting;
 use super::{at, export_of, fails, key, main_stream, mark, page, page_rows, Exported, Fails};
 use crate::error::StoreError;
-use crate::outbox::{Hearer, Waiting, WAITING_PAGE};
+use crate::outbox::{Backlog, Hearer, Waiting, WAITING_PAGE};
 use crate::runtime_store::{RuntimeStore as _, Suspended, Suspension};
 #[cfg(feature = "purge")]
 use crate::store::Purge;
@@ -19,6 +19,7 @@ use crate::store::{
     Append, DeadLetterStore, EventStore, Export, Import, ImportRow, Store, Write, Written,
 };
 use crate::stream::StreamRef;
+use crate::time::WireTime;
 
 const ACCOUNT: &str = "account";
 /// More than any check leaves for one hearer on one stream.
@@ -494,6 +495,105 @@ pub async fn open_streams_come_page_by_page_each_once<S: Store>(store: S) {
     assert_eq!(given, all.collect::<Vec<_>>(), "by key, each once");
 }
 
+// ------------------------------------------------------------ what is left to do
+
+/// `hearer`'s backlog.
+async fn backlog<S: EventStore>(store: &S, hearer: &str) -> Backlog {
+    let backlog = store.backlog(&[hearer]).await.expect("it is read");
+    let [one] = &backlog[..] else {
+        panic!("one answer for {hearer}: {backlog:?}");
+    };
+    one.clone()
+}
+
+/// `count` entries, the oldest of an event recorded at [`at`] `oldest`; no dead letter.
+fn owes(hearer: &str, count: u64, oldest: u64) -> Backlog {
+    Backlog {
+        hearer: hearer.to_string(),
+        entries: count,
+        oldest: Some(at(oldest)),
+        ..Backlog::default()
+    }
+}
+
+/// Why (MANAGE-MEASURE-003, C-2483): an operator sees by it that a handler is behind, and
+/// for how long. Counted by stream, one with a thousand events would look like nothing; a
+/// hearer left out where nothing waits would look like one that nobody measures; and the
+/// oldest is the first recorded, on whatever stream and at whatever place.
+pub async fn the_backlog_counts_each_hearers_entries_and_says_the_oldest<S: Store>(store: S) {
+    let (one, two) = (main_stream(ACCOUNT, 1), main_stream(ACCOUNT, 2));
+    recorded(&store, one, (0, 3), &[A]).await.unwrap();
+    passes(&store, "a", one, (0, 2)).await.unwrap();
+    // As an imported event may be: older than the one before it.
+    let mut late = page(0, 1);
+    late.meta.as_mut().expect("meta").recorded_at = Some(WireTime::of(at(7)));
+    let pages = [late, page(1, 1)];
+    let write = Write::append(ACCOUNT, two, 0, &pages);
+    store.write(heard(write, &[A, B])).await.unwrap();
+
+    let asked = store.backlog(&["nobody", "b", "a"]).await;
+    let nobody = Backlog {
+        hearer: "nobody".to_string(),
+        ..Backlog::default()
+    };
+    let all = [nobody, owes("b", 2, 1), owes("a", 3, 1)];
+    assert_eq!(asked.expect("it is read"), all, "one answer each, as asked");
+    assert_eq!(store.backlog(&[]).await, Ok(Vec::new()));
+    passes(&store, "a", two, (0, 2)).await.unwrap();
+    assert_eq!(backlog(&store, "a").await, owes("a", 1, 2));
+}
+
+/// Why (MANAGE-MEASURE-003): the store takes an event that does not say when it was
+/// recorded. It waits as any other, and hides no other's age.
+pub async fn an_event_without_a_time_counts_and_has_no_age<S: Store>(store: S) {
+    let s = main_stream(ACCOUNT, 1);
+    let mut untimed = page(0, 1);
+    untimed.meta.as_mut().expect("meta").recorded_at = None;
+    let write = Write::append(ACCOUNT, s, 0, std::slice::from_ref(&untimed));
+    store.write(heard(write, &[A])).await.unwrap();
+    let alone = backlog(&store, "a").await;
+    assert_eq!((alone.entries, alone.oldest), (1, None));
+    recorded(&store, s, (1, 2), &[A]).await.unwrap();
+    assert_eq!(backlog(&store, "a").await, owes("a", 3, 1));
+}
+
+/// Why (C-2484, C-2250): what waits goes on by itself, and a dead letter needs a person.
+/// Counted in both, one failure would look like two troubles; in neither, like none. A
+/// dead letter is as old as its first failure: one that is put back every hour would
+/// otherwise look new for ever.
+pub async fn the_backlog_has_an_event_waiting_or_dead_and_never_both<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let (one, two) = (main_stream(ACCOUNT, 1), main_stream(ACCOUNT, 2));
+    recorded(&store, one, (0, 3), &[A, B]).await.unwrap();
+    recorded(&store, two, (0, 1), &[A]).await.unwrap();
+    let dead = |entries, oldest, dead_letters, first: &Fails| Backlog {
+        entries,
+        oldest,
+        dead_letters,
+        oldest_dead_letter: Some(first.first.at),
+        hearer: "a".to_string(),
+    };
+    let (first, second) = (fails(one, 0, 1, 5), fails(two, 0, 1, 2));
+    failed(&store, "a", &first).await;
+    assert_eq!(backlog(&store, "a").await, dead(3, Some(at(0)), 1, &first));
+    assert_eq!(backlog(&store, "b").await, owes("b", 3, 0));
+    failed(&store, "a", &second).await;
+    let both = dead(2, Some(at(1)), 2, &first);
+    assert_eq!(backlog(&store, "a").await, both);
+    failed(&store, "a", &fails(one, 0, 1, 8)).await;
+    assert_eq!(backlog(&store, "a").await, both, "it failed again");
+    passes(&store, "a", one, (0, 3)).await.unwrap();
+    assert_eq!(backlog(&store, "a").await, dead(0, None, 1, &second));
+    passes(&store, "a", two, (0, 1)).await.unwrap();
+    let nothing = Backlog {
+        hearer: "a".to_string(),
+        ..Backlog::default()
+    };
+    assert_eq!(backlog(&store, "a").await, nothing);
+}
+
 // ----------------------------------------------------------------- a store moved
 
 /// `hearer`'s entry for the event of `stream` at `sequence`.
@@ -517,6 +617,11 @@ where
     let imported = store.import(&given).await.expect("it lands");
     assert_eq!((imported.pages, imported.outbox), (2, 2));
     assert_eq!(entries(&store, s).await, named([("a", 1), ("b", 1)]));
+    assert_eq!(
+        backlog(&store, "a").await,
+        owes("a", 1, 1),
+        "its event's time"
+    );
 }
 
 /// S28 and S29 (STORE-MOVE-001). Why: a file that says one thing twice, or that somebody

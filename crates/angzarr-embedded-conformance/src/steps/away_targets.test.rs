@@ -21,7 +21,7 @@ use crate::tests::policy::{internal, Arm, Reaction, Root};
 use crate::tests::policy_facts::the_events_letter;
 use crate::tests::world::{root, Coordinator, Remote};
 
-const SHIPMENT: &str = "ship-1";
+pub(crate) const SHIPMENT: &str = "ship-1";
 /// How often the event is given again while its target is away.
 const AGAIN: usize = 6;
 
@@ -348,7 +348,7 @@ async fn started_again(w: &mut Coordinator, fails: Option<(Uuid, CodedError)>) {
 }
 
 /// The command `kind` for the shipment, answered to an `on`.
-fn ships(on: &str, kind: &str) -> Reaction {
+pub(crate) fn ships(on: &str, kind: &str) -> Reaction {
     let shipment = Root::Named(SHIPMENT.to_string());
     Reaction {
         arm: Arm::Command,
@@ -358,7 +358,7 @@ fn ships(on: &str, kind: &str) -> Reaction {
 
 /// `aggregate` is another process's, whose coordinator turns every message for
 /// `name` away for `why`.
-fn turns_away(w: &mut Coordinator, aggregate: &str, name: &str, why: AngzarrReason) {
+pub(crate) fn turns_away(w: &mut Coordinator, aggregate: &str, name: &str, why: AngzarrReason) {
     let component = [("component".to_string(), aggregate.to_string())];
     let remote = Remote::rejecting(root(name), CodedError::spec(why, component));
     w.remotes.insert(aggregate.to_string(), remote);

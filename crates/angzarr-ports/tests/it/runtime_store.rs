@@ -430,6 +430,10 @@ impl EventStore for Kept {
     ) -> Result<Vec<u64>, StoreError> {
         self.events.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.events.backlog(hearers).await
+    }
 }
 
 impl angzarr_ports::Store for Kept {

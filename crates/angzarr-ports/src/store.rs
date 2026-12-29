@@ -30,7 +30,7 @@ use angzarr_proto::v1::{
 use angzarr_proto::Any;
 
 use crate::error::StoreError;
-use crate::outbox::{Hearer, Waiting};
+use crate::outbox::{Backlog, Hearer, Waiting};
 use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
@@ -324,6 +324,20 @@ pub trait EventStore: MaybeSend + MaybeSync {
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
+
+    /// What each of `hearers` has yet to do, one answer for each and in their order: how
+    /// many entries wait for it and when the oldest of their events was recorded, and how
+    /// many dead letters it has and when the one kept longest failed first. All of it is
+    /// as the store is at one moment, so that no event is in both, and none that is not
+    /// handled in neither.
+    ///
+    /// What an operator measures (MANAGE-MEASURE-001 and -003), asked as often as that is
+    /// collected: it costs a pass over the entries, and reads no event. Required, with no
+    /// default: a store that answered nothing would show an operator that all is well.
+    fn backlog(
+        &self,
+        hearers: &[&str],
+    ) -> impl Future<Output = Result<Vec<Backlog>, StoreError>> + MaybeSend;
 
     /// A test write: whether the store's medium takes writes, answered as a
     /// write that lands or fails is (decision 14.200; angzarr-project's
@@ -993,6 +1007,12 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend {
         (**self).open_streams(hearer, after, limit)
+    }
+    fn backlog(
+        &self,
+        hearers: &[&str],
+    ) -> impl Future<Output = Result<Vec<Backlog>, StoreError>> + MaybeSend {
+        (**self).backlog(hearers)
     }
     fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).probe()

@@ -43,6 +43,7 @@ use futures_util::FutureExt as _;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
+use super::outbox_measures::Measured;
 use super::registry::Registry;
 use super::trace_steps;
 
@@ -234,6 +235,8 @@ pub struct EventHandlers {
     /// Each, by its name. Kept once they are stopped: a call under way that comes to its wait only
     /// then is told so ([`Runs::call`]).
     pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
+    /// What they have yet to do, for a collection of measures.
+    measured: Option<Measured>,
     time: Arc<dyn Time>,
 }
 
@@ -340,7 +343,14 @@ impl EventHandlers {
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
-        EventHandlers { running, time }
+        let names = running.iter().map(|(name, _)| name.clone()).collect();
+        let settings = kernel.settings();
+        let measures = (&**settings.measured_by(), Arc::clone(settings.time()));
+        EventHandlers {
+            measured: Measured::start(Arc::clone(store), names, measures, on.spawn),
+            running,
+            time,
+        }
     }
 
     /// Wait until no handler owes anything: every event is handled, and every
@@ -377,6 +387,9 @@ impl EventHandlers {
         self.running.iter().for_each(|(_, runs)| runs.cut());
         for (_, runs) in &self.running {
             runs.stop().await;
+        }
+        if let Some(measured) = &self.measured {
+            measured.ended().await;
         }
     }
 }

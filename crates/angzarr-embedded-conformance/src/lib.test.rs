@@ -132,6 +132,8 @@ mod kept_store;
 pub(crate) mod late_copies;
 #[path = "steps/listed_events.test.rs"]
 pub(crate) mod listed_events;
+#[path = "steps/measures.test.rs"]
+pub(crate) mod measures;
 #[path = "steps/messages.test.rs"]
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
@@ -274,6 +276,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         history::STEPS,
         ingesters::STEPS,
         listed_events::STEPS,
+        measures::STEPS,
         messages::STEPS,
         hops::STEPS,
         metrics::STEPS,

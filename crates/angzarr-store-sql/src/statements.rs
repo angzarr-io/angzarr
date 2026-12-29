@@ -15,8 +15,8 @@ use angzarr_ports::{
 };
 use prost::{Message, Name};
 use sea_query::{
-    Alias, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, InsertStatement, OnConflict,
-    Order, Query, SelectStatement, SimpleExpr, UnionType, UpdateStatement, Value,
+    Alias, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, InsertStatement, Keyword,
+    OnConflict, Order, Query, SelectStatement, SimpleExpr, UnionType, UpdateStatement, Value,
 };
 
 use crate::rows;
@@ -626,6 +626,45 @@ pub fn open_streams(hearer: &str, after: Option<StreamRef<'_>>, count: usize) ->
         .group_by_columns(Outbox::KEY)
         .order_by_columns(ascending(Outbox::KEY))
         .limit(limit(count))
+        .to_owned()
+}
+
+/// Rows `(hearer, entries, oldest, dead letters, first_at of the oldest dead letter)`: what
+/// each of `hearers` has yet to do, in one statement, so as of one moment. One row of its
+/// entries and one of its dead letters, what the other says being NULL; none of nothing.
+pub fn backlog(hearers: &[&str]) -> SelectStatement {
+    let hearers = || hearers.iter().copied();
+    let null = || SimpleExpr::Keyword(Keyword::Null);
+    let [counted, dead_letters, first] = ["counted", "dead_letters_kept", "first"].map(Alias::new);
+    let letters = Query::select()
+        .column(DeadLetters::Handler)
+        .expr_as(
+            Func::count(Expr::col(DeadLetters::Id)),
+            dead_letters.clone(),
+        )
+        .expr_as(Func::min(Expr::col(DeadLetters::Id)), first.clone())
+        .from(DeadLetters::Table)
+        .and_where(Expr::col(DeadLetters::Handler).is_in(hearers()))
+        .group_by_col(DeadLetters::Handler)
+        .to_owned();
+    let oldest = Expr::col((DeadLetters::Table, DeadLetters::Id));
+    let letters = Query::select()
+        .column((counted.clone(), DeadLetters::Handler))
+        .exprs([null(), null()])
+        .column((counted.clone(), dead_letters))
+        .column((DeadLetters::Table, DeadLetters::FirstAt))
+        .from_subquery(letters, counted.clone())
+        .inner_join(DeadLetters::Table, oldest.equals((counted, first)))
+        .to_owned();
+    Query::select()
+        .column(Outbox::Hearer)
+        .expr(Func::count(Expr::col(Outbox::Sequence)))
+        .expr(Func::min(Expr::col(Outbox::RecordedAt)))
+        .exprs([null(), null()])
+        .from(Outbox::Table)
+        .and_where(Expr::col(Outbox::Hearer).is_in(hearers()))
+        .group_by_col(Outbox::Hearer)
+        .union(UnionType::All, letters)
         .to_owned()
 }
 

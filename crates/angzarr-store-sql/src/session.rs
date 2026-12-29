@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::import::ImportPlan;
-use angzarr_ports::outbox::{self, Entries};
+use angzarr_ports::outbox::{self, Backlog, Entries};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey, Slice, StoreError,
@@ -593,6 +593,33 @@ pub trait Session: Send {
         }
     }
 
+    /// What each of `hearers` has yet to do: one statement.
+    fn backlog(
+        &mut self,
+        hearers: &[&str],
+    ) -> impl Future<Output = Result<Vec<Backlog>, StoreError>> + Send {
+        async move {
+            let rows = match hearers {
+                [] => Vec::new(),
+                hearers => self.rows(statements::backlog(hearers)).await?,
+            };
+            let mut found: BTreeMap<String, Backlog> = BTreeMap::new();
+            for row in &rows {
+                let part = stored_backlog::<Self::Dialect, _>(row);
+                let part = part.map_err(|cause| StoreError::Damaged { cause })?;
+                let one = found.entry(part.hearer.clone()).or_default();
+                *one = Backlog {
+                    entries: one.entries + part.entries,
+                    oldest: one.oldest.or(part.oldest),
+                    dead_letters: one.dead_letters + part.dead_letters,
+                    oldest_dead_letter: one.oldest_dead_letter.or(part.oldest_dead_letter),
+                    hearer: part.hearer,
+                };
+            }
+            Ok(outbox::backlogs(hearers, found.into_values()))
+        }
+    }
+
     /// The stream part of an admitted write: the pages inserted, the
     /// stream's snapshot replaced by the one it carries, the stream touched.
     fn land(&mut self, append: Append<'_>) -> impl Future<Output = Result<(), StoreError>> + Send {
@@ -1000,6 +1027,30 @@ fn stored_letter<D: Dialect>(
         Ok(letter) => letter.letter::<D>(stream),
         Err(cause) => Err(StoreError::dead_letter_unreadable(stream, cause)),
     }
+}
+
+/// The half of a hearer's backlog that a row of [`statements::backlog`] says.
+fn stored_backlog<D: Dialect, R: Stored>(row: &R) -> Result<Backlog, Cause> {
+    let hearer = sound::<D, _, _>(row, R::text, 0)?;
+    let count = |count: i64| u64::try_from(count).unwrap_or_default();
+    Ok(match sound::<D, _, _>(row, R::number_or_none, 1)? {
+        Some(entries) => Backlog {
+            hearer,
+            entries: count(entries),
+            oldest: sound::<D, _, _>(row, R::number_or_none, 2)?.map(rows::recorded),
+            ..Backlog::default()
+        },
+        None => Backlog {
+            hearer,
+            dead_letters: count(sound::<D, _, _>(row, R::number, 3)?),
+            oldest_dead_letter: Some(rows::first_failed::<D>(&sound::<D, _, _>(
+                row,
+                R::bytes,
+                4,
+            )?)?),
+            ..Backlog::default()
+        },
+    })
 }
 
 fn letter_row<D: Dialect, R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> {

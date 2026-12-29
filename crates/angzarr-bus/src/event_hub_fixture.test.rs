@@ -410,6 +410,10 @@ impl EventStore for Disk {
     ) -> Result<Vec<u64>, StoreError> {
         self.faulty.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.faulty.backlog(hearers).await
+    }
 }
 
 impl PositionStore for Disk {

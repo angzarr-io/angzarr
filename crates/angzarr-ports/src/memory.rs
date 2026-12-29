@@ -37,7 +37,7 @@ use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, M
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 #[cfg(feature = "purge")]
 use crate::outbox::Hearer;
-use crate::outbox::{self as rules, Waiting};
+use crate::outbox::{self as rules, Backlog, Waiting};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
@@ -210,6 +210,26 @@ struct Data {
 impl Data {
     fn log(&self, k: &Key) -> &Log {
         self.streams.get(k).map_or(&EMPTY, |log| log.as_ref())
+    }
+
+    /// What `hearer` has yet to do. An entry's time is its event's, which is here.
+    fn backlog(&self, hearer: &str) -> Backlog {
+        let waits = self.outbox.for_one(hearer);
+        let recorded = |(k, sequence): (&Key, u64)| {
+            let page = self.log(k).get(usize::try_from(sequence).ok()?)?;
+            let recorded = page.meta.as_ref()?.recorded_at.as_ref()?;
+            Some(recorded.nearest())
+        };
+        let letters = self.dead_letters.values();
+        let letters: Vec<&Letter> = letters.filter(|one| one.handler == hearer).collect();
+        let first = letters.iter().min_by_key(|one| one.id);
+        Backlog {
+            hearer: hearer.to_string(),
+            entries: self.outbox.for_one(hearer).count() as u64,
+            oldest: waits.filter_map(recorded).min(),
+            dead_letters: letters.len() as u64,
+            oldest_dead_letter: first.map(|one| one.first.at),
+        }
     }
 
     /// `write`'s marks and its failure, where its owner keeps them: a position
@@ -752,6 +772,14 @@ impl EventStore for MemoryStore {
         let state = self.lock();
         let waits = state.data.outbox.of(&key(stream), hearer, from);
         Ok(waits.take(limit).collect())
+    }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<Backlog>, StoreError> {
+        let state = self.lock();
+        Ok(hearers
+            .iter()
+            .map(|hearer| state.data.backlog(hearer))
+            .collect())
     }
 }
 

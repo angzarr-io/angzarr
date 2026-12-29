@@ -2,7 +2,7 @@
 //! which entries a step makes and which go with it. What an entry is, and when a store
 //! keeps and removes them, is the port's ([`EventStore`](crate::EventStore)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use angzarr_proto::v1::EventPage;
@@ -38,6 +38,38 @@ pub struct Waiting {
     /// The sequences, lowest first, at least one and at most [`WAITING_PAGE`]. As many as
     /// that: there may be more ([`EventStore::waiting`](crate::EventStore::waiting)).
     pub events: Vec<u64>,
+}
+
+/// What one hearer has yet to do ([`EventStore::backlog`](crate::EventStore::backlog)):
+/// what waits for it, and what it failed on. An event is in one of the two at most.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Backlog {
+    pub hearer: String,
+    /// Its entries in the outbox.
+    pub entries: u64,
+    /// When the oldest of their events was recorded; none, where no event that waits
+    /// says when it was.
+    pub oldest: Option<Timestamp>,
+    /// The dead letters kept for it.
+    pub dead_letters: u64,
+    /// When the event of the one kept longest failed first.
+    pub oldest_dead_letter: Option<Timestamp>,
+}
+
+/// One for each of `hearers`, in their order, of what was `found` of them: nothing, of one
+/// for whom there is nothing.
+pub fn backlogs(hearers: &[&str], found: impl IntoIterator<Item = Backlog>) -> Vec<Backlog> {
+    let mut found: BTreeMap<String, Backlog> = (found.into_iter())
+        .map(|one| (one.hearer.clone(), one))
+        .collect();
+    let of = |hearer: &&str| {
+        let none = || Backlog {
+            hearer: hearer.to_string(),
+            ..Backlog::default()
+        };
+        found.remove(*hearer).unwrap_or_else(none)
+    };
+    hearers.iter().map(of).collect()
 }
 
 /// The entries of one hearer for a run of a stream's events.

@@ -38,18 +38,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// What an operator measures of the dead letters (MANAGE-MEASURE-001).
-const PENDING_DLQ_MEASURES: Tag = Tag {
-    name: "pending_dlq_measures",
-    why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
-};
-
-/// What an operator measures of the events that wait (MANAGE-MEASURE-003).
-const PENDING_OUTBOX_MEASURES: Tag = Tag {
-    name: "pending_outbox_measures",
-    why: "what waits for each handler is not counted, nor its age told, on the meter that the host hands in",
-};
-
 /// What an operator measures of the events that came twice (MANAGE-MEASURE-004).
 const PENDING_DUPLICATES: Tag = Tag {
     name: "pending_duplicates",
@@ -441,7 +429,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
-    ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-2370", PARKED),
     ("C-2371", PARKED),
@@ -591,10 +578,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2429", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
-    ("C-2483", PENDING_OUTBOX_MEASURES),
-    ("C-2484", PENDING_OUTBOX_MEASURES),
-    ("C-2485", PENDING_OUTBOX_MEASURES),
-    ("C-2486", PENDING_OUTBOX_MEASURES),
     ("C-2487", PARKED),
     ("C-2488", PARKED),
     ("C-2489", PENDING_DUPLICATES),

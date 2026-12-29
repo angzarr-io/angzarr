@@ -10,7 +10,7 @@
 
 use angzarr_embedded::SignedDuration;
 use std::future::Future as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -395,6 +395,9 @@ pub(crate) struct Yielding {
     pub(crate) read: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// How often its streams were listed.
     pub(crate) listed: Arc<AtomicUsize>,
+    /// How often it was asked what waits for each handler, and whether it answers.
+    pub(crate) counted: Arc<AtomicUsize>,
+    pub(crate) silent: Arc<AtomicBool>,
     /// What tells its followers, in place of its commits.
     pub(crate) told: Option<CommitSignal>,
 }
@@ -429,6 +432,8 @@ impl Yielding {
             ends_after: None,
             read: Arc::default(),
             listed: Arc::default(),
+            counted: Arc::default(),
+            silent: Arc::default(),
             told: None,
         }
     }
@@ -548,6 +553,17 @@ impl EventStore for Yielding {
         limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
         self.store.waiting(stream, hearer, from, limit).await
+    }
+
+    async fn backlog(
+        &self,
+        hearers: &[&str],
+    ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+        self.counted.fetch_add(1, Ordering::SeqCst);
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.store.backlog(hearers).await
     }
 }
 

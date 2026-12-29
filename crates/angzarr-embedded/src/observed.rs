@@ -318,6 +318,10 @@ impl<S: EventStore> EventStore for Observed<S> {
     ) -> Result<Vec<u64>, StoreError> {
         self.answered(self.store.waiting(stream, hearer, from, limit).await)
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.answered(self.store.backlog(hearers).await)
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for Observed<S> {

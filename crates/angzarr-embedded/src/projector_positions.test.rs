@@ -324,6 +324,10 @@ impl EventStore for Faulted {
     ) -> Result<Vec<u64>, StoreError> {
         self.inner.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.inner.backlog(hearers).await
+    }
 }
 
 impl angzarr_ports::Purge for Faulted {
