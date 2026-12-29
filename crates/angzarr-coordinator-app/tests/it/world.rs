@@ -200,9 +200,9 @@ impl World {
         world
     }
 
-    /// One more pod, `pod`, of `component`, whose program, of the same name, is `told`
-    /// this besides, open: the first of the component has a database made, and another
-    /// is a copy of that one, on its database.
+    /// One more pod, `pod`, of `component`, whose program is `told` this
+    /// besides, open: the first of the component has its program's name and a database
+    /// made, and another is a copy of that one, on its database.
     pub async fn adds(
         &mut self,
         pod: &'static str,
@@ -211,6 +211,7 @@ impl World {
     ) {
         let mut copies = self.places.values();
         let copy = copies.find(|place| place.component == component);
+        let program = copy.map_or(component, |copy| copy.program);
         let database = match copy {
             Some(copy) => Ok(copy.database.clone()),
             None => Err(format!("{}_{}", self.name, component.replace('-', "_"))),
@@ -221,7 +222,7 @@ impl World {
         };
         let place = Place {
             component,
-            program: component,
+            program,
             told,
             ordinary: free(),
             management: free(),

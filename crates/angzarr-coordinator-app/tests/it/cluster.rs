@@ -552,7 +552,8 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     for (item, wanted) in &ordered {
         cluster.reserved(item, wanted).await;
         for n in wanted {
-            // An old pod may still be ending, and tells whoever reaches it to ask again.
+            // The connection kept to an old pod may end in the moment of a read, which is then
+            // lost with it, and asked again.
             let read = async || cluster.callers.events(*n).await;
             assert_eq!(until("the order is read", read).await, [PLACED], "{n}");
         }

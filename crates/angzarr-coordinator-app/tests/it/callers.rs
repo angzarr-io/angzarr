@@ -9,14 +9,14 @@ use angzarr_component_serve_app::domain::shop::v1::{
     AggregateRoot as _, OrderClient, OrderPlaced, OrderRoot, ReceiveStock, StockClient,
 };
 use angzarr_component_serve_app::wire::shop::v0::OrderPlaced as OldOrderPlaced;
-use angzarr_embedded::angzarr_ports::EventRead as _;
+use angzarr_embedded::angzarr_ports::{EventRead as _, Slice};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::GetComponentReadinessRequest;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::markup::{Rooted as _, decode_message};
 use angzarr_embedded::v1::{Cover, EventPage, ReadinessCondition, Uuid, event_page};
-use angzarr_embedded::{Any, StreamRef, pack, type_name};
+use angzarr_embedded::{Any, StoreError, StreamRef, pack, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_remote::RemoteStore;
 use prost::Message as _;
@@ -138,14 +138,29 @@ impl Callers {
         accepted.await;
     }
 
-    /// One more of `item` ordered on order `n`, asked once under the id `command`: whether
-    /// it was accepted.
+    /// One more of `item` ordered on order `n`, asked once under the id `command`.
+    ///
+    /// # Errors
+    ///
+    /// What its caller is told when it is not accepted.
     #[cfg(feature = "server")]
-    pub async fn adds(&self, n: u32, item: &str, command: u32) -> bool {
+    pub async fn adds(&self, n: u32, item: &str, command: u32) -> Result<(), String> {
         let orders = OrderClient::new(sent_over("order", &self.order));
         let call = orders.place_order(OrderRoot::of(id(n)));
         let sent = call.item(item).quantity(1).send(id(command), ANSWERED);
-        sent.await.is_ok()
+        let sent = sent.await.map_err(|error| format!("{error:?}"));
+        sent.map(drop)
+    }
+
+    /// Order `n` read once.
+    ///
+    /// # Errors
+    ///
+    /// What its reader is told when it is not read.
+    #[cfg(feature = "server")]
+    pub async fn finds(&self, n: u32) -> Result<(), String> {
+        let read = asked(&self.order, &order(n)).await;
+        read.map(drop).map_err(|error| format!("{error:?}"))
     }
 
     /// The names of order `n`'s events; none while its coordinator is away.
@@ -184,10 +199,14 @@ impl Callers {
 
 /// The events of the stream of `cover`, from its coordinator.
 async fn read(from: &Channel, cover: &Cover) -> Option<Vec<Any>> {
-    let stream = StreamRef::try_from(cover).expect("a stream");
-    let read = RemoteStore::new(from.clone()).read(stream, 0, None).await;
-    let pages = read.ok()?.pages;
+    let pages = asked(from, cover).await.ok()?.pages;
     Some(pages.iter().filter_map(page_event).cloned().collect())
+}
+
+/// The whole stream of `cover`, asked for once.
+async fn asked(from: &Channel, cover: &Cover) -> Result<Slice, StoreError> {
+    let stream = StreamRef::try_from(cover).expect("a stream");
+    RemoteStore::new(from.clone()).read(stream, 0, None).await
 }
 
 /// How many dead letters `component` has, whose coordinator's management port is `at`.

@@ -349,10 +349,10 @@ fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
     management.map_err(report)
 }
 
-/// All of it ended in order, `within` its time: out of service, what is under way
-/// finished, the callers let go, the broker, and the database last. Whatever does not
-/// answer is waited for no longer than what is left of the time ([`LAST`] at least): the
-/// platform has one time for this stop and the business process's.
+/// All of it ended in order, `within` its time: out of service, the callers let go, what is
+/// under way finished, the broker, and the database last. Whatever does not answer is waited
+/// for no longer than what is left of the time ([`LAST`] at least): the platform has one time
+/// for this stop and the business process's.
 async fn stopped(
     app: Option<&Coordinator>,
     ports: Ports,
@@ -360,14 +360,23 @@ async fn stopped(
     (within, time): (Duration, &dyn Time),
 ) {
     let began = time.steady();
-    if let Some(app) = app {
-        app.shutdown(within).await;
-    }
-    let left = || {
-        let passed = time.steady().saturating_sub(began);
-        within.saturating_sub(passed).max(LAST)
+    let left = || within.saturating_sub(time.steady().saturating_sub(began));
+    // The callers' port first: a caller who keeps his connection is told to make another,
+    // which goes to the next pod. The application would refuse him.
+    let mut closing = std::pin::pin!(ports.ordinary.shutdown_within(within + LAST));
+    let closed = tokio::select! {
+        biased;
+        closed = &mut closing => Some(closed),
+        () = time.sleep(LAST.min(within / 2)) => None,
     };
-    let closing = ports.ordinary.shutdown_within(left()).await;
+    if let Some(app) = app {
+        app.shutdown(left()).await;
+    }
+    let closing = match closed {
+        Some(closed) => closed,
+        None => closing.await,
+    };
+    let left = || left().max(LAST);
     // Whoever watches the health stays connected to the end.
     let closing = closing.and(ports.management.shutdown_within(LAST).await);
     if let Err(error) = closing {

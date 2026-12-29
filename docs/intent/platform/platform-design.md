@@ -112,6 +112,8 @@ A start waits for no component and no store server: it tries on, and alerts if t
 2. It answers the calls that it has, and lets the bus finish what it can. What its components send each other still goes through, and it answers for sensitive values until its end, since a target may need them for a message just sent.
 3. When the time is up it cuts off what still runs, and ends its children. That leaves what a crash leaves: a write that the store has not answered may have been recorded. A caller who was cut off sends his command again under the same id.
 
+**A release** shuts no caller of an aggregate out `[proposed]`. The old pod's coordinator still takes calls for three seconds after Kubernetes began to end the pod, since some still come. Then it tells each kept connection that it takes no new call there, answers those that it has, and only after that stops the application. The caller's gRPC client connects anew, which leads to the next pod. One call may still be lost: a call that is sent in the very moment in which its connection ends. A read is then answered as unavailable, a transient (`angzarr-ports-store-unavailable`), and a command or fact `ANGZARR_REASON_HANDLER_UNAVAILABLE`. The caller asks again at once, a command under the same id. What components send each other is sent again by the bus.
+
 ## Transports
 A transport connects, carries, and writes and reads bytes. The bus decides everything else.
 

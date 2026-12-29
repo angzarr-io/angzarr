@@ -75,15 +75,16 @@ async fn only_an_old_order_waits_for_the_upcaster() {
         let away = async || says(at, AWAY).await.filter(|away| *away);
         until("it says that its upcaster is away", away).await;
         assert_eq!(health(at, "angzarr-readiness").await, Some(true));
-        assert!(world.callers.adds(2, "lamp", command).await, "one of today");
+        let today = world.callers.adds(2, "lamp", command).await;
+        assert_eq!(today, Ok(()), "one of today");
         assert!(
-            !world.callers.adds(1, "lamp", command + 1).await,
+            world.callers.adds(1, "lamp", command + 1).await.is_err(),
             "it waits"
         );
         assert_eq!(world.callers.events(1).await, None, "nor is it read");
 
         let upcaster = world.program("agg-order-upcaster", &beside);
-        let taken = async || (world.callers.adds(1, "lamp", command + 1).await).then_some(());
+        let taken = async || world.callers.adds(1, "lamp", command + 1).await.ok();
         until("the old order goes on", taken).await;
         assert_eq!(says(at, AWAY).await, Some(false));
         let events = world.callers.events(1).await.expect("read");
