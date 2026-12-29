@@ -205,7 +205,6 @@ impl Disk {
         let hearers = [Hearer {
             name: COMPONENT,
             aggregate: stream.at().aggregate,
-            from: None,
         }];
         let mut write = Write::append(COMPONENT, stream.at(), head, &pages);
         if let Some(events) = &mut write.events {

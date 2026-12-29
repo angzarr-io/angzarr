@@ -198,7 +198,7 @@ was one try, as for any transient. So it is when a call to another process break
 away, nothing more is counted *(planned)*. If both share a process, both are gone: there is no dead letter and no alert, and the
 event is given again as after any crash (*Stops and crashes*).
 
-**Warning.** So an event that makes a handler bring the whole program down does so again at every start *(planned)*, until a
+**Warning.** So an event that makes a handler bring the whole program down does so again at every start, until a
 corrected release runs. Nothing else in that program works meanwhile. In a program that is built to end at a panic, any
 panic of a handler does this. Nothing prevents it, and it is seen at once. In a process of its own, only that process goes down:
 the event is a dead letter after its tries, and everything else goes on.
@@ -215,7 +215,7 @@ Logic that may hang, or bring its process down, belongs in a process of its own,
 from the moment it is saved. Nothing is given or replayed there.
 
 **Resumed.** A resume looks for nothing. The handler takes up what it missed on a stream when that stream next has an event,
-when the program next starts *(planned)*, or when an operator has it brought up to date.
+when the program next starts, or when an operator has it brought up to date.
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
@@ -345,7 +345,7 @@ is slow or suspended keeps no other's entries.
 | waits behind a dead letter | stays. The start gives the failed event first, then those behind it. So a corrected release also mends a quiet stream on which later events wait |
 | waits because the handler is suspended | stays, until the handler was resumed and has handled it |
 | waits because something is away | stays |
-| is older than the start time of a policy or reactor | gets none for it. That is judged once, as the event is saved; if the start time is moved later, a start removes what is now before it |
+| is older than the start time of a policy or reactor | goes once the handler comes to it and passes over it: at once in a running program, else at the next start |
 | was taken by the broker | goes by itself. None before it goes along: the broker may not have taken that one |
 | is of a deleted stream | goes with the event, for every hearer. The delete is an event with entries of its own, so all are told |
 
@@ -353,7 +353,9 @@ is slow or suspended keeps no other's entries.
 any others, a reactor's verdict first.
 - **256 streams at a time**, for each hearer. Once each of these has had a **turn** (the handler was given what it takes at once, mostly one event, however that ended), those with more waiting have their next one, and the next streams are read into the places of the others `[proposed]`. So only the names of 256 streams
   are in memory for each handler, however many wait. The exception is streams whose target is away: each keeps a name and its pause in memory, as in a running program. The cost: if 256 streams each have very many events waiting, the rest wait until one of these is done.
-- So a new event waits, for that handler, behind at most 256 of the streams that waited at the start, however many there are, also on a stream that waited itself. After an outage in a running program this bound does not hold: there all that waited is taken up again.
+- So a new event waits, for that handler, behind at most 256 of the streams that waited at the start, however many there are. If its own stream has earlier events waiting, these go first, and each of them waits behind at most 256 others too `[proposed]`.
+  After an outage in a running program this bound does not hold: there all that waited is taken up again.
+- A stream that gets a new event meanwhile leaves the start and has its turns as in a running program. So the new event waits for no hanging call on another stream, and streams that stay busy take no places from those that wait. Such streams do not count among the 256: another new event waits behind them too, as at any other time.
 - A handler that is slow, or whose target is away, holds up no other handler. Its own next streams wait until the slowest of these turns has ended, with its few tries; each call has its limit.
 - Meanwhile the program takes calls. Between streams there is no order, as everywhere. If the entries cannot be read, that is tried again, as whenever the store is away.
 - Whoever asks whether the program is at rest is answered only when the start's streams had their turn. A store that is opened later has its entries read then `[proposed]`.
@@ -394,7 +396,7 @@ every failed one raises an alert.
 | Who uses it | A handler beside the store; or one of another program, over a gRPC connection *(planned)* | Handlers of other programs |
 | How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
-| Events a handler missed while away | Beside the store: given at the program's next start *(planned)*, or the stream's next event. In another program: given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
+| Events a handler missed while away | Beside the store: given at the program's next start, or the stream's next event. In another program: given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
 within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added

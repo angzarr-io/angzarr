@@ -30,7 +30,6 @@ const fn hears(name: &str) -> Hearer<'_> {
     Hearer {
         name,
         aggregate: ACCOUNT,
-        from: None,
     }
 }
 
@@ -207,20 +206,6 @@ pub async fn the_end_of_a_stream_has_an_entry<S: Store>(store: S) {
     assert_eq!(left(&store, s, "a").await, [1]);
 }
 
-/// S11 (BUS-RUN-005). Why: a handler with a start time saves no position for what it
-/// passes over, so entries that waited for it there would never go.
-pub async fn an_event_before_a_start_time_does_not_wait_for_that_hearer<S: Store>(store: S) {
-    let (older, both) = (main_stream(ACCOUNT, 1), main_stream(ACCOUNT, 2));
-    let from = Some(at(1));
-    let hearers = [Hearer { from, ..A }, B];
-    recorded(&store, older, (0, 1), &hearers).await.unwrap();
-    recorded(&store, both, (0, 2), &hearers).await.unwrap();
-    assert_eq!(open(&store, "a").await, to(both, 2));
-    assert_eq!(left(&store, both, "a").await, [1], "it began at 1");
-    assert_eq!(left(&store, older, "b").await, [0]);
-    assert_eq!(left(&store, both, "b").await, [0, 1]);
-}
-
 // --------------------------------------------------------- entries that go
 
 /// S5 and S10 (BUS-RUN-005, STORE-KEEP-002). Why: an entry that went with another's
@@ -235,6 +220,55 @@ pub async fn a_position_takes_its_own_hearers_entries_and_no_others<S: Store>(st
     passes(&store, "a", s, (2, 3)).await.unwrap();
     assert_eq!(open(&store, "a").await, []);
     assert_eq!(open(&store, "b").await, to(s, 3));
+}
+
+/// S30 (BUS-RUN-005). Why: two streams of one root, in two editions, are two histories. A
+/// position on the one that took the other's entries would leave its events untold.
+pub async fn an_entry_is_of_one_edition<S: Store>(store: S) {
+    let main = main_stream(ACCOUNT, 1);
+    let what_if = StreamRef {
+        edition: Some("what-if"),
+        ..main
+    };
+    recorded(&store, main, (0, 2), &[A]).await.unwrap();
+    recorded(&store, what_if, (0, 1), &[A]).await.unwrap();
+    let both = [to(main, 2), to(what_if, 1)].concat();
+    assert_eq!(open(&store, "a").await, both);
+    passes(&store, "a", what_if, (0, 1)).await.unwrap();
+    assert_eq!(open(&store, "a").await, to(main, 2));
+    assert_eq!(left(&store, main, "a").await, [0, 1]);
+}
+
+/// S31 (the same). Why: two handlers may differ in the case of a letter alone, as their
+/// positions do. One that took the other's entries would keep its events from it.
+pub async fn an_entry_is_of_one_hearer_to_the_letter<S: Store>(store: S) {
+    let s = main_stream(ACCOUNT, 1);
+    recorded(&store, s, (0, 1), &[A, hears("A")]).await.unwrap();
+    passes(&store, "A", s, (0, 1)).await.unwrap();
+    assert_eq!(open(&store, "A").await, []);
+    assert_eq!(open(&store, "a").await, to(s, 1));
+    assert_eq!(left(&store, s, "a").await, [0]);
+}
+
+/// S32 (the same). Why: one write may move a handler on several streams, or take what a
+/// broker took of several runs. What only the first of them took would be given again at
+/// every start.
+pub async fn every_position_and_every_run_of_a_write_takes_its_entries<S: Store>(store: S) {
+    let (one, other) = (main_stream(ACCOUNT, 1), main_stream(ACCOUNT, 2));
+    for s in [one, other] {
+        recorded(&store, s, (0, 3), &[A, BROKER]).await.unwrap();
+    }
+    let marks = [one, other].map(|s| mark(key("a", s), 0, 3));
+    store.write(Write::marks("a", &marks)).await.unwrap();
+    assert_eq!(open(&store, "a").await, []);
+    let taken = [(one, 0..1), (one, 2..3), (other, 1..3)];
+    let write = Write {
+        taken: &taken,
+        ..Write::by("broker")
+    };
+    store.write(write).await.unwrap();
+    assert_eq!(left(&store, one, "broker").await, [1]);
+    assert_eq!(left(&store, other, "broker").await, [0]);
 }
 
 /// S6 (the same). Why: gone before the position is saved, the entry is missing after a

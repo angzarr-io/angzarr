@@ -291,7 +291,7 @@ const PINNED: [(&str, &str); 27] = [
     ),
     (
         "0027_event_outbox.sql",
-        "a081f88b91ad9e818a57ee3e9db26a503109b0a24474662e7c5eab6260249d2644cd2429ab520dd4196df8a881156635",
+        "32daca80866e1e82ecfb0fec6bfa28c3c5d4c2456601b58406d84656e03862c74c3bbcfbdd3109d601ae9898720c9781",
     ),
 ];
 
@@ -403,11 +403,8 @@ async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
     let mut conn = sqlx::SqliteConnection::connect(path.to_str().unwrap())
         .await
         .unwrap();
-    let named: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE '%outbox%'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%outbox%'";
+    let named: Vec<String> = sqlx::query_scalar(sql).fetch_all(&mut conn).await.unwrap();
     let kept: i64 = sqlx::query_scalar("SELECT count(sequence) FROM outbox WHERE hearer <> ''")
         .fetch_one(&mut conn)
         .await
@@ -477,7 +474,6 @@ async fn an_upgrade_adds_an_empty_outbox_and_leaves_the_events() {
     let hearers = [Hearer {
         name: "task-list",
         aggregate: "tasks",
-        from: None,
     }];
     let open = async || {
         let open = store.open_streams("task-list", None, 10);

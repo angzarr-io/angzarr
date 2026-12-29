@@ -816,7 +816,6 @@ impl Coordinator {
         let hearers = handlers.iter().map(|handler| Hearer {
             name: handler,
             aggregate: &cover.aggregate,
-            from: None,
         });
         let hearers: Vec<_> = hearers.collect();
         let mut write = Write::append(sref(cover).aggregate, sref(cover), head, &pages);

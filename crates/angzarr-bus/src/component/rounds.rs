@@ -43,6 +43,16 @@ impl Rounds {
         self.end_if_over();
     }
 
+    /// Somebody else told of `stream`: it is not the round's any more, and what it has to
+    /// do stays among what waits here. So a new event waits neither for the round's other
+    /// turns nor for who waits for the round, and its stream keeps no other from a place.
+    pub(super) fn told(&mut self, stream: &Cover) {
+        if let Some(round) = &mut self.round {
+            round.left.remove(stream);
+        }
+        self.end_if_over();
+    }
+
     /// `stream` had a turn, which came to `how`: what the component does about it. A
     /// stream of the round with more to do goes back to who waits for the round, and not
     /// among those waiting here, where it would go before the round's next ones.
@@ -104,11 +114,13 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Opening<Req, Resp> {
     }
 
     /// `streams` told of, as [`Notices::tell`](super::Notices::tell) does, and each given
-    /// a turn behind those that wait already, but one that is held, which its hold tries
-    /// again. The future ends once each had one, however
+    /// a turn behind those that wait already. The future ends once each had one, however
     /// that came out, a stream that is held or let go among them, with those that have
     /// more to do: they are owed nothing here until they are told of again. None, once the
     /// component stops. One round at a time.
+    ///
+    /// A stream that waits here already, or that a commit tells of before its turn has
+    /// ended, is not the round's: it has its turns here until nothing is left of it.
     pub fn round(
         &self,
         streams: Vec<Touched>,

@@ -28,11 +28,15 @@ enum Bug {
     KeepsNone,
     /// An event waits for hearers of every aggregate.
     IgnoresTheAggregate,
-    /// An event waits for a hearer that it is too old for.
-    IgnoresStartTimes,
     /// A refused write leaves its entries.
     RefusedWriteKeeps,
+    /// An entry says nothing of its stream's edition.
+    IgnoresEditions,
+    /// Two hearers are one but for the case of a letter.
+    IgnoresCase,
     // ---- entries that go
+    /// Only the first position of a write, and the first run taken, takes entries.
+    FirstAloneTakes,
     /// A position takes everybody's entries.
     MoveTakesEveryones,
     /// A position takes none.
@@ -150,9 +154,19 @@ impl Leaky {
         self.bug == bug
     }
 
+    /// What it keeps the entries of `hearer` on `stream` under.
+    fn kept_under<'a>(&self, stream: StreamRef<'a>, hearer: &str) -> (StreamRef<'a>, String) {
+        let edition = stream.edition.filter(|_| !self.is(Bug::IgnoresEditions));
+        let hearer = match self.is(Bug::IgnoresCase) {
+            true => hearer.to_lowercase(),
+            false => hearer.to_string(),
+        };
+        (StreamRef { edition, ..stream }, hearer)
+    }
+
     fn add(&self, entries: &Entries<'_>) {
-        let added = (entries.events.clone())
-            .map(|sequence| entry(entries.stream, entries.hearer, sequence));
+        let (stream, hearer) = self.kept_under(entries.stream, entries.hearer);
+        let added = (entries.events.clone()).map(|sequence| entry(stream, &hearer, sequence));
         self.kept.lock().unwrap().extend(added);
     }
 
@@ -162,8 +176,9 @@ impl Leaky {
 
     /// What waits for `hearer` on `stream`.
     fn of(&self, stream: StreamRef<'_>, hearer: &str) -> Vec<u64> {
+        let (stream, hearer) = self.kept_under(stream, hearer);
         let kept = self.kept.lock().unwrap();
-        let of_it = kept.iter().filter(|(name, ..)| name == hearer);
+        let of_it = kept.iter().filter(|(name, ..)| *name == hearer);
         let of_it = of_it.filter(|entry| stream_of(entry).get() == stream);
         of_it.map(|(.., sequence)| *sequence).collect()
     }
@@ -172,10 +187,8 @@ impl Leaky {
     fn bent_hearers<'a>(&self, stream: StreamRef<'a>, hearers: &[Hearer<'a>]) -> Vec<Hearer<'a>> {
         let mut bent = hearers.to_vec();
         for hearer in &mut bent {
-            match self.bug {
-                Bug::IgnoresTheAggregate => hearer.aggregate = stream.aggregate,
-                Bug::IgnoresStartTimes => hearer.from = None,
-                _ => {}
+            if self.is(Bug::IgnoresTheAggregate) {
+                hearer.aggregate = stream.aggregate;
             }
         }
         bent.retain(|_| !self.is(Bug::KeepsNone));
@@ -193,11 +206,13 @@ impl Leaky {
                 Bug::DeadLetterKeepsItsEntry if failure => continue,
                 Bug::DeadLetterTakesAllBehind if failure => events.end = u64::MAX,
                 Bug::TakesAllBelow if taken => events.start = 0,
+                Bug::FirstAloneTakes if at != 0 && !failure => continue,
                 _ => {}
             }
+            let (stream, hearer) = self.kept_under(gone.stream, gone.hearer);
             self.remove(|one| {
-                let of_it = one.0 == gone.hearer || self.is(Bug::MoveTakesEveryones);
-                of_it && stream_of(one).get() == gone.stream && events.contains(&one.2)
+                let of_it = one.0 == hearer || self.is(Bug::MoveTakesEveryones);
+                of_it && stream_of(one).get() == stream && events.contains(&one.2)
             });
         }
     }
@@ -352,6 +367,7 @@ impl EventStore for Leaky {
         let after = after.filter(|_| !self.is(Bug::OpenIgnoresAfter));
         let after = after.map(|after| entry(after, hearer, u64::MAX));
         let kept = self.kept.lock().unwrap();
+        let (_, hearer) = self.kept_under(StreamRef::main("", Uuid::nil()), hearer);
         let of_it = kept.iter().filter(|one| one.0 == hearer);
         let mut open: Vec<(Cover, u64)> = Vec::new();
         for one in of_it.filter(|one| after.as_ref().is_none_or(|after| *one > after)) {
@@ -603,11 +619,8 @@ fn the_checks_of_what_comes_catch_an_entry_missing_and_one_too_many() {
         leaky,
         IgnoresTheAggregate
     );
-    catches!(
-        an_event_before_a_start_time_does_not_wait_for_that_hearer,
-        leaky,
-        IgnoresStartTimes
-    );
+    catches!(an_entry_is_of_one_edition, leaky, IgnoresEditions);
+    catches!(an_entry_is_of_one_hearer_to_the_letter, leaky, IgnoresCase);
 }
 
 /// Why: an entry that goes too early is an event that its hearer never has, and one that
@@ -619,6 +632,11 @@ fn the_checks_of_what_goes_catch_an_entry_gone_too_early_and_one_that_stays() {
         leaky,
         MoveTakesEveryones,
         MoveTakesNone
+    );
+    catches!(
+        every_position_and_every_run_of_a_write_takes_its_entries,
+        leaky,
+        FirstAloneTakes
     );
     catches!(
         an_entry_goes_in_its_hearers_write_or_not_at_all,

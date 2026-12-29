@@ -34,6 +34,29 @@ fn a_stop_ends_a_start_that_waits_for_the_store() {
     assert_eq!(world.pool.live(), 0);
 }
 
+/// Why: the start reads the store in a task of its own, which a busy executor may come to
+/// late. A host that closed the store on a stop that had not waited for it would close it
+/// under a read.
+#[test]
+fn a_stop_ends_only_once_the_starts_task_has() {
+    let mut world = World::new();
+    let (_open, hangs) = oneshot::channel::<()>();
+    world.disk.faulty.hold_outbox_read(async move {
+        let _ = hangs.await;
+    });
+    let hub = world.start(1);
+    world.run();
+    // The dispatcher's and the instance's were spawned before it.
+    let start = world.pool.take_out(2);
+    assert!(start.is_some());
+    let stopped = world.pool.spawn_watched(hub.stop());
+    world.run();
+    assert_eq!(stopped.take(), None, "it has the store yet");
+    world.pool.put_back(2, start);
+    world.run();
+    assert_eq!(stopped.take(), Some(()));
+}
+
 /// Why (BUS-AWAY-001): a store that is away for an hour must not be asked in a busy loop,
 /// nor given up.
 #[test]

@@ -3,9 +3,12 @@
 //!
 //! It has 256 streams in hand at most, however many the store has. Each of them is given a
 //! turn, and one that has nothing more to do makes room for the next that the store names
-//! ([`Positions::open`]). So a new event waits behind that many at most, on a stream that
-//! waited itself too, and what is remembered does not grow with what waits. None of them is looked at here: a turn reads the handler's position and finds
-//! what follows it, so one whose events came meanwhile is given none twice.
+//! ([`Positions::open`]). So a new event, and each before it on its stream, waits behind
+//! that many at most, and what is remembered does not grow with what waits. A stream that
+//! a commit tells of meanwhile leaves the start: the hub hands on all that waits there, as
+//! at any other time ([`Opening::round`]). None of them is looked at here: a turn reads
+//! the handler's position and finds what follows it, so one whose events came meanwhile is
+//! given none twice.
 
 use std::future::{poll_fn, Future};
 use std::pin::pin;

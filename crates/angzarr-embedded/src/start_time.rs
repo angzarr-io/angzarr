@@ -73,8 +73,8 @@ impl StartTime {
         let mut next = page.plain_sequence() + 1;
         if self.remembered(stream).is_none() {
             next = self.begin(store, stream, next).await?;
-            self.forgets(store, stream, next).await?;
         }
+        self.forgets(store, stream, next).await?;
         let begins = Begins {
             at: next,
             kept: false,
