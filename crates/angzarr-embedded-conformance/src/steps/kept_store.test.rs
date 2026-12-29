@@ -8,7 +8,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::{tombstone, EventStore as _};
+use angzarr_embedded::angzarr_ports::{faulty::At, tombstone, EventStore as _};
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::testing::mark;
 use angzarr_embedded::v1::{event_page, EventMeta, EventPage, Sequence};
@@ -212,11 +212,13 @@ fn crashes_deleting(w: &mut Coordinator) {
     let order = w.order();
     w.hosted().fails_midway("AFTER DELETE ON dead_letters");
     let request = goes(w, &order);
+    // The process ends in the delete: once it is told that nobody knows whether the
+    // delete landed, a handler would look, and try the event of its dead letter again.
+    w.hosted().halts_at(At::Purge);
     let running = w.started();
     let deleted = running.app.delete_stream(&request);
     let deleted = running.block_on("the delete", deleted);
     assert!(deleted.is_err(), "it was cut off");
-    w.hosted().settles = false;
     w.hosted().crash();
     w.hosted().fails_no_more();
     let projector = inline_named(w, SUMMARY).expect("the projector");
