@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use angzarr_embedded::{Aggregate as _, GeneratedDescriptors as _, Misconfigured, Registry, Time};
-use angzarr_store_sqlite::sqlx::SqlitePool;
 
 use crate::clock::Clock;
 use crate::descriptors::DESCRIPTORS;
 use crate::domain::SchedulerAggregateClient;
 use crate::list::AlarmList;
 use crate::scheduler::Scheduler;
+use crate::table::AlarmTable;
 use crate::{SchedulerError, delivery, list, scheduler};
 
 /// The alarms of an application that the scheduler was added to ([`register`]):
@@ -30,11 +30,12 @@ impl Alarms {
 }
 
 /// Registers the scheduler, its list and Delivery with `registry`. No alarm fires
-/// until the host runs the clock of what is returned ([`Alarms::clock`]). The list's
-/// table is on `pool`, the host's, and is made if there is none; it may be in the
-/// event store's file, and is backed up and moved together with it.
+/// until the host runs the clock of what is returned ([`Alarms::clock`]). The list is
+/// kept in `table`, the host's ([`SqlAlarms`](crate::SqlAlarms)), which is made if
+/// there is none.
 ///
-/// Two schedulers must not share one database, for their lists would be one table:
+/// Two copies of one application may share the table, each with its clock. Two
+/// schedulers must not share one database, for their lists would be one table:
 /// each clock would tell its own scheduler of the other's alarms, again and again
 /// and to no effect, and of an alarm that both have, of one name for one target, one
 /// would take the other's row, which then may never fire.
@@ -44,9 +45,12 @@ impl Alarms {
 /// The table cannot be made, or the registry holds a component of one of their
 /// names already. The registry is then as it was, so a host can try again, and
 /// for a name that is taken no table is made.
-pub async fn register(registry: &mut Registry, pool: SqlitePool) -> Result<Alarms, SchedulerError> {
+pub async fn register(
+    registry: &mut Registry,
+    table: impl AlarmTable + 'static,
+) -> Result<Alarms, SchedulerError> {
     all_free(registry)?;
-    let list = AlarmList::on(pool).await?;
+    let list = AlarmList::on(table).await?;
     scheduler::register(registry)?;
     registry.projector(DESCRIPTORS.descriptor(list::DECLARED)?, list.clone())?;
     delivery::register(registry)?;

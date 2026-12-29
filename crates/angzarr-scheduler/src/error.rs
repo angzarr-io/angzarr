@@ -2,9 +2,8 @@
 
 use std::fmt;
 
-use angzarr_embedded::Misconfigured;
 use angzarr_embedded::coded_diagnostic::{self, Arg, Diagnostic, Report, code};
-use angzarr_store_sqlite::sqlx;
+use angzarr_embedded::{Misconfigured, StoreError};
 
 use crate::list;
 
@@ -32,8 +31,8 @@ pub enum SchedulerError {
     List {
         /// The list's name, which its table has.
         list: String,
-        /// SQLite's own words.
-        ext_err_txt: String,
+        /// Why, as the table answered.
+        cause: Report,
     },
     /// The registry refused a component of the scheduler.
     Misconfigured(Misconfigured),
@@ -41,10 +40,10 @@ pub enum SchedulerError {
 
 impl SchedulerError {
     /// `error`, met in the table of the list.
-    pub(crate) fn in_list(error: &sqlx::Error) -> SchedulerError {
+    pub(crate) fn in_list(error: &StoreError) -> SchedulerError {
         SchedulerError::List {
             list: list::DECLARED.to_string(),
-            ext_err_txt: error.to_string(),
+            cause: Report::of(error),
         }
     }
 }
@@ -81,9 +80,9 @@ impl Diagnostic for SchedulerError {
                 ("alarm_id", Arg::from(alarm_id.as_str())),
                 ("cause", Arg::nested(cause)),
             ],
-            SchedulerError::List { list, ext_err_txt } => vec![
+            SchedulerError::List { list, cause } => vec![
                 ("list", Arg::from(list.as_str())),
-                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+                ("cause", Arg::nested(cause)),
             ],
             SchedulerError::Misconfigured(refused) => refused.args(),
         }

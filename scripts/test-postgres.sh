@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `just test-postgres`: angzarr-store-postgres's integration tests, in both
-# flavours, against one Postgres in a container of its own, removed at the end.
+# flavours, and the scheduler's tests on Postgres, against one Postgres in a
+# container of its own, removed at the end.
 # CONTAINER_ENGINE picks podman (the default) or docker.
 #
 # The tests are given the server's port (ANGZARR_TEST_POSTGRES_PORT), make a
@@ -37,3 +38,6 @@ for features in server server,purge; do
     gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
         --package angzarr-store-postgres --features "$features"
 done
+gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
+    --package angzarr-scheduler --package angzarr-scheduler-app \
+    --features angzarr-scheduler/server,angzarr-scheduler-app/server

@@ -17,11 +17,11 @@ use angzarr_embedded::{
 };
 use angzarr_embedded_host::{App, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
-use angzarr_scheduler::{Alarms, SchedulerError, scheduler_of};
+use angzarr_scheduler::{Alarms, SchedulerError, SqlAlarms, scheduler_of};
 use angzarr_scheduler_shop_app::PAYMENT;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
-use angzarr_store_sqlite::SqliteStore;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
+use angzarr_store_sqlite::{SqliteStore, SqliteTables};
 
 use crate::killing::{Program, Tasks, Told, ends_at, options, store, told};
 
@@ -35,7 +35,7 @@ const DELIVERY: &str = "policy-scheduler-delivery";
 /// How long a program waits for what its clock leads to before it fails.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
-fn order() -> Cover {
+pub(crate) fn order() -> Cover {
     Cover {
         aggregate: "order".to_string(),
         root: Some(Uuid::from_bytes([1; 16])),
@@ -44,7 +44,7 @@ fn order() -> Cover {
 }
 
 /// The stream of the order's alarms.
-fn schedule() -> Cover {
+pub(crate) fn schedule() -> Cover {
     Cover {
         aggregate: "scheduler".to_string(),
         root: Some(scheduler_of(&order()).uuid().clone()),
@@ -76,7 +76,8 @@ impl Started {
         let mut registry = Registry::new();
         angzarr_scheduler_shop_app::register(&mut registry).expect("registered");
         crate::register(&mut registry).expect("registered");
-        let added = angzarr_scheduler::register(&mut registry, pool.clone()).await;
+        let table = SqlAlarms::on(SqliteTables::on(pool.clone()));
+        let added = angzarr_scheduler::register(&mut registry, table).await;
         let app = App::builder(Arc::clone(&store), registry, TokioTime::new())
             .spawn_on(Arc::new(tasks.clone()))
             .start()

@@ -13,4 +13,4 @@ not-fired = the alarm "{ $alarm_id }" of { $aggregate }/{ $root } is due, and th
 
 ## The list of the alarms that are set.
 
-list = the table { $list } of the alarms that are set could not be read or written: { $ext_err_txt }
+list = the table { $list } of the alarms that are set could not be read or written: { $cause }

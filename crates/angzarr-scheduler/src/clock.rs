@@ -18,7 +18,8 @@ use tokio::sync::watch;
 
 use crate::SchedulerError;
 use crate::domain::SchedulerAggregateClient;
-use crate::list::{AlarmList, DueAlarm};
+use crate::list::AlarmList;
+use crate::table::SetAlarm;
 
 /// The longest wait between two looks, unless the host says otherwise.
 const PAUSE: Duration = Duration::from_secs(60);
@@ -154,11 +155,11 @@ impl Clock {
     /// others wait for the next look, which finds what was set or came due meanwhile.
     async fn tell_again(
         &mut self,
-        told: Vec<DueAlarm>,
+        told: Vec<SetAlarm>,
         report: &mut (impl FnMut(&SchedulerError) + Send),
     ) {
         let begun = self.time.steady();
-        let until = |alarm: DueAlarm| Some((*self.told.get(&setting(&alarm))?, alarm));
+        let until = |alarm: SetAlarm| Some((*self.told.get(&setting(&alarm))?, alarm));
         let mut rested: Vec<_> = told.into_iter().filter_map(until).collect();
         rested.retain(|(until, _)| *until <= begun);
         rested.sort_by_key(|(until, _)| *until);
@@ -189,7 +190,7 @@ impl Clock {
     /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it.
     /// It rests for a pause from the answer on: then it failed, or its row waits for
     /// the list to follow.
-    async fn tell(&mut self, alarm: DueAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
+    async fn tell(&mut self, alarm: SetAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
         let setting = setting(&alarm);
         if let Err(error) = self.confirmed(alarm).await {
             report(&error);
@@ -198,7 +199,7 @@ impl Clock {
         self.told.insert(setting, until);
     }
 
-    async fn confirmed(&self, alarm: DueAlarm) -> Result<(), SchedulerError> {
+    async fn confirmed(&self, alarm: SetAlarm) -> Result<(), SchedulerError> {
         let due = (self.scheduler.record_alarm_due(alarm.scheduler))
             .alarm_id(alarm.alarm_id.clone())
             .armed_at_sequence(Sequence::at(alarm.armed_at));
@@ -218,7 +219,7 @@ impl Clock {
     }
 }
 
-fn setting(alarm: &DueAlarm) -> Setting {
+fn setting(alarm: &SetAlarm) -> Setting {
     (alarm.scheduler.uuid().value.to_vec(), alarm.armed_at)
 }
 

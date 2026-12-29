@@ -13,8 +13,9 @@
 //!
 //! - the scheduler, an aggregate with one stream for each target
 //!   ([`scheduler_of`]): the alarms of it that are set;
-//! - the list, a projector: every alarm that is set, by instant, in one SQLite
-//!   table on a pool that the host hands in;
+//! - the list, a projector: every alarm that is set, by instant, in one table
+//!   ([`AlarmTable`]) of a database that the host hands in, SQLite or Postgres
+//!   ([`SqlAlarms`]);
 //! - Delivery, a policy: an alarm that fired becomes the target's fact.
 //!
 //! What it returns, [`Alarms`], makes the [`Clock`], which tells the scheduler
@@ -24,7 +25,7 @@
 //! ```no_run
 //! # use std::{sync::Arc, time::Duration};
 //! # use angzarr_embedded::Registry;
-//! # use angzarr_store_sqlite::{SqliteStore, sqlx::SqlitePool};
+//! # use angzarr_store_sqlite::{SqliteStore, SqliteTables, sqlx::SqlitePool};
 //! # async fn run(
 //! #     mut registry: Registry, store: Arc<SqliteStore>, pool: SqlitePool,
 //! #     asked_to_stop: impl Future<Output = ()>,
@@ -33,7 +34,8 @@
 //! use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 //! use angzarr_scheduler::domain::SchedulerAggregateClient;
 //!
-//! let alarms = angzarr_scheduler::register(&mut registry, pool).await?;
+//! let table = angzarr_scheduler::SqlAlarms::on(SqliteTables::on(pool));
+//! let alarms = angzarr_scheduler::register(&mut registry, table).await?;
 //! let time = TokioTime::new();
 //! let app = App::builder(store, registry, time.clone())
 //!     .spawn_on(Arc::new(TokioSpawn::current()))
@@ -71,8 +73,9 @@
 //!
 //! # Dependencies
 //!
-//! Beside the kernel: angzarr-store-sqlite, for the sqlx that it re-exports, so
-//! that a host has one; angzarr-proto, prost and prost-types, which the generated
+//! Beside the kernel: angzarr-store-sql, whose `SqlTables` runs the list's
+//! statements in a database that this crate does not know, and sea-query, which
+//! builds them; angzarr-proto, prost and prost-types, which the generated
 //! wire types name; and tokio's `select!` and its watch channel, for the clock's
 //! wait for whichever comes first, with none of its runtime.
 //!
@@ -87,12 +90,24 @@ mod list;
 mod outputs;
 mod register;
 mod scheduler;
+mod sql;
+mod table;
+
+// The table that this crate's tests run on, where they are not about the table.
+#[cfg(test)]
+#[path = "memory.test.rs"]
+mod memory;
+#[cfg(all(test, feature = "server"))]
+#[path = "server.test.rs"]
+mod server;
 
 pub use clock::Clock;
 pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
 pub use register::{Alarms, register};
 pub use scheduler::scheduler_of;
+pub use sql::SqlAlarms;
+pub use table::{AlarmTable, SetAlarm};
 
 /// This crate's en-US messages, its name first: the text of
 /// `locales/en-US/messages.ftl`, its ids under the crate's package name

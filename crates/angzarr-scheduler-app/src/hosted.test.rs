@@ -15,12 +15,12 @@ use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{CommandBookExt as _, Registry, Timestamp, type_name};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
-use angzarr_scheduler::{Alarms, SchedulerError, scheduler_of};
+use angzarr_scheduler::{Alarms, SchedulerError, SqlAlarms, scheduler_of};
 use angzarr_scheduler_shop_app::PAYMENT;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
-use angzarr_store_sqlite::{SqliteStore, connect};
+use angzarr_store_sqlite::{SqliteStore, SqliteTables, connect};
 use test_dir::TestDir;
 use tokio::task::JoinHandle;
 
@@ -55,7 +55,8 @@ impl Started {
         let mut registry = Registry::new();
         angzarr_scheduler_shop_app::register(&mut registry).expect("registered");
         crate::register(&mut registry).expect("registered");
-        let added = angzarr_scheduler::register(&mut registry, pool.clone()).await;
+        let table = SqlAlarms::on(SqliteTables::on(pool.clone()));
+        let added = angzarr_scheduler::register(&mut registry, table).await;
         let time = TokioTime::new();
         let app = App::builder(Arc::new(store), registry, time.clone())
             .spawn_on(Arc::new(TokioSpawn::current()))

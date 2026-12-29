@@ -18,7 +18,7 @@ fn own() -> Vec<SchedulerError> {
         },
         SchedulerError::List {
             list: "projector-scheduler-list".to_string(),
-            ext_err_txt: "database is locked".to_string(),
+            cause: Report::of(&SchedulerError::AlarmWithoutName),
         },
     ]
 }
