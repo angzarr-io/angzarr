@@ -471,6 +471,35 @@ mod deleted {
         }
     }
 
+    /// Why: a person's data is in the events before the last. Damage to that one, of which
+    /// a delete needs no more than its place, must not keep them; the sequence that the
+    /// caller expects counts as ever.
+    #[test]
+    fn a_stream_whose_last_event_is_damaged_is_deleted() {
+        let store = FaultyStore::new(MemoryStore::new());
+        opened(&store, &Arc::new(registry()), 1, 5);
+        let kernel = Kernel::new(Settings::new(Arc::new(registry())));
+        let account = cover("account", 1);
+        let damaged = || crate::StoreError::Unreadable {
+            stream: Box::new(account.clone()),
+            sequence: 1,
+            reason: angzarr_ports::Cause::new(angzarr_ports::faulty::INJECTED, []),
+        };
+        let expects = |sequence| DeleteStreamRequest {
+            expected_sequence: Some(Sequence::at(sequence)),
+            ..asks(40)
+        };
+        for (expected, deleted) in [(1, false), (2, true)] {
+            store.fail_read_with(1, damaged());
+            let answer = kernel.delete_stream(&store, &expects(expected)).ready();
+            let outcome = answer.expect("answered").outcome;
+            let is_deleted = matches!(outcome, Some(Outcome::Deleted(_)));
+            assert_eq!(is_deleted, deleted, "{outcome:?}");
+        }
+        let left = pages(store.inner(), &account);
+        assert!(matches!(&left[..], [mark] if tombstone::is(mark)));
+    }
+
     /// Why (MANAGE-TRACE-001): a delete goes to the store and to a broker's readers as
     /// any event does. Without its trace the store's own steps, and what the delete
     /// sets off at every handler elsewhere, would be found nowhere.

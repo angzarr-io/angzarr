@@ -154,7 +154,8 @@ impl Kernel {
     ) -> Result<Outcome, KernelError> {
         let mut tries = Tries::default();
         loop {
-            let (head, last) = last_of(port, stream).await.map_err(KernelError::Store)?;
+            let last = last_or_its_place(port, stream).await;
+            let (head, last) = last.map_err(KernelError::Store)?;
             let Some(last) = last else {
                 return Ok(Outcome::NoSuchStream(NoSuchStream {}));
             };
@@ -221,7 +222,7 @@ async fn purged<S: Store + Purge>(
     if !ENABLED {
         return Err(StoreError::PurgeNotEnabled);
     }
-    let (head, last) = last_of(port, stream).await?;
+    let (head, last) = last_or_its_place(port, stream).await?;
     if head != expected {
         let stream = StreamRef::try_from(stream)?;
         return Err(StoreError::conflict(stream, expected, head));
@@ -363,13 +364,31 @@ pub(super) async fn last_of<S: Store>(
     Ok((read.next_sequence, read.pages.pop()))
 }
 
+/// [`last_of`], for who asks whether `stream` is deleted: a last event that does not
+/// decode is no mark, and has its place alone. Damage must keep no person's data here.
+async fn last_or_its_place<S: Store>(
+    port: &mut StorePort<'_, S>,
+    stream: &Cover,
+) -> Result<(u64, Option<EventPage>), StoreError> {
+    match last_of(port, stream).await {
+        Err(StoreError::Unreadable { sequence, .. }) => {
+            let place = EventPage {
+                sequence: Some(Sequence::at(sequence)),
+                ..EventPage::default()
+            };
+            Ok((sequence + 1, Some(place)))
+        }
+        read => read,
+    }
+}
+
 /// Whether `stream` is deleted.
 pub(super) async fn is_gone<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: Option<&Cover>,
 ) -> Result<bool, StoreError> {
     match stream {
-        Some(stream) => Ok(last_of(port, stream)
+        Some(stream) => Ok(last_or_its_place(port, stream)
             .await?
             .1
             .is_some_and(|last| tombstone::is(&last))),
@@ -446,7 +465,7 @@ impl Run<'_> {
         };
         let mut tries = turn.tries.sending(None);
         loop {
-            match last_of(port, stream).await {
+            match last_or_its_place(port, stream).await {
                 Ok((_, last)) => return Ok(last.as_ref().is_some_and(tombstone::is)),
                 Err(error) => tries.again(KernelError::Store(error)).await?,
             }

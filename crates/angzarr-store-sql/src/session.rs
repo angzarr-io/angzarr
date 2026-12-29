@@ -796,12 +796,23 @@ pub trait Session: Send {
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + Send {
         async move {
-            let last = self.last(stream).await?;
-            let actual = head_after(last.as_ref()).next_sequence;
+            // Of what goes no byte is decoded that its going depends on: damage to it
+            // must keep nobody's data here.
+            let last = self.rows(statements::last(stream)).await?;
+            let actual = match last.first() {
+                None => 0,
+                Some(last) => {
+                    let sequence = last.number(0).map_err(Self::Dialect::unavailable)?;
+                    sequence.unsigned_abs() + 1
+                }
+            };
             if actual != expected {
                 return Err(StoreError::conflict(stream, expected, actual));
             }
-            let from = (self.last_tombstone(stream).await?).map_or(0, |last| last + 1);
+            let from = match self.last_tombstone(stream).await {
+                Err(StoreError::Unreadable { .. }) => 0,
+                read => read?.map_or(0, |last| last + 1),
+            };
             if from > 0 && actual <= from {
                 // Deleted already: what is kept on it is of the delete.
                 return Ok(0);
