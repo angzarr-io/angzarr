@@ -1,4 +1,4 @@
-//! Streams that are deleted, by the store's own purge (`Kernel::purge`): the
+//! Streams that are deleted (`Kernel::delete_stream`): the
 //! mark it leaves handed to a policy as each event is (C-1317), and what a
 //! client (C-1316) sends to one after that.
 
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::testing::FaultyStore;
-use angzarr_embedded::v1::{CommandBook, Cover, EventBook};
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{CommandBookExt as _, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -18,7 +18,7 @@ use crate::tests::policies::{last_policy, of_its_rows_kind, reaction};
 use crate::tests::policy::{bare, locked, Root, Script};
 use crate::tests::processed::Projected;
 use crate::tests::projecting::event_names;
-use crate::tests::world::{sref, Coordinator};
+use crate::tests::world::Coordinator;
 
 /// The event that a policy is at while its order is deleted.
 const REACTED: &str = "OrderPlaced";
@@ -208,23 +208,27 @@ pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
 
 /// `stream` deleted, by the application's own call.
 pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
-    let last = w.pages(stream).pop();
-    let head = last.map_or(0, |last| last.plain_sequence() + 1);
+    let request = goes(w, stream);
     if w.hosted.is_some() {
-        let (_, request) = w.next_sample();
         let running = w.started();
-        let purged = running.app.purge(stream, head, &request);
-        let purged = running.block_on("the delete", purged);
-        purged.expect("the stream is deleted");
+        let deleted = running.app.delete_stream(&(), &request);
+        let deleted = running.block_on("the delete", deleted);
+        deleted.expect("the stream is deleted");
         return w.settled();
     }
     let registry = std::sync::Arc::new(w.registry());
-    let (now, request) = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
-    let purged = kernel
-        .purge(&store, sref(stream), head, &request, now)
-        .await;
-    purged.expect("the stream is deleted");
+    let deleted = kernel.delete_stream(&store, &request).await;
+    deleted.expect("the stream is deleted");
+}
+
+/// A request of its own for `stream` to go.
+pub(crate) fn goes(w: &mut Coordinator, stream: &Cover) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        request_id: Some(w.next_sample().1),
+        ..DeleteStreamRequest::default()
+    }
 }
 
 /// `order` records what the policy of `script` is to answer, and is deleted before it
@@ -235,11 +239,11 @@ fn answers_a_deleted(w: &mut Coordinator, script: &Mutex<Script>, order: &Cover)
     let (now, _) = w.next_sample();
     let kernel = w.kernel(&Arc::new(w.registry()));
     let store = Arc::new(FaultyStore::new(w.store.clone()));
-    let (deletes, held_by, order) = (kernel.kernel().clone(), store.clone(), order.clone());
-    let (at, request) = w.next_sample();
+    let (deletes, held_by) = (kernel.kernel().clone(), store.clone());
+    let request = goes(w, order);
     locked(script).meanwhile = Some(Box::pin(async move {
-        let purged = deletes.purge(&*held_by, sref(&order), 1, &request, at);
-        assert_eq!(purged.await.expect("the order is deleted"), 1);
+        let deleted = deletes.delete_stream(&*held_by, &request).await;
+        deleted.expect("the order is deleted");
         all_have_a_turn().await;
     }));
     let runtime = tokio::runtime::Builder::new_current_thread().build();

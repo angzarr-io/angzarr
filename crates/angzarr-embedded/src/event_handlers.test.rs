@@ -662,11 +662,7 @@ async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     let world = World::projecting(&view);
     world.commit(1).await;
     world.commit(2).await;
-    let cover = account();
-    let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let id = crate::toys::command_id(40);
-    let purged = (world.kernel).purge(&*world.store, stream, 2, &id, at(3));
-    purged.await.expect("deleted");
+    crate::toys::deletes(&world.kernel, &*world.store, &account(), 2).await;
     world.was_without(PROJECTOR).await;
     let _handlers = world.running().await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);

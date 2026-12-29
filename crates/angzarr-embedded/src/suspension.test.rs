@@ -334,9 +334,7 @@ impl World {
     /// Account `n`, at `head`, deleted.
     #[cfg(feature = "purge")]
     async fn delete(&self, n: u128, head: u64) {
-        let (stream, id) = (cover("account", n), crate::toys::command_id(40));
-        let purged = (self.kernel).purge(&*self.store, sref(&stream), head, &id, at(2));
-        assert_eq!(purged.await.expect("deleted"), head);
+        crate::toys::deletes(&self.kernel, &*self.store, &cover("account", n), head).await;
     }
 }
 

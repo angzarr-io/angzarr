@@ -153,20 +153,17 @@ async fn a_message_back_that_met_the_end_of_the_stream_is_told_as_refused() {
         let over = async {
             // Once it is at work on the call's event.
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let id = crate::toys::command_id(9);
             if ends {
                 let request = angzarr_proto_transport_distributed::v1::EndStreamRequest {
                     stream: Some(cover("order", 1)),
-                    request_id: Some(id),
+                    request_id: Some(crate::toys::command_id(9)),
                     ..Default::default()
                 };
                 let ended = world.kernel.end_stream(&*world.store, &request).await;
                 ended.expect("ended");
             } else {
-                let stream = cover("order", 1);
-                let stream = crate::toys::sref(&stream);
-                let deleted = world.kernel.purge(&*world.store, stream, 1, &id, at(2));
-                deleted.await.expect("deleted");
+                let order = cover("order", 1);
+                crate::toys::deletes(&world.kernel, &*world.store, &order, 1).await;
             }
             gate.notify_one();
         };

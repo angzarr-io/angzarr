@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use crate::angzarr_router::error::Code;
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, opened, registry, sref};
+use crate::toys::{at, cover, opened, registry};
 use crate::v1::DeleteStreamRequest;
-use crate::{log, Failure, Kernel, KernelError, Malformed, Settings, WireTime};
+use crate::{log, Kernel, Settings, WireTime};
 
 /// The account 1 with its two events, and a kernel over `settings`' of them.
 fn kept(settings: impl FnOnce(Settings) -> Settings) -> (MemoryStore, Kernel) {
@@ -14,32 +14,6 @@ fn kept(settings: impl FnOnce(Settings) -> Settings) -> (MemoryStore, Kernel) {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     (store, Kernel::new(settings(Settings::new(registry))))
-}
-
-/// Why (editions are parked, ruling 440): nothing is there of a trial, and
-/// "0 removed" would say that it is gone. In every build.
-#[test]
-fn a_purge_of_a_stream_of_an_edition_is_refused() {
-    let (store, kernel) = kept(|settings| settings);
-    let edition = "what-if".to_string();
-    let stream = crate::v1::Cover {
-        edition: Some(edition.clone()),
-        ..cover("account", 1)
-    };
-    let purged = kernel
-        .purge(
-            &store,
-            sref(&stream),
-            0,
-            &crate::toys::command_id(40),
-            at(40),
-        )
-        .ready();
-    let unknown = Malformed::UnknownEdition { edition };
-    assert_eq!(
-        purged,
-        Err(Failure::Kernel(KernelError::Malformed(unknown)))
-    );
 }
 
 /// A person's request, `id` its own, for the account 1 to go.
@@ -52,7 +26,8 @@ fn asks(id: u8) -> DeleteStreamRequest {
 }
 
 /// Why (C-2281, C-2257, ruling 440): a request that does not say who asks for
-/// what, one for a stream that is not kept here, one for a trial, and one whose
+/// what, one for a stream that is not kept here, one for a trial, of which nothing is
+/// there and "deleted" would say that it is gone, and one whose
 /// answer is to wait for handlers, which is not built, each remove nothing. In
 /// every build.
 #[test]
@@ -301,18 +276,15 @@ mod deleted {
     }
 
     /// Why (C-2280): whoever finds a stream gone asks who had it deleted, and
-    /// when. The application's own purge is a request of its own: the mark names
-    /// it as its cause, carries it as its correlation, and names no version of
+    /// when. The mark names the request as its cause, carries it as its correlation,
+    /// says the kernel's time, and names no version of
     /// the business logic, which decided nothing.
     #[test]
     fn the_mark_says_what_the_delete_was_asked_by_and_when() {
-        let (store, kernel) = kept(|settings| settings);
-        let stream = cover("account", 1);
-        let now = at(40);
-        let purged = kernel
-            .purge(&store, sref(&stream), 2, &crate::toys::command_id(40), now)
-            .ready();
-        assert_eq!(purged, Ok(2));
+        let clock = Arc::new(crate::toys::Clock::at(40));
+        let (store, kernel) = kept(|settings| settings.time_with(clock));
+        let (stream, now) = (cover("account", 1), at(40));
+        crate::toys::deletes(&kernel, &store, &stream, 2).ready();
         let request = || Some(crate::toys::command_id(40));
         let meta = EventMeta {
             causation: Some(Causation::Request(RequestCause {
@@ -330,23 +302,15 @@ mod deleted {
     /// clock of the one who deletes it reads.
     #[test]
     fn the_mark_is_recorded_no_earlier_than_the_event_before_it() {
-        let (store, kernel) = kept(|settings| settings);
+        let clock = Arc::new(crate::toys::Clock::at(1));
+        let (store, kernel) = kept(|settings| settings.time_with(clock));
         let stream = cover("account", 1);
         let times = || {
             let last = pages(&store, &stream).pop().expect("an event");
             last.meta.expect("meta").recorded_at
         };
         let last = times();
-        let purged = kernel
-            .purge(
-                &store,
-                sref(&stream),
-                2,
-                &crate::toys::command_id(40),
-                at(-5),
-            )
-            .ready();
-        assert_eq!(purged, Ok(2));
+        crate::toys::deletes(&kernel, &store, &stream, 2).ready();
         assert_eq!(times(), last);
     }
 
@@ -364,16 +328,7 @@ mod deleted {
         let stream = cover("account", 1);
         let state = angzarr_ports::contract::snapshot(1, "v2");
         cache.put(&stream, &state, None, cache.began());
-        let purged = kernel
-            .purge(
-                &store,
-                sref(&stream),
-                2,
-                &crate::toys::command_id(40),
-                at(40),
-            )
-            .ready();
-        assert_eq!(purged, Ok(2));
+        crate::toys::deletes(&kernel, &store, &stream, 2).ready();
         assert_eq!(cache.held(), 0);
         assert_eq!(
             *published.0.lock().unwrap(),

@@ -221,9 +221,7 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
 
 /// The one event of `stream` deleted by a person: whoever waits for it is told so.
 async fn delete(world: &World, stream: &Cover) {
-    let (request, now) = (crate::toys::another_id(), crate::toys::at(1));
-    let purged = (world.kernel).purge(&*world.store, sref(stream), 1, &request, now);
-    assert_eq!(purged.await.expect("deleted"), 1);
+    crate::toys::deletes(&world.kernel, &*world.store, stream, 1).await;
 }
 
 /// How the order is deleted while its handler works on its event.

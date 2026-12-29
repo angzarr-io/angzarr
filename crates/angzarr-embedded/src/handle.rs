@@ -67,7 +67,7 @@ use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Re
 use super::attempts::{may_pass, reason, Attempts, Ended};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
-use super::check::{check, known_edition, well_formed, Arm, Checked, Identified, Input, Malformed};
+use super::check::{check, known_edition, Arm, Checked, Identified, Input};
 use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
@@ -81,7 +81,6 @@ use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
-use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
 use super::sync::{Hearers, Listening, Waited};

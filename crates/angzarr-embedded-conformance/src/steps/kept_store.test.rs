@@ -16,7 +16,7 @@ use angzarr_embedded::{Any, Input, Letter, SnapshotPolicy};
 use std::num::NonZeroU64;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::deletes::{deletes, is_gone};
+use crate::tests::deletes::{deletes, goes, is_gone};
 use crate::tests::handler_failure::handed_to;
 use crate::tests::hold::Hold;
 use crate::tests::hosted::{until, Beside, UnderWay};
@@ -210,13 +210,12 @@ async fn holds_each(w: &mut Coordinator, order: &str) {
 /// process.
 fn crashes_deleting(w: &mut Coordinator) {
     let order = w.order();
-    let head = w.pages(&order).len() as u64;
     w.hosted().fails_midway("AFTER DELETE ON dead_letters");
-    let (_, request) = w.next_sample();
+    let request = goes(w, &order);
     let running = w.started();
-    let purged = running.app.purge(&order, head, &request);
-    let purged = running.block_on("the delete", purged);
-    assert!(purged.is_err(), "it was cut off");
+    let deleted = running.app.delete_stream(&(), &request);
+    let deleted = running.block_on("the delete", deleted);
+    assert!(deleted.is_err(), "it was cut off");
     w.hosted().settles = false;
     w.hosted().crash();
     w.hosted().fails_no_more();

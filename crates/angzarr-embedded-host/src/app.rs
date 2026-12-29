@@ -104,7 +104,7 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{
-    CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
+    CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook,
 };
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, discard_unopened, end_unopened, known_edition,
@@ -414,8 +414,14 @@ impl<R: Stores> App<R> {
     }
 
     /// The one stream that `request` names deleted, in the store of `key`
-    /// ([`Kernel::delete_stream`]), its request an operator's or a handler's of
-    /// another process.
+    /// ([`Kernel::delete_stream`]), its request the application's own, an operator's
+    /// or a handler's of another process. An embedder deletes by this call, and never by
+    /// [`Purge::purge`](angzarr_embedded::Purge::purge) on [`App::stores`]' store, which
+    /// knows of none of the App's conditions.
+    ///
+    /// **Enabled by the `purge` feature, visible in every build**: without it a stream
+    /// that holds events keeps them, and the call is refused
+    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`).
     pub async fn delete_stream(
         &self,
         key: &R::Key,
@@ -652,68 +658,6 @@ impl<R: Stores> App<R> {
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// **Enabled by the `purge` feature, visible in every build.** Without
-    /// the feature, purge is not enabled: the call answers
-    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
-    /// opening no store, and removes nothing. Build with the `purge` feature
-    /// to purge; what follows is a purge where it is enabled.
-    ///
-    /// Purges the stream `cover` names in the store of `key` of the events
-    /// after its last tombstone, guarded by the head `expected` the caller
-    /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
-    /// any event, which names `request`, the caller's id of the purge, as its
-    /// cause. A cover that names an edition is [`KernelError::Malformed`] in
-    /// every build. The purge an embedder makes, never [`Purge::purge`](angzarr_embedded::Purge::purge) on
-    /// [`App::stores`]' store, which knows of none of the App's conditions.
-    /// Answers how many events were removed.
-    pub async fn purge_in(
-        &self,
-        key: &R::Key,
-        cover: &Cover,
-        expected: u64,
-        request: &Uuid,
-    ) -> Result<u64, Failure<Infallible>> {
-        known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
-        self.purge_in_as_built(key, cover, expected, request).await
-    }
-
-    /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
-    /// store of `key`, its tombstone handed to the stream's readers as any
-    /// event.
-    #[cfg(feature = "purge")]
-    async fn purge_in_as_built(
-        &self,
-        key: &R::Key,
-        cover: &Cover,
-        expected: u64,
-        request: &Uuid,
-    ) -> Result<u64, Failure<Infallible>> {
-        let (purged, request, now) = (cover.clone(), request.clone(), self.now());
-        StreamRef::try_from(cover).map_err(unopened)?;
-        let call = |open: Arc<Open<R::Store>>, store| async move {
-            let stream = StreamRef::try_from(&purged).map_err(unopened)?;
-            (open.kernel)
-                .purge(&store, stream, expected, &request, now)
-                .await
-        };
-        self.passed(key, Some(cover), call, FAILURES).await
-    }
-
-    /// [`App::purge_in`] where purge is not enabled: refused at once, no
-    /// store opened.
-    #[cfg(not(feature = "purge"))]
-    async fn purge_in_as_built(
-        &self,
-        _key: &R::Key,
-        _cover: &Cover,
-        _expected: u64,
-        _request: &Uuid,
-    ) -> Result<u64, Failure<Infallible>> {
-        Err(Failure::Kernel(KernelError::Store(
-            StoreError::PurgeNotEnabled,
-        )))
-    }
-
     /// Every event of the stream `cover` names in the store of `key`, in
     /// sequence order, upcast through its aggregate's rules as the kernel's every
     /// other reader's are (decision 14.39): the store holds the shapes it was
@@ -919,17 +863,6 @@ impl<R: Stores<Key = ()>> App<R> {
         handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
         self.record_sync_in(&(), book, handlers).await
-    }
-
-    /// [`App::purge_in`] the one store: without the `purge` feature,
-    /// refused ([`StoreError::PurgeNotEnabled`]), nothing removed.
-    pub async fn purge(
-        &self,
-        cover: &Cover,
-        expected: u64,
-        request: &Uuid,
-    ) -> Result<u64, Failure<Infallible>> {
-        self.purge_in(&(), cover, expected, request).await
     }
 
     /// [`App::events_in`] the one store.

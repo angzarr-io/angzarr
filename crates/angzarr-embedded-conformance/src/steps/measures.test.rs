@@ -21,6 +21,7 @@ use angzarr_proto_transport_distributed::v1::{
 
 use crate::tests::away_targets::{ships, turns_away, SHIPMENT};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::deletes::goes;
 use crate::tests::failed_messages::{from_orders, stock, PLACED, STOCK};
 use crate::tests::hosted::until;
 use crate::tests::on_tasks::{
@@ -354,10 +355,11 @@ fn what(w: &mut Coordinator, happens: &str) {
         }
         "the order was deleted ten minutes ago" => {
             says(w, NOW - 10 * MINUTE);
-            let (order, (_, request)) = (w.order(), w.next_sample());
+            let order = w.order();
+            let request = goes(w, &order);
             let app = app(w);
-            let purged = app.purge(&order, 3, &request);
-            block_on(w, "the delete", purged).expect("deleted");
+            let deleted = app.delete_stream(&(), &request);
+            block_on(w, "the delete", deleted).expect("deleted");
         }
         "the older of them is put back and handled" => puts_back_the_first(w),
         "it fails on an event in a way that can pass, and handles it at the second try" => {

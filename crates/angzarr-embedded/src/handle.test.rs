@@ -763,12 +763,24 @@ impl crate::toys::Named for Tombstones {
     }
 }
 
-/// A purge made through the kernel reaches every projector, as a
+/// A person's request for the account 1 to go, if it is at `head`.
+#[cfg(feature = "purge")]
+fn goes_at(head: u64) -> crate::v1::DeleteStreamRequest {
+    crate::v1::DeleteStreamRequest {
+        stream: Some(cover("account", 1)),
+        request_id: Some(crate::toys::command_id(40)),
+        expected_sequence: Some(crate::v1::Sequence::at(head)),
+        ..Default::default()
+    }
+}
+
+/// A delete made through the kernel reaches every projector, as a
 /// commit does: its tombstone is a committed book, so a read model that
-/// folds as it is handed forgets what was purged without waiting for a catch-up.
+/// folds as it is handed forgets what was deleted without waiting for a catch-up.
 #[cfg(feature = "purge")]
 #[test]
-fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
+fn a_delete_through_the_kernel_hands_its_tombstone_to_the_projectors() {
+    use angzarr_proto_transport_distributed::v1::{delete_stream_response::Outcome, Deleted};
     let plain = Arc::new(registry());
     let mut registry = registry();
     let seen = Tombstones::default();
@@ -780,28 +792,25 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
-    let removed = kernel
-        .purge(
-            &store,
-            crate::toys::sref(&cover("account", 1)),
-            2,
-            &crate::toys::command_id(40),
-            at(40),
-        )
-        .ready()
-        .unwrap();
-    assert_eq!(removed, 2, "the account's two events");
+    let deleted = kernel.delete_stream(&store, &goes_at(2)).ready();
+    assert_eq!(
+        deleted.unwrap().outcome,
+        Some(Outcome::Deleted(Deleted::default()))
+    );
     assert_eq!(seen.0.lock().unwrap().clone(), [(2, 3)], "announced once");
     let stored = pages(&store, &cover("account", 1));
     assert!(angzarr_ports::tombstone::is(stored.last().unwrap()));
 }
 
-/// A purge that removes nothing appends no tombstone, so there is nothing
-/// to announce; a purge refused as stale changes nothing and announces
-/// nothing, and is the call's failure.
+/// A delete of what is deleted appends no second tombstone, so there is nothing
+/// to announce; one that the stream has moved on from changes nothing and announces
+/// nothing, and says so.
 #[cfg(feature = "purge")]
 #[test]
-fn a_purge_that_changes_nothing_announces_nothing() {
+fn a_delete_that_changes_nothing_announces_nothing() {
+    use angzarr_proto_transport_distributed::v1::{
+        delete_stream_response::Outcome, Deleted, MovedOn,
+    };
     let plain = Arc::new(registry());
     let mut registry = registry();
     let seen = Tombstones::default();
@@ -813,44 +822,19 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
-    let stale = kernel
-        .purge(
-            &store,
-            crate::toys::sref(&cover("account", 1)),
-            1,
-            &crate::toys::command_id(40),
-            at(40),
-        )
-        .ready()
-        .err()
-        .unwrap();
-    assert!(
-        matches!(stale, Failure::Kernel(KernelError::Store(_))),
-        "{stale:?}"
-    );
+    let stale = kernel.delete_stream(&store, &goes_at(1)).ready();
+    let next_sequence = Some(crate::v1::Sequence::at(2));
+    let moved_on = Outcome::MovedOn(MovedOn { next_sequence });
+    assert_eq!(stale.unwrap().outcome, Some(moved_on));
     assert_eq!(seen.0.lock().unwrap().len(), 0);
 
-    kernel
-        .purge(
-            &store,
-            crate::toys::sref(&cover("account", 1)),
-            2,
-            &crate::toys::command_id(40),
-            at(41),
-        )
-        .ready()
-        .unwrap();
-    let again = kernel
-        .purge(
-            &store,
-            crate::toys::sref(&cover("account", 1)),
-            3,
-            &crate::toys::command_id(40),
-            at(42),
-        )
-        .ready()
-        .unwrap();
-    assert_eq!(again, 0, "nothing after the tombstone");
+    for _ in 0..2 {
+        let deleted = kernel.delete_stream(&store, &goes_at(2)).ready();
+        assert_eq!(
+            deleted.unwrap().outcome,
+            Some(Outcome::Deleted(Deleted::default()))
+        );
+    }
     assert_eq!(seen.0.lock().unwrap().len(), 1, "no second tombstone");
 }
 

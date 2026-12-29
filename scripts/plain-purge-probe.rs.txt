@@ -6,10 +6,9 @@
 //!
 //! Each purge surface is called on a stream of its own that holds two
 //! events and a snapshot, at the stream's head: the store's own
-//! `Purge::purge`, `Kernel::purge`, `App::purge`, `App::purge_in` and
+//! `Purge::purge` (`StoreError::PurgeNotEnabled`), `Kernel::delete_stream` and
 //! `App::delete_stream` (what `StreamAdminService.DeleteStream` answers). Each
-//! must answer that purge is not enabled (`StoreError::PurgeNotEnabled`)
-//! and leave the stream as it was. A stream that is deleted already is so in
+//! must answer that purge is not enabled and leave the stream as it was. A stream that is deleted already is so in
 //! this build too, with nothing changed (C-1813). And a delete that a policy
 //! answers an event with is logged and not sent: its stream is as it was, its
 //! event counts as handled, and nothing is dead-lettered (C-1349). A stream is
@@ -23,7 +22,9 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{tombstone, Append, BoxFuture, Uuid};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::EndStreamRequest;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    DeleteStreamResponse, EndStreamRequest,
+};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
@@ -31,7 +32,7 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{
     command_cause, component_descriptor, event_page, AggregateDescriptor, ClientCause,
-    CommandBook, CommandCause, CommandDescriptor, ComponentDescriptor, Cover, DeleteStreamRequest,
+    CommandBook, CommandCause, CommandDescriptor, ComponentDescriptor, DeleteStreamRequest,
     EventMeta, EventPage, PolicyDescriptor, Sequence, Snapshot, StateDescriptor,
 };
 use angzarr_embedded::{
@@ -125,32 +126,23 @@ async fn written(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, Sto
 async fn surfaces(
     app: &App<Arc<SqliteStore>>,
 ) -> Vec<(&'static str, StreamRef<'static>, Option<String>)> {
-    let refused = |answer: Result<u64, Failure<std::convert::Infallible>>| match answer {
-        Err(Failure::Kernel(KernelError::Store(StoreError::PurgeNotEnabled))) => None,
+    let refused = |answer: Result<DeleteStreamResponse, CodedError>| match answer {
+        Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
         other => Some(format!("{other:?}")),
     };
-    let id = angzarr_embedded::v1::Uuid::from_bytes([0x0e; 16]);
-    let cover = |n: u8| -> Cover { stream(n).to_cover() };
     let store = app.store();
     let direct = match Purge::purge(store, stream(1), HEAD, &Default::default(), &[]).await {
         Err(StoreError::PurgeNotEnabled) => None,
         other => Some(format!("{other:?}")),
     };
     // A kernel of its own, as a host builds one: the App hands none out.
-    let kernel = Kernel::new(Settings::new(Registry::new()));
-    let kernel = refused(kernel.purge(store, stream(2), HEAD, &id, at(9)).await);
-    let one = refused(app.purge(&cover(3), HEAD, &id).await);
-    let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &id).await);
-    let requested = match app.delete_stream(&(), &request(5)).await {
-        Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
-        other => Some(format!("{other:?}")),
-    };
+    let kernel = Kernel::new(Settings::new(Arc::new(registry().expect("a registry"))));
+    let kernel = refused(kernel.delete_stream(store, &request(2)).await);
+    let requested = refused(app.delete_stream(&(), &request(3)).await);
     vec![
         ("the store's Purge::purge", stream(1), direct),
-        ("Kernel::purge", stream(2), kernel),
-        ("App::purge", stream(3), one),
-        ("App::purge_in", stream(4), keyed),
-        ("App::delete_stream", stream(5), requested),
+        ("Kernel::delete_stream", stream(2), kernel),
+        ("App::delete_stream", stream(3), requested),
     ]
 }
 
@@ -400,7 +392,7 @@ async fn probe() -> Result<Vec<String>, String> {
         .map_err(text)?;
     let store = SqliteStore::over(connections);
     let mut before = Vec::new();
-    for n in 1..=5 {
+    for n in 1..=3 {
         before.push(written(&store, stream(n)).await.map_err(text)?);
     }
     let erased = stream(DELETED_BY_POLICY);

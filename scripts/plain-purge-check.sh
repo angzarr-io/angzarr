@@ -2,10 +2,9 @@
 # The default build keeps all history: without the `purge` feature, the purge
 # API is in it and refuses (owner's ruling: a history-destroying
 # operation is visible in every build, and where it is not enabled it says
-# so). angzarr-embedded's `Purge` re-export and `Kernel::purge`, and
-# angzarr-embedded-host's `App::purge` and `App::purge_in`, each answer
-# `StoreError::PurgeNotEnabled` and remove nothing; the code that removes
-# history is not compiled in.
+# so). angzarr-embedded's `Purge` re-export and `Kernel::delete_stream`, and
+# angzarr-embedded-host's `App::delete_stream`, each answer that purge is not
+# enabled and remove nothing; the code that removes history is not compiled in.
 #
 # The crates' own tests dev-depend on themselves with `purge` (so the purge
 # code is tested and mutated), which means no unit test or doc test of either

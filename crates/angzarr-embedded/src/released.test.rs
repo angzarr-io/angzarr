@@ -7,7 +7,7 @@
 use super::direct_tests::{does, Does, Live, Rule, World, GONE, HOUR, POLICY};
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::event_handler::EventHandler;
-use crate::toys::{at, command_id, cover, sref};
+use crate::toys::{at, cover};
 use crate::v1::Cover;
 use crate::{StoreError, Suspension};
 use angzarr_bus::event_hub::{Handler, StreamKey};
@@ -65,10 +65,7 @@ async fn alerted() -> (World, Live) {
 
 /// The order 1 is deleted.
 async fn deleted(world: &World) {
-    let order = cover("order", 1);
-    let id = command_id(40);
-    let purged = (world.kernel).purge(&*world.store, sref(&order), 1, &id, at(5000));
-    purged.await.expect("deleted");
+    crate::toys::deletes(&world.kernel, &*world.store, &cover("order", 1), 1).await;
 }
 
 /// Why (C-2480): an operator who was alerted would otherwise look for ever for what is

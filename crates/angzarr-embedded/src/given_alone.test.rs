@@ -374,11 +374,7 @@ async fn one_whose_stream_is_deleted_meanwhile_is_not_given_again() {
     process.end();
     tokio::time::sleep(Duration::from_secs(60)).await;
     let stream = cover("account", 2);
-    let (id, at_two) = (crate::toys::command_id(40), at(2));
-    let purged = crate::StreamRef::try_from(&stream).expect("a stream");
-    let deleted = (world.kernel).purge(&*world.store, purged, 1, &id, at_two);
-    let deleted = deleted.await;
-    deleted.expect("deleted");
+    crate::toys::deletes(&world.kernel, &*world.store, &stream, 1).await;
     tokio::time::sleep(Duration::from_secs(120)).await;
     process.state().down = false;
     hub.quiet().await;

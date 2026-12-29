@@ -3,9 +3,8 @@
 //! ([`tombstone`](angzarr_ports::tombstone)), which its handlers are handed as
 //! any event. The mark's meta says what the delete was asked by.
 //!
-//! - **The application's own** ([`Kernel::purge`]), at the head it read.
-//! - **Anyone's** ([`Kernel::delete_stream`]), as `StreamAdminService` asks for
-//!   one: a person, or a handler of another process.
+//! - **A request's** ([`Kernel::delete_stream`]), as `StreamAdminService` asks for
+//!   one: the application itself, a person, or a handler of another process.
 //! - **An event handler's** ([`Run::delete`]): what it answers an event with
 //!   goes out after everything else of the answer, once all of that is
 //!   answered, for a delete of the stream that the handler is on takes the
@@ -41,48 +40,20 @@ use crate::DiagnosticToWire as _;
 const ENABLED: bool = cfg!(feature = "purge");
 
 impl Kernel {
-    /// **Enabled by the `purge` feature, visible in every build.** Without
-    /// the feature, purge is not enabled: the call answers
-    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
-    /// reaching neither the store nor a projector, and removes nothing; the
-    /// code that removes history is not compiled in. Build with the `purge`
-    /// feature to purge; what follows is a purge where it is enabled.
-    ///
-    /// Purge `stream` of the events after its last tombstone, guarded by
-    /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
-    /// how many events were removed. The tombstone the purge appended is
-    /// an event of the stream as any other, handed to the stream's
-    /// readers; it names `request`, the caller's id of it, as what caused it, and as
-    /// its correlation. A purge that removed none appended no tombstone; a
-    /// refused one (a stale `expected`) changed nothing and is the call's
-    /// [`Failure::Kernel`]. A stream of an edition is refused, in every build
-    /// ([`Malformed::UnknownEdition`](crate::Malformed::UnknownEdition)).
-    pub async fn purge<S: Store + Purge>(
-        &self,
-        store: &S,
-        stream: StreamRef<'_>,
-        expected: u64,
-        request: &Uuid,
-        now: Timestamp,
-    ) -> Result<u64, Failure<Infallible>> {
-        let cover = stream.to_cover();
-        let malformed = |e| Failure::Kernel(KernelError::Malformed(e));
-        known_edition(&cover).map_err(malformed)?;
-        well_formed(Some(request), |len| Malformed::BadCommandId { len }).map_err(malformed)?;
-        let mut port = self.port(store);
-        let purged = purged(&mut port, &cover, expected, (request, now)).await;
-        purged.map_err(|e| Failure::Kernel(KernelError::Store(e)))
-    }
-
     /// The one stream that `request` names deleted
     /// (`StreamAdminService.DeleteStream`): deleted now or before, moved on
     /// from the sequence that was expected, or never there. Its mark names the
     /// request as its cause, or, for an event handler of another process
     /// (`produced`), the event that led to it, so that its hops are counted on
     /// (HANDLER-SEND-003). That is believed, as on a command: who may say it is the
-    /// deployment's to enforce. The mark is recorded at the kernel's time. In a build without the `purge` feature a stream
-    /// that holds events keeps them, and a deleted one is so still. An
-    /// operator's act, told in one line of the log (`crate::log::ACTS`).
+    /// deployment's to enforce. The mark is recorded at the kernel's time, and is an
+    /// event as any other to who follows the stream. An operator's act, told in one line
+    /// of the log (`crate::log::ACTS`).
+    ///
+    /// **Enabled by the `purge` feature, visible in every build.** Without the feature a
+    /// stream that holds events keeps them, and the call says so
+    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`): the code that removes history is not
+    /// compiled in. One that is deleted already is so in that build too.
     ///
     /// # Errors
     ///
@@ -210,28 +181,6 @@ impl Kernel {
             Failure::Rejected(rejected) => undeclared(rejected.refusal_object()),
         })
     }
-}
-
-/// [`Kernel::purge`], of a stream of no edition.
-async fn purged<S: Store + Purge>(
-    port: &mut StorePort<'_, S>,
-    stream: &Cover,
-    expected: u64,
-    (request, now): (&Uuid, Timestamp),
-) -> Result<u64, StoreError> {
-    if !ENABLED {
-        return Err(StoreError::PurgeNotEnabled);
-    }
-    let (head, last) = last_or_its_place(port, stream).await?;
-    if head != expected {
-        let stream = StreamRef::try_from(stream)?;
-        return Err(StoreError::conflict(stream, expected, head));
-    }
-    let meta = EventMeta {
-        recorded_at: Some(WireTime::of(recorded_after(last.as_ref(), now))),
-        ..asked_by(request, None)
-    };
-    port.purge(stream, expected, &meta).await
 }
 
 /// Why a delete is not to be done as it is asked for: a caller's fault, or a

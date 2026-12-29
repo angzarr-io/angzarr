@@ -11,7 +11,7 @@ use angzarr_embedded::angzarr_bus::{StopHandle, stop};
 use angzarr_embedded::angzarr_router::{EventMetaExt as _, page_event};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::{AggregateRoot as _, pack_message};
-use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, Uuid};
 use angzarr_embedded::{CommandBookExt as _, Registry, Timestamp, type_name};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
@@ -228,9 +228,13 @@ async fn an_alarm_whose_scheduler_stream_is_deleted_is_reported_and_stays() {
         root: Some(scheduler_of(&order).uuid().clone()),
         edition: None,
     };
-    let request = Uuid::from_bytes([2; 16]);
-    let removed = shop.app.purge(&schedule, 1, &request).await;
-    assert_eq!(removed.expect("deleted"), 1);
+    let request = DeleteStreamRequest {
+        stream: Some(schedule),
+        request_id: Some(Uuid::from_bytes([2; 16])),
+        ..Default::default()
+    };
+    let deleted = shop.app.delete_stream(&(), &request).await;
+    deleted.expect("deleted");
     shop.app.quiet().await;
     assert_eq!(shop.listed().await, Vec::<String>::new(), "it follows");
     // As a list that did not follow.

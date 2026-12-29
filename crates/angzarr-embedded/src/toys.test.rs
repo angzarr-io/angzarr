@@ -1982,6 +1982,25 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
         .collect()
 }
 
+/// `stream`, at `head`, deleted as a person asks `kernel` for it, the request's id 40.
+pub async fn deletes<S: Store + angzarr_ports::Purge>(
+    kernel: &crate::Kernel,
+    store: &S,
+    stream: &Cover,
+    head: u64,
+) {
+    use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+    let request = crate::v1::DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        request_id: Some(command_id(40)),
+        expected_sequence: Some(crate::v1::Sequence::at(head)),
+        ..Default::default()
+    };
+    let answer = kernel.delete_stream(store, &request).await;
+    let outcome = answer.expect("deleted").outcome;
+    assert!(matches!(outcome, Some(Outcome::Deleted(_))), "{outcome:?}");
+}
+
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
 pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {

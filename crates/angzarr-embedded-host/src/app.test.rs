@@ -1,6 +1,8 @@
 use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
 use angzarr_proto::time::{SignedDuration, WireTime};
+#[cfg(feature = "purge")]
+use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -118,26 +120,30 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
     );
 }
 
-/// The application's purge is the kernel's: a purge the host makes removes
+/// A person's request for `stream` to go.
+fn goes(stream: Cover) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(stream),
+        request_id: Some(Uuid::from_bytes([0x70; 16])),
+        ..DeleteStreamRequest::default()
+    }
+}
+
+/// The application's delete is the kernel's: a delete the host makes removes
 /// the stream's events and appends its tombstone, which its readers are
-/// then handed as any event, so no embedder purges on the store behind the
+/// then handed as any event, so no embedder deletes on the store behind the
 /// kernel's back.
 #[cfg(feature = "purge")]
 #[tokio::test(flavor = "multi_thread")]
-async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
+async fn a_delete_removes_the_streams_events_and_leaves_its_tombstone() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
     app.handle(sit_down(1)).await.unwrap();
-    let head = app.events(&player()).await.unwrap().len() as u64;
-
-    let removed = app
-        .purge(&player(), head, &Uuid::from_bytes([0x70; 16]))
-        .await
-        .unwrap();
-    assert_eq!(removed, head);
+    let answer = app.delete_stream(&(), &goes(player())).await.unwrap();
+    assert!(matches!(answer.outcome, Some(Outcome::Deleted(_))));
     let pages = app.events(&player()).await.unwrap();
-    assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
+    assert!(matches!(&pages[..], [mark] if angzarr_ports::tombstone::is(mark)));
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
@@ -406,24 +412,21 @@ async fn a_read_that_names_an_edition_is_refused() {
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
-/// A purge that names an edition is refused, whether this build can purge or
-/// not: nothing of a trial is there to remove, and "0 removed" would say it is
+/// A delete that names an edition is refused, whether this build can delete or
+/// not: nothing of a trial is there to remove, and "deleted" would say it is
 /// gone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_purge_that_names_an_edition_is_refused() {
+async fn a_delete_that_names_an_edition_is_refused() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
-    let edition = "what-if".to_string();
     let stream = Cover {
-        edition: Some(edition.clone()),
+        edition: Some("what-if".to_string()),
         ..player()
     };
-    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
-    assert_eq!(
-        app.purge(&stream, 0, &Uuid::from_bytes([0x70; 16])).await,
-        Err(Failure::Kernel(KernelError::Malformed(unknown)))
-    );
+    let refused = app.delete_stream(&(), &goes(stream)).await;
+    let refused = refused.expect_err("nothing of a trial is there");
+    assert_eq!(refused.key, "angzarr-embedded-malformed-unknown-edition");
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
@@ -1332,10 +1335,8 @@ mod parts {
         app.handle(meet("left", 1)).await.unwrap();
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
-        let removed = app
-            .purge(&cover("left", 1), 1, &Uuid::from_bytes([0x70; 16]))
-            .await;
-        assert_eq!(removed.ok(), Some(1));
+        let deleted = app.delete_stream(&(), &super::goes(cover("left", 1))).await;
+        deleted.expect("deleted");
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
     }
