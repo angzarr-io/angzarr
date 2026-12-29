@@ -770,6 +770,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^a projector "(\w+)" of aggregate "order", whose upcaster runs <upcaster runs> and cannot be reached$"#,
         |w, c| {
+            // The row of a process that a pod runs beside its coordinator is parked.
+            w.holds_for("upcaster runs", "in a child process");
             has_an_upcaster(w, &[(ComponentKindConfig::Projector, c.text(0))]);
             done()
         },
