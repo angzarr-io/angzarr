@@ -1,8 +1,8 @@
 //! The clock: what tells the scheduler that an alarm is due.
 //!
 //! It is an ordinary client of the scheduler, on a task and a time that the host
-//! gives. It reads the list alone, never a stream, and writes to nothing: a row
-//! goes by the scheduler's own events.
+//! gives. It reads the list alone, never a stream. A row goes by the scheduler's own
+//! events, and what the clock takes away itself is only a row that no event will.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -92,7 +92,12 @@ impl Clock {
     /// `report` is told, each time it happens, of the list that could not be read
     /// and of each alarm that is due and that the scheduler did not confirm. Such an
     /// alarm stays in the list and is told of again after a pause, for as long as its
-    /// row is there: only the scheduler's events take it away.
+    /// row is there.
+    ///
+    /// What the scheduler confirmed has fired, or is not set any more, and the
+    /// scheduler's events take its row away. A row that is still there a pause later is
+    /// confirmed once more and then taken away here: a copy of the application that
+    /// stood still may have put it back after those events, and none would come for it.
     ///
     /// The alarms are told of one at a time, so one that the scheduler does not
     /// answer about holds up the others until it is given up, after ten seconds, or
@@ -164,7 +169,11 @@ impl Clock {
         rested.retain(|(until, _)| *until <= begun);
         rested.sort_by_key(|(until, _)| *until);
         for (_, alarm) in rested {
-            self.tell(alarm, report).await;
+            if self.tell(alarm.clone(), report).await
+                && let Err(error) = self.list.forget(&alarm).await
+            {
+                report(&error);
+            }
             if self.time.steady().saturating_sub(begun) >= self.limit() {
                 return;
             }
@@ -187,16 +196,22 @@ impl Clock {
         first.map_or(self.pause, |first| first.min(self.pause))
     }
 
-    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it.
-    /// It rests for a pause from the answer on: then it failed, or its row waits for
+    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it:
+    /// whether it did. The alarm rests for a pause from the answer on: then it failed, or its row waits for
     /// the list to follow.
-    async fn tell(&mut self, alarm: SetAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
+    async fn tell(
+        &mut self,
+        alarm: SetAlarm,
+        report: &mut (impl FnMut(&SchedulerError) + Send),
+    ) -> bool {
         let setting = setting(&alarm);
-        if let Err(error) = self.confirmed(alarm).await {
-            report(&error);
+        let confirmed = self.confirmed(alarm).await;
+        if let Err(error) = &confirmed {
+            report(error);
         }
         let until = self.time.steady().saturating_add(self.pause);
         self.told.insert(setting, until);
+        confirmed.is_ok()
     }
 
     async fn confirmed(&self, alarm: SetAlarm) -> Result<(), SchedulerError> {

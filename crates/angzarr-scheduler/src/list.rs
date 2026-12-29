@@ -98,6 +98,14 @@ impl AlarmList {
         due.map_err(|error| SchedulerError::in_list(&error))
     }
 
+    /// The row of `alarm`, which was read here and is set no more, taken away; not one
+    /// that was set since.
+    pub(crate) async fn forget(&self, alarm: &SetAlarm) -> Result<(), SchedulerError> {
+        let after = alarm.armed_at.saturating_add(1);
+        let gone = self.table.remove(&alarm.scheduler, &alarm.alarm_id, after);
+        gone.await.map_err(|error| SchedulerError::in_list(&error))
+    }
+
     /// The first instant after `now` that an alarm is set for.
     pub(crate) async fn next(&self, now: Timestamp) -> Result<Option<Timestamp>, SchedulerError> {
         let next = self.table.next(now).await;

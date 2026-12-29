@@ -601,6 +601,45 @@ async fn a_row_that_stays_is_told_again_under_the_same_id() {
     assert_eq!(told[0], told[1]);
 }
 
+/// Why: a copy that stood still can put the row of an alarm back after the event that
+/// took it away, and no event comes for it any more: the clock would tell of it for
+/// ever. It is taken away once the scheduler has confirmed it twice, a pause apart,
+/// and one that the scheduler does not answer for is not.
+#[tokio::test]
+async fn a_row_that_no_event_takes_away_goes_in_the_end() {
+    let f = Fixture::at(1_000).await;
+    locked(&f.scheduler.fails).insert("settle");
+    f.set((1, 5), "pay", 900).await;
+    f.set((2, 0), "settle", 950).await;
+    f.runs();
+    for nth in 1..=3 {
+        f.look(nth).await;
+        f.time.passes(MINUTE);
+    }
+    f.look(4).await;
+    let told = f.scheduler.names();
+    let of = |name| told.iter().filter(|told| *told == name).count();
+    assert_eq!((of("pay"), of("settle")), (2, 4));
+    let left = f.list.due(Timestamp::MAX).await.expect("read");
+    let left: Vec<_> = left.iter().map(|alarm| &*alarm.alarm_id).collect();
+    assert_eq!(left, ["settle"]);
+}
+
+/// Why: the alarm can be set again between the scheduler's answer and the removal, and
+/// the row is then the new setting's.
+#[tokio::test]
+async fn a_row_that_was_set_since_it_was_read_is_left() {
+    let f = Fixture::at(1_000).await;
+    f.set((1, 5), "pay", 900).await;
+    let read = f.list.due(Timestamp::MAX).await.expect("read");
+    f.set((1, 6), "pay", 2_000).await;
+    f.list.forget(&read[0]).await.expect("asked");
+    let left = f.list.due(Timestamp::MAX).await.expect("read");
+    assert_eq!(left[0].armed_at, 6);
+    f.list.forget(&left[0]).await.expect("asked");
+    assert_eq!(f.list.due(Timestamp::MAX).await.expect("read"), []);
+}
+
 /// Why (C-1923): an alarm that was set again is another one, though its name is
 /// the same: it does not wait for the pause of the first.
 #[tokio::test]
