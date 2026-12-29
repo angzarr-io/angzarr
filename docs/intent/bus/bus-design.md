@@ -359,8 +359,8 @@ start or by another copy. A handler that was brought event 6 before 5 finds the 
 away, a sweep ends after 64 events of which it took none `[proposed]`.
 
 **What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
-something waiting for the broker, the first 256 of them `[proposed]`. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
-again itself, and what another copy makes progress on. While the broker is away it forgets what it saw.
+something waiting for the broker, 256 of them at a time `[proposed]`: twice at the same, then on to the next, and behind the last it begins anew. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
+again itself, and what another copy makes progress on. While the broker is away it forgets what it saw. One event that is refused while others go through is no such time.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.

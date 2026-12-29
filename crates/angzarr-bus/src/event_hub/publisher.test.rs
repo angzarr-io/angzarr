@@ -14,7 +14,7 @@ use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{EventStore, Hearer, Purge as _, Time, Touched, Write};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::time::TimeLimit;
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
 use futures_channel::oneshot;
@@ -157,7 +157,18 @@ impl Copy {
 /// `count` more events on the ledger of `root`, saved for the broker in `trace`: what the
 /// save tells the publisher.
 fn saved(store: &Store, root: u8, count: u64, trace: Option<&Arc<TraceContext>>) -> Touched {
-    let (stream, store) = (key(root), store.inner());
+    saved_on(store, &ledger(root), count, trace)
+}
+
+/// The same on `cover`.
+fn saved_on(
+    store: &Store,
+    cover: &Cover,
+    count: u64,
+    trace: Option<&Arc<TraceContext>>,
+) -> Touched {
+    let stream = StreamKey::try_from(cover).expect("a stream");
+    let store = store.inner();
     let head = now(EventStore::head(store, stream.at())).expect("read");
     let head = head.next_sequence;
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
@@ -168,7 +179,7 @@ fn saved(store: &Store, root: u8, count: u64, trace: Option<&Arc<TraceContext>>)
     let mut write = Write::append("ledger", stream.at(), head, &pages);
     write.events.as_mut().expect("events").hearers = &hearers;
     let written = now(store.write(write)).expect("saved");
-    let mut touched = [Touched::wrote(ledger(root), &pages)];
+    let mut touched = [Touched::wrote(cover.clone(), &pages)];
     Touched::within(&mut touched, trace);
     written.waiting[0].told(&touched[0])
 }
@@ -570,6 +581,71 @@ fn a_look_neither_ends_a_pause_nor_remembers_what_it_saw_in_an_outage() {
     world.pass(LOOK, [&mut copy]);
     world.pass(LOOK, [&mut copy]);
     assert_eq!(world.broker.taken_of(1), [0]);
+}
+
+/// The `n`th of many ledgers, by the store's order.
+fn one_of_many(n: u32) -> Cover {
+    let mut root = [0; 16];
+    root[..4].copy_from_slice(&n.to_be_bytes());
+    Cover {
+        root: Some(Uuid::from_bytes(root)),
+        ..ledger(0)
+    }
+}
+
+/// Why (BUS-FEED-007, rulings 727 and 728): a look reads 256 streams. If those can never be
+/// sent, and it began with them each time, it would never come to what a dead copy left behind
+/// them; nor would it if it took them for an outage, in which it does nothing. The streams of
+/// one that sends hold it up as little.
+#[test]
+fn streams_that_cannot_be_sent_keep_no_look_from_those_behind_them() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.broker.never_takes([0]);
+    for n in 0..512 {
+        let told = saved_on(&world.store, &one_of_many(n), 1, None);
+        copy.publisher.told(told);
+    }
+    copy.run();
+    // The broker is there: it takes what it can.
+    world.commit(&copy, 255, 2);
+    copy.run();
+    drop(saved_on(&world.store, &one_of_many(512), 2, None));
+    let sent = || {
+        locked(&world.broker.0)
+            .taken
+            .contains(&(one_of_many(512), 1))
+    };
+    for look in 1..=6 {
+        assert!(!sent(), "before the page's second look, {look}");
+        world.pass(LOOK, [&mut copy]);
+    }
+    assert!(sent(), "twice for each page of 256");
+}
+
+/// Why: behind the last page the looks begin anew. What is left later in front of where they
+/// are would wait for the next start.
+#[test]
+fn a_look_begins_anew_behind_the_last_stream() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.broker.never_takes([0]);
+    for n in 1..=300 {
+        let told = saved_on(&world.store, &one_of_many(n), 1, None);
+        copy.publisher.told(told);
+    }
+    copy.run();
+    world.commit(&copy, 255, 2);
+    copy.run();
+    for _ in 0..3 {
+        world.pass(LOOK, [&mut copy]);
+    }
+    drop(saved_on(&world.store, &one_of_many(0), 2, None));
+    for _ in 0..3 {
+        world.pass(LOOK, [&mut copy]);
+    }
+    let taken = &locked(&world.broker.0).taken;
+    assert!(taken.contains(&(one_of_many(0), 1)));
 }
 
 /// Why: a host whose time does not pass has every sleep end at once. A look every ten seconds of
