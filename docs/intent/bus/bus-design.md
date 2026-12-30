@@ -129,9 +129,12 @@ An operator who asks for one stream waits like any caller. Many streams take the
 and each is reported as it ends. A stream whose target is away is reported as such, with what is away and why, and the others go on `[proposed]`. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
 again.
 
-**A message to a stream that is over**, ended or deleted, was answered, and trying again would change nothing. So the event
-counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged. One fact
-raises an alert too: the one that compensates a refusal (Handlers), since what was to be undone now stays.
+**A message to a stream that is over** (BUS-STUCK-008), ended or deleted, is a mistake of whoever sent it, and trying again would change nothing. So the event
+that led to it is a dead letter at once, and alerts: for a command, a fact and a compensation alike. But nothing waits behind it. A dead letter holds up what follows
+for the sake of the order, and a stream that takes nothing has none to keep. So the handler goes on with its stream's next event, once the other messages of the answer
+are taken. If one of those fails for another reason, that holds the event as always. There is one dead letter for the event and the handler, whose reasons name each
+such stream; it holds no copy of a message. A stream that never existed is not over: its first message starts it, and the aggregate's logic decides. **Warning.** So a fact with a
+wrong root starts a new stream, unless its aggregate checks for that.
 
 **A missing earlier event**, absent though a later one was recorded, is damage to the event store, not a failure of the handler. An operator is
 alerted, with the stream and the event's place in it, there is no dead letter, and the stream waits until the store is repaired. Then it goes on
@@ -218,7 +221,7 @@ when the program next starts, or when an operator has it brought up to date.
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
 every aggregate it follows (a [circuit breaker](../../prior-art.md#circuit-breaker)), and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
 the target of its message failed, so a healthy policy may go down because of its target. What does not
-count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on.
+count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on; nor does a dead letter that a message to a stream that is over left, since it stops nothing.
 
 It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. If
 the cause is still there, the handler goes down again. Only streams stopped since the resume count then, since the old dead letters are still there. A few dead letters more than the number may be left by calls that were
@@ -228,16 +231,16 @@ already running.
 The bus owns its DLQ and manages it.
 
 **What goes on it.** The event that a handler failed on goes there itself, with its stream, though the store still has it. With
-it stand the handler, how often it failed, and when and why, the first time and the latest. Every handler has dead letters
+it stand the handler, how often it failed, and when and why, the first time and the latest. Why is a list, also of one reason; each reason stands by itself. Every handler has dead letters
 of its own. A failed command, fact or delete is never a dead letter: the event that led to it is.
 
-**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store): with the events where the handler's records are beside them, else as soon as its coordinator hears of the delete. Afterwards only the log tells of the failure.
+**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store): with the events where the handler's records are beside them, else as soon as its coordinator hears of the delete. And it goes when an operator throws it out. Afterwards only the log tells of the failure.
 
-**Throwing one away** is something a broker offers, with its own tools. angzarr does not, and so neither does its own bus. An operator should not do it before a
-release copes with the event: logic that treats it as a no-op, or an upcaster. The event is still in the store and its stream still
-waits, but nothing shows that any more until the stream's next event has the failed one given again.
+**Throwing one out** (MANAGE-DISCARD-001). An operator can throw out one dead letter, by its id. The entry and its alert go, and nothing else changes: the event is still in the store and its stream still
+waits, though nothing shows that any more until the stream's next event has the failed one given again. So it mends nothing. What does is a release that copes
+with the event: logic that treats it as a no-op, or an upcaster. Only where a message had gone to a stream that is over is the matter ended so, since nothing waits there.
 
-**Order stays.** With most brokers the queue goes on past a dead letter. Here the event is not taken out of its stream: the later events of that stream wait behind it, for that handler.
+**Order stays.** With most brokers the queue goes on past a dead letter. Here the event is not taken out of its stream: the later events of that stream wait behind it, for that handler. The one exception is a message to a stream that is over.
 
 **Listing.** The list comes in pages: all dead letters, or those of one handler or one stream. Sensitive values are shown closed.
 
@@ -267,8 +270,8 @@ other.
 **Behind a broker** *(planned)* it is the same DLQ: an event that a handler fails on is a dead letter of angzarr's own, with
 the reason, and the broker brings the event again. A broker's own DLQ has only what its readers died on too often. When the broker is told "done" stands under *Transports*.
 
-**A known gap.** A dead letter whose handler no longer exists can never be handled. Unless its stream is deleted, it
-stays until handlers can be forgotten, which is planned (Management).
+**A dead letter whose handler no longer exists** can never be handled. It stays until its stream is deleted or an operator
+throws it out. Forgetting such a handler as a whole is planned (Management).
 
 ### A caller who waits
 A call may name handlers of any kind and wait for their results.
@@ -340,6 +343,7 @@ is slow or suspended keeps no other's entries.
 |---|---|
 | was handled, or passed over because the author names no such type | goes in the write that saves the position, with all that the handler still had before it |
 | is a dead letter | goes in the write that saves the dead letter, also if the handler is suspended. With no later event of its stream behind it, neither a start nor a resume brings it back: a replay does, its age, a backfill, or the stream's next event. If later events wait behind it, a start or a resume gives it again first, for they cannot go before it |
+| led to a message to a stream that is over | goes in the write that saves its dead letter, which moves the position past the event too. Only a replay gives it again |
 | waits behind a dead letter | stays. The start gives the failed event first, then those behind it. So a corrected release also mends a quiet stream on which later events wait |
 | waits because the handler is suspended | stays, until the handler was resumed and has handled it |
 | waits because something is away | stays |
@@ -461,7 +465,9 @@ message to another target is new, and both stand. What makes a message the same 
 |---|---|---|
 | On the DLQ after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, its dead letter is put back by age, or, if later events wait there, the program starts again. The number of tries is one for the whole application; no handler can have its own. |
 | The rejected event itself goes on the DLQ, though the store still has it | Only its name | Who watches sees the event and the cause in one place, as in a broker's own queue. The cost: it exists twice, and a copy that went to a broker or a monitoring tool stays there after a delete. |
-| A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; a call to discard one; choosing by error code | Nobody has to tidy it. Discarding would not let the stream go on, since the event is still in the store. The cost: a repaired failure is only in the log. |
+| A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; choosing by error code | Nobody has to tidy it. The cost: a repaired failure is only in the log. |
+| An operator can throw a dead letter out, and its stream waits all the same | No call for it; or the stream goes on without the event, as in [Axon](../../prior-art.md#axon) and [Marten](../../prior-art.md#marten) | It is his choice what stays on the list. Going on would break the order, and the event is still in the store. The cost: a stream may wait with nothing on the DLQ that shows it. |
+| A message to a stream that is over leaves a dead letter, and its sender goes on | An alert alone; or the sender's stream waits, as for any other failure | It is a mistake that a person has to see, and no release makes that stream take messages again. The cost: the DLQ holds letters that nothing waits for, until somebody throws them out. |
 | The bus manages its DLQ, and a broker its own | A management service for dead letters, over every bus | A broker's tools do it already. The cost: what a broker set aside because its readers died is seen and moved back with other tools than angzarr's dead letters. |
 | An event whose target is away waits, as often as it takes | A dead letter after a few tries, or after five minutes; a stored queue for commands at the target | The policy's queue at the broker already keeps the work, one step before the target's would. A long outage mends by itself. A queue for commands needs a stored way back for refusals, and dead letters of commands. The cost: a target that never returns shows only in the alerts. |
 | A handled replay has the stream go on by itself, and the operator is answered before that | Give the one event alone, and the later ones with the stream's next event; or answer once the whole stream is through | A quiet stream would stay behind, with no dead letter left to show it. A long stream would hold up the answer and the next dead letter. The cost: who wants to know that the whole stream is through asks for a backfill of it, or looks for a new dead letter. |
@@ -489,10 +495,10 @@ message to another target is new, and both stand. What makes a message the same 
   the store fails* (STORE-FAIL-001).
 - **Aggregates:** *Repeats and conflicts* (AGG-REPEAT-001); *Failures* (AGG-FAIL-001); *Ended and deleted streams*
   (AGG-OVER-001).
-- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001, -002); *Deletes, ends and shreds* (HANDLER-DELETE-001, -002).
+- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001, -002); *Deletes, ends and shreds* (HANDLER-DELETE-001 to -003).
 - **Sealing:** *The shred* (SEAL-SHRED-005); *The claim check* (SEAL-FETCH-001).
 - **Management:** *Looking* and *Acting* (MANAGE-SEE-001, MANAGE-MEASURE-001, MANAGE-REPLAY-001,
-  MANAGE-BACKFILL-001).
+  MANAGE-DISCARD-001, MANAGE-BACKFILL-001).
 - **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
