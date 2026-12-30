@@ -57,6 +57,8 @@ struct Pause {
     delay: Duration,
     /// What the handler needs is away, and the hub itself tries again when it is due.
     held: bool,
+    /// Another copy is at work on it.
+    elsewhere: bool,
 }
 
 /// How a message is answered that comes while its stream waits for its next try.
@@ -157,7 +159,7 @@ pub(super) struct Roots<T> {
     /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
     /// None is taken of the broker any more ([`Roots::leave`]): the streams whose
-    /// messages went back to it.
+    /// messages went back to it, and those that another copy is at.
     left: Option<HashSet<StreamKey>>,
 }
 
@@ -378,14 +380,29 @@ impl<T> Roots<T> {
     }
 
     /// This copy takes no message any more, and begins with none that waits: the
-    /// tickets of those, for another copy.
-    pub(super) fn leave(&mut self) -> Vec<T> {
+    /// tickets of those, for another copy. And the streams that wait here for another copy,
+    /// which has them: this one waits no longer.
+    pub(super) fn leave(&mut self) -> (Vec<T>, Vec<StreamKey>) {
         self.left.get_or_insert_default();
+        let is_elsewhere = |stream: &&StreamKey| self.pauses[*stream].elsewhere;
+        let runs = |stream: &StreamKey| self.roots.get(stream).is_some_and(|root| root.running);
+        let elsewhere: Vec<StreamKey> = (self.pauses.keys().filter(is_elsewhere))
+            .filter(|stream| !runs(stream))
+            .cloned()
+            .collect();
+        for stream in &elsewhere {
+            self.leaves_to_another(stream);
+        }
         let streams: Vec<StreamKey> = self.roots.keys().cloned().collect();
-        streams
-            .iter()
-            .flat_map(|stream| self.unbegun(stream))
-            .collect()
+        let tickets = streams.iter().flat_map(|stream| self.unbegun(stream));
+        (tickets.collect(), elsewhere)
+    }
+
+    /// Another copy is at work on `stream`: whether it is left to that, as it is once this
+    /// one leaves.
+    pub(super) fn leaves_to_another(&mut self, stream: &StreamKey) -> bool {
+        let left = self.left.as_mut();
+        left.map(|left| left.insert(stream.clone())).is_some()
     }
 
     /// Whether this copy leaves its broker ([`Roots::leave`]).
@@ -394,7 +411,7 @@ impl<T> Roots<T> {
     }
 
     /// Whether what `stream` is owed went back to the broker, which brings all of it to
-    /// another copy.
+    /// another copy, or one is at it already.
     pub(super) fn has_left(&self, stream: &StreamKey) -> bool {
         (self.left.as_ref()).is_some_and(|left| left.contains(stream))
     }
@@ -434,12 +451,20 @@ impl<T> Roots<T> {
         (self.pauses).retain(|_, pause| pause.due.saturating_add(pause.delay) > now);
         let before = self.pauses.remove(stream);
         let head = before.as_ref().map_or(0, |pause| pause.head);
+        let elsewhere = matches!(
+            how,
+            Ended::Away {
+                elsewhere: true,
+                ..
+            }
+        );
         let waits = |head, at, delay, held| Pause {
             head,
             at,
             due: now.saturating_add(delay),
             delay,
             held,
+            elsewhere,
         };
         let pause = match how {
             Ended::Stopped { let_go, .. } => {

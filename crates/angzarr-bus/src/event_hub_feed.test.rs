@@ -291,6 +291,43 @@ fn a_copy_that_leaves_its_broker_goes_on_with_what_the_store_tells_of() {
     assert_eq!(world.disk.position(1), 1);
 }
 
+/// Why: after a copy is killed, two others find its events together: one begins, and the
+/// other holds the stream for as long as that one may take at most, a minute of a reactor.
+/// Told to stop, the other waited for it, though it had nothing to do: in the cluster a
+/// release took its pod's whole time. The event is the first one's, or, if that dies, of
+/// whoever is there after. It is so whether the copy finds that before it leaves or as it
+/// does, and is so for that alone: what is held for a failure is waited for as before.
+#[test]
+fn a_copy_that_leaves_waits_for_nothing_that_another_is_at() {
+    const A_MINUTE: i64 = 60_000;
+    for (is_elsewhere, after) in [(true, false), (true, true), (false, false)] {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        let (open, gate) = futures_channel::oneshot::channel();
+        world.ledger.next_on(
+            1,
+            match (is_elsewhere, after) {
+                (true, true) => Does::WaitsAndIsElsewhere(gate, A_MINUTE),
+                (true, false) => Does::Elsewhere(A_MINUTE),
+                (false, _) => Does::Away("target-away"),
+            },
+        );
+        published(&world, &broker, 1, 1);
+        world.run();
+        hub.leave();
+        world.run();
+        let _ = open.send(());
+        let quiet = world.pool.spawn_watched(hub.quiet());
+        world.run();
+        let case = format!("elsewhere: {is_elsewhere}, found after: {after}");
+        assert_eq!(quiet.take().is_some(), is_elsewhere, "{case}");
+        world.pass(SECOND);
+        assert_eq!(world.disk.position(1), u64::from(!is_elsewhere), "{case}");
+    }
+}
+
 /// Why: a step that a stop cuts off has saved nothing, and its event waits at the broker
 /// for an answer. Another copy is there, and it need not wait until the broker asks itself
 /// what became of the first.

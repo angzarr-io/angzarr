@@ -840,14 +840,20 @@ impl<H: Handler> Hub<H> {
     /// the handler's other copies what no step has begun: its messages go back at once
     /// ([`Answer::Left`]), and it is not handed here. What a step has begun is answered as
     /// ever, and each attachment ends once all of it is. The hub goes on with everything
-    /// else: what the store's commits and callers bring, and a stream that is held.
+    /// else: what the store's commits and callers bring, and a stream that is held. But one
+    /// that is held for another copy at work on it ([`Handled::Elsewhere`]) is that one's: a
+    /// host would wait for as long as the other may take at most.
     ///
     /// For a host that is to stop, before it waits for what is under way: a broker that
     /// always has more would never let it be done.
     pub fn leave(&self) {
         self.brokers.0.fire();
-        let left = locked(&self.mail).leave();
+        let (left, elsewhere) = locked(&self.mail).leave();
         (left.into_iter()).for_each(|ticket| ticket.give(Answer::Left));
+        for stream in elsewhere {
+            // It ends the hold; refused once the hub has stopped, which holds nothing.
+            let _ = (self.running.notices()).tell(Touched::at(stream.cover().clone(), 0));
+        }
     }
 
     /// What cuts off the steps that run, for a host whose time for the stop is

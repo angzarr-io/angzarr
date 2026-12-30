@@ -191,6 +191,9 @@ pub(super) enum Ended {
         /// Whether it is what an event of this stream alone needs
         /// ([`Handled::NeedAway`]).
         alone: bool,
+        /// Whether that is another copy of the handler, at work on it
+        /// ([`Handled::Elsewhere`]).
+        elsewhere: bool,
         error: CodedError,
     },
 }
@@ -421,6 +424,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                     at,
                     after,
                     alone,
+                    elsewhere: true,
                     error,
                 };
                 Ok((away, None))
@@ -461,7 +465,24 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             at,
             after,
             alone,
+            elsewhere: false,
             error,
+        }
+    }
+
+    /// What runs next on `stream`, whose turn `ended` so: nothing, where another copy is at
+    /// it and this one leaves.
+    fn outcome(&self, stream: &StreamKey, ended: &Ended) -> Outcome {
+        let is_elsewhere = matches!(
+            ended,
+            Ended::Away {
+                elsewhere: true,
+                ..
+            }
+        );
+        match is_elsewhere && locked(&self.mail).leaves_to_another(stream) {
+            true => Outcome::Parked,
+            false => ended.outcome(),
         }
     }
 
@@ -610,6 +631,12 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
         }
     }
 
+    /// What another copy has is waited for no longer ([`Hub::leave`](super::Hub::leave)).
+    fn ends_hold(&self, touched: &Touched) -> bool {
+        let stream = StreamKey::try_from(&touched.stream);
+        stream.is_ok_and(|stream| locked(&self.mail).has_left(&stream))
+    }
+
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome> {
         Box::pin(async move {
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
@@ -627,7 +654,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 cancellation: Cancellation::default(),
             };
             let (ended, _) = self.turn(&stream, &task).await;
-            turn.ended.insert(ended).outcome()
+            self.outcome(&stream, turn.ended.insert(ended))
         })
     }
 
@@ -689,7 +716,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 }
                 _ => false,
             };
-            let outcome = (!as_it_was).then(|| ended.outcome());
+            let outcome = (!as_it_was).then(|| self.outcome(&stream, ended));
             let is_past = answer.is_none() && matches!(turned, Turned::To { .. });
             let behind = match request.goes_on && is_past {
                 true => {

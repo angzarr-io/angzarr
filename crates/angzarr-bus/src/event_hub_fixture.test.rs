@@ -471,6 +471,11 @@ pub(crate) fn unreadable() -> StoreError {
     StoreError::transient(angzarr_ports::Cause::new("busy", []))
 }
 
+/// Another copy is at work, for `left` milliseconds yet.
+fn elsewhere(left: i64) -> Handled<u64> {
+    Handled::Elsewhere(failure("elsewhere"), SignedDuration::from_millis(left))
+}
+
 /// What the handler does with its next book of a stream, in place of
 /// handling it whole.
 pub(crate) enum Does {
@@ -496,6 +501,9 @@ pub(crate) enum Does {
     WaitsInTheWrite(oneshot::Receiver<()>),
     /// It waits for the test, then gives the event up under this code.
     WaitsAndGivesUp(oneshot::Receiver<()>, &'static str),
+    /// It waits for the test, then finds another copy at work, for so many milliseconds
+    /// yet.
+    WaitsAndIsElsewhere(oneshot::Receiver<()>, i64),
     /// It gives the event up under this code, and waits for the test once the
     /// write of its letter has begun.
     GivesUpInTheWrite(oneshot::Receiver<()>, &'static str),
@@ -745,10 +753,7 @@ impl Ledger {
             Some(Does::Away(code)) => Handled::Away(failure(code), 1),
             Some(Does::NeedAway(code)) => Handled::NeedAway(failure(code), 1),
             Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
-            Some(Does::Elsewhere(left)) => {
-                let left = SignedDuration::from_millis(left);
-                Handled::Elsewhere(failure("elsewhere"), left)
-            }
+            Some(Does::Elsewhere(left)) => elsewhere(left),
             Some(Does::GivesUp(code)) => self.given_up(book, code, None).await,
             Some(Does::GivesUpInTheWrite(gate, code)) => {
                 self.given_up(book, code, Some(gate)).await
@@ -773,6 +778,10 @@ impl Ledger {
             Some(Does::WaitsAndGivesUp(gate, code)) => {
                 let _ = gate.await;
                 self.given_up(book, code, None).await
+            }
+            Some(Does::WaitsAndIsElsewhere(gate, left)) => {
+                let _ = gate.await;
+                elsewhere(left)
             }
         }
     }

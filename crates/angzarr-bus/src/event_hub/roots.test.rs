@@ -34,6 +34,7 @@ fn away(after: Duration) -> Ended {
         at: Some(0),
         after: TimeLimit::from(after).into(),
         alone: false,
+        elsewhere: false,
         error,
     }
 }
