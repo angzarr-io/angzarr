@@ -6,7 +6,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 
 You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
 
-- **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors and upcasters can also run as child processes, reached over gRPC.
+- **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
 - **Planned**: other languages.
 
@@ -302,14 +302,12 @@ earlier runtime, on another design, is kept in the archive under the tag
 
 Business logic in other languages is planned. The contract that a component in any
 language meets is the specification's gRPC services, and its handler-contract
-features are what every language's router is held to. Client libraries exist for
-[C++](https://github.com/angzarr-io/angzarr-client-cpp),
-[C#](https://github.com/angzarr-io/angzarr-client-csharp),
-[Go](https://github.com/angzarr-io/angzarr-client-go),
-[Java](https://github.com/angzarr-io/angzarr-client-java),
-[Python](https://github.com/angzarr-io/angzarr-client-python) and
-[Rust](https://github.com/angzarr-io/angzarr-client-rust); each says for itself
-which version of the contract it speaks.
+features are what every language's router is held to. Python comes first:
+its generator and its client library
+([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) are begun, and
+not usable yet. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
+packages named `angzarr-client` on crates.io and PyPI, are for an earlier angzarr and do
+not work with this one.
 
 ## Documentation
 
@@ -317,8 +315,8 @@ which version of the contract it speaks.
 - **[Architecture](https://angzarr.io/architecture)** — Core concepts, binaries, data flow
 - **[Getting Started](https://angzarr.io/getting-started)** — Installation, first domain
 - **[Components](https://angzarr.io/components)** — Aggregates, policies, projectors, reactors
-- **[Client SDKs](https://angzarr.io/sdks)** — Language-specific client libraries
-- **[Technical Pitch](https://angzarr.io/pitch)** — Detailed rationale and architecture
+- **[High-level design](docs/high-level-design.md)** — How angzarr works; what is wanted but not built is marked *(planned)*
+- **[What we give up](docs/what-we-give-up.md)** — What the design costs
 
 
 ## Licence

@@ -36,7 +36,7 @@ and never compared with the events: a position may name a stream that this store
 goes unnoticed.
 
 **A dead letter** holds the rejected event itself, though the event store still has it. Why is on the Bus page
-([The DLQ](../bus/bus-design.md#the-dlq)). The copy carries references to sensitive values, as the event does, and no values.
+([The DLQ](../bus/bus-design.md#the-dlq)). The copy carries references to sensitive values *(planned)*, as the event does, and no values.
 
 **An edition's name** is part of the key of all that is kept for a stream. It is always empty until editions are built
 ([Editions](../editions/editions-design.md)).
@@ -173,7 +173,7 @@ Where there is no stream, nothing is deleted, no mark is left, and the answer sa
 mistyped root must stay usable.
 
 **What stays** is a deleted mark, with an entry in the outbox for each that has yet to be told, each handler's position, and suspensions. A handler whose position is before the mark has still
-to be told; if it then fails on the delete, that leaves a dead letter as any event does. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
+to be told; if it then fails on the delete, that leaves a dead letter as any event does. The write waits for nobody, since one handler that is away would hold it up forever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 
 **What stays elsewhere:** events that other streams recorded because of a deleted one, and any message that a handler sends when it is told of the

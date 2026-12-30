@@ -32,7 +32,7 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 
 ## Simplicity
 - **Thinking in events takes learning.** For an application that only keeps the latest value of things, an ordinary database is less work.
-- **A past mistake stays in the record.** It is corrected by a later event, and old kinds of event have to be understood for ever, with the help of upcasters.
+- **A past mistake stays in the record.** It is corrected by a later event, and old kinds of event have to be understood forever, with the help of upcasters.
 - **A question needs a read model.** Nobody can query the events for "all open orders"; a projector has to build that list first.
 - **More is written down**: a type for each message, and for each command its events and its refusals; and an id for each command, and for each fact that is not known by its own fields.
 - **More runs when distributed**: a coordinator beside each component, a broker and a database, each to be watched.

@@ -49,7 +49,7 @@ The limit: what was recorded before a handler was added, or before the release t
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
-**Distributed** *(planned)*, each component answers for its own records, and one that could not be asked is named. An operator who needs proof compares the list with his own,
+**Distributed**, each component answers for its own records. The admin application *(planned)* names one that could not be asked. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.
 
 ## Traces
@@ -116,7 +116,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
 | **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
-| **End, or delete, a stream** | the stream, and an id for the request; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
+| **End, or delete, a stream** | the stream, and an id for the request; handlers to wait for, if any (for a delete *(planned)*: one that names any is refused); for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
@@ -145,7 +145,7 @@ and suspensions. Until it is built, the dead letters of such a handler stay unti
 refused while the handler is part of the running application. Under the same name a handler would begin anew. Distributed, nobody has the store of such
 a handler open any more, so the supplied program does it, run once on that store.
 
-**End, delete, shred.** None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
+**End, delete, shred** (a shred is *(planned)*). None can be undone, and asking "are you sure" is the operator's tool's. An end or a delete stands whatever the named handlers
 answer. Before a shred, *is it deleted* tells whether anything is recorded for that subject; a yes means that its id may be mistyped. Afterwards an
 operator can bring up to date first the coordinators in the stream of shreds, and then the handlers.
 
@@ -156,7 +156,7 @@ or the stream is deleted. No operator can have it skipped for one handler. Blank
 so, and nothing changes. Each act, done or not, leaves one line in the log.
 
 ## How a call arrives
-**Embedded**, the platform makes the calls in its own process. **Distributed** *(planned)*, one **admin application** stands before all components. It passes a call on to the
+**Embedded**, the platform makes the calls in its own process. **Distributed**, each component is asked at its own address; one **admin application** *(planned)* is to stand before all components. It passes a call on to the
 component it names, and passes back that component's own answer. It has no store. Each component makes itself known to it at its start and every few seconds after `[proposed]`,
 and is itself asked what it can do, by [gRPC reflection](../../prior-art.md#grpc-reflection). One that has been silent for longer than the platform allows is shown as gone, since its dead letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
 only the components that are running.

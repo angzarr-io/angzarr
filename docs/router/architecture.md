@@ -63,7 +63,7 @@ fully-qualified type name.
   one fact that names no target, or nothing.
 - `ProjectorDispatch<P>`: the aggregates it consumes (`for_aggregates`, each
   named; no wildcard, 14.53), event folds (`on_event`), and a finish
-  step answering what the projector publishes (`finish`).
+  step answering what the projector publishes (`finish`); no coordinator hands that on yet *(planned)*.
 - `UpcasterDispatch`: an upcaster's rules (`rule`), each
   declaring the types it produces, each payload brought through every rule
   its type reaches, answered keyed (`dispatch`); and its description, what
