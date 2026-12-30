@@ -17,8 +17,8 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitWait, Delete, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp, Uuid,
-    WireTime, Write, WriteLockHook, Written,
+    PositionStore, Processed, ReadStore, Slice, SnapshotStore, Standing, StoredInstant, Timestamp,
+    Uuid, WireTime, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -603,6 +603,18 @@ impl PositionStore for Yielding {
         start: angzarr_embedded::angzarr_ports::Start<'_>,
     ) -> Result<angzarr_embedded::angzarr_ports::Begun, StoreError> {
         self.store.start(start).await
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.store.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.store.standing(key).await
     }
 }
 

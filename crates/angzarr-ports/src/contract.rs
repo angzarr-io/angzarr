@@ -346,6 +346,14 @@ async fn next_of<S: PositionStore>(store: &S, key: PositionKey<'_>) -> Result<u6
     store.position(key).await
 }
 
+/// Whether a compensation is noted where `key`'s handler stands, which is where its
+/// position says.
+async fn noted<S: PositionStore>(store: &S, key: PositionKey<'_>) -> Result<bool, StoreError> {
+    let standing = store.standing(key).await?;
+    assert_eq!(standing.position, store.position(key).await?);
+    Ok(standing.compensates)
+}
+
 /// `key`'s handler's mark on its stream, from `expected` to `next`.
 pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
     Mark {
@@ -1267,6 +1275,63 @@ pub async fn a_start_is_over_by_its_callers_time<S: Store>(store: S) {
     assert!(begun(&store, after(7200)).await.unwrap().is_some(), "over");
 }
 
+// ------------------------------------------- base: a compensation's note
+
+/// Why (HANDLER-REFUSED-002): a handler elsewhere than its event's stream knows by the
+/// note alone that a compensation may be out. Lost by anything but the write that says
+/// the event is handled, its command is sent again and stands beside the compensation;
+/// kept past that write, every later event is looked up in vain.
+pub async fn a_compensation_is_noted_until_the_position_moves<S: Store>(store: S) {
+    let k = key("policy-hold", main_stream("order", 1));
+    for next in [1, 0] {
+        let stands = next_of(&store, k).await.unwrap();
+        assert_eq!(noted(&store, k).await, Ok(false));
+        for _again in 0..2 {
+            store.note_compensation(k, stands).await.unwrap();
+            assert_eq!(noted(&store, k).await, Ok(true));
+        }
+        assert_eq!(next_of(&store, k).await, Ok(stands), "it moves nothing");
+        let stays = [mark(k, stands, stands)];
+        store.write(Write::marks(k.handler, &stays)).await.unwrap();
+        assert!(begun(&store, begins(k, stands)).await.unwrap().is_some());
+        assert_eq!(noted(&store, k).await, Ok(true), "it stays");
+        assert_eq!(
+            begun(&store, begins(k, stands)).await,
+            Ok(None),
+            "and so does a start"
+        );
+        put(&store, k, next).await.unwrap();
+        assert_eq!(noted(&store, k).await, Ok(false), "to {next}");
+    }
+}
+
+/// Why (HANDLER-REFUSED-002): a copy whose event another copy has handled meanwhile must
+/// not compensate: the other's command may have been accepted. It learns that by its note
+/// being refused. Each handler, and each stream, has notes of its own.
+pub async fn a_compensation_is_noted_only_where_its_handler_stands<S: Store>(store: S) {
+    let k = key("policy-hold", main_stream("order", 1));
+    put(&store, k, 3).await.unwrap();
+    for elsewhere in [0, 2, 4] {
+        assert_eq!(
+            store.note_compensation(k, elsewhere).await,
+            Err(StoreError::position_moved(
+                k.handler, k.stream, elsewhere, 3
+            )),
+        );
+        assert_eq!(noted(&store, k).await, Ok(false));
+    }
+    store.note_compensation(k, 3).await.unwrap();
+    for other in [
+        key("policy-post", k.stream),
+        key(k.handler, main_stream("order", 2)),
+        key(k.handler, edition_stream("order", 1, "what-if")),
+    ] {
+        assert_eq!(noted(&store, other).await, Ok(false));
+        assert!(store.note_compensation(other, 3).await.is_err());
+        assert_eq!(next_of(&store, other).await, Ok(0));
+    }
+}
+
 /// One thing wrong with a write, and what refuses it for that alone.
 struct Wrong {
     part: Part,
@@ -1537,6 +1602,41 @@ pub async fn two_copies_beginning_at_one_event_begin_one<S: Store>((a, b): (S, S
     let (first, second) = futures_join(begun(&a, begin), begun(&b, begin)).await;
     let begun = [first.unwrap(), second.unwrap()];
     assert_eq!(begun.iter().flatten().count(), 1, "{begun:?}");
+}
+
+/// Why (HANDLER-REFUSED-002): of two copies at one event, one notes that it compensates
+/// as the other has handled it. Whichever is first, no note is left on the next event,
+/// and a note that came too late is refused, so that its copy does not compensate.
+pub async fn a_note_and_a_position_that_moves_come_one_after_the_other<S: Store>((a, b): (S, S)) {
+    let k = key("policy-hold", main_stream("order", 1));
+    let handled = [mark(k, 0, 1)];
+    let handles = b.write(Write::marks(k.handler, &handled));
+    let (first, moved) = futures_join(a.note_compensation(k, 0), handles).await;
+    moved.unwrap();
+    let late = StoreError::position_moved(k.handler, k.stream, 0, 1);
+    assert!(first.is_ok() || first == Err(late.clone()), "{first:?}");
+    assert_eq!(noted(&a, k).await, Ok(false));
+    assert_eq!(a.note_compensation(k, 0).await, Err(late));
+    b.note_compensation(k, 1).await.unwrap();
+    assert_eq!(noted(&a, k).await, Ok(true));
+}
+
+/// Why (HANDLER-REFUSED-002): a copy that comes to its command late asks where its
+/// handler stands, as another is done with the event and its note goes. It is told of the
+/// note, or that the handler went on: never of neither, on which it would send a command
+/// that is compensated.
+pub async fn a_handler_stands_with_its_note_or_has_moved_on<S: Store>((a, b): (S, S)) {
+    let k = key("policy-hold", main_stream("order", 1));
+    for at in 0..20 {
+        a.note_compensation(k, at).await.unwrap();
+        let handled = [mark(k, at, at + 1)];
+        let handles = b.write(Write::marks(k.handler, &handled));
+        let (standing, moved) = futures_join(a.standing(k), handles).await;
+        moved.unwrap();
+        let standing = standing.unwrap();
+        let stood = (standing.position, standing.compensates);
+        assert!([(at, true), (at + 1, false)].contains(&stood), "{stood:?}");
+    }
 }
 
 // ------------------------------------------------------------ delete (opt-in)
@@ -2857,6 +2957,17 @@ where
     assert_eq!(store.processed("reactor-bank").await, Ok(vec![]));
 }
 
+/// A stream that a handler has compensated on, and handled nothing of, is not in its
+/// record: its first event is still to be handled.
+pub async fn processed_leaves_out_a_stream_only_noted_on<S>(store: S)
+where
+    S: Store + Processed,
+{
+    let k = key("policy-hold", main_stream("order", 1));
+    store.note_compensation(k, 0).await.unwrap();
+    assert_eq!(store.processed(k.handler).await, Ok(vec![]));
+}
+
 #[cfg(feature = "delete")]
 /// A handler's record of a stream outlives the stream's delete (the stream
 /// is kept, with its tombstone); forgotten (its position
@@ -2995,6 +3106,22 @@ where
     assert_eq!(begun(&store, begin).await, Ok(None), "it holds");
     assert_eq!(begun(&store, Start { started, ..begin }).await, Ok(started));
     assert_eq!(every_letter(&store).await.len(), 1);
+}
+
+/// Why (C-2252, second row): the event of a compensated command is a dead letter for
+/// another of its messages. Its handler still stands there, and whoever is given it again
+/// has to know.
+pub async fn a_failed_event_leaves_its_compensations_note<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("policy-hold", main_stream("order", 1));
+    append(&store, k.stream, 0, &[page(0, 1)]).await.unwrap();
+    store.note_compensation(k, 0).await.unwrap();
+    let failure = fails(k.stream, 0, 1, 1);
+    put_failure(&store, k.handler, &failure).await.unwrap();
+    assert_eq!(every_letter(&store).await.len(), 1);
+    assert_eq!(noted(&store, k).await, Ok(true));
 }
 
 /// Why (C-1159, C-1477): a dead letter is there exactly as long as its event is
@@ -4285,6 +4412,17 @@ where
     assert_eq!(export_of(&store, "a start").await, []);
 }
 
+/// A compensation's note is no row of an export: what an export holds, and so what a
+/// store that is moved keeps, is the spec's list, which has none.
+pub async fn export_leaves_out_a_compensations_note<S>(store: S)
+where
+    S: Store + Export,
+{
+    let k = key("policy-hold", main_stream("order", 1));
+    store.note_compensation(k, 0).await.unwrap();
+    assert_eq!(export_of(&store, "a note").await, []);
+}
+
 /// P5: a dead letter on a stream holding no event, in an aggregate holding
 /// none, is exported; a stream's dead letters by handler.
 pub async fn export_includes_dead_letters_on_a_stream_with_no_events<S>(store: S)
@@ -4817,6 +4955,8 @@ pub const SHARED_HANDLES: &[&str] = &[
     "two_writers_racing_on_one_stream_land_one",
     "two_instances_racing_on_one_position_land_one",
     "two_copies_beginning_at_one_event_begin_one",
+    "a_note_and_a_position_that_moves_come_one_after_the_other",
+    "a_handler_stands_with_its_note_or_has_moved_on",
     "a_change_token_changes_when_another_handle_commits",
     "a_commit_through_another_handle_wakes_a_wait",
     "a_read_unit_sees_the_store_as_it_began",
@@ -4869,6 +5009,8 @@ macro_rules! store_contract {
             a_reactors_start_is_one_copys_until_it_is_over,
             a_start_ends_as_its_reactors_position_moves,
             a_start_is_no_position,
+            a_compensation_is_noted_until_the_position_moves,
+            a_compensation_is_noted_only_where_its_handler_stands,
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
@@ -4901,6 +5043,8 @@ macro_rules! store_contract {
             two_writers_racing_on_one_stream_land_one,
             two_instances_racing_on_one_position_land_one,
             two_copies_beginning_at_one_event_begin_one,
+            a_note_and_a_position_that_moves_come_one_after_the_other,
+            a_handler_stands_with_its_note_or_has_moved_on,
         );
     };
     (shared_handles_read, $(#[$t:meta])+, $f:expr) => {
@@ -5015,6 +5159,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             processed_is_a_handlers_record_in_stream_order,
             processed_leaves_out_a_stream_only_begun_at,
+            processed_leaves_out_a_stream_only_noted_on,
         );
     };
     (processed_delete, $(#[$t:meta])+, $f:expr) => {
@@ -5028,6 +5173,7 @@ macro_rules! store_contract {
             a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest,
             a_position_moved_takes_its_letter_and_no_other,
             a_failed_event_leaves_its_reactors_start,
+            a_failed_event_leaves_its_compensations_note,
             a_failure_where_its_handler_no_longer_stands_is_refused,
             a_write_refused_leaves_none_of_its_failure,
             a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
@@ -5065,6 +5211,7 @@ macro_rules! store_contract {
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
             export_leaves_out_a_reactors_start,
+            export_leaves_out_a_compensations_note,
             an_event_saved_has_an_entry_for_each_who_has_to_hear_of_it,
             an_event_waits_for_those_alone_who_follow_its_aggregate,
         );

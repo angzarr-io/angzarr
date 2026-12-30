@@ -42,6 +42,7 @@ pub enum Positions {
     Next,
     Starts,
     StartUntil,
+    Compensates,
 }
 
 /// Dead letters: one that holds a handler at a stream's event at most, and one of each

@@ -11,8 +11,8 @@ use angzarr_ports::outbox::{self as rules, Entries, Step};
 use angzarr_ports::{
     angzarr_proto::v1::Cover, Append, Backlog, Begun, DeadLetterStore, EventStore, Export,
     ExportRow, Hearer, Import, ImportRow, Imported, Letter, LetterId, Mark, PositionKey,
-    PositionStore, Slice, SnapshotStore, Start, Store, StoreError, StoredInstant as _, StreamRef,
-    Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
+    PositionStore, Slice, SnapshotStore, Standing, Start, Store, StoreError, StoredInstant as _,
+    StreamRef, Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
 };
 #[cfg(feature = "delete")]
 use angzarr_ports::{angzarr_proto::v1::EventMeta, Delete};
@@ -475,6 +475,18 @@ impl PositionStore for Leaky {
 
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.inner.start(start).await
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.inner.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.inner.standing(key).await
     }
 }
 

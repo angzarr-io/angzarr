@@ -552,7 +552,7 @@ async fn a_write_behind_a_newer_releases_migration_is_refused() {
     held.waiting(1).await;
     sqlx::raw_sql(
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-         VALUES (5, 'later', true, '\\x00', 0); COMMIT",
+         VALUES (6, 'later', true, '\\x00', 0); COMMIT",
     )
     .execute(&mut newer)
     .await

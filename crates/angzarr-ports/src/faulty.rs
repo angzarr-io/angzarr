@@ -44,7 +44,7 @@ use coded_diagnostic::code;
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
-    Processed, ReadStore, ReadUnit, SnapshotStore, Start, Watch, Write, Written,
+    Processed, ReadStore, ReadUnit, SnapshotStore, Standing, Start, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{BoxFuture, Cause, StoreError, Timestamp, Uuid};
@@ -90,6 +90,10 @@ pub enum At {
     Position,
     /// A reactor's start begun, gone on with or ended ([`PositionStore::start`]).
     Start,
+    /// A compensation noted ([`PositionStore::note_compensation`]).
+    Note,
+    /// Where a handler stands, asked ([`PositionStore::standing`]).
+    Standing,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
     /// A [`DeadLetterStore::discard`].
@@ -110,8 +114,8 @@ pub enum At {
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read, a position read, a reactor's start, a read of the
-    /// dead letters or of the outbox, one of them thrown out, a lookup, and an answer; `at`
+    /// call but a read unit's read, a position read, a reactor's start, a
+    /// compensation's note, a read of the dead letters or of the outbox, one of them thrown out, a lookup, and an answer; `at`
     /// is a call, so never `Any`.
     fn names(self, at: At) -> bool {
         let named = matches!(at, At::Write | At::Delete | At::Read);
@@ -203,6 +207,8 @@ struct Script<S> {
     backlogs: u32,
     /// What the next reads of the outbox wait for, each.
     held_outbox: VecDeque<BoxFuture<'static, ()>>,
+    /// What the next notes of a compensation wait for, each.
+    held_notes: VecDeque<BoxFuture<'static, ()>>,
 }
 
 impl<S> Default for Script<S> {
@@ -230,6 +236,7 @@ impl<S> Default for Script<S> {
             listings: 0,
             backlogs: 0,
             held_outbox: VecDeque::new(),
+            held_notes: VecDeque::new(),
         }
     }
 }
@@ -419,6 +426,12 @@ impl<S> FaultyStore<S> {
     /// `until` has ended.
     pub fn hold_outbox_read(&self, until: impl Future<Output = ()> + Send + 'static) {
         self.script().held_outbox.push_back(Box::pin(until));
+    }
+
+    /// The next note of a compensation ([`PositionStore::note_compensation`]) begins once
+    /// `until` has ended.
+    pub fn hold_note(&self, until: impl Future<Output = ()> + Send + 'static) {
+        self.script().held_notes.push_back(Box::pin(until));
     }
 
     /// How often it was asked what waits for each handler ([`EventStore::backlog`]).
@@ -723,6 +736,30 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
         self.interleave(At::Start);
         self.medium_takes_writes()?;
         self.inner.start(start).await
+    }
+
+    /// The store underneath's, faulted as a write is, for it is one of its caller's.
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let held = self.script().held_notes.pop_front();
+        if let Some(until) = held {
+            until.await;
+        }
+        self.interleave(At::Note);
+        let lost = judged(self.next_fault(), key.stream.to_cover(), position)?;
+        self.inner.note_compensation(key, position).await?;
+        match lost {
+            true => Err(unavailable()),
+            false => Ok(()),
+        }
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.interleave(At::Standing);
+        self.inner.standing(key).await
     }
 }
 

@@ -13,8 +13,8 @@ use angzarr_ports::{angzarr_proto::v1::EventMeta, Delete, ListStreams, MaybeSend
 use angzarr_ports::{
     angzarr_proto::v1::{Cover, EventPage, Snapshot},
     Arg, Backlog, Begun, Cause, DeadLetterStore, EventStore, Import, ImportRow, Imported, Letter,
-    LetterId, PositionKey, PositionStore, RuntimeStore, Slice, SnapshotStore, Start, Store,
-    StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Write, Written,
+    LetterId, PositionKey, PositionStore, RuntimeStore, Slice, SnapshotStore, Standing, Start,
+    Store, StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Write, Written,
 };
 
 use super::{bug_caught, caught, honest_passed, run};
@@ -287,6 +287,18 @@ impl PositionStore for Shown {
 
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.inner.start(start).await
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.inner.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.inner.standing(key).await
     }
 }
 

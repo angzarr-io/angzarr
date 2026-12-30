@@ -61,6 +61,7 @@ as the refusal's message says.
 | 0027 | Who has yet to have which event (`outbox`), with the index that a deleted event's entries are found by. |
 | 0028 | A dead letter that holds nothing up (`dead_letters.behind`), and why a try failed as a list of reasons. |
 | 0029 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
+| 0030 | Whether a compensation may be out for the event that a handler stands at (`positions.compensates`; angzarr-ports' `PositionStore::note_compensation`). |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
 position is at. A failure there again counts on the dead letter it finds

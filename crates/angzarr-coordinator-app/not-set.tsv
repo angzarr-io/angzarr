@@ -27,6 +27,7 @@ Remote.limit	Missing: another coordinator has 30 s to answer.
 angzarr-coordinator-grpc/tls	Missing: the two ports speak without TLS; whoever needs it has the cluster's network do it.
 angzarr-embedded/opentelemetry-trace	angzarr-otel, which makes the traces, turns on angzarr-ports' own.
 angzarr-embedded-host/opentelemetry-trace	As angzarr-embedded/opentelemetry-trace.
+angzarr-embedded/server	For tests.
 angzarr-embedded/test-support	For tests.
 angzarr-bus/contract	For tests.
 angzarr-bus-rabbitmq/server	For tests.

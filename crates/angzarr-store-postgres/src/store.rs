@@ -38,8 +38,8 @@ use angzarr_ports::{
     Begun, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
     PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration,
-    Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension, Time, Timestamp,
-    Touched, Uuid, Write, Written,
+    Slice, SnapshotStore, Standing, Start, StoreError, StreamRef, Suspended, Suspension, Time,
+    Timestamp, Touched, Uuid, Write, Written,
 };
 use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
@@ -682,6 +682,12 @@ impl SnapshotStore for PostgresStore {
     }
 }
 
+/// The locks of a write that has the position `key` to itself.
+fn alone_at(key: PositionKey<'_>) -> Locks {
+    let name = named("angzarr position", key.handler, key.stream);
+    Locks::shared().and(&name, true)
+}
+
 impl PositionStore for PostgresStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.conn.exec().await?.position(key).await
@@ -690,11 +696,24 @@ impl PositionStore for PostgresStore {
     /// One statement in a write transaction that has the position to itself, as a
     /// step's: by the server's clock as it runs, whatever [`Start::now`] says.
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
-        let PositionKey { handler, stream } = start.key;
-        let locks = Locks::shared().and(&named("angzarr position", handler, stream), true);
         self.conn
-            .written(locks, async |ex| ex.start(&start).await)
+            .written(alone_at(start.key), async |ex| ex.start(&start).await)
             .await
+    }
+
+    /// One statement in a write transaction that has the position to itself, as a
+    /// step's.
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let noted = async |ex: &mut Within<'_>| ex.note_compensation(key, position).await;
+        self.conn.written(alone_at(key), noted).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.conn.exec().await?.standing(key).await
     }
 }
 

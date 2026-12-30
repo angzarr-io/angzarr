@@ -507,6 +507,47 @@ pub trait PositionStore: MaybeSend + MaybeSync {
         &self,
         start: Start<'_>,
     ) -> impl Future<Output = Result<Begun, StoreError>> + MaybeSend;
+
+    /// Note, durably, that a compensation may be out for the event at `position`, where
+    /// the handler stands: one atomic call, and no handling step's [`Write`]. A handler
+    /// notes it before it sends the compensation of a refused command, so that whoever
+    /// is given the event again knows to look for it in the event's stream, which another
+    /// store may hold ([`PositionStore::standing`]). Noted twice, it is
+    /// noted.
+    ///
+    /// A [`Mark`] that moves the position takes the note on the stream with it, in the
+    /// same write. Nothing else does: neither a dead letter nor a delete. It is no
+    /// position: a stream that has only a note reads 0 and is in no handler's record
+    /// ([`Processed`]). Nor is it exported: a store that is moved has lost it, as one put
+    /// back from a backup made before it has.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::PositionMoved`], nothing noted: the handler no longer stands at
+    /// `position`, for another copy of it has handled the event.
+    fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
+
+    /// Where the handler stands ([`PositionStore::position`]), and whether a compensation
+    /// may be out for the event there ([`PositionStore::note_compensation`]): one read, so
+    /// that both are of one moment. The write that moves the one takes the other, and who
+    /// read them apart could find neither the note nor that the handler went on.
+    fn standing(
+        &self,
+        key: PositionKey<'_>,
+    ) -> impl Future<Output = Result<Standing, StoreError>> + MaybeSend;
+}
+
+/// Where a handler stands on a stream ([`PositionStore::standing`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Standing {
+    /// The next sequence that it has to handle, as [`PositionStore::position`] says.
+    pub position: u64,
+    /// A compensation may be out for the event there.
+    pub compensates: bool,
 }
 
 /// A reactor's start at the event that it stands at: which of its copies is at work
@@ -1159,6 +1200,19 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
         start: Start<'_>,
     ) -> impl Future<Output = Result<Begun, StoreError>> + MaybeSend {
         (**self).start(start)
+    }
+    fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        (**self).note_compensation(key, position)
+    }
+    fn standing(
+        &self,
+        key: PositionKey<'_>,
+    ) -> impl Future<Output = Result<Standing, StoreError>> + MaybeSend {
+        (**self).standing(key)
     }
 }
 

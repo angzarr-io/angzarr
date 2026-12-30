@@ -69,6 +69,9 @@ pub(crate) enum Ended {
     /// Of its messages, those to streams that are over failed, and no other: nothing of
     /// it is left to be done in order, so its handler goes on (BUS-STUCK-008).
     Over(Box<Tried>),
+    /// Another copy of the handler has handled the event, as the store says so by this:
+    /// what is left of the step is dropped.
+    Moved(StoreError),
 }
 
 impl Ended {
@@ -86,9 +89,11 @@ impl Ended {
     /// so is another copy at work on the event, whose failure is then that copy's to find.
     /// Of two that are away, the handler's own logic is told over a target, which says
     /// nothing of it. That a stream is over is told last: whatever else failed holds the
-    /// event, and says that it was over too.
+    /// event, and says that it was over too. Where another copy has handled the event,
+    /// nothing of it failed.
     pub(crate) fn and(self, other: Ended) -> Ended {
         match (self, other) {
+            (moved @ Ended::Moved(_), _) | (_, moved @ Ended::Moved(_)) => moved,
             (Ended::Over(one), Ended::Over(other)) => Ended::Over(one.beside(&other)),
             (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
                 tries: one.tries.saturating_add(other.tries.get()),
@@ -253,6 +258,15 @@ impl Attempts<'_> {
     /// What says where the present step stands.
     pub(crate) fn traces(&self) -> Arc<dyn Traces> {
         Arc::clone(self.kernel.settings().traced_by())
+    }
+
+    /// What it is that a store refused with `error` what this handler noted of its event:
+    /// where it moved, no failure ([`Ended::Moved`]), else one of the tries'.
+    pub(crate) fn moved(&self, error: StoreError) -> Result<KernelError, Ended> {
+        match error.first() {
+            StoreError::PositionMoved { .. } => Err(Ended::Moved(error)),
+            _ => Ok(KernelError::Store(error)),
+        }
     }
 
     /// The tries of one call, none made yet.

@@ -44,12 +44,12 @@ use coded_diagnostic::Diagnostic as _;
 use tracing::Instrument as _;
 
 /// The policy here of the bank there.
-const POLICY: &str = "BankToStock";
+pub(super) const POLICY: &str = "BankToStock";
 
 /// A broker in memory: it keeps every event, and brings each to one connection of
 /// each consumer until it is answered.
 #[derive(Clone, Default)]
-struct Broker(Arc<(Mutex<Held>, Notify)>);
+pub(super) struct Broker(Arc<(Mutex<Held>, Notify)>);
 
 #[derive(Default)]
 struct Held {
@@ -67,6 +67,22 @@ struct Held {
     broken: usize,
     /// Every event is brought so many times over.
     copies: usize,
+    /// Each time to another connection.
+    apart: bool,
+    /// What each connection was brought.
+    brought: std::collections::BTreeSet<(usize, usize)>,
+}
+
+impl Held {
+    /// The next event that waits for `consumer`, for its connection `nth`.
+    fn next(&mut self, consumer: &str, nth: usize) -> Option<usize> {
+        let waiting = self.waiting.get_mut(consumer).unwrap();
+        let brought = |event: &usize| self.apart && self.brought.contains(&(nth, *event));
+        let at = waiting.iter().position(|event| !brought(event))?;
+        let event = waiting.remove(at)?;
+        self.brought.insert((nth, event));
+        Some(event)
+    }
 }
 
 impl Broker {
@@ -75,18 +91,35 @@ impl Broker {
     }
 
     /// Every connection breaks: what it had not answered is another's.
-    fn breaks(&self) {
+    pub(super) fn breaks(&self) {
         let mut held = self.held();
         held.broken = held.opened;
-        for (consumer, nth) in std::mem::take(&mut held.out) {
+        // They wait in the order that they came in.
+        for (consumer, nth) in std::mem::take(&mut held.out).into_iter().rev() {
             held.waiting.entry(consumer).or_default().push_front(nth);
         }
         drop(held);
         self.0 .1.notify_waiters();
     }
 
+    /// Every event is brought so many `times` from now on.
+    pub(super) fn brings_each(&self, times: usize) {
+        self.held().copies = times;
+    }
+
+    /// As [`Broker::brings_each`], each time to another connection.
+    pub(super) fn brings_each_to_another(&self, times: usize) {
+        let mut held = self.held();
+        (held.copies, held.apart) = (times, true);
+    }
+
+    /// Whether as many connections were opened.
+    pub(super) fn opened(&self, connections: usize) -> bool {
+        self.held().opened >= connections
+    }
+
     /// Whether `consumer` was opened, and has answered everything.
-    fn owes_nothing(&self, consumer: &str) -> bool {
+    pub(super) fn owes_nothing(&self, consumer: &str) -> bool {
         let held = self.held();
         let waiting = held.waiting.get(consumer);
         let out = held.out.iter().any(|(of, _)| of == consumer);
@@ -94,7 +127,7 @@ impl Broker {
     }
 
     /// Until `consumer` has answered everything.
-    async fn is_empty_for(&self, consumer: &str) {
+    pub(super) async fn is_empty_for(&self, consumer: &str) {
         let empty = async {
             while !self.owes_nothing(consumer) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -183,7 +216,7 @@ impl Feed for Connection {
                 if self.nth <= held.broken {
                     return Err(BrokerDown::at(0));
                 }
-                let next = held.waiting.get_mut(&self.consumer).unwrap().pop_front();
+                let next = held.next(&self.consumer, self.nth);
                 if let Some(nth) = next {
                     held.out.push((self.consumer.clone(), nth));
                     let (stream, page) = held.log[nth].clone();
@@ -227,6 +260,7 @@ impl Feed for Connection {
             let out = held.out.iter().position(|one| one == &of);
             held.out.remove(out.expect("brought"));
             held.waiting.get_mut(&of.0).unwrap().push_back(of.1);
+            held.brought.retain(|(_, event)| *event != of.1);
             drop(held);
             broker.0 .1.notify_waiters();
         });
@@ -271,7 +305,7 @@ impl wire::CommandHandlerCoordinatorService for Process {
 }
 
 /// The process that has the bank, putting its events on `broker`.
-fn there(broker: &Broker) -> Arc<World> {
+pub(super) fn there(broker: &Broker) -> Arc<World> {
     let mut banks = Registry::new();
     let bank = OfDesk(Arc::new(Desk::default()));
     let added = banks.command_handler("bank", bank, aggregate("bank", None));
@@ -457,8 +491,9 @@ async fn a_compensation_is_looked_for_where_the_aggregate_is() {
         let here = here(&there, &broker, rule);
         here.desk.answers(&cover("stock", 7), [Does::Refuses]);
         let (banks, live) = (there.started().await, here.started().await);
-        // The position's writes, and nothing else is written here.
-        here.store.fail(std::iter::repeat_n(Fault::Unavailable, 99));
+        // That it compensates is noted, and then nothing is written here: not the position.
+        let away = std::iter::repeat_n(Fault::Unavailable, 99);
+        here.store.fail([Fault::Sound].into_iter().chain(away));
         there.records("bank", 3, 10).await;
         for value in 0..later {
             there.records("bank", 3, 1000 + value).await;
@@ -515,7 +550,7 @@ async fn a_crash_between_the_send_and_the_position_loses_and_doubles_nothing() {
 #[tokio::test(start_paused = true)]
 async fn of_two_copies_that_have_one_event_the_second_drops_its_work() {
     let broker = Broker::default();
-    broker.held().copies = 2;
+    broker.brings_each(2);
     let there = there(&broker);
     let gates = [(); 2].map(|()| Arc::new(Notify::new()));
     let copy = |gate| here(&there, &broker, noting().working_until(gate));

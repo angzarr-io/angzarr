@@ -33,7 +33,7 @@ use angzarr_ports::{
     Append, Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow,
     Imported, Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Start, Started, StoreError,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Start, Started, StoreError,
     StreamRef, Touched, Uuid, Watch, Write, Written,
 };
 
@@ -102,6 +102,16 @@ enum Bug {
     StartSaysNoTime,
     /// A failure frees the start beside it.
     FailureFreesTheStart,
+    /// A compensation is noted wherever its handler stands.
+    NotesAnywhere,
+    /// A position moves and leaves a compensation noted.
+    MoveLeavesANote,
+    /// A note moves its handler's position.
+    NoteIsAPosition,
+    /// A failure takes the note beside it.
+    FailureTakesTheNote,
+    /// Where a handler stands, and its note, are of two moments.
+    StandingIsReadApart,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
     /// A write lands without the snapshot it carries.
@@ -548,6 +558,19 @@ impl Broken {
                 holds: angzarr_ports::SignedDuration::from_hours(1),
             };
             self.inner.start(left).await?;
+        }
+        Ok(())
+    }
+
+    /// [`Bug::MoveLeavesANote`]: one where each mark of `bent` moved to.
+    async fn notes_left(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        let moved = bent.positions.iter().filter(|mark| mark.moves());
+        for mark in moved.filter(|_| self.is(Bug::MoveLeavesANote)) {
+            let at = PositionKey {
+                handler: bent.owner,
+                stream: mark.stream,
+            };
+            self.inner.note_compensation(at, mark.next).await?;
         }
         Ok(())
     }
@@ -1008,6 +1031,7 @@ impl EventStore for Broken {
         };
         self.landed(&bent).await;
         self.starts_left(&bent).await?;
+        self.notes_left(&bent).await?;
         self.failure_landed(&bent);
         self.letters_marked(&bent, &letters);
         self.rows_after(&bent).await?;
@@ -1179,6 +1203,34 @@ impl PositionStore for Broken {
             (Bug::StartSaysNoTime, ..) => Begun::Elsewhere(SignedDuration::ZERO),
             (_, None, answer) => answer,
         })
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        mut position: u64,
+    ) -> Result<(), StoreError> {
+        let key = self.position_key(key);
+        if self.is(Bug::NotesAnywhere) {
+            position = self.inner.position(key).await?;
+        }
+        self.inner.note_compensation(key, position).await?;
+        match self.is(Bug::NoteIsAPosition) {
+            true => contract::put(&self.inner, key, position + 1).await,
+            false => Ok(()),
+        }
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        let taken = self.is(Bug::FailureTakesTheNote) && !self.listed().await?.is_empty();
+        let mut standing = self.inner.standing(self.position_key(key)).await?;
+        standing.compensates &= !taken;
+        if self.is(Bug::StandingIsReadApart) {
+            // Read apart, the note first.
+            tokio::task::yield_now().await;
+            standing.position = self.inner.position(self.position_key(key)).await?;
+        }
+        Ok(standing)
     }
 }
 
@@ -2310,6 +2362,50 @@ fn the_start_checks_catch_one_that_is_nobodys_or_outlives_its_event() {
     );
 }
 
+/// Why: a note that is lost has a compensated command sent again, and one that outlives
+/// its event has every later one looked up.
+#[test]
+fn the_note_checks_catch_one_that_is_lost_or_outlives_its_event() {
+    catches!(
+        a_compensation_is_noted_until_the_position_moves,
+        broken,
+        MoveLeavesANote,
+        NoteIsAPosition,
+    );
+    catches!(
+        a_compensation_is_noted_only_where_its_handler_stands,
+        broken,
+        NotesAnywhere,
+        PositionIgnoresHandler,
+    );
+    catches!(
+        processed_leaves_out_a_stream_only_noted_on,
+        broken,
+        NoteIsAPosition
+    );
+    catches!(
+        export_leaves_out_a_compensations_note,
+        broken,
+        NoteIsAPosition
+    );
+    catches!(
+        a_failed_event_leaves_its_compensations_note,
+        broken,
+        FailureTakesTheNote
+    );
+    catches!(
+        a_note_and_a_position_that_moves_come_one_after_the_other,
+        broken_pair,
+        NotesAnywhere,
+        MoveLeavesANote,
+    );
+    catches!(
+        a_handler_stands_with_its_note_or_has_moved_on,
+        broken_pair,
+        StandingIsReadApart,
+    );
+}
+
 /// Why: a store that lands a write without its snapshot, or a refused
 /// write's snapshot without its events, passes every check of the events.
 #[test]
@@ -2813,6 +2909,8 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
         two_writers_racing_on_one_stream_land_one,
         two_instances_racing_on_one_position_land_one,
         two_copies_beginning_at_one_event_begin_one,
+        a_note_and_a_position_that_moves_come_one_after_the_other,
+        a_handler_stands_with_its_note_or_has_moved_on,
         a_change_token_changes_when_another_handle_commits,
         a_commit_through_another_handle_wakes_a_wait,
         a_read_unit_sees_the_store_as_it_began,
@@ -3227,6 +3325,21 @@ mod migrations {
             start: angzarr_ports::Start<'_>,
         ) -> Result<angzarr_ports::Begun, StoreError> {
             self.data.start(start).await
+        }
+
+        async fn note_compensation(
+            &self,
+            key: PositionKey<'_>,
+            position: u64,
+        ) -> Result<(), StoreError> {
+            self.data.note_compensation(key, position).await
+        }
+
+        async fn standing(
+            &self,
+            key: PositionKey<'_>,
+        ) -> Result<angzarr_ports::Standing, StoreError> {
+            self.data.standing(key).await
         }
     }
 

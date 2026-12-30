@@ -340,6 +340,21 @@ mod dedup {
         ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
         }
+
+        async fn note_compensation(
+            &self,
+            key: crate::PositionKey<'_>,
+            position: u64,
+        ) -> Result<(), crate::StoreError> {
+            self.store.note_compensation(key, position).await
+        }
+
+        async fn standing(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<angzarr_ports::Standing, crate::StoreError> {
+            self.store.standing(key).await
+        }
     }
 
     #[test]
@@ -2326,6 +2341,21 @@ mod rules_version {
             start: angzarr_ports::Start<'_>,
         ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
+        }
+
+        async fn note_compensation(
+            &self,
+            key: crate::PositionKey<'_>,
+            position: u64,
+        ) -> Result<(), crate::StoreError> {
+            self.store.note_compensation(key, position).await
+        }
+
+        async fn standing(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<angzarr_ports::Standing, crate::StoreError> {
+            self.store.standing(key).await
         }
     }
 

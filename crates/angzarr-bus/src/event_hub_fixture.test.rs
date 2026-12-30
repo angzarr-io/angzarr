@@ -30,8 +30,8 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Head,
-    Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef,
-    Touched, Uuid, Why, Write, Written,
+    Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, Standing, StoreError,
+    StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -452,6 +452,18 @@ impl PositionStore for Disk {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.faulty.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.faulty.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.faulty.standing(key).await
+    }
 }
 
 /// A store that cannot be read for a moment.
@@ -518,6 +530,7 @@ pub(crate) struct Ledger {
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     /// Beside each book, whether its first event may have been handed before.
     again: Mutex<Vec<(Cover, bool)>>,
+    read: Mutex<Vec<(Cover, bool)>>,
     /// Each event it was given, and the trace it is handled in.
     traces: Mutex<Vec<(u64, Option<String>)>>,
     /// Beside each book, whether its stream had waited.
@@ -566,6 +579,7 @@ impl Ledger {
             disk,
             books: Mutex::default(),
             again: Mutex::default(),
+            read: Mutex::default(),
             traces: Mutex::default(),
             waited: Mutex::default(),
             held: Mutex::default(),
@@ -640,6 +654,11 @@ impl Ledger {
     /// been handed before.
     pub(crate) fn again_on(&self, root: u8) -> Vec<bool> {
         said_on(&self.again, root)
+    }
+
+    /// Whether each book of `root`'s was read, as it said.
+    pub(crate) fn read_on(&self, root: u8) -> Vec<bool> {
+        said_on(&self.read, root)
     }
 
     /// Of each of those of the ledger of `root`, whether the stream had waited.
@@ -878,6 +897,7 @@ impl Handler for Ledger {
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
             locked(&self.again).push((stream.clone(), book.may_be_again()));
+            locked(&self.read).push((stream.clone(), book.was_read()));
             for sequence in book.pages.iter().map(|page| page.plain_sequence()) {
                 let trace = book.trace(sequence).map(|trace| trace.traceparent.clone());
                 locked(&self.traces).push((sequence, trace));

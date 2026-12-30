@@ -398,6 +398,8 @@ pub struct Book {
     deleted: Arc<AtomicU64>,
     /// As of [`Book::may_be_again`].
     again: bool,
+    /// As of [`Book::was_read`].
+    read: bool,
     /// As of [`Book::is_brokered`].
     brokered: bool,
     /// As of [`Book::is_behind`].
@@ -428,6 +430,13 @@ impl Book {
     /// handler share a broker's feed, and not who saves.
     pub fn may_be_again(&self) -> bool {
         self.again
+    }
+
+    /// Whether its first event was read from where the events are, and did not come with
+    /// its message: it was missed, or an operator had it given again. What reads it was
+    /// answered there a moment ago.
+    pub fn was_read(&self) -> bool {
+        self.read
     }
 
     /// Whether a broker brings this hub its events: what is not handled now, a copy

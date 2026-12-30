@@ -55,8 +55,8 @@ use super::trace_steps;
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
     Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
-    Suspension, Watch, Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Store, StoreError,
+    StreamRef, Suspension, Watch, Why, Write, Written,
 };
 
 use angzarr_ports::{Hearer, Touched, Waiting};
@@ -341,6 +341,41 @@ impl<S: Store> StorePort<'_, S> {
         stream: &Cover,
     ) -> Result<Option<Snapshot>, StoreError> {
         self.store.read_snapshot(StreamRef::try_from(stream)?).await
+    }
+
+    /// Note that a compensation may be out for the event that `handler` stands at on
+    /// `stream` ([`PositionStore::note_compensation`](angzarr_ports::PositionStore::note_compensation)).
+    pub(crate) async fn note_compensation(
+        &mut self,
+        (handler, stream): (&str, &Cover),
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let stream = StreamRef::try_from(stream)?;
+        let key = PositionKey { handler, stream };
+        self.store.note_compensation(key, position).await
+    }
+
+    /// Where `handler` stands on `stream`, and whether one is noted there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::PositionMoved`] where it does not stand at `expected`; the store's.
+    pub(crate) async fn standing(
+        &mut self,
+        handler: &str,
+        stream: &Cover,
+        expected: u64,
+    ) -> Result<Standing, StoreError> {
+        let stream = StreamRef::try_from(stream)?;
+        let key = PositionKey { handler, stream };
+        let standing = self.store.standing(key).await?;
+        match standing.position == expected {
+            true => Ok(standing),
+            false => {
+                let at = standing.position;
+                Err(StoreError::position_moved(handler, stream, expected, at))
+            }
+        }
     }
 
     /// `handler`'s next sequence on `stream`.

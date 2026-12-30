@@ -154,7 +154,7 @@ pub(crate) async fn readable(
 ///
 /// # Errors
 ///
-/// The source's, on a read.
+/// The source's, on a read; and that an event cannot be given, for it may be the one.
 pub(crate) async fn any_caused_by(
     events: &dyn DynEventRead,
     (stream, mut at): (&StreamKey, u64),
@@ -169,6 +169,19 @@ pub(crate) async fn any_caused_by(
         }
         if read.pages.iter().any(|page| is_caused_by(page, ids)) {
             return Ok(true);
+        }
+        // Told of without its content: read alone, it is given by now, or says why not.
+        for untold in read.pages.iter().filter(|page| page.meta.is_none()) {
+            let at = untold.plain_sequence();
+            let alone = EventRead::read(events, stream.at(), at, Some(at.saturating_add(1)));
+            if alone
+                .await?
+                .pages
+                .iter()
+                .any(|page| is_caused_by(page, ids))
+            {
+                return Ok(true);
+            }
         }
         match read.pages.last().map(EventPage::plain_sequence) {
             Some(last) if last.saturating_add(1) >= to => at = last.saturating_add(1),

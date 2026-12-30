@@ -80,8 +80,8 @@ its work and its answer, a failure included, and goes on from the new position. 
 and handles both. What is saved stays whole and in order. What can happen twice, or late, is what angzarr does not save:
 - a projector's rows, so it writes them on condition that the sequence it saved for the stream is lower than the event's, in one transaction with it;
 - a reactor's act outside, so the copy that means to act records its start first, and the other leaves the event to it (Handlers);
-- a message, which its target knows by its id. A refused command left nothing there, so for a handler fed by a broker the coordinator always
-  looks for its compensation before it sends one (Handlers).
+- a message, which its target knows by its id. A refused command left nothing there, so a handler fed by a broker notes that it
+  compensates before it does, and looks for the compensation where it finds that note (Handlers).
 
 A **caller who waits** for a handler has that stream taken up next (below).
 
@@ -234,7 +234,7 @@ The bus owns its DLQ and manages it.
 it stand the handler, how often it failed, and when and why, the first time and the latest. Why is a list, also of one reason; each reason stands by itself. Every handler has dead letters
 of its own. A failed command, fact or delete is never a dead letter: the event that led to it is.
 
-**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store): with the events where the handler's records are beside them, else as soon as its coordinator hears of the delete. So it does when an operator throws it out. Afterwards only the log tells of the failure.
+**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store): with the events where the handler's records are beside them, else as soon as its coordinator hears of the delete. And it goes when an operator throws it out. Afterwards only the log tells of the failure.
 
 **Throwing one out** (MANAGE-DISCARD-001). An operator can throw out one dead letter, by its id. The entry and its alert go, and nothing else changes: the event is still in the store and its stream still
 waits, though nothing shows that any more until the stream's next event has the failed one given again. So it mends nothing. What does is a release that copes
@@ -267,7 +267,7 @@ other.
 
 **Two measurements** for each handler: how many dead letters it has, and how old the oldest is (Management). They are apart from the outbox's two, which count what still goes on by itself.
 
-**Behind a broker** *(planned)* it is the same DLQ: an event that a handler fails on is a dead letter of angzarr's own, with
+**Behind a broker** it is the same DLQ: an event that a handler fails on is a dead letter of angzarr's own, with
 the reason, and the broker brings the event again. A broker's own DLQ has only what its readers died on too often. When the broker is told "done" stands under *Transports*.
 
 **A dead letter whose handler no longer exists** can never be handled. It stays until its stream is deleted or an operator
@@ -378,8 +378,7 @@ again itself, and what another copy makes progress on. While the broker is away,
 
 **One store, one program.** The events and the records of a program's own handlers are always in one store, so one write covers the two. Such
 a store belongs to one program and its copies `[proposed]`. **Warning.** Two different programs on one store are not supported: the one that saves an event makes entries for its own hearers alone,
-so no start tells a handler of the other. Several copies need a store server
-*(planned)*. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
+so no start tells a handler of the other. Several copies need a store server. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
 
 **The limits:**
 - **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.
@@ -389,7 +388,7 @@ so no start tells a handler of the other. Several copies need a store server
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.
 - **A new handler** has no entries for what was recorded before it. An old stream reaches it with its next event, or when an operator has it backfilled. The same holds for what an older copy
   of the program records during a release, for a handler that only the newer one has.
-- **A handler that is fed by another program** *(planned)* has no entries: its broker keeps the event for it, and without a broker it waits for the stream's next event, or a backfill. Logic that merely runs in a process of its own has them like any other.
+- **A handler that is fed by another program** has no entries: its broker keeps the event for it, and without a broker it waits for the stream's next event, or a backfill. Logic that merely runs in a process of its own has them like any other.
 - **The release that brings the outbox** begins with an empty one. What was cut off before, or waited for a suspended handler, takes one backfill of every handler.
 - **A backfill that was cut off** is not gone on with. The operator asks again.
 - **What a broker dropped** because of its age or amount is not sent again.
@@ -448,7 +447,7 @@ the event to that handler, and there a nack counts too.
 setting, the same for every broker. The rest is there for the other copies. An event whose stream is not tried yet goes back to the
 broker at once, so streams that wait take no places from the others. The cost: they are brought and sent back again each pause.
 
-**An old copy that connects again during a release** *(planned)* sets what the broker brings to what the old release reads. If the new one reads an
+**An old copy that connects again during a release** sets what the broker brings to what the old release reads. If the new one reads an
 aggregate more, its copies are not brought that aggregate's events until one of them connects again. What was recorded in between waits for its stream's
 next event, or a backfill. RabbitMQ is only ever told to bring more, so there nothing is missed; what no copy reads any more comes back again and again until an operator
 removes its binding.

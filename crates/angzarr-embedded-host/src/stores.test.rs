@@ -263,6 +263,18 @@ impl PositionStore for Closable {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.store.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.store.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<angzarr_ports::Standing, StoreError> {
+        self.store.standing(key).await
+    }
 }
 
 impl Processed for Closable {

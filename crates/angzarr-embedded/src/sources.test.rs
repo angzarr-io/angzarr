@@ -58,3 +58,22 @@ async fn a_read_of_another_process_goes_on_past_what_cannot_be_given() {
         assert_eq!(read.expect("read").pages, whole[told], "{from} to {to:?}");
     }
 }
+
+/// Why (HANDLER-REFUSED-002): a command whose refusal is compensated is not sent again. An
+/// event that cannot be given may be that compensation: taken for none, the command would go
+/// out, and both would stand.
+#[tokio::test]
+async fn a_look_for_a_compensation_does_not_take_what_cannot_be_given_for_none() {
+    let stream = StreamKey::try_from(&main_stream("bank", 1).to_cover()).expect("a stream");
+    let ids = [Uuid::from_bytes([7; 16])];
+    for withheld in [vec![1], vec![4], vec![2, 3]] {
+        let first = withheld[0];
+        let looked = any_caused_by(&Withholding(withheld), (&stream, 1), &ids).await;
+        let Err(StoreError::Unreadable { sequence, .. }) = looked else {
+            panic!("it may be there: {looked:?}");
+        };
+        assert_eq!(sequence, first);
+    }
+    let looked = any_caused_by(&Withholding(vec![0]), (&stream, 1), &ids).await;
+    assert!(!looked.expect("each that was looked at is given"));
+}

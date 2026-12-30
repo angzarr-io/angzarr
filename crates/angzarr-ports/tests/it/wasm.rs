@@ -14,8 +14,8 @@ use std::rc::Rc;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    EventStore, PositionKey, PositionStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid,
-    Write, Written,
+    EventStore, PositionKey, PositionStore, Slice, SnapshotStore, Standing, StoreError, StreamRef,
+    Uuid, Write, Written,
 };
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -95,6 +95,18 @@ impl PositionStore for RcStore {
         start: angzarr_ports::Start<'_>,
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.0.start(start).await
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.0.note_compensation(key, position).await
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.0.standing(key).await
     }
 }
 

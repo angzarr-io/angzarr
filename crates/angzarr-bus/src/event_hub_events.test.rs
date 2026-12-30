@@ -584,6 +584,7 @@ fn an_event_may_be_again_where_it_was_read_and_not_where_it_came() {
     }
     assert_eq!(world.ledger.books_of(1), [[5], [6], [7], [8]]);
     assert_eq!(world.ledger.again_on(1), [true, true, false, false]);
+    assert_eq!(world.ledger.read_on(1), [true, true, false, false]);
     assert_eq!(world.disk.read_of(1).concat(), [5, 6]);
 }
 
@@ -599,6 +600,7 @@ fn an_event_that_is_tried_again_may_be_again_though_nothing_was_read() {
     world.pass(SECOND);
     assert_eq!(world.ledger.books_of(1), [[5], [5], [6]]);
     assert_eq!(world.ledger.again_on(1), [false, true, false]);
+    assert_eq!(world.ledger.read_on(1), [false; 3]);
     assert_eq!(world.disk.read_of(1), NOTHING);
     assert_eq!(super::reader::locked(&hub.mail).handed_on(), 0);
 }
@@ -660,6 +662,7 @@ fn an_event_that_a_broker_brought_may_always_be_again() {
     let _attached = world.attach(&hub, &broker);
     world.run();
     assert_eq!(world.ledger.again_on(1), [true], "brought again");
+    assert_eq!(world.ledger.read_on(1), [false], "by its message");
     assert_eq!(world.disk.position(1), 1);
     assert_eq!(world.disk.reads(), [], "it kept its event");
 

@@ -932,6 +932,25 @@ enum Sent {
     Untaken,
     /// A command, refused with this typed refusal, packed.
     Refused(Written),
+    /// A command that another copy of the handler sent too, whose refusal is compensated
+    /// since this one was tried first.
+    Compensated,
+}
+
+/// What is known of whether an event was handled before, in part, when it is handed to a
+/// policy or a reactor.
+#[derive(Clone, Copy)]
+pub(crate) struct Known {
+    /// It may have been ([`Book::may_be_again`]).
+    ///
+    /// [`Book::may_be_again`]: angzarr_bus::event_hub::Book::may_be_again
+    pub(crate) again: bool,
+    /// It was read where its aggregate is ([`Book::was_read`]).
+    ///
+    /// [`Book::was_read`]: angzarr_bus::event_hub::Book::was_read
+    pub(crate) read: bool,
+    /// Where the handler's store has it stand, at the event; none, it went on past it.
+    pub(crate) stands: Option<u64>,
 }
 
 /// One event a policy or a reactor is at: who it is, the event as it is handed
@@ -941,10 +960,7 @@ struct Turn<'a> {
     policy: &'a PolicyEntry,
     event: &'a EventBook,
     tries: &'a Attempts<'a>,
-    /// It may have been handled before, in part ([`Book::may_be_again`]).
-    ///
-    /// [`Book::may_be_again`]: angzarr_bus::event_hub::Book::may_be_again
-    again: bool,
+    known: Known,
     /// What is sent for it now is the compensation of a refusal.
     compensates: bool,
 }
@@ -1277,7 +1293,7 @@ impl<'k> Run<'k> {
         let refusal = match self.answered_by(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
             Sent::Over(error) => return Err(turn.tries.over(error)),
-            Sent::Untaken | Sent::Taken => return Ok(()),
+            Sent::Untaken | Sent::Taken | Sent::Compensated => return Ok(()),
         };
         let Some(fact) = self
             .handle_refusal(port, turn, &refusal, &delivered)
@@ -1285,6 +1301,7 @@ impl<'k> Run<'k> {
         else {
             return Ok(());
         };
+        self.note(port, turn).await?;
         let turn = Turn {
             compensates: true,
             ..turn
@@ -1292,7 +1309,7 @@ impl<'k> Run<'k> {
         let fact = fact.identify();
         match self.answered_by(port, turn, &fact).await? {
             Sent::Over(error) => Err(turn.tries.over(error)),
-            Sent::Refused(_) | Sent::Untaken | Sent::Taken => Ok(()),
+            Sent::Refused(_) | Sent::Untaken | Sent::Taken | Sent::Compensated => Ok(()),
         }
     }
 
@@ -1314,7 +1331,7 @@ impl<'k> Run<'k> {
                     payload: crate::pack(&reason(why)),
                     serialization: None,
                 }),
-                Sent::Taken | Sent::Untaken => None,
+                Sent::Taken | Sent::Untaken | Sent::Compensated => None,
             };
             hearers.answered(message, refused);
         }
@@ -1323,8 +1340,8 @@ impl<'k> Run<'k> {
 
     /// Whether `message` is a command whose refusal has its compensation in the
     /// stream of `turn`'s event, the [saga log]: its target recorded nothing when it
-    /// refused, and could take it now. Looked for only where the event may have
-    /// been handled before; a fact and a delete are never refused.
+    /// refused, and could take it now. Looked for only where one may be
+    /// ([`Run::may_be_compensated`]); a fact and a delete are never refused.
     ///
     /// [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
     async fn is_compensated<S: Store>(
@@ -1333,7 +1350,7 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         message: &Identified,
     ) -> Result<bool, Ended> {
-        if !turn.again || message.arm() != Arm::Command {
+        if message.arm() != Arm::Command || !self.may_be_compensated(port, turn).await? {
             return Ok(false);
         }
         let (stream, registry) = (turn.tries.stream, self.kernel.registry());
@@ -1352,8 +1369,85 @@ impl<'k> Run<'k> {
         }
     }
 
+    /// Whether a command of `turn`'s event may have been refused and compensated before.
+    /// Where this store has the event's stream too, that is wherever the event may have
+    /// been handled before. Where another process has it, a look is a call to that one,
+    /// which may be away: so only where this handler noted that it compensates
+    /// ([`Run::note`]), or where the event was read there, of which a store that was put
+    /// back from a backup knows nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store's; or another copy has handled the event ([`Ended::Moved`]). Its write
+    /// took its note along, so that no note is there says nothing then.
+    async fn may_be_compensated<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+    ) -> Result<bool, Ended> {
+        let Attempts {
+            handler, stream, ..
+        } = *turn.tries;
+        if !self.is_read_elsewhere(stream) {
+            return Ok(turn.known.again);
+        }
+        // One that the handler went on from was read there.
+        let Some(stands) = turn.known.stands else {
+            return Ok(true);
+        };
+        let mut tries = turn.tries.tries();
+        loop {
+            match port.standing(handler, stream, stands).await {
+                Ok(standing) => return Ok(turn.known.read || standing.compensates),
+                Err(error) => tries.again(turn.tries.moved(error)?).await?,
+            }
+        }
+    }
+
+    /// Whether another process has `stream`, and gives its events.
+    fn is_read_elsewhere(&self, stream: &Cover) -> bool {
+        let registry = self.kernel.registry();
+        registry.events_elsewhere(&stream.aggregate).is_some()
+    }
+
+    /// A command of `turn`'s event was refused, and its compensation is about to go to the
+    /// event's stream, which another process has: that is noted first, in this handler's
+    /// own store, so that whoever is given the event again looks for it there
+    /// ([write-ahead intent]). Of an event that the handler went on from none is noted: it
+    /// is always read where its stream is.
+    ///
+    /// # Errors
+    ///
+    /// The store's, and the compensation is not sent; or another copy has handled the
+    /// event, whose command may have been accepted ([`Ended::Moved`]).
+    ///
+    /// [write-ahead intent]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#write-ahead-intent
+    // @spec HANDLER-REFUSED-002
+    async fn note<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+    ) -> Result<(), Ended> {
+        let Attempts {
+            handler, stream, ..
+        } = *turn.tries;
+        let elsewhere = self.is_read_elsewhere(stream);
+        let Some(stands) = turn.known.stands.filter(|_| elsewhere) else {
+            return Ok(());
+        };
+        let mut tries = turn.tries.tries();
+        loop {
+            match port.note_compensation((handler, stream), stands).await {
+                Ok(()) => return Ok(()),
+                Err(error) => tries.again(turn.tries.moved(error)?).await?,
+            }
+        }
+    }
+
     /// `message`, of `turn`'s event, as a step of its own, sent a few times
-    /// under its one id while it fails.
+    /// under its one id while it fails. Before each further try it is looked for as it was
+    /// before the first ([`Run::is_compensated`]): between two tries another copy may
+    /// have been refused, have compensated, and be done with the event.
     async fn delivered<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1366,6 +1460,9 @@ impl<'k> Run<'k> {
             match sent.instrument(turn.tries.at.step()).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => tries.again(error).await?,
+            }
+            if self.is_compensated(port, turn, message).await? {
+                return Ok(Sent::Compensated);
             }
         }
     }

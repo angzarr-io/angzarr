@@ -376,6 +376,23 @@ impl angzarr_ports::PositionStore for Refusing {
         self.refused()?;
         self.store.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.refused()?;
+        self.store.note_compensation(key, position).await
+    }
+
+    async fn standing(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<angzarr_ports::Standing, StoreError> {
+        self.refused()?;
+        self.store.standing(key).await
+    }
 }
 
 impl angzarr_ports::ReadStore for Refusing {

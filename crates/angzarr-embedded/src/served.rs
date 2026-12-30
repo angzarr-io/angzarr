@@ -13,7 +13,7 @@ impl Kernel {
     /// to, its outputs checked and stamped ([`Run::orders`]) and sent
     /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
     /// event ([`angzarr_router::page_event`]). The step is at `now`, its calls tried as `tries`
-    /// says; `again`, where the event may have been handled before.
+    /// says; `known`, of whether the event was handled before.
     ///
     /// # Errors
     ///
@@ -26,7 +26,7 @@ impl Kernel {
         store: &S,
         policy: &PolicyEntry,
         (source, page): (&Cover, &EventPage),
-        (now, tries, again): (Timestamp, &Attempts<'_>, bool),
+        (now, tries, known): (Timestamp, &Attempts<'_>, Known),
     ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
             return Ok(Reacted::Sent);
@@ -39,7 +39,7 @@ impl Kernel {
             policy,
             event: &event,
             tries,
-            again,
+            known,
             compensates: false,
         };
         let mut run = Run::new(self, now);
@@ -86,6 +86,14 @@ mod direct_tests;
 #[cfg(test)]
 #[path = "feeds.test.rs"]
 mod feeds_tests;
+// What an event that a broker brings costs where its aggregate is: nothing the first time.
+#[cfg(test)]
+#[path = "first_time.test.rs"]
+mod first_time_tests;
+// Two copies at one event, and what no note closes.
+#[cfg(test)]
+#[path = "first_time_copies.test.rs"]
+mod first_time_copies_tests;
 // What a message to a stream that is over leaves.
 #[cfg(test)]
 #[path = "over.test.rs"]

@@ -42,7 +42,7 @@ use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import,
     ImportRow, Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore,
-    ReadUnit, ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
+    ReadUnit, ReadUntilTime, SnapshotStore, Standing, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Head, Key, PositionKey, Slice, StreamRef};
 use crate::time::{SignedDuration, StoredInstant as _, Timestamp};
@@ -205,6 +205,8 @@ struct Data {
     /// The last start at each position that had one, and until when it holds; none,
     /// once the position has moved.
     starts: Arc<BTreeMap<PositionPlace, (Started, Option<Timestamp>)>>,
+    /// Where a compensation may be out ([`PositionStore::note_compensation`]).
+    noted: Arc<BTreeSet<PositionPlace>>,
     /// Each handler's dead letters on each stream, by the event's sequence for one
     /// that is behind it: the one that holds it there has none.
     dead_letters: Arc<BTreeMap<LetterPlace, Letter>>,
@@ -268,6 +270,9 @@ impl Data {
                 let last = Arc::make_mut(&mut self.starts).get_mut(&at);
                 last.into_iter().for_each(|(_, until)| *until = None);
             }
+            if mark.moves() && self.noted.contains(&at) {
+                Arc::make_mut(&mut self.noted).remove(&at);
+            }
             let positions = Arc::make_mut(&mut self.positions);
             match mark.next {
                 0 => positions.remove(&at),
@@ -305,6 +310,18 @@ impl Data {
         let until = start.now.saturating_add(holds).unwrap_or(Timestamp::MAX);
         Arc::make_mut(&mut self.starts).insert(at, (started, Some(until)));
         Begun::Here(started)
+    }
+
+    /// [`PositionStore::note_compensation`].
+    fn note(&mut self, key: PositionKey<'_>, position: u64) -> Result<(), StoreError> {
+        let at = place(key);
+        let stands = self.positions.get(&at).copied().unwrap_or_default();
+        if stands != position {
+            let moved = StoreError::position_moved;
+            return Err(moved(key.handler, key.stream, position, stands));
+        }
+        Arc::make_mut(&mut self.noted).insert(at);
+        Ok(())
     }
 
     /// Suspend `handler` whole, since `since`, if as many as `limit` of its
@@ -950,6 +967,25 @@ impl PositionStore for MemoryStore {
             self.committed(state);
         }
         Ok(started)
+    }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        Arc::make_mut(&mut state.data).note(key, position)?;
+        self.committed(state);
+        Ok(())
+    }
+
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        let (state, place) = (self.lock(), place(key));
+        Ok(Standing {
+            position: state.data.positions.get(&place).copied().unwrap_or(0),
+            compensates: state.data.noted.contains(&place),
+        })
     }
 }
 

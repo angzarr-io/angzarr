@@ -126,7 +126,7 @@ can give that policy a start time (Bus), before the day the policy is added by m
 of the few tries: an order that nobody pays has no next event of its own, since the alarm was to cause it. So whoever uses alarms has the platform put them back by age, where the setting policies run and where
 Delivery runs. While the scheduler or a target is only away, the event waits and goes on by itself.
 
-**The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
+**The list's storage.** The list has tables of its own, in whatever database the platform hands in, SQLite or Postgres: the event store's file or database, or another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
 does not hold the table. The list has **one name**, so two schedulers cannot share one database, and a platform cannot have

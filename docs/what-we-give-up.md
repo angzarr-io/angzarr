@@ -42,4 +42,4 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 - **Nothing stands behind the component library for sensitive values** *(planned)*. A faulty library, or logic written without ours, can store one in the open, and no coordinator notices (Sealing).
 - **angzarr does not guard its own door.** Who may send, read, delete or shred is for the platform to check.
 - **Copies of a handler are not told apart** *(planned)*. Several may share its work, and two may now and then do the same event; one of the two is thrown away (Bus). Of a reactor's copies only one acts, unless one was held up for longer than its time and then goes on (Handlers).
-- **Whoever restores a backup** restores the handlers' positions with it, and has to see to what was deleted since: old copies are the platform's (Store).
+- **Whoever restores a backup** restores the handlers' positions with it, and has to see to what was deleted since: old copies are the platform's (Store). A command that was refused and compensated may then be sent once more (Handlers).
