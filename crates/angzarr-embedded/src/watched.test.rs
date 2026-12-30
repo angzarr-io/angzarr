@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use angzarr_ports::trace::OpenTelemetry;
 use angzarr_ports::{BoxFuture, Spawn};
+use angzarr_proto::unreachable::NOT_RUNNING;
 use angzarr_proto::CodedError;
 use angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_router::Deadline;
@@ -193,10 +194,10 @@ async fn a_call_that_only_waits_is_ended_with_nothing_left_of_it() {
 }
 
 /// Why (C-1714): on a task of its own a panic would end the task, and whoever
-/// asked would wait for the limit. It is answered as a crash, as in place, and
-/// so is a call that the host's executor drops.
+/// asked would wait for the limit. It is answered as a crash, as in place. A call that the
+/// host's executor drops did not crash: its program ends.
 #[tokio::test]
-async fn a_call_that_panics_or_is_dropped_is_a_crash() {
+async fn a_call_that_panics_is_a_crash_and_one_that_is_dropped_does_not_run() {
     struct Drops;
     impl Spawn for Drops {
         fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -216,7 +217,7 @@ async fn a_call_that_panics_or_is_dropped_is_a_crash() {
     assert_eq!(crashed, Err(CodedError::panicked()));
     let call = || async { Ok(()) };
     let dropped = watched(dropping.watch("account"), &stream, call).await;
-    assert_eq!(dropped, Err(CodedError::panicked()));
+    unavailable(&dropped.unwrap_err(), "account", NOT_RUNNING);
 }
 
 /// Why: whatever the logic holds is dropped with it, and a destructor may panic.
