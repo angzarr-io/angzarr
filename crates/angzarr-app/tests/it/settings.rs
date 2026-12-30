@@ -398,6 +398,25 @@ async fn an_aggregate_is_snapshotted_as_often_as_its_variable_says() {
     }
 }
 
+/// Why: a name that nobody has does nothing, so it is told in a warning, whatever it
+/// holds, and must not stop the application because its file has a list; one that an
+/// aggregate has does, whichever way the aggregates are known.
+#[tokio::test]
+async fn a_variable_of_no_aggregate_is_only_warned_of_with_a_list_and_without() {
+    let of = |name: &str| format!("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_{name}_EVERY");
+    let listed = include_str!("../../../angzarr-build-buyin-app/angzarr.yaml");
+    for text in [None, Some(listed)] {
+        let nobodys = refused(text, &[(&of("NOBODY"), "hunter2")]).await;
+        assert_eq!(nobodys, None, "{text:?}");
+        let told = refused(text, &[(&of("WALLET"), "hunter2")]).await;
+        let told = told.expect("an aggregate's");
+        assert!(
+            told.contains(&of("WALLET")) && !told.contains("hunter2"),
+            "{told}"
+        );
+    }
+}
+
 /// Why: whoever names a component cannot know every name that would make two of all the
 /// settings alike. Two that are the same in all are told at once; two that meet in one only
 /// when it is set, since until then nothing is in doubt.

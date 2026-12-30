@@ -256,7 +256,7 @@ pub struct RetryConfig {
     pub max_race_runs: NonZeroU32,
     /// The wait before the first retry.
     pub initial_backoff_ms: u64,
-    /// What each retry's wait is the last one's times.
+    /// What each retry's wait is the last one's times; below 1 it counts as 1.
     pub multiplier: f64,
     /// The longest wait between retries.
     pub max_backoff_ms: u64,

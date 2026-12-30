@@ -1114,13 +1114,13 @@ fn a_child_does_not_inherit_the_variables_that_the_config_was_read_from() {
         let given = |variable: &str| Given {
             key: "store.path".to_string(),
             variable: variable.to_string(),
-            held: Vec::new(),
         };
         let time = crate::TokioTime::new();
         let config = config(vec![child]);
         let launcher = Host::launcher(config, "/tmp", crate::disk::given(), time);
         let launcher = launcher.read_from(Origins {
             given: ["PATH", "NOT_SET"].map(given).into(),
+            ..Origins::default()
         });
         let host = fake_child::runtime().block_on(launcher.start());
         host.expect("the host starts").shutdown_blocking();

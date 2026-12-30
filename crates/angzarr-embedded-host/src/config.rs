@@ -201,7 +201,7 @@ impl File {
         let (folder, on_disk) = folder_of(fs, &self.path)?;
         let config = config.in_folder(&folder, &on_disk);
         Ok(WithVariables {
-            origins: Origins::of(&taken, &config, fs),
+            origins: Origins::of(&taken, &config, here, fs),
             config,
             strange: strange(&taken, here),
         })

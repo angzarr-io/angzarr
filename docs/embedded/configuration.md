@@ -70,8 +70,10 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 - **A value that is found wrong only when it is used**, a folder that is not there or a
   program that is not installed: the error names each variable that it may be due to, and
   has `$` and the variable's name where the value would stand. What the file says is shown
-  as it is.
-- **A name that is no setting**: one warning lists all such names, and the application
+  as it is, and so is what the system or SQLite says. But any part of the error that has
+  the path of a variable in it, the name of a copy beside the database or a text of
+  SQLite's, is left out whole `[proposed]`.
+- **A name that is no setting**, whatever it holds: one warning lists all such names, and the application
   starts. It may be a slip of yours. It may also be Kubernetes', which adds variables for
   each service: for one called `angzarr-shop`, `ANGZARR_SHOP_SERVICE_HOST` and more.
   To see warnings, install a `tracing` subscriber.
@@ -91,7 +93,8 @@ application itself would open your database. Give a child what it needs in its `
 ## Every setting
 
 What each one does is explained in the documentation of the crate
-`angzarr-embedded-host-config`, with an example of the whole file.
+`angzarr-embedded-host-config`, with an example of the whole file. `retry.jitter` is a
+number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not get shorter.
 
 <!-- Made from the schema; a test of angzarr-embedded-host-config holds it to that. -->
 | In the file | Its variable | Takes |

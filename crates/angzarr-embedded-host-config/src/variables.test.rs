@@ -115,11 +115,9 @@ fn a_file_that_lists_components_is_not_added_to() {
     };
     let text = "schema_version: 7\ncomponent:\n  - {name: cart, kind: aggregate, language: rust}\n";
     assert!(HostConfig::lists_components(text));
-    let every = ("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_CART_EVERY", "3");
-    let (config, _) = read(text, &[every], &here).expect("read");
+    let (config, _) = read(text, &[], &here).expect("read");
     assert_eq!(config.components.len(), 1);
     assert_eq!(config.components[0].name, "cart");
-    assert_eq!(config.store.snapshots.aggregate["cart"].every.get(), 3);
 }
 
 /// Why: with nothing given, an application is what the defaults say, and a wrong file is
@@ -156,9 +154,9 @@ fn angzarrs_other_variables_are_not_strange() {
 }
 
 /// Why: a component need not have its aggregate's name, and the setting is the aggregate's.
-/// Before the aggregates are known no such variable may be called unknown, though what it
-/// holds is held to the schema; once they are, one of none of them does nothing, and that
-/// must be told, also where the file has the wrong name too.
+/// Before the aggregates are known no such variable may be called unknown or be refused for
+/// what it holds, since it may be nobody's; once they are, one of none of them does nothing,
+/// and that must be told, also where the file has the wrong name too.
 #[test]
 fn an_aggregates_variable_goes_by_the_aggregates_name() {
     let of = |name: &str| format!("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_{name}_EVERY");
@@ -167,12 +165,20 @@ fn an_aggregates_variable_goes_by_the_aggregates_name() {
     let listed = "component:\n  - {name: agg-gift-card, kind: aggregate, language: rust}\n";
     let own =
         "store: {snapshots: {aggregate: {gift-card: {every: 9}, agg-gift-card: {every: 9}}}}\n";
-    for text in [listed.to_string(), format!("{listed}{own}")] {
+    for (text, in_file) in [
+        (listed.to_string(), false),
+        (format!("{listed}{own}"), true),
+    ] {
         let before = InProgram::default();
         let (_, taken) = read(&text, &given, &before).expect("read");
         assert_eq!(strange(&taken, &before), [""; 0]);
-        let refused = read(&text, &[(right.as_str(), "0")], &before);
-        assert!(matches!(refused, Err(Unread::Variable(_))), "{refused:?}");
+        assert_eq!(
+            undecided(&taken, &before).len(),
+            if in_file { 0 } else { 2 }
+        );
+        let zero = [(right.as_str(), "0")];
+        let refused = read(&text, &zero, &before);
+        assert_eq!(refused.is_err(), in_file, "the file has it: {refused:?}");
 
         let after = InProgram {
             aggregates: Some(vec!["gift-card".to_string()]),
@@ -181,5 +187,8 @@ fn an_aggregates_variable_goes_by_the_aggregates_name() {
         let (config, taken) = read(&text, &given, &after).expect("read");
         assert_eq!(config.store.snapshots.aggregate["gift-card"].every.get(), 7);
         assert_eq!(strange(&taken, &after), [wrong.as_str()]);
+        assert_eq!(undecided(&taken, &after), [""; 0]);
+        let refused = read(&text, &zero, &after);
+        assert!(matches!(refused, Err(Unread::Variable(_))), "{refused:?}");
     }
 }
