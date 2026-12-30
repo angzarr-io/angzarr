@@ -939,7 +939,13 @@ impl OrderClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `PlaceOrder`.
+    /// The command `PlaceOrder`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, PlaceOrder { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
         PlaceOrderCall {
             call: self.0.call().to(root),

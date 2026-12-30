@@ -178,17 +178,39 @@ pub(super) fn allowed() -> TokenStream {
     }
 }
 
+/// What is said at `input`'s function: what it sends and where, and what the compiler does
+/// not find in it, with the form in which it does.
+fn said(input: &Input) -> String {
+    let ty = message_name(&input.message);
+    let kind = if input.fact { "fact" } else { "command" };
+    let (to, whole) = match input.root {
+        Some(_) => (
+            "the stream that its field names",
+            format!("send({ty} {{ .. }}, id)"),
+        ),
+        None => ("`root`", format!("send_to(root, {ty} {{ .. }}, id)")),
+    };
+    if input.message.fields().len() == 0 {
+        return format!("The {kind} `{ty}`, to {to}: `send(id)` sends it.");
+    }
+    format!(
+        "The {kind} `{ty}`, to {to}: a step for each field, then `send(id)`.\n\n\
+         The compiler does not find a field that nobody gave, nor one that is added to the \
+         message later. One that it must have is an error that names it, and nothing is sent. \
+         One that may be left out, a list or a map is found by nobody. `{whole}` names every \
+         field, so there the compiler finds both."
+    )
+}
+
 /// The function that starts a call of `input`: it takes the root where the
 /// message marks no field that names its stream.
 fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
-    let message = message_name(&input.message);
     let function = function_name(&input.message);
     let call = format_ident!("{}", call_name(component, input));
     let fields = fields_of(&input.message, at).0;
     let holder = holder(&fields);
     let names = fields.iter().map(|f| &f.name);
-    let kind = if input.fact { "fact" } else { "command" };
-    let doc = format!(" The {kind} `{message}`.");
+    let doc = outputs::docs(&said(input));
     let (param, to) = match input.root {
         Some(_) => (None, None),
         None => {
@@ -197,7 +219,7 @@ fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
         }
     };
     quote! {
-        #[doc = #doc]
+        #doc
         pub fn #function(&self #param) -> #call {
             #call {
                 #holder: self.0.call()#to,

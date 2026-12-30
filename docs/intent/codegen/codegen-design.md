@@ -189,6 +189,17 @@ Ok(Compensation::new().record_shortage().left(refused.left).send()?)
 A message that the handler's declaration does not list, or a root of another aggregate, does not build. Nor does a
 chain without its last `send()`.
 
+In Rust these functions are a trait of the target, `<Aggregate>Outputs`, or `<Fact>Outputs` of a fact that any aggregate may
+take. If the target is in another crate, a line brings them in:
+
+```rust
+use shop::domain::shop::v1::OrderOutputs as _;
+```
+
+If two targets each have a message of one name, say `Cancel`, and both traits are brought in, the compiler cannot tell
+their functions apart, even if the handler sends only one of them. Then bring in one trait alone, name it in the call,
+`OrderOutputs::cancel(outputs, root)`, with its `use` line without `as _`, or send the message whole.
+
 **What the builder gives up.** In Rust the compiler does not find a field that nobody gave, nor one that was added to the
 message later:
 
@@ -216,7 +227,8 @@ directly.
 
 **A name that the generated code has itself** is refused, with an error that names the author's field, message or event:
 nothing is renamed silently. One exception: a message named like a function that sends (`Send`), or, for a handler, like
-another function of its outputs (`Delete`), only has no builder there. It is sent whole, and the generated text says so.
+another function of its outputs (`Delete`), only has no builder there. Nor has a handler one for a fact that any aggregate
+may take and that has a field `send`. It is sent whole, and the generated text says so.
 
 **We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
 same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as

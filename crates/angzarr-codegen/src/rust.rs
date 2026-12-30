@@ -120,6 +120,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     items.extend(id_types(package));
     items.extend(taken_from_elsewhere(package, &at));
     for message in &package.messages {
+        items.extend(outputs::said_of(package, message));
         items.extend(structure(message, &at));
     }
     if !package.components.is_empty() {

@@ -83,6 +83,16 @@ fn layers(also: &str) -> (String, String) {
     (of("shop.v1"), of("alarms.v1"))
 }
 
+/// What is said right before `item` in `layer`, without the marks of a comment.
+fn said_of(layer: &str, item: &str) -> String {
+    let at = layer.find(item).expect(item);
+    let lines = layer[..at].trim_end().lines().rev();
+    let lines = lines.take_while(|line| line.trim().starts_with(['/', '#']));
+    let mut lines: Vec<&str> = lines.map(|line| line.trim()).collect();
+    lines.reverse();
+    lines.join("\n").replace("///", "")
+}
+
 /// The trait `name` of `layer`, without its line breaks.
 fn declared<'a>(layer: &'a str, name: &str) -> &'a str {
     let at = layer.find(&format!("pub trait {name}<")).expect(name);
@@ -137,6 +147,53 @@ fn test_what_the_compiler_does_not_find_is_said_at_the_function() {
     let said = squash("a test that compares the whole message");
     let ring = declared(&alarms, "RingOutputs").replace("///", "");
     assert!(squash(&ring).contains(&said), "{alarms}");
+}
+
+/// Why (787): the same, of a client's function: a caller who builds a message reads there, and
+/// not on a page, that nobody finds a field that may be left out.
+#[test]
+fn test_what_the_compiler_does_not_find_is_said_at_the_clients_function() {
+    let (shop, _) = layers("Dust");
+    for (function, whole) in [
+        ("pub fn fill(", "`send(Fill { .. }, id)`"),
+        ("pub fn dust(", "`send_to(root, Dust { .. }, id)`"),
+    ] {
+        let said = squash(&said_of(&shop, function));
+        for wanted in [whole, "is found by nobody"] {
+            assert!(said.contains(&squash(wanted)), "{wanted}: {said}");
+        }
+    }
+}
+
+/// Why (ruling 534): a fact that any aggregate may take has its functions to itself, so
+/// where it can have none there is nothing beside which to say so, but the fact. Else its
+/// author looks for a builder that he read of, and finds no word of why there is none.
+#[test]
+fn test_a_fact_for_any_aggregate_that_has_no_builder_says_why() {
+    let sends = ALARM.replace("string note", "string send");
+    for (alarms, fact, why) in [
+        (
+            &sends,
+            "Ring",
+            "the last step of a builder is called `send`, as its field is",
+        ),
+        (
+            &ALARM.to_string(),
+            "Delete",
+            "`Outputs` has a `delete` itself",
+        ),
+    ] {
+        let set = descriptors_of(&[(ALARMS, alarms)], &[ALARMS]);
+        let wire = [("alarms.v1", "crate::rung")];
+        let layers = markup_domain_with(&set, &[ALARMS], &wire, &[]).expect("generates");
+        let layer = &layers[0].source;
+        assert!(!layer.contains(&format!("{fact}Outputs")), "{layer}");
+        let said = squash(&said_of(layer, &format!("pub struct {fact} ")));
+        let whole = format!("`send_to_any(root, {fact} {{ .. }})`");
+        for wanted in [why, &whole] {
+            assert!(said.contains(&squash(wanted)), "{wanted}: {said}");
+        }
+    }
 }
 
 /// Why (ruling 534): `Outputs` has functions of its own, which a message of such a name
