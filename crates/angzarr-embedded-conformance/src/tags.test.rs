@@ -186,12 +186,6 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
-/// A feed's program that is begun again by itself.
-const UNBOUND_INGESTER_PROGRAM: Tag = Tag {
-    name: "unbound_ingester_program",
-    why: "nothing of angzarr's begins an ingester's program again: its host does (ruling 784); that a full store confirms nothing is C-2511#3, and that it reads on where the feed stands C-1299",
-};
-
 /// What a scenario says of a Postgres store.
 const UNBOUND_OVER_POSTGRES: Tag = Tag {
     name: "unbound_over_postgres",
@@ -522,10 +516,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", PARKED),
     // ingester_delivery.feature
-    ("C-2511#1", UNBOUND_INGESTER_PROGRAM),
-    ("C-2511#2", UNBOUND_INGESTER_PROGRAM),
+    ("C-2511#2", UNBOUND_OVER_POSTGRES),
     ("C-2516#2", UNBOUND_OVER_POSTGRES),
-    ("C-1301", PARKED),
     ("C-2519#1", PARKED),
     ("C-2519#2", PARKED),
     // per_call_delivery.feature

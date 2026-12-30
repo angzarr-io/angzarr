@@ -50,6 +50,8 @@ struct Books {
     statement: Vec<Line>,
     calls: Vec<Payment>,
     closed: bool,
+    /// The last line that it gives before it closes, if it is about to.
+    last: Option<u64>,
     /// The lines that were read, by their number from 1.
     read: Vec<u64>,
 }
@@ -71,7 +73,14 @@ impl Bank {
 
     /// Whether nobody answers there from now on.
     pub fn closed(&self, closed: bool) {
-        self.books().closed = closed;
+        let mut books = self.books();
+        books.closed = closed;
+        books.last = None;
+    }
+
+    /// Nobody answers there once line `last` was read.
+    pub fn closes_after(&self, last: u64) {
+        self.books().last = Some(last);
     }
 
     /// The number of each line that was read, in the order they were.
@@ -113,7 +122,7 @@ impl Lines {
     /// The next line and its number; none at the end.
     pub async fn next(&mut self) -> Result<Option<(u64, Line)>, Closed> {
         let mut books = self.bank.books();
-        if books.closed {
+        if books.closed || books.last == Some(self.last) {
             return Err(Closed);
         }
         let at = usize::try_from(self.last).expect("a small number");

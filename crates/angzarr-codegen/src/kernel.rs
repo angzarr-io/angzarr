@@ -4,7 +4,7 @@
 //! target, sends) is its generated descriptor's, which `register` hands the
 //! kernel, never these impls. They carry only what runs: angzarr-embedded's
 //! `Aggregate`, `Routed`, `State`, `Decides`, `Ingests`, `Policy`,
-//! `EventSource`, `AsyncProjector` and `Ingester`.
+//! `EventSource` and `AsyncProjector`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -352,21 +352,6 @@ pub(crate) fn reactor(
 
         #service
     }
-}
-
-/// What an ingester's adapter implements: its author's `drain`, handed its feeds.
-pub(crate) fn ingester(head: &Head) -> TokenStream {
-    let (root, m) = (root(), markup());
-    let interface = &head.interface;
-    let drain = format_ident!("{}", crate::scaffold::DRAIN);
-    head.implement(
-        quote!(#m::Ingester),
-        quote! {
-            fn #drain(&self, coordinator: #m::IngestClient) -> #root::BoxFuture<'_, ::core::result::Result<(), #m::IngestError>> {
-                ::std::boxed::Box::pin(#interface::#drain(&self.0, #m::Feeds::from(coordinator)))
-            }
-        },
-    )
 }
 
 /// The `Verdict` of [`reactor`]'s service. A verdict to skip brings the outputs

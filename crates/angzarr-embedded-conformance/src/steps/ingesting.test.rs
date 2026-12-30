@@ -7,15 +7,17 @@
 //! the ingester that is gone for good is a coordinator over connections of its own to the
 //! same file, which nobody has started to send.
 
+use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
+use angzarr_build::{Crate, Generation, Out};
 use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_proto::CodedError;
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::markup::{Feeds, IngestClient};
+use angzarr_embedded::markup::{HandIn, IngestClient, IngesterClient};
 use angzarr_embedded::testing::Fault;
 use angzarr_embedded::v1::{
     component_descriptor, AngzarrDeadLetter, AngzarrReason, ComponentDescriptor, DeliveryOutcome,
@@ -25,6 +27,7 @@ use angzarr_embedded::{IngesterCalls, Kernel, Registry, Settings, StoreError, Wh
 use angzarr_proto_transport_distributed::v1::{
     FeedCursor, IngestRequest, IngestService as _, PositionRequest,
 };
+use file_system::{Fs as _, Mode, Perms, Rooted};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::dead_letter_queue::{throws_out, why};
@@ -61,6 +64,9 @@ pub(crate) struct Ingesting {
     /// Where its program knows the feed to stand.
     held: Option<FeedCursor>,
     told: Vec<Told>,
+    /// The proto that declares one, and why no code was generated from it, if none was.
+    declared: String,
+    generated: Option<Result<(), String>>,
     /// Where the aggregate hangs, if it does.
     hold: Option<Arc<Hold>>,
 }
@@ -149,6 +155,13 @@ async fn ingest(calls: IngesterCalls, request: IngestRequest) -> Told {
     Ok(answer.outcomes().collect())
 }
 
+/// Its program's client, which calls no fact by a function of its own.
+struct Program;
+
+impl IngesterClient for Program {
+    type At<'f> = HandIn<'f>;
+}
+
 /// Its coordinator, in the scenario's App.
 fn calls(w: &mut Coordinator) -> IngesterCalls {
     let name = w.apps.ingesting.name.clone();
@@ -186,8 +199,9 @@ fn confirmed(w: &mut Coordinator, ids: &[&str]) {
 /// nothing, and whoever runs it begins it again later.
 fn reads(w: &mut Coordinator) -> Result<(), String> {
     w.apps.ingesting.read.clear();
-    let feeds = Feeds::<()>::from(IngestClient::new(calls(w)));
-    let asked = w.started().block_on("the feed", feeds.feed::<String>(FEED));
+    let client = IngestClient::new(calls(w));
+    let asked = client.feed::<Program, String>(FEED);
+    let asked = w.started().block_on("the feed", asked);
     let stands = asked.map_err(|e| e.to_string())?.position();
     let records = w.apps.ingesting.records.clone();
     let after = match &stands {
@@ -203,6 +217,17 @@ fn reads(w: &mut Coordinator) -> Result<(), String> {
         w.apps.ingesting.answered();
     }
     Ok(())
+}
+
+/// The source hands over the payment `id` once more: a webhook's sender sends it, and a feed
+/// that holds nothing else is read from where it stands.
+fn hands_over(w: &mut Coordinator, id: &str) {
+    if w.apps.ingesting.is_webhook {
+        let facts = each(w, &[id]);
+        return hands_in(w, facts, id);
+    }
+    w.apps.ingesting.records = vec![(id.to_string(), true)];
+    reads(w).expect("read");
 }
 
 /// The ids of the payments that `account` holds a PaymentSettled event for, once for each.
@@ -315,9 +340,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2511
     given(
-        r"^an ingester whose source is a webhook, and whose store, SQLite, takes nothing more$",
-        |w, _| {
-            w.apps.ingesting.is_webhook = true;
+        r"^an ingester whose source is (a feed whose place angzarr has|a webhook), and whose store, SQLite, takes nothing more$",
+        |w, c| {
+            w.apps.ingesting.is_webhook = c.text(0) == "a webhook";
             let full = StoreError::unwritable(Cause::new("disk-full", []));
             w.started().store.refuse_writes(Some(full));
             done()
@@ -329,7 +354,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r"^it is not confirmed, <who tries again>, and an alert is raised that the store cannot be written$",
+        r"^it is not confirmed, the ingester is told so, and an alert is raised that the store cannot be written$",
         |w, _| {
             let refused = w.apps.ingesting.refused().expect("not confirmed").clone();
             assert_eq!(refused.code, Code::Unavailable);
@@ -340,11 +365,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once the store takes writes again, "(\w+)" is recorded once$"#,
+        r#"^once the store takes writes again, and the source has handed "(\w+)" over once more, it is recorded once$"#,
         |w, c| {
             w.started().store.refuse_writes(None);
-            let facts = each(w, &[c.text(0)]);
-            hands_in(w, facts, c.text(0));
+            hands_over(w, c.text(0));
             assert_eq!(w.apps.ingesting.answered(), [DeliveryOutcome::Applied]);
             once_for(w, &[c.arg(0)]);
             done()
@@ -449,14 +473,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r"^it is started again, and the source has handed over what was not confirmed to it$",
         |w, _| {
-            w.apps.ingesting.records = vec![("pi_4".to_string(), true)];
-            match w.apps.ingesting.is_webhook {
-                false => reads(w).expect("read"),
-                true => {
-                    let facts = each(w, &["pi_4"]);
-                    hands_in(w, facts, "pi_4");
-                }
-            }
+            hands_over(w, "pi_4");
             w.quiet();
             done()
         },
@@ -615,7 +632,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the second is refused with reason (\w+), and goes on after "pi_3"$"#,
+        r#"^the second is refused with reason (\w+), and finds the feed after "pi_3" once it asks again$"#,
         |w, c| {
             let refused = w.apps.ingesting.refused().expect("refused");
             assert_eq!(refused.key, c.text(0));
@@ -875,6 +892,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         assert_eq!(recorded(w, "acc-9"), 1);
         done()
     }),
+    // C-1301
+    given(
+        r#"^an ingester's declaration whose sends name the command "(\w+)"$"#,
+        |w, c| {
+            w.apps.ingesting.name = String::new();
+            w.apps.ingesting.declared = declaring(c.text(0));
+            done()
+        },
+    ),
+    when(r"^its code is generated$", |w, _| {
+        w.apps.ingesting.generated = Some(generated(&w.apps.ingesting.declared));
+        done()
+    }),
+    then(r#"^that is refused, naming "(\w+)"$"#, |w, c| {
+        let generated = w.apps.ingesting.generated.take().expect("asked");
+        let refused = generated.expect_err("refused");
+        let named = format!("output_type=card.v1.{}", c.text(0));
+        assert!(refused.contains("SENDS_NOT_INPUT"), "{refused}");
+        assert!(refused.contains(&named), "{refused}");
+        done()
+    }),
     // C-2518
     when(
         r#"^"PaymentFeed" hands in "pi_1" and (a fact .+)$"#,
@@ -889,7 +927,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 "a fact that names no root" => {
                     wrong.cover.as_mut().expect("a cover").root = None;
                 }
-                "a fact with no id of its record" => wrong = settled(w, "", "acc-2"),
+                "a fact with no id, nor marked parts of one" => wrong = settled(w, "", "acc-2"),
                 "a fact larger than the ingester's store takes" => {
                     let cause = Cause::new("too-large", []);
                     let large = StoreError::TooLarge { cause };
@@ -1059,4 +1097,58 @@ fn at_one_moment(w: &mut Coordinator) {
     w.quiet();
     other.block_on("the other's work", other.app.quiet());
     other.stops();
+}
+
+/// The proto of a card's aggregate, which takes `command`, and of an ingester whose sends
+/// name that command.
+fn declaring(command: &str) -> String {
+    format!(
+        r#"syntax = "proto3";
+package card.v1;
+import "io/angzarr/v1/options.proto";
+
+message Card {{
+  option (io.angzarr.v1.component) = {{
+    component_name: "card" aggregate: {{aggregate: "card"}} }};
+  message Takes {{ {command} command = 1; }}
+}}
+message {command} {{
+  option (io.angzarr.v1.command) = {{}};
+  message Emits {{ Charged charged = 1; }}
+}}
+message Charged {{ int64 cents = 1; }}
+
+message CardFeed {{
+  option (io.angzarr.v1.component) = {{ component_name: "card-feed" ingester: {{}} }};
+  message Sends {{ {command} command = 1; }}
+}}
+"#
+    )
+}
+
+/// The code of a crate whose one proto is `declared`, as its build script makes it; or
+/// why there is none.
+fn generated(declared: &str) -> Result<(), String> {
+    let fs = Rooted::temp().expect("a directory");
+    let protos = Path::new("/card/proto");
+    for dir in [protos, Path::new("/out")] {
+        fs.create_dir_all(dir, Mode::DIR).expect("a directory");
+    }
+    let proto = protos.join("card.proto");
+    let written = fs.write_atomic(&proto, declared.as_bytes(), Perms::Exact(Mode::FILE));
+    written.expect("written");
+    let out = Out {
+        fs: &fs,
+        dir: Path::new("/out"),
+        protoc: Path::new("protoc"),
+    };
+    let of = Crate {
+        dir: Path::new("/card"),
+        name: "card",
+        version: "1.0.0",
+        links: false,
+        handed: &[],
+    };
+    let made = Generation::new().generate_into(&out, &of);
+    made.map(drop).map_err(|refused| refused.to_string())
 }

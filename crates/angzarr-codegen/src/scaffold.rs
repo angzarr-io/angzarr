@@ -120,7 +120,8 @@ pub struct PinDrift {
 /// reactor's verdicts.
 ///
 /// A policy or a reactor is scaffolded when an aggregate of the descriptor set owns each of
-/// its sources and an aggregate of it takes each of its `sends`.
+/// its sources and an aggregate of it takes each of its `sends`. An ingester has no file:
+/// its author writes the program that they like.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
     scaffold_with(descriptor_set, files, &[], &[])
 }
@@ -141,7 +142,7 @@ pub fn scaffold_with(
     let pool = model::pool_components(descriptor_set)?;
     let paths = crate::Paths::of(wire, domain)?;
     let scaffolded: Vec<&Component> = (components.iter())
-        .filter(|c| c.is_connected(&pool))
+        .filter(|c| c.is_connected(&pool) && c.kind != ComponentKind::Ingester)
         .collect();
     one_component_of_each_name(&scaffolded)?;
     let mut out = Vec::new();
@@ -277,6 +278,21 @@ fn param(name: &str, ty: impl Into<String>) -> (String, String) {
     (name.to_string(), ty.into())
 }
 
+/// The interface that `component`'s author implements, as source; none of an ingester,
+/// whose program is its author's own and calls by its generated client.
+fn interface(
+    component: &Component,
+    pool: &[Component],
+    home: Home,
+    paths: &crate::Paths,
+) -> Result<Option<String>, CodegenError> {
+    if component.kind == ComponentKind::Ingester {
+        return Ok(None);
+    }
+    let methods = interface_methods(component, pool, home, paths)?;
+    Ok(Some(interface_source(component, &methods)))
+}
+
 /// A component's interface, by kind, required methods first: a type of a
 /// package other than its layer's named at that package's layer in
 /// `paths`.
@@ -292,26 +308,7 @@ fn interface_methods(
         ComponentKind::Policy | ComponentKind::Reactor => {
             policy_methods(component, pool, home, paths)
         }
-        ComponentKind::Ingester => Ok(vec![drain_method(component)]),
-    }
-}
-
-/// The one method of an ingester's interface.
-pub(crate) const DRAIN: &str = "drain";
-
-/// An ingester's interface: it reads its source and hands each record in by its
-/// `Feeds`, which take only the facts that its `sends` lists.
-fn drain_method(component: &Component) -> Method {
-    let feeds = format!("Feeds<{}>", crate::rust::sends_marker_name(component));
-    Method {
-        name: DRAIN.to_string(),
-        receiver: "&self",
-        params: vec![param("feeds", feeds)],
-        returns: Some("Result<(), IngestError>".to_string()),
-        asynchronous: true,
-        refused: false,
-        body: None,
-        default: None,
+        ComponentKind::Ingester => unreachable!("an ingester has no interface"),
     }
 }
 
@@ -730,18 +727,7 @@ fn handling(kind: ComponentKind) -> &'static str {
              nothing. It names no target: the fact goes to the stream whose event caused \
              the command. Or it answers its `Bug`: it cannot decline."
         }
-        ComponentKind::Ingester => {
-            "`drain` opens its source, reads it, and hands in each record as a fact, by \
-             `feeds`, which take only what its `sends` lists. Where angzarr keeps the place: \
-             `let mut feed = feeds.feed(\"account-1\").await?;`, read on after \
-             `feed.position()`, and `feed.hand_in(fact, place).await?`, the place being where the \
-             feed then stands (`skip_to` where a record holds no fact). A source that keeps its own \
-             place, as a webhook's sender does: `feeds.hand_in(fact).await`. A fact is its \
-             message, its stream and the record's own id: `Paid { cents }.to(root).id(&line.id)`, \
-             or without `to` where its `(root)` field names the stream. Once handed in, `Ok`, it \
-             is saved, and the source may forget the record. Return any error by `?`: \
-             `drain` is then begun again, and asks anew where its feeds stand."
-        }
+        ComponentKind::Ingester => unreachable!("an ingester has no interface"),
         ComponentKind::Aggregate => {
             "The implementation is its state. Each handler is pure: it reads the state as \
              folded so far (`&self`), its input and its `Context`, and returns its input's \
@@ -777,10 +763,12 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
                 line to delete where nothing is to be done.";
     let mut paragraphs = vec![head.as_str(), what];
     match component.kind {
-        ComponentKind::Ingester => {}
         ComponentKind::Aggregate if component.state.is_none() => {}
         ComponentKind::Aggregate => paragraphs.push(state),
-        ComponentKind::Policy | ComponentKind::Projector | ComponentKind::Reactor => {
+        ComponentKind::Policy
+        | ComponentKind::Projector
+        | ComponentKind::Reactor
+        | ComponentKind::Ingester => {
             paragraphs.push(ends);
         }
     }
@@ -798,8 +786,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     // A decision's emits and a reaction's outputs are over the
     // implementation itself. What the kernel's traits require of what they
     // are implemented for, the adapter over any implementation: a state is
-    // rebuilt from its `Default` and cloned across threads; a policy, a
-    // reactor and an ingester are shared; a projector is moved to the task running it.
+    // rebuilt from its `Default` and cloned across threads; a policy and a
+    // reactor are shared; a projector is moved to the task running it.
     let sized = match component.kind {
         ComponentKind::Aggregate => {
             ": Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug \
@@ -908,10 +896,6 @@ fn unwritten(kind: ComponentKind, method: &Method) -> String {
     let returns = method.returns.as_deref().unwrap_or_default();
     let marked = |what: &str, then: &str| format!("unwritten!({what:?});\n        {then}");
     match (method.name.as_str(), kind) {
-        (DRAIN, ComponentKind::Ingester) => marked(
-            "Read the source and hand in its facts, then delete this line.",
-            nothing(returns),
-        ),
         _ if !returns.ends_with("Bug>") && !returns.contains("Failed<") => "todo!()".to_string(),
         _ if returns.starts_with("Result<Verdict<") => format!(
             "// Harmless when done twice? Set `idempotent: true` in the proto: this function goes away.\n        {}",
@@ -1411,10 +1395,8 @@ pub fn adapters_with(
                 }
                 policy_adapter(component, &components, refused, home, (&paths, domain))?
             }
-            ComponentKind::Ingester => {
-                let home = home(component, &components, Generation::Ordinary);
-                ingester_adapter(component, home, domain)
-            }
+            // Its author's program calls: nothing calls it.
+            ComponentKind::Ingester => continue,
             ComponentKind::Aggregate if is_remote => {
                 markup.extend(["CommandTarget", "EventSource"]);
                 if component.inputs.iter().any(|i| !i.fact) {
@@ -1513,10 +1495,9 @@ pub(crate) fn wiring_layer(
 ) -> Result<String, CodegenError> {
     let mut items = Vec::with_capacity(policies.len() * 2);
     for policy in policies {
-        let methods = interface_methods(policy, pool, Home::Wiring, paths)?;
         let choices = crate::rust::sender_choices(policy, Home::Wiring, pool, paths)?;
         items.push(choices);
-        items.push(interface_source(policy, &methods));
+        items.extend(interface(policy, pool, Home::Wiring, paths)?);
     }
     Ok(crate::headed(
         ".rs",
@@ -1537,7 +1518,6 @@ pub(crate) fn wiring_adapters(
     let mut adapters = TokenStream::new();
     for policy in policies {
         if policy.kind == ComponentKind::Ingester {
-            adapters.extend(ingester_adapter(policy, Home::Wiring, &[]));
             continue;
         }
         markup.push(contexts(policy).0);
@@ -2220,18 +2200,6 @@ impl<'a> Delegate<'a> {
     }
 }
 
-/// An ingester's adapter: its interface's `drain`, handed its feeds.
-fn ingester_adapter(component: &Component, home: Home, domain: &[(&str, &str)]) -> TokenStream {
-    let adapter = Adapter::of(component, home.path(domain));
-    let declaration = adapter.declaration(component);
-    let kernel = crate::kernel::ingester(&adapter.head);
-    quote! {
-        #declaration
-
-        #kernel
-    }
-}
-
 fn projector_adapter(
     component: &Component,
     paths: &crate::Paths,
@@ -2341,19 +2309,17 @@ pub fn markup_domain_with(
     one_component_of_each_name(&generated)?;
     for component in generated {
         let home = home(component, &components, Generation::Ordinary);
-        let methods = interface_methods(component, &components, home, &paths)?;
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
             .or_default();
-        let mut interface = match component.kind {
-            _ if component.is_wired() => {
-                crate::rust::sender_choices(component, home, &components, &paths)? + "\n"
-            }
-            _ => String::new(),
-        };
-        interface.push_str(&interface_source(component, &methods));
+        let mut declares = Vec::new();
+        if component.is_wired() {
+            let choices = crate::rust::sender_choices(component, home, &components, &paths)?;
+            declares.push(choices);
+        }
+        declares.extend(interface(component, &components, home, &paths)?);
         let marker = component.marker.full_name().to_string();
-        layer.interfaces.push((marker, interface));
+        layer.interfaces.push((marker, declares.join("\n")));
     }
     for package in packages.values() {
         crate::rust::names_that_compile(package)?;

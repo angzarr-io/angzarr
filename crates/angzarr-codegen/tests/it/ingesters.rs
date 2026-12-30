@@ -1,7 +1,7 @@
-//! An ingester's generated code: the interface that its author implements, its scaffold,
-//! and what its declaration may not say (component-options.md; docs/design/ingesters.md
-//! section 1). That it compiles and runs is angzarr-build-surface-app's
-//! (`src/default_bank_feed.test.rs`, `tests/it/undeclared_send.rs`).
+//! An ingester's generated code: the client that its author's program calls, and what its
+//! declaration may not say (component-options.md; docs/design/ingesters.md section 1).
+//! That it compiles and runs is angzarr-build-surface-app's (`src/bank_feed.test.rs`,
+//! `tests/it/undeclared_send.rs`).
 
 use angzarr_codegen::{
     CodegenError, MarkupError, ProtoError, adapters, descriptors, markup_domain, policies,
@@ -66,18 +66,22 @@ fn refused(body: &str) -> MarkupError {
     }
 }
 
-/// Why: a scaffold asks its author for one function, handed what takes only the facts
-/// that the proto lists; any more would be angzarr's work put on the author.
+/// The domain layer of `body`'s ingester and its payment.
+fn layer(body: &str) -> String {
+    let mut layers = markup_domain(&settling(body), &[FILE], WIRE).unwrap();
+    layers.remove(0).source
+}
+
+/// Why (ruling 784): an ingester's author writes any program, so angzarr asks nothing of
+/// it and starts no file for it: it gets a client, and calls that.
 #[test]
-fn an_ingesters_author_writes_its_drain_alone() {
+fn an_ingesters_author_is_given_a_client_and_asked_for_nothing() {
     let files = scaffold(&settling(SENDS), &[FILE]).unwrap();
-    let file = (files.iter()).find(|file| file.path == "default_payments_feed.rs");
-    let source = &file.expect("its file").source;
-    let written = "impl PaymentsFeed for DefaultPaymentsFeed {\n    \
-                   async fn drain(&self, _feeds: Feeds<PaymentsFeedSends>) -> Result<(), IngestError> {\n        \
-                   unwritten!(\"Read the source and hand in its facts, then delete this line.\");\n        \
-                   Ok(())\n    }\n}\n";
-    assert!(source.ends_with(written), "{source}");
+    let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(names, ["default_payment.rs"]);
+    let layer = layer(SENDS);
+    assert!(layer.contains("pub struct PaymentsFeedClient("), "{layer}");
+    assert!(!layer.contains("trait PaymentsFeed"), "{layer}");
 }
 
 /// Why: what is refused at hand-in, and what an operator reads of the ingester, is its
@@ -98,7 +102,7 @@ fn an_ingester_is_described_and_is_no_field_of_components() {
     assert!(registration.contains("pub payment:"), "{registration}");
     assert!(!registration.contains("PaymentsFeed"), "{registration}");
     let adapters = adapters(&set, &[FILE], &[]).unwrap();
-    assert!(adapters.contains("pub struct PaymentsFeed<"), "{adapters}");
+    assert!(!adapters.contains("PaymentsFeed"), "{adapters}");
 }
 
 /// Why (C-1301): what an outside system reports has happened. Its aggregate could refuse
@@ -140,31 +144,64 @@ fn an_ingester_that_follows_events_is_refused() {
 fn a_wiring_crate_generates_an_ingester() {
     let domain = [("settling.v1", "::settling::domain")];
     let layer = policies(&settling(SENDS), &[FILE], &domain, &[], "1.0.0").unwrap();
-    let sends = "Sends<::settling::domain::RecordSettled>\nfor PaymentsFeedSends";
-    assert!(layer.domain.contains(sends), "{}", layer.domain);
-    assert!(layer.domain.contains("pub trait PaymentsFeed:"));
-    assert!(layer.adapters.contains("::Ingester"), "{}", layer.adapters);
+    let started =
+        "root: ::settling::domain::PaymentRoot,\n    ) -> ::settling::domain::RecordSettledCall<";
+    assert_eq!(layer.domain.matches(started).count(), 2, "{}", layer.domain);
+    assert!(
+        !layer.adapters.contains("PaymentsFeed"),
+        "{}",
+        layer.adapters
+    );
 }
 
-/// Why: a message called as what the layer names for an ingester would take its place
-/// there, and the author would be shown a compiler's error in code that is not theirs.
-/// Without an ingester the name is free.
+/// Why: a message called as the client would take its place in the layer, and the author
+/// would be shown a compiler's error in code that is not theirs.
 #[test]
-fn a_message_named_as_an_ingesters_fact_is_refused_beside_one() {
-    let named = |name: &str| {
+fn a_message_named_as_an_ingesters_client_is_refused() {
+    for name in ["PaymentsFeedClient", "PaymentsFeedAt"] {
         let event = "message Settled { int64 cents = 1; }";
         let holding = format!("message Settled {{ {name} why = 1; }} message {name} {{}}");
         let source = source(SENDS).replace(event, &holding);
         let set = descriptors_of(&[(FILE, &source)], &[FILE]);
-        markup_domain(&set, &[FILE], WIRE)
+        let taken = ProtoError::InterfaceName {
+            message: format!("settling.v1.{name}"),
+            name: name.to_string(),
+            component: "settling.v1.PaymentsFeed".to_string(),
+        };
+        let layer = markup_domain(&set, &[FILE], WIRE);
+        assert_eq!(layer, Err(CodegenError::Proto(taken)));
+    }
+}
+
+/// Why: a fact called as a function that the client has itself would be shown to its
+/// author as an error in code that is not theirs.
+#[test]
+fn a_fact_named_as_a_function_of_the_client_is_refused() {
+    let source = source(SENDS).replace("RecordSettled", "Feed");
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    let taken = ProtoError::MemberTaken {
+        declared: "settling.v1.Feed".to_string(),
+        name: "feed".to_string(),
+        item: "PaymentsFeedClient".to_string(),
     };
-    let taken = ProtoError::InterfaceName {
-        message: "settling.v1.Fact".to_string(),
-        name: "Fact".to_string(),
-        component: "settling.v1.PaymentsFeed".to_string(),
-    };
-    assert_eq!(named("Fact"), Err(CodegenError::Proto(taken)));
-    assert!(named("Verdict").is_ok(), "a reactor's alone");
+    let layer = markup_domain(&set, &[FILE], WIRE);
+    assert_eq!(layer, Err(CodegenError::Proto(taken)));
+}
+
+/// Why (component-options.md section 7): a fact that any aggregate may take says nothing
+/// of whose stream it is for, so its sender does, by a root; and its call is made where
+/// it is declared, for no aggregate there has one.
+#[test]
+fn a_fact_that_any_aggregate_may_take_is_handed_in_to_the_one_whose_root_is_given() {
+    let body = "message Sends { RecordNoted record_noted = 1; }";
+    let noted = "message RecordNoted { option (io.angzarr.v1.fact) = {}; string note = 1; }";
+    let source = format!("{}\n{noted}", source(body));
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
+    assert!(layer.contains("pub struct RecordNotedCall<T> {"), "{layer}");
+    let started =
+        "root: impl ::angzarr_embedded::markup::AggregateRoot,\n    ) -> RecordNotedCall<";
+    assert_eq!(layer.matches(started).count(), 2, "{layer}");
 }
 
 /// Why: a warning that its author can do nothing about hides the next one.

@@ -17,7 +17,7 @@ angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-s
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
 - **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. Several copies of such a program may also share one store, if that is a server *(planned)*.
-- **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for aggregates, policies, projectors and reactors, for tests or a closed network; ingesters, encrypted links and a check of who calls are *(planned)*.
+- **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for aggregates, policies, projectors and reactors, for tests or a closed network; an ingester in a pod of its own, encrypted links and a check of who calls are *(planned)*.
 
 Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
 
@@ -101,7 +101,7 @@ What a handler failed on goes on the **DLQ**, short for [dead letter queue](prio
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts; remembers nothing | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
-| **Ingester** *(planned)* | turns an outside feed into facts (a [channel adapter](prior-art.md#channel-adapter)) | reads from it; never writes to it |
+| **Ingester** | turns an outside feed into facts (a [channel adapter](prior-art.md#channel-adapter)) | reads from it; never writes to it |
 
 **Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
@@ -260,7 +260,7 @@ angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a c
 The **platform** is whatever an application runs on: one host, a Kubernetes cluster, or potentially a service such as Cloud Run or Lambda. angzarr meets it through one program, the application's own or the ready-made one, which hands in what the platform offers ([inversion of control](prior-art.md#inversion-of-control)). As a library, angzarr opens no connections, reads no settings and starts nothing by itself. So a new platform changes that program and what it hands in, never the business logic. What a platform must offer is on the [Platform page](intent/platform/platform-design.md).
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester *(planned)*, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. An ingester is the exception: its program calls angzarr, by such a service too, and nothing calls it. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
 ## Known patterns
 Where angzarr does what is known elsewhere, it uses that name, and the name leads to its row in [Prior art](prior-art.md). That page says for each pattern, system and standard what it is, where angzarr has it, who describes it, and what we do otherwise. It also says what is [our own](prior-art.md#what-is-ours).

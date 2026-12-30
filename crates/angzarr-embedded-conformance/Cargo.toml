@@ -19,6 +19,8 @@ rust-version = "1.96"
 rabbitmq = []
 
 [dev-dependencies]
+# The code of an ingester's declaration, generated as a build script does (C-1301).
+angzarr-build.workspace = true
 angzarr-project.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support", "opentelemetry-trace"] }
 cucumber = "0.21"
