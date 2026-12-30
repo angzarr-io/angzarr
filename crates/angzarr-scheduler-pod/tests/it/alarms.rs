@@ -31,18 +31,22 @@ async fn passes(time: &ManualTime, what: &str, mut seen: impl AsyncFnMut() -> bo
 /// it is kept with what is its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_nobody_pays_is_cancelled_at_its_instant() {
-    let place = Place::on(&database().await);
+    let database = database().await;
+    let place = Place::on(&database);
     let shop = Shop::with_alarms_at(place.at).await;
     let time = Arc::new(ManualTime::default());
     let _pod = place.on_time(&shop, time.clone()).await;
     let quarter = Duration::from_secs(15 * 60);
     shop.is_to_pay_by(time.now() + quarter).await;
-    until("the alarm is set", async || {
-        (place.records("order").await == ["AlarmArmed"]).then_some(())
-    })
-    .await;
+    // On the list, and so at rest: what is under way as time is moved is out of time, and
+    // tried again after a pause.
+    lists(&database, 1).await;
+    assert_eq!(place.records("order").await, ["AlarmArmed"]);
 
     time.pass(quarter - LAST);
+    // Has the clock look at once: it may have been at a look as time was moved, and would
+    // wait from there, for a time that nobody moves.
+    place.sets("later", time.now() + 4 * quarter).await;
     until("the clock has looked", async || {
         time.asked().contains(&LAST).then_some(())
     })
@@ -51,8 +55,8 @@ async fn an_order_nobody_pays_is_cancelled_at_its_instant() {
     assert_eq!(shop.events("order").await, ["OrderPlaced"]);
 
     time.pass(LAST);
-    until("the order is cancelled", async || {
-        (shop.events("order").await == ["OrderPlaced", "OrderCancelled"]).then_some(())
+    passes(&time, "the order is cancelled", async || {
+        shop.events("order").await == ["OrderPlaced", "OrderCancelled"]
     })
     .await;
     assert_eq!(place.records("order").await, ["AlarmArmed", "AlarmFired"]);
