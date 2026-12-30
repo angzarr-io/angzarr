@@ -23,8 +23,9 @@ slice() { gates/jobserver.sh cargo nextest "$@" --package angzarr-coordinator-ap
 
 # Built before anything runs that would wait for it.
 slice run --cargo-quiet --no-run
-mapfile -t all < <(slice list --cargo-quiet --message-format json \
-    | jq --raw-output '."rust-suites"[].testcases | keys[] | select(startswith("cluster::")) | ltrimstr("cluster::")')
+listed=$(slice list --cargo-quiet --message-format json)
+binary=$(jq --raw-output '."rust-suites"["angzarr-coordinator-app::it"]."binary-path"' <<< "$listed")
+mapfile -t all < <(jq --raw-output '."rust-suites"[].testcases | keys[] | select(startswith("cluster::")) | ltrimstr("cluster::")' <<< "$listed")
 [ ${#steps[@]} -gt 0 ] || steps=("${all[@]}")
 [ ${#steps[@]} -gt 0 ] || { echo "cluster.rs has no steps" >&2; exit 1; }
 for step in "${steps[@]}"; do
@@ -52,8 +53,9 @@ for bus in "${buses[@]}"; do
             echo "time $bus install: $((SECONDS - began))s"
         fi
         began=$SECONDS outcome=ok
-        cluster run gates/jobserver.sh cargo nextest run --cargo-quiet --hide-progress-bar --no-capture \
-            --package angzarr-coordinator-app --features cluster -E "test(=cluster::$step)" || outcome=FAIL
+        # The program itself: cargo would wait for whatever else is being built, and the
+        # step's time would be that.
+        cluster run "$binary" --exact "cluster::$step" --no-capture || outcome=FAIL
         echo "time $bus $step: $((SECONDS - began))s, $outcome"
         if [ "$outcome" = FAIL ]; then
             failed+=("$bus/$step")

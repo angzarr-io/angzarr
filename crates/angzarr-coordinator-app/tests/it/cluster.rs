@@ -233,6 +233,9 @@ impl Cluster {
             kubectl("shop", &["rollout", "restart", &pod]);
             kubectl("shop", &["rollout", "status", &pod, "--timeout", "90s"]);
         }
+        // Kubernetes calls that over while the old pods still end.
+        let ended = async || Endings::now().is_empty().then_some(());
+        until("the old pods are gone", ended).await;
         Cluster::open().await
     }
 
