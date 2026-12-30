@@ -27,7 +27,7 @@
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Store`](crate::Store)'s runtime state,
-//! [`Purge`](crate::Purge), [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`Purge`](crate::Purge), [`Buffer`], [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use coded_diagnostic::code;
 
+use crate::buffer::{Buffer, Ids, TakeIn, TakenIn};
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
@@ -97,6 +98,8 @@ pub enum At {
     /// A read of the outbox ([`EventStore::open_streams`], [`EventStore::waiting`],
     /// [`EventStore::backlog`]).
     Outbox,
+    /// Facts taken in ([`Buffer::take_in`]).
+    TakeIn,
     /// A look for a command's events ([`EventStore::find_command`]).
     Lookup,
     /// The answer of a snapshot read ([`SnapshotStore::read_snapshot`]), the caller not
@@ -581,6 +584,52 @@ impl<S: EventStore> FaultyStore<S> {
             true => Err(unavailable()),
             false => Ok(written),
         }
+    }
+}
+
+/// The store underneath's buffer: what is taken in is refused or its answer lost as a write
+/// is ([`FaultyStore::fail`]), and its reads fail and wait as the outbox's do.
+impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        self.interleave(At::TakeIn);
+        let lost = judged(self.next_fault(), Cover::default(), 0)?;
+        let taken = self.inner.take_in(taking, ids).await?;
+        match lost {
+            true => Err(unavailable()),
+            false => Ok(taken),
+        }
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.inner.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.interleave(At::Read);
+        if let Some(error) = self.read_fails() {
+            return Err(error);
+        }
+        self.inner.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.outbox_read().await?;
+        self.inner.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(&self, ingesters: &[&str]) -> Result<Vec<crate::Backlog>, StoreError> {
+        self.outbox_read().await?;
+        self.inner.buffer_backlog(ingesters).await
     }
 }
 

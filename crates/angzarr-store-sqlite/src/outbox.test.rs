@@ -57,7 +57,7 @@ async fn ran(path: &Path, sql: &'static str) -> Result<(), sqlx::Error> {
 }
 
 /// [`ran`], which has to land.
-async fn run(path: &Path, sql: &'static str) {
+pub(super) async fn run(path: &Path, sql: &'static str) {
     ran(path, sql).await.unwrap();
 }
 

@@ -32,6 +32,7 @@ use prost::bytes::Bytes;
 use prost::Message;
 
 use crate::admission::{self, Facts, Halt, Landing, Need};
+use crate::buffer::{key_of, slice as buffer_slice, Buffer, Ids, TakeIn, TakenIn};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
@@ -41,14 +42,16 @@ use crate::outbox::{self as rules, Backlog, Waiting};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import,
-    ImportRow, Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore,
-    ReadUnit, ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
+    ImportRow, Imported, Letter, LetterId, ListStreams, Pending, PositionStore, Processed,
+    ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 use crate::time::{SignedDuration, StoredInstant as _, Timestamp};
 use crate::tombstone;
+use buffer::Buffered;
 use outbox::Outbox;
 
+mod buffer;
 mod outbox;
 
 /// A position's place: the stream, then the handler.
@@ -210,6 +213,8 @@ struct Data {
     dead_letters: Arc<BTreeMap<LetterPlace, Letter>>,
     /// Who has yet to have which event.
     outbox: Arc<Outbox>,
+    /// What the ingesters have yet to send, and where their feeds stand.
+    buffered: Arc<Buffered>,
     /// Each suspension in place, and since when.
     suspensions: Arc<BTreeMap<Suspension, Timestamp>>,
     /// The last dead letter id given: the next dead letter kept takes the one after,
@@ -458,6 +463,7 @@ impl Data {
         streams.extend(self.snapshots.keys());
         streams.extend(self.positions.keys().map(|(k, _)| k));
         streams.extend(self.dead_letters.keys().map(|(k, _, _)| k));
+        streams.extend(self.buffered.keys());
         let suspensions = (self.suspensions.iter()).map(|(suspension, since)| {
             ExportRow::Suspension(Suspended {
                 suspension: suspension.clone(),
@@ -466,16 +472,28 @@ impl Data {
         });
         (streams.into_iter())
             .flat_map(|k| self.export_stream(k))
+            .chain(self.buffered.seen())
             .chain(suspensions)
             .collect()
     }
 
-    /// What `write` does to the outbox, and what then waits on the stream it wrote.
+    /// What `write` does to the outbox, or to the buffer where its owner's entries are
+    /// there, and what then waits on the stream it wrote.
     fn keep_outbox(&mut self, write: &Write<'_>) -> Vec<Waiting> {
         let step = rules::step(write);
+        if write.pending == Pending::Buffer {
+            let buffered = Arc::make_mut(&mut self.buffered);
+            step.gone
+                .iter()
+                .for_each(|entries| buffered.remove(entries));
+        }
         if !step.gone.is_empty() || !step.made.is_empty() {
             let outbox = Arc::make_mut(&mut self.outbox);
-            step.gone.iter().for_each(|entries| outbox.remove(entries));
+            let gone = step
+                .gone
+                .iter()
+                .filter(|_| write.pending == Pending::Outbox);
+            gone.for_each(|entries| outbox.remove(entries));
             step.made.iter().for_each(|entries| outbox.add(entries));
         }
         let Some(events) = write.events else {
@@ -491,7 +509,7 @@ impl Data {
 
     /// Stream `k`'s rows: its pages, its snapshot, the positions on
     /// it by handler, the dead letters on it by handler, its entries in the outbox by
-    /// hearer.
+    /// hearer, its feed's row and its facts.
     fn export_stream(&self, k: &Key) -> Vec<ExportRow> {
         let stream = cover(k);
         let mut rows: Vec<ExportRow> = self
@@ -528,6 +546,7 @@ impl Data {
                 sequence,
             }),
         );
+        rows.extend(self.buffered.export(k));
         rows
     }
 
@@ -683,6 +702,7 @@ impl State {
             || !data.snapshots.is_empty()
             || !data.positions.is_empty()
             || !data.dead_letters.is_empty()
+            || !data.buffered.is_empty()
             || !data.suspensions.is_empty()
     }
 
@@ -865,6 +885,59 @@ impl EventStore for MemoryStore {
             .iter()
             .map(|hearer| state.data.backlog(hearer, state.data.recorded(hearer)))
             .collect())
+    }
+}
+
+impl Buffer for MemoryStore {
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        let mut state = self.lock();
+        let data = Arc::make_mut(&mut state.data);
+        let taken = Arc::make_mut(&mut data.buffered).take_in(taking, ids);
+        if matches!(taken, TakenIn::Saved { .. }) {
+            self.committed(state);
+        }
+        Ok(taken)
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.lock().data.buffered.place(&key(line)))
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        let state = self.lock();
+        let (data, k) = (&state.data, key(line));
+        let letters = data.dead_letters.iter();
+        let own = letters.filter(|((on, handler, _), _)| *on == k && handler == line.aggregate);
+        let refused = own.map(|(_, letter)| &letter.event);
+        let facts = data.buffered.of(&k, from).chain(refused);
+        Ok(buffer_slice(
+            facts.cloned().collect(),
+            (from, to),
+            data.buffered.next(&k),
+        ))
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let state = self.lock();
+        let open = state.data.buffered.open(ingester, after.map(key));
+        Ok(open.take(limit).collect())
+    }
+
+    async fn buffer_backlog(&self, ingesters: &[&str]) -> Result<Vec<Backlog>, StoreError> {
+        let state = self.lock();
+        let data = &state.data;
+        let of = |ingester: &&str| data.backlog(ingester, data.buffered.taken_in(ingester));
+        Ok(ingesters.iter().map(of).collect())
     }
 }
 
@@ -1201,10 +1274,14 @@ impl DeadLetterStore for MemoryStore {
         let mut state = self.lock();
         let mut letters = state.data.dead_letters.iter();
         let found = letters.find(|(_, letter)| letter.id == id);
-        let Some(at) = found.map(|(at, _)| at.clone()) else {
+        let found = found.map(|(at, letter)| (at.clone(), key_of(&letter.event)));
+        let Some((at, known)) = found else {
             return Ok(false);
         };
         let data = Arc::make_mut(&mut state.data);
+        if let Some(known) = known {
+            Arc::make_mut(&mut data.buffered).forget(&at.1, known);
+        }
         Arc::make_mut(&mut data.dead_letters).remove(&at);
         self.committed(state);
         Ok(true)
@@ -1245,6 +1322,17 @@ impl Import for MemoryStore {
         let outbox = Arc::make_mut(&mut data.outbox);
         for entries in &plan.outbox {
             outbox.add(&entries.of()?);
+        }
+        let buffered = Arc::make_mut(&mut data.buffered);
+        for feed in &plan.feeds {
+            let k = key(StreamRef::try_from(&feed.stream)?);
+            buffered.put_feed(k.clone(), feed.next, feed.place.clone());
+            if !feed.facts.is_empty() {
+                buffered.put_facts(k, &feed.facts);
+            }
+        }
+        for seen in &plan.seen_facts {
+            buffered.put_seen(seen);
         }
         for suspended in &plan.suspensions {
             data.suspend(&suspended.suspension, suspended.since);

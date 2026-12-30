@@ -6,15 +6,16 @@ use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
 use angzarr_ports::angzarr_proto::v1::{
-    meta_event, EventMeta, EventPage, FactOrigin, MetaEvent, Sequence, Snapshot, StreamEnded,
+    meta_event, Cover, EventMeta, EventPage, FactOrigin, MetaEvent, Sequence, Snapshot, StreamEnded,
 };
 use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::buffer::FactKey;
 use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, ExportRow, Import, ImportRow, Imported, Mark, Migration,
-    Migrations, RuntimeStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Why,
-    WireTime, Write,
+    Migrations, RuntimeStore, SeenFact, StoreError, StreamRef, Suspended, Suspension, Timestamp,
+    Uuid, Why, WireTime, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -165,6 +166,9 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             positions: 1,
             dead_letters: 1,
             outbox: 0,
+            feeds: 0,
+            facts: 0,
+            seen_facts: 0,
             suspensions: 0,
         }
     );
@@ -204,6 +208,49 @@ async fn a_moved_store_has_the_outbox_entries_that_the_old_one_had() {
         sequence: 1,
     };
     assert_eq!(rows, [row]);
+}
+
+/// WHY: a feed that goes on in the new store at another place would lose facts or send some
+/// twice, and a fact that waited would never be sent: the file has each line's place and
+/// next number, a place that is empty apart from none, every fact that waits, and what each ingester knows.
+#[tokio::test]
+async fn a_moved_store_has_its_ingesters_places_and_the_facts_that_wait() {
+    let line = |place: Option<&[u8]>, root, next| ImportRow::Feed {
+        stream: line_of(root),
+        next,
+        place: place.map(<[u8]>::to_vec),
+    };
+    let fact = ImportRow::Fact {
+        stream: line_of(1),
+        page: Box::new(page(4)),
+    };
+    let rows = [
+        line(Some(&[0, 159, 255]), 1, 5),
+        fact,
+        line(Some(&[]), 2, 7),
+        line(None, 3, 1),
+        ImportRow::SeenFact(SeenFact {
+            ingester: "feeder".to_string(),
+            fact: FactKey {
+                type_name: "bank.v1.RecordDebited".to_string(),
+                id: uuid(7),
+            },
+            at: Timestamp::constant(5, 6),
+        }),
+    ];
+    let old = MemoryStore::new();
+    old.import(&rows).await.unwrap();
+    let file = exported(&old).await;
+    let new = MemoryStore::new();
+    let landed = import(&new, &pool(), file.as_slice()).await.unwrap();
+    assert_eq!((landed.feeds, landed.facts, landed.seen_facts), (3, 1, 1));
+    let (old, new) = (old.export().await.unwrap(), new.export().await.unwrap());
+    assert_eq!((new.len(), new), (5, old));
+}
+
+/// The line of the ingester `feeder` with `root`.
+fn line_of(root: u8) -> Cover {
+    StreamRef::main("feeder", uuid(root)).to_cover()
 }
 
 /// WHY (ruling 578): a stream that was ended takes nothing more in the store it

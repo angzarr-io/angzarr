@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_proto::v1::{reason_args, AngzarrReason, ReferenceBook};
+use angzarr_proto::v1::{reason_args, AngzarrReason, DeliveryOutcome, ReferenceBook};
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
     FeedCursor, IngestRequest, IngestResponse, IngestService, PositionRequest, PositionResponse,
@@ -150,6 +150,10 @@ impl IngestService for Intake {
         request: &'a IngestRequest,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<IngestResponse, CodedError>> {
-        Box::pin(async move { self.taken().take(request).map(|()| IngestResponse {}) })
+        // It forgets nothing and knows nothing: each fact is new to it.
+        let taken = |()| IngestResponse {
+            outcomes: vec![DeliveryOutcome::Applied.into(); request.facts.len()],
+        };
+        Box::pin(async move { self.taken().take(request).map(taken) })
     }
 }

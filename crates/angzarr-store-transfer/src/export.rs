@@ -11,10 +11,11 @@ use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
 
 use crate::error::{ExportError, RowAt};
+use crate::raw::bytes_json;
 use crate::record::{
-    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FailureRecord, Header,
-    OutboxRecord, PageRecord, PositionRecord, Record, SnapshotRecord, StreamCount,
-    SuspensionRecord, WhyRecord,
+    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FactRecord,
+    FailureRecord, FeedRecord, Header, OutboxRecord, PageRecord, PositionRecord, Record,
+    SeenFactRecord, SnapshotRecord, StreamCount, SuspensionRecord, WhyRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -163,6 +164,17 @@ fn row_at(row: &ExportRow) -> RowAt {
             hearer,
             sequence,
         } => ("outbox", stream, format!("{hearer} {sequence}")),
+        ExportRow::Feed { stream, .. } => ("feed", stream, String::new()),
+        ExportRow::Fact {
+            stream, sequence, ..
+        } => ("fact", stream, sequence.to_string()),
+        ExportRow::SeenFact(seen) => {
+            return RowAt {
+                kind: "seen-fact",
+                stream: seen.ingester.clone(),
+                place: format!("{} {}", seen.fact.type_name, seen.fact.id),
+            }
+        }
         ExportRow::Suspension(Suspended { suspension, .. }) => {
             return RowAt {
                 kind: "suspension",
@@ -175,6 +187,15 @@ fn row_at(row: &ExportRow) -> RowAt {
         kind,
         stream: stream_text(stream),
         place,
+    }
+}
+
+/// A place that the JSON mapping could not write, `ext_err_txt` why.
+fn unwritable(at: &dyn Fn() -> RowAt, ext_err_txt: String) -> ExportError {
+    ExportError::Unwritable {
+        row: at(),
+        message: "google.protobuf.BytesValue".to_string(),
+        ext_err_txt,
     }
 }
 
@@ -257,6 +278,31 @@ impl<'p> Writer<'p> {
                 cover: self.cover(stream, &at)?,
                 hearer: hearer.clone(),
                 sequence: Count(*sequence),
+            }),
+            ExportRow::Feed {
+                stream,
+                next,
+                place,
+            } => Record::Feed(FeedRecord {
+                cover: self.cover(stream, &at)?,
+                next: Count(*next),
+                place: (place.clone())
+                    .map(|place| bytes_json(place).map_err(|text| unwritable(&at, text)))
+                    .transpose()?,
+            }),
+            ExportRow::Fact { stream, stored, .. } => Record::Fact(FactRecord {
+                cover: self.cover(stream, &at)?,
+                fact: self.stored::<EventPage>(&self.page, stored, &at)?,
+            }),
+            ExportRow::SeenFact(seen) => Record::SeenFact(SeenFactRecord {
+                ingester: seen.ingester.clone(),
+                type_name: seen.fact.type_name.clone(),
+                id: self.json(&self.uuid, &Uuid::from(seen.fact.id).encode_to_vec(), &at)?,
+                at: self.json(
+                    &self.timestamp,
+                    &prost_types::Timestamp::of(seen.at).encode_to_vec(),
+                    &at,
+                )?,
             }),
             ExportRow::Suspension(Suspended { suspension, since }) => {
                 Record::Suspension(SuspensionRecord {
@@ -485,7 +531,8 @@ fn sorted(value: serde_json::Value) -> serde_json::Value {
 
 /// Each stream's counts, built as its rows go by: rows come one stream at
 /// a time, so a stream's counts are the last ones while its rows last. A
-/// suspension is no stream's: it is counted in the end's `records` alone.
+/// suspension is no stream's, nor is what an ingester knows: they are counted in the end's
+/// `records` alone.
 #[derive(Default)]
 struct Counts {
     streams: Vec<StreamCount>,
@@ -498,9 +545,11 @@ impl Counts {
             ExportRow::Page { stream, .. }
             | ExportRow::Snapshot { stream, .. }
             | ExportRow::Position { stream, .. }
-            | ExportRow::Outbox { stream, .. } => stream,
+            | ExportRow::Outbox { stream, .. }
+            | ExportRow::Feed { stream, .. }
+            | ExportRow::Fact { stream, .. } => stream,
             ExportRow::DeadLetter { letter, .. } => &letter.stream,
-            ExportRow::Suspension(_) => return Ok(()),
+            ExportRow::SeenFact(_) | ExportRow::Suspension(_) => return Ok(()),
         };
         if self.last.as_ref() != Some(stream) {
             self.streams.push(StreamCount {
@@ -526,7 +575,11 @@ impl Counts {
             }
             ExportRow::Position { .. } => count.positions.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
-            ExportRow::Outbox { .. } | ExportRow::Suspension(_) => {}
+            ExportRow::Outbox { .. }
+            | ExportRow::Feed { .. }
+            | ExportRow::Fact { .. }
+            | ExportRow::SeenFact(_)
+            | ExportRow::Suspension(_) => {}
         }
         Ok(())
     }

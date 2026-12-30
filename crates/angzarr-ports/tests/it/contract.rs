@@ -358,6 +358,21 @@ mod export_every_kind {
     angzarr_ports::store_contract!(export_every_kind, #[tokio::test], MemoryStore::new());
 }
 
+mod buffer {
+    use super::*;
+    angzarr_ports::store_contract!(buffer, #[tokio::test], MemoryStore::new());
+}
+
+mod shared_handles_buffer {
+    use super::*;
+    angzarr_ports::store_contract!(shared_handles_buffer, #[tokio::test], pair());
+}
+
+mod buffer_export_import {
+    use super::*;
+    angzarr_ports::store_contract!(buffer_export_import, #[tokio::test], MemoryStore::new());
+}
+
 mod import {
     use super::*;
     angzarr_ports::store_contract!(import, #[tokio::test], MemoryStore::new());

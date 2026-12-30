@@ -248,14 +248,14 @@ pub(crate) fn placed(pool: &DescriptorPool, message: &mut DynamicMessage) -> boo
 
 /// `bytes` as proto3 JSON writes a `bytes` value: base64, through
 /// prost-reflect's mapping of `google.protobuf.BytesValue`.
-fn bytes_json(bytes: Vec<u8>) -> Result<Json, String> {
+pub(crate) fn bytes_json(bytes: Vec<u8>) -> Result<Json, String> {
     serde_json::to_value(bytes.transcode_to_dynamic()).map_err(|e| e.to_string())
 }
 
 /// `json`, a `bytes` value as proto3 JSON writes one ([`bytes_json`]),
 /// read back through the same mapping. Refused, the reason as text: one
 /// that is not such a value.
-fn json_bytes(json: Json) -> Result<Vec<u8>, String> {
+pub(crate) fn json_bytes(json: Json) -> Result<Vec<u8>, String> {
     let descriptor = Vec::<u8>::default().descriptor();
     let dynamic = DynamicMessage::deserialize(descriptor, json).map_err(|e| e.to_string())?;
     dynamic.transcode_to::<Vec<u8>>().map_err(|e| e.to_string())

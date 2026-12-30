@@ -32,9 +32,10 @@ macro_rules! runtime_sections {
 sections!(store().await;
     base read_one_handle notify follow follow_letters follow_import until_time
     list_streams processed dead_letters export export_dead_letters export_every_kind
-    import export_import migrations
+    import export_import migrations buffer buffer_export_import
 );
 sections!(pair().await; shared_handles shared_handles_read shared_handles_export);
+sections!(pair().await; shared_handles_buffer);
 sections!(sharing().await; shared_handles_notify);
 
 #[cfg(feature = "purge")]

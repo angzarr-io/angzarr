@@ -351,6 +351,30 @@ mod notify_on_a_file {
     );
 }
 
+mod buffer {
+    use super::*;
+    angzarr_ports::store_contract!(buffer, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod buffer_on_a_file {
+    use super::*;
+    angzarr_ports::store_contract!(buffer, #[tokio::test], open(&database()).await.unwrap());
+}
+
+mod shared_handles_buffer {
+    use super::*;
+    angzarr_ports::store_contract!(shared_handles_buffer, #[tokio::test], pair(&database()).await);
+}
+
+mod buffer_export_import {
+    use super::*;
+    angzarr_ports::store_contract!(
+        buffer_export_import,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
 mod shared_handles_notify {
     use super::*;
     angzarr_ports::store_contract!(
@@ -1332,7 +1356,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29
+            25, 26, 27, 28, 29, 30
         ]
     );
     let ledger = store.applied().await.unwrap();

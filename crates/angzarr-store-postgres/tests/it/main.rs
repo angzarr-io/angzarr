@@ -11,6 +11,7 @@
 // clippy::result_large_err: angzarr-ports' StoreError, as in the library.
 #![allow(clippy::result_large_err)]
 
+mod buffer;
 mod connections;
 mod contract;
 mod format;

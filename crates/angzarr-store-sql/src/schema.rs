@@ -81,6 +81,43 @@ pub enum Outbox {
     RecordedAt,
 }
 
+/// The lines of the ingesters: the number of each one's next fact, and where its feed
+/// stands.
+#[derive(Iden, Clone, Copy)]
+pub enum Feeds {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    Next,
+    Place,
+}
+
+/// The facts that wait to be sent. A line's ingester, the one that has yet to send them,
+/// is its aggregate's column.
+#[derive(Iden, Clone, Copy)]
+pub enum BufferedFacts {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    Sequence,
+    RecordedAt,
+    Page,
+    Wire,
+    PayloadFormat,
+}
+
+/// What the ingesters know of the facts that came in, and since when.
+#[derive(Iden, Clone, Copy)]
+pub enum SeenFacts {
+    Table,
+    Domain,
+    Type,
+    FactId,
+    SeenAt,
+}
+
 /// The runtime's operational state: a row
 /// per record, its kind first. A suspension's row: edition `''` for main, root
 /// `x''` and edition `''` for the whole aggregate, and domain `''` too for the
@@ -154,6 +191,18 @@ impl Keyed for Outbox {
     const KEY: [Self; 3] = [Outbox::Domain, Outbox::Edition, Outbox::Root];
 }
 
+impl Keyed for Feeds {
+    const KEY: [Self; 3] = [Feeds::Domain, Feeds::Edition, Feeds::Root];
+}
+
+impl Keyed for BufferedFacts {
+    const KEY: [Self; 3] = [
+        BufferedFacts::Domain,
+        BufferedFacts::Edition,
+        BufferedFacts::Root,
+    ];
+}
+
 /// A table of entries: a row for each event that waits for a hearer. The statements that read
 /// and remove entries are of the one they are given.
 pub trait EntryTable: Keyed {
@@ -169,6 +218,13 @@ impl EntryTable for Outbox {
     const HEARER: Self = Outbox::Hearer;
     const SEQUENCE: Self = Outbox::Sequence;
     const RECORDED_AT: Self = Outbox::RecordedAt;
+}
+
+impl EntryTable for BufferedFacts {
+    const TABLE: Self = BufferedFacts::Table;
+    const HEARER: Self = BufferedFacts::Domain;
+    const SEQUENCE: Self = BufferedFacts::Sequence;
+    const RECORDED_AT: Self = BufferedFacts::RecordedAt;
 }
 
 impl Keyed for DeadLetters {

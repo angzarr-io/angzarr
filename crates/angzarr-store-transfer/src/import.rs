@@ -9,9 +9,10 @@ use std::io::BufRead;
 use angzarr_ports::angzarr_proto::v1::{
     ComponentKind, Cover, DiagnosticList, EventPage, Snapshot, Uuid,
 };
+use angzarr_ports::buffer::FactKey;
 use angzarr_ports::{
-    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StoredInstant,
-    StreamRef, Suspended, Suspension, Timestamp, Why,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, SeenFact,
+    StoredInstant, StreamRef, Suspended, Suspension, Timestamp, Why,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, MessageDescriptor};
@@ -20,7 +21,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ImportError;
 use crate::export::{differing, TIMESTAMP};
-use crate::raw::{read as read_message, Unread};
+use crate::raw::{json_bytes, read as read_message, Unread};
 use crate::record::{Count, DeadLetterRecord, FailureRecord, Record, SuspensionRecord, WhyRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
@@ -225,7 +226,9 @@ fn tally(
         Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
         Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
         Record::Outbox(o) => (&o.cover, &|_: &mut Tally| {}),
-        Record::Suspension(_) => return Ok(()),
+        Record::Feed(f) => (&f.cover, &|_: &mut Tally| {}),
+        Record::Fact(f) => (&f.cover, &|_: &mut Tally| {}),
+        Record::SeenFact(_) | Record::Suspension(_) => return Ok(()),
         Record::Header(_) => return Err(unparsable(line, "a second `header`".to_string())),
         Record::End(end) => {
             return Err(ImportError::Truncated {
@@ -333,6 +336,29 @@ impl<'p> Decoder<'p> {
                 hearer: o.hearer.clone(),
                 sequence: o.sequence.0,
             },
+            Record::Feed(f) => ImportRow::Feed {
+                stream: self.stream(&f.cover, line)?,
+                next: f.next.0,
+                place: (f.place.clone())
+                    .map(|place| json_bytes(place).map_err(|text| unparsable(line, text)))
+                    .transpose()?,
+            },
+            Record::Fact(f) => ImportRow::Fact {
+                stream: self.stream(&f.cover, line)?,
+                page: Box::new(self.message(&self.page, &f.fact, line)?),
+            },
+            Record::SeenFact(s) => {
+                let id: Uuid = self.message(&self.uuid, &s.id, line)?;
+                let id = angzarr_ports::Uuid::try_from(&id);
+                ImportRow::SeenFact(SeenFact {
+                    ingester: s.ingester.clone(),
+                    fact: FactKey {
+                        type_name: s.type_name.clone(),
+                        id: id.map_err(|e| unparsable(line, e.to_string()))?,
+                    },
+                    at: self.instant(&s.at, line)?,
+                })
+            }
             Record::Suspension(s) => ImportRow::Suspension(Suspended {
                 suspension: self.suspension(s, line)?,
                 since: self.instant(&s.since, line)?,

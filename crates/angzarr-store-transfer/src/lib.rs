@@ -16,18 +16,21 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 14, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 15, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure, "counts": b, "passes": b, "behind": b}}`, a `Failure` being `{"at": Timestamp, "why": {"reasons": DiagnosticList} or {"transport": Any}}` | dead letter |
 //! | `outbox` | `{"outbox": {"cover": Cover, "hearer": "...", "sequence": "N"}}` | event that a hearer has yet to have |
+//! | `feed` | `{"feed": {"cover": Cover, "next": "N", "place": bytes}}`, `place` absent for a line that has none | line of an ingester |
+//! | `fact` | `{"fact": {"cover": Cover, "fact": EventPage}}` | fact that an ingester has yet to send |
+//! | `seenFact` | `{"seenFact": {"ingester": "...", "type": "...", "id": UUID, "at": Timestamp}}` | fact that an ingester knows, by its type and its id |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "...", "since": Timestamp}}`, `root` absent for the whole aggregate, `edition` for main, and `aggregate` empty for the whole handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a
 //!   time, in `StreamRef`'s order (main before its editions), each its
-//!   pages by sequence, its snapshot, its positions by handler, its dead letters by handler and id, its entries in the outbox by hearer and sequence; then the suspensions, in their order. The order
+//!   pages by sequence, its snapshot, its positions by handler, its dead letters by handler and id, its entries in the outbox by hearer and sequence, its row as an ingester's line and its facts by number; then what the ingesters know, by ingester, type and id, and the suspensions, in their order. The order
 //!   across streams orders nothing.
 //! - **A dead letter keeps its id** (decision 14.162): its `id` is the
 //!   one its store gave it; a store landing the file keeps it and gives a dead letter kept
@@ -50,6 +53,8 @@
 //!   14.165), never an event: carried so a store moved keeps what
 //!   suspended its handlers. It is no stream's, so the `end` counts it
 //!   among its `records` alone.
+//! - **What an ingester knows** of the facts that came in is no stream's either, and is
+//!   counted as a suspension is. It names a fact by its type and its id, 16 bytes.
 //! - **No edition is known** (ruling 417): an export writes the name of a row
 //!   that has one, and an import refuses its file.
 //! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]: an
@@ -119,7 +124,7 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes and reads: a header's
 /// `schema_version`.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

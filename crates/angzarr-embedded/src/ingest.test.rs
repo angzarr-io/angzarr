@@ -332,7 +332,7 @@ impl IngestService for Recorder {
     ) -> BoxFuture<'a, Result<IngestResponse, CodedError>> {
         self.limits.lock().unwrap().push(deadline);
         self.asked.lock().unwrap().push(request.clone());
-        Box::pin(async { Ok(IngestResponse {}) })
+        Box::pin(async { Ok(IngestResponse::default()) })
     }
 }
 

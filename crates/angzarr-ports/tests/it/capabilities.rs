@@ -108,6 +108,16 @@ mod shared_handles_export_fails_on_isolated_handles {
     );
 }
 
+mod shared_handles_buffer_fails_on_isolated_handles {
+    use super::*;
+    angzarr_ports::store_contract!(
+        shared_handles_buffer,
+        #[tokio::test]
+        #[should_panic],
+        isolated_pair()
+    );
+}
+
 /// The one-store export sections need no shared handles: an isolated
 /// handle passes them.
 mod one_handle_export_passes_on_an_isolated_handle {
@@ -125,11 +135,11 @@ mod one_handle_export_dead_letters_passes_on_an_isolated_handle {
     angzarr_ports::store_contract!(export_dead_letters, #[tokio::test], isolated_pair().0);
 }
 
-/// The capability's checks, by name, are the ones the sections run: ten
-/// with the `purge` feature (two read-unit checks purge), eight without.
+/// The capability's checks, by name, are the ones the sections run: thirteen
+/// with the `purge` feature (two read-unit checks purge), eleven without.
 #[test]
 fn the_capability_lists_the_checks_each_flavour_runs() {
-    let expected = if cfg!(feature = "purge") { 10 } else { 8 };
+    let expected = if cfg!(feature = "purge") { 13 } else { 11 };
     assert_eq!(angzarr_ports::contract::SHARED_HANDLES.len(), expected);
     let mut names = angzarr_ports::contract::SHARED_HANDLES.to_vec();
     names.sort_unstable();

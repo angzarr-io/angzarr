@@ -9,10 +9,11 @@ use std::ops::Range;
 use crate::time::Timestamp;
 use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, Snapshot};
 
+use crate::buffer::FactKey;
 use crate::error::StoreError;
 use crate::outbox::Entries;
 use crate::runtime_store::{Suspended, Suspension};
-use crate::store::{ImportRow, Imported, Letter, LetterId};
+use crate::store::{ImportRow, Imported, Letter, LetterId, SeenFact};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
 
@@ -46,9 +47,20 @@ impl PlannedEntries {
     }
 }
 
+/// A line of an ingester's ([`crate::buffer`]): the number of its next fact, where its feed
+/// stands, and the facts that wait, by number.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlannedFeed {
+    pub stream: Cover,
+    pub next: u64,
+    pub place: Option<Vec<u8>>,
+    pub facts: Vec<EventPage>,
+}
+
 /// What an import lands, checked: each stream's pages; each stream's
 /// snapshot; each handler's position on a stream, above 0; each dead
-/// letter; the outbox's entries, by stream and hearer; each suspension, in its order; and their counts.
+/// letter; the outbox's entries, by stream and hearer; each line of an ingester's, with its
+/// facts; what the ingesters know; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
@@ -56,6 +68,8 @@ pub struct ImportPlan {
     pub positions: Vec<(Cover, String, u64)>,
     pub dead_letters: Vec<Letter>,
     pub outbox: Vec<PlannedEntries>,
+    pub feeds: Vec<PlannedFeed>,
+    pub seen_facts: Vec<SeenFact>,
     pub suspensions: Vec<Suspended>,
     pub imported: Imported,
 }
@@ -78,15 +92,18 @@ impl ImportPlan {
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, one dead letter that holds
-///   it there and one of each event behind it, an id one dead letter, a hearer one entry for an event, a suspension one
-///   row: a second is a bad file
+///   it there and one of each event behind it, an id one dead letter, a hearer one entry for an event, a line of
+///   an ingester's one row and one fact under each number, an ingester one row of a fact
+///   that it knows, a suspension one row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]);
 /// - a stream's end is its last event, and no snapshot covers it
 ///   ([`StoreError::ImportPastEnd`]): whether a stream has ended is seen by its
 ///   last event;
 /// - an entry in the outbox is for one of the events
-///   ([`StoreError::ImportEventMissing`]).
+///   ([`StoreError::ImportEventMissing`]);
+/// - a fact that waits is of a line that has its row and numbered it
+///   ([`StoreError::Discontinuous`], `expected` the number that the line gives next).
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let Gathered {
         mut pages,
@@ -94,6 +111,9 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         mut positions,
         letters,
         outbox,
+        feeds,
+        mut facts,
+        seen_facts,
         suspensions,
         ids: _,
     } = Gathered::of(rows)?;
@@ -104,11 +124,13 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     }
     below_heads(&snapshots, &pages)?;
     of_events(&outbox, &pages)?;
+    of_feeds(&facts, &feeds)?;
     positions.retain(|_, next| *next > 0);
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));
     streams.extend(letters.keys().map(|(k, ..)| k));
+    streams.extend(feeds.keys());
     let imported = Imported {
         streams: streams.len() as u64,
         pages: pages.values().map(|run| run.len() as u64).sum(),
@@ -116,6 +138,9 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         positions: positions.len() as u64,
         dead_letters: letters.len() as u64,
         outbox: outbox.len() as u64,
+        feeds: feeds.len() as u64,
+        facts: facts.values().map(|run| run.len() as u64).sum(),
+        seen_facts: seen_facts.len() as u64,
         suspensions: suspensions.len() as u64,
     };
     Ok(ImportPlan {
@@ -133,6 +158,17 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .collect(),
         dead_letters: letters.into_values().collect(),
         outbox: runs(outbox),
+        feeds: (feeds.into_iter())
+            .map(|(k, (next, place))| PlannedFeed {
+                stream: cover(&k),
+                next,
+                place,
+                facts: facts.remove(&k).unwrap_or_default().into_values().collect(),
+            })
+            .collect(),
+        seen_facts: (seen_facts.into_iter())
+            .map(|((ingester, fact), at)| SeenFact { ingester, fact, at })
+            .collect(),
         suspensions: (suspensions.into_iter())
             .map(|(suspension, since)| Suspended { suspension, since })
             .collect(),
@@ -143,6 +179,12 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
 /// An entry in the outbox: the stream, its hearer, the event's sequence.
 type Entry = (Key, String, u64);
 
+/// Of a line, the number of its next fact, and where its feed stands.
+type Feed = (u64, Option<Vec<u8>>);
+
+/// The facts that wait, by line and number.
+type Facts = BTreeMap<Key, BTreeMap<u64, EventPage>>;
+
 /// The rows by kind and key, each key's row once.
 struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
@@ -150,6 +192,9 @@ struct Gathered {
     positions: BTreeMap<(Key, String), u64>,
     letters: BTreeMap<(Key, String, Option<u64>), Letter>,
     outbox: BTreeSet<Entry>,
+    feeds: BTreeMap<Key, Feed>,
+    facts: Facts,
+    seen_facts: BTreeMap<(String, FactKey), Timestamp>,
     suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
 }
@@ -164,6 +209,9 @@ impl Gathered {
             positions: BTreeMap::new(),
             letters: BTreeMap::new(),
             outbox: BTreeSet::new(),
+            feeds: BTreeMap::new(),
+            facts: BTreeMap::new(),
+            seen_facts: BTreeMap::new(),
             suspensions: BTreeMap::new(),
             ids: BTreeSet::new(),
         };
@@ -233,6 +281,31 @@ impl Gathered {
                     return twice(stream, "outbox", &format!("{hearer} {sequence}"));
                 }
             }
+            ImportRow::Feed {
+                stream,
+                next,
+                place,
+            } => {
+                let k = key(StreamRef::try_from(stream)?);
+                if self.feeds.insert(k, (*next, place.clone())).is_some() {
+                    return twice(stream, "feed", "");
+                }
+            }
+            ImportRow::Fact { stream, page } => {
+                let on = self.facts.entry(key(StreamRef::try_from(stream)?));
+                let number = page.plain_sequence();
+                if on.or_default().insert(number, (**page).clone()).is_some() {
+                    return twice(stream, "fact", &number.to_string());
+                }
+            }
+            ImportRow::SeenFact(SeenFact { ingester, fact, at }) => {
+                let place = (ingester.clone(), fact.clone());
+                if self.seen_facts.insert(place, *at).is_some() {
+                    let of = Suspension::of_aggregate(ingester, ingester).scope();
+                    let place = format!("{} {}", fact.type_name, fact.id);
+                    return twice(&of, "seen-fact", &place);
+                }
+            }
             ImportRow::Suspension(Suspended { suspension, since }) => {
                 if (self.suspensions.insert(suspension.clone(), *since)).is_some() {
                     return twice(&suspension.scope(), "suspension", &suspension.component);
@@ -281,6 +354,17 @@ fn of_events(
             hearer: hearer.clone(),
         }),
     }
+}
+
+/// That each line of `facts` is one of `feeds`, which numbered them.
+fn of_feeds(facts: &Facts, feeds: &BTreeMap<Key, Feed>) -> Result<(), StoreError> {
+    for (k, run) in facts {
+        let next = feeds.get(k).map_or(0, |(next, _)| *next);
+        if let Some((number, _)) = run.range(next..).next() {
+            return Err(StoreError::discontinuous(cover(k), next, *number));
+        }
+    }
+    Ok(())
 }
 
 /// `outbox` in runs of one hearer's events.

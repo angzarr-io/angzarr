@@ -74,9 +74,22 @@ pub struct Write<'a> {
     /// The events that the owner has though its position does not say so, a run of each
     /// stream: their entries in the outbox go by themselves ([`EventStore`]).
     pub taken: &'a [(StreamRef<'a>, Range<u64>)],
+    /// Where what waits for the owner is: from there go the entries that this write is
+    /// done with, which are those of its marks, its failure and `taken`.
+    pub pending: Pending,
     /// The step's place in a trace, for the followers told of its events
     /// ([`Touched::causes`](crate::Touched::causes)). It is not saved.
     pub trace: Option<&'a Arc<TraceContext>>,
+}
+
+/// The table that has what waits for a write's owner ([`Write::pending`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Pending {
+    /// Entries for events that are in the logs: a handler's, and what publishes.
+    #[default]
+    Outbox,
+    /// The facts themselves: an ingester's ([`crate::buffer`]).
+    Buffer,
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
@@ -180,6 +193,7 @@ impl<'a> Write<'a> {
             marks: &[],
             failure: None,
             taken: &[],
+            pending: Pending::Outbox,
             trace: None,
         }
     }
@@ -870,21 +884,27 @@ impl From<LetterFailure> for DeadLetterFailure {
 impl From<Letter> for AngzarrDeadLetter {
     fn from(letter: Letter) -> Self {
         let next_sequence = Some(Sequence::at(letter.event.plain_sequence() + 1));
+        // An ingester's holds no event: the line that it stands on is no stream.
+        let of_ingester = letter.handler_kind == ComponentKind::Ingester;
+        let rejected_fact = of_ingester
+            .then(|| crate::buffer::fact_of(&letter.event))
+            .flatten();
+        let rejected_events = (!of_ingester).then(|| EventBook {
+            cover: Some(letter.stream),
+            snapshot: None,
+            pages: vec![letter.event],
+            next_sequence,
+        });
         AngzarrDeadLetter {
             // A store numbers its dead letters from 1, in an int64.
             id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
             handler: letter.handler,
             handler_kind: letter.handler_kind.into(),
-            rejected_events: Some(EventBook {
-                cover: Some(letter.stream),
-                snapshot: None,
-                pages: vec![letter.event],
-                next_sequence,
-            }),
+            rejected_events,
             failures: letter.failures,
             first: Some(letter.first.into()),
             latest: Some(letter.latest.into()),
-            rejected_fact: None,
+            rejected_fact,
         }
     }
 }
@@ -918,6 +938,15 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
 }
 
 // ================================================================= export
+
+/// That `ingester` has the fact `fact` since `at` ([`crate::buffer`]): with none of the
+/// fact's content.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SeenFact {
+    pub ingester: String,
+    pub fact: crate::buffer::FactKey,
+    pub at: Timestamp,
+}
 
 /// One row a store keeps, as [`Export`] gives it. Pages, snapshots and
 /// dead letters are given as STORED: their encoded bytes, which the store
@@ -953,6 +982,21 @@ pub enum ExportRow {
         hearer: String,
         sequence: u64,
     },
+    /// A line of an ingester's ([`crate::buffer`]): the number of its next fact, and where
+    /// its feed stands, if it is one's.
+    Feed {
+        stream: Cover,
+        next: u64,
+        place: Option<Vec<u8>>,
+    },
+    /// A fact that waits on the line, and its page as stored: an encoded `EventPage`.
+    Fact {
+        stream: Cover,
+        sequence: u64,
+        stored: Vec<u8>,
+    },
+    /// What an ingester knows of a fact that came in.
+    SeenFact(SeenFact),
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
@@ -967,10 +1011,12 @@ pub enum ExportRow {
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
 /// aggregate, then main first, then each edition by name, then root), every
-/// stream holding any row: events, a snapshot, a position above 0 or a
-/// dead letter. Within a stream: its pages by
+/// stream holding any row: events, a snapshot, a position above 0, a
+/// dead letter or a feed's. Within a stream: its pages by
 /// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler,
-/// then its entries in the outbox by hearer, each one's by sequence. Then the suspensions in
+/// then its entries in the outbox by hearer, each one's by sequence, then its feed's row and
+/// the facts that wait, by number. Then what the ingesters know, by ingester, type and id,
+/// and the suspensions in
 /// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
@@ -1012,6 +1058,16 @@ pub enum ImportRow {
         hearer: String,
         sequence: u64,
     },
+    /// A line of an ingester's, as [`ExportRow::Feed`].
+    Feed {
+        stream: Cover,
+        next: u64,
+        place: Option<Vec<u8>>,
+    },
+    /// A fact that waits on the line, at its own number.
+    Fact { stream: Cover, page: Box<EventPage> },
+    /// What an ingester knows of a fact that came in, and since when.
+    SeenFact(SeenFact),
     /// A suspension, put in place as it was.
     Suspension(Suspended),
 }
@@ -1026,6 +1082,9 @@ pub struct Imported {
     pub positions: u64,
     pub dead_letters: u64,
     pub outbox: u64,
+    pub feeds: u64,
+    pub facts: u64,
+    pub seen_facts: u64,
     pub suspensions: u64,
 }
 
@@ -1035,7 +1094,7 @@ pub struct Imported {
 /// move), never a repair path.
 ///
 /// - **Empty target only.** A store holding any event, snapshot, position,
-///   dead letter or suspension is refused
+///   dead letter, feed, seen fact or suspension is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and each stream once.
@@ -1048,7 +1107,7 @@ pub struct Imported {
 ///   stream as stores keep it (dense from its start or its latest
 ///   tombstone, holes below that tombstone as purges leave them), whatever
 ///   order its rows come in. A second row of
-///   one snapshot, position, dead letter or entry in the outbox is a bad
+///   one snapshot, position, dead letter, entry in the outbox, feed or fact is a bad
 ///   file, refused
 ///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,

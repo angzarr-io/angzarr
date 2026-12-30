@@ -22,6 +22,12 @@ pub enum Record {
     DeadLetter(DeadLetterRecord),
     /// Somebody has yet to have an event.
     Outbox(OutboxRecord),
+    /// A line of an ingester's: its feed's place, and the number of its next fact.
+    Feed(FeedRecord),
+    /// A fact that an ingester has yet to send.
+    Fact(FactRecord),
+    /// What an ingester knows of a fact that came in.
+    SeenFact(SeenFactRecord),
     /// A suspension in place: the runtime's operational state.
     Suspension(SuspensionRecord),
     /// The last line: the counts, as the store reported them while
@@ -99,6 +105,37 @@ pub struct OutboxRecord {
     pub cover: Value,
     pub hearer: String,
     pub sequence: Count,
+}
+
+/// A line of an ingester's, keyed as a stream is: the number of its next fact, and where
+/// its feed stands (`bytes`), absent where nothing was taken in with a place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedRecord {
+    pub cover: Value,
+    pub next: Count,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Value>,
+}
+
+/// A fact that waits to be sent, in the page that holds it (`EventPage`), and its line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactRecord {
+    pub cover: Value,
+    pub fact: Value,
+}
+
+/// That an ingester knows a fact, by its type's full name and its id (a `UUID` in proto3
+/// JSON), and since when (`Timestamp`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeenFactRecord {
+    pub ingester: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub id: Value,
+    pub at: Value,
 }
 
 /// When a try failed (`Timestamp`) and why.
