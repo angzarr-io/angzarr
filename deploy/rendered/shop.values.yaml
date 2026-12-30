@@ -28,3 +28,8 @@ components:
     env:
       - name: PRINTER
         value: printer.default:9100
+  ingester-bank-payments:
+    image: ghcr.io/angzarr-io/angzarr-shop-ingester-bank-payments:v0.5.1
+    env:
+      - name: BANK
+        value: bank.default:9200

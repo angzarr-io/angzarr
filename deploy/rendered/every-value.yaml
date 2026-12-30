@@ -145,6 +145,9 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # For an ingester; with any other program the coordinator closes it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             - name: ANGZARR_UPCASTER_SOCKET
               value: /run/angzarr/upcaster/upcaster.sock
             - name: ANGZARR_STORE_URL
@@ -251,6 +254,9 @@ spec:
             # everyone's in the pod.
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # Where an ingester hands in what it read; no other program needs it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
           # The coordinator's port, which all containers of the pod share, and its answer: it asks
           # the program, which listens on a socket. One that the coordinator has lost sight of, for
           # it still starts or has ended, does not hang.
@@ -342,6 +348,9 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # For an ingester; with any other program the coordinator closes it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
@@ -410,6 +419,9 @@ spec:
             # everyone's in the pod.
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # Where an ingester hands in what it read; no other program needs it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             - name: LIST_URL
               valueFrom:
                 secretKeyRef:
@@ -492,6 +504,9 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # For an ingester; with any other program the coordinator closes it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
@@ -562,6 +577,9 @@ spec:
             # everyone's in the pod.
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # Where an ingester hands in what it read; no other program needs it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
           # The coordinator's port, which all containers of the pod share, and its answer: it asks
           # the program, which listens on a socket. One that the coordinator has lost sight of, for
           # it still starts or has ended, does not hang.

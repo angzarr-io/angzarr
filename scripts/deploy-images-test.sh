@@ -7,6 +7,9 @@
 # Why: a program that wants root, a writable root or a library the base lacks
 # starts nowhere but in a cluster to say so, minutes later and in a pod's log.
 #
+# An ingester's program calls its coordinator, and ends where there is none: it has one
+# beside it, without a database, so that its calls wait.
+#
 # The coordinator's images and the scheduler's, alone: each is alive with nothing around it, drains by its
 # own subcommand, and stops when told.
 #
@@ -21,7 +24,8 @@ fail() { echo "$*" >&2; exit 1; }
 beside=$(sed -n 's/^FROM \(.*\) AS builder$/\1/p' deploy/Containerfile)
 socket=/run/angzarr/component/component.sock
 run=angzarr-deploy-test-$$
-trap '"$engine" rm --force "$run" > /dev/null 2>&1; "$engine" volume rm "$run" > /dev/null 2>&1 || true' EXIT
+taken_in_at=/run/angzarr/coordinator/coordinator.sock
+trap '"$engine" rm --force "$run" "$run-coordinator" > /dev/null 2>&1; "$engine" volume rm "$run" > /dev/null 2>&1 || true' EXIT
 
 # One unary call without arguments (an empty gRPC message), its answer in hex. It
 # is tried again until the program listens.
@@ -82,7 +86,18 @@ for component; do
 
     # As an emptyDir: anyone may write in it, and it lies in memory.
     "$engine" volume create --opt type=tmpfs --opt device=tmpfs --opt o=mode=1777 "$run" > /dev/null
-    as_in_a_pod --volume "$run:/run/angzarr" --env "ANGZARR_SOCKET=$socket" "$image"
+    if [[ $component == ingester-* ]]; then
+        "$engine" run --detach --name "$run-coordinator" --network none --volume "$run:/run/angzarr" \
+            --env "ANGZARR_SOCKET=$socket" --env "ANGZARR_COORDINATOR_SOCKET=$taken_in_at" \
+            --env ANGZARR_STORE_URL=postgres://nobody@127.0.0.1:1/none \
+            "ghcr.io/angzarr-io/angzarr-coordinator:$tag" > /dev/null
+        for _ in $(seq 50); do
+            if "$engine" logs "$run-coordinator" 2>&1 | grep -q 'the database is waited for'; then break; fi
+            sleep 0.1
+        done
+    fi
+    as_in_a_pod --volume "$run:/run/angzarr" --env "ANGZARR_SOCKET=$socket" \
+        --env "ANGZARR_COORDINATOR_SOCKET=$taken_in_at" "$image"
     # HealthCheckResponse{status: SERVING}
     health=$(ask grpc.health.v1.Health/Check) || { "$engine" logs "$run" >&2; fail "$image does not answer"; }
     [ "$health" = 00000000020801 ] || fail "$image is not serving: '$health'"
@@ -94,6 +109,7 @@ for component; do
     [[ ${described:10} == "$expected"* ]] || fail "$image does not describe itself as $name: '$described'"
 
     stops "$image"
+    if [[ $component == ingester-* ]]; then "$engine" rm --force "$run-coordinator" > /dev/null; fi
     "$engine" volume rm "$run" > /dev/null
     echo "$image: serves $component, stops when told"
 done

@@ -2,7 +2,7 @@
 # `just deploy::slice-test`: the example shop as an application runs, from the chart, in
 # the test cluster, over NATS and then over RabbitMQ: orders placed, a pod killed, the
 # broker stopped, a release under load, a pod away, a stock deleted, a program that hangs,
-# an alarm.
+# an alarm, payments that a bank says.
 # Each step is a test of angzarr-coordinator-app's tests/it/cluster.rs, and prints a line.
 #
 #   scripts/deploy-slice-test.sh <engine> <tag> [nats|rabbitmq | <step>]...
@@ -39,6 +39,9 @@ ANGZARR_TEST_STOCK_CALLS=$(cluster at 30052)
 ANGZARR_TEST_POLICY_MANAGEMENT=$(cluster at 30063)
 ANGZARR_TEST_PROJECTOR_MANAGEMENT=$(cluster at 30064)
 ANGZARR_TEST_REACTOR_MANAGEMENT=$(cluster at 30065)
+ANGZARR_TEST_BANK=$(cluster at 30066)
+ANGZARR_TEST_INGESTER_MANAGEMENT=$(cluster at 30067)
+export ANGZARR_TEST_BANK ANGZARR_TEST_INGESTER_MANAGEMENT
 export ANGZARR_TEST_ORDER_CALLS ANGZARR_TEST_STOCK_CALLS ANGZARR_TEST_POLICY_MANAGEMENT ANGZARR_TEST_PROJECTOR_MANAGEMENT ANGZARR_TEST_REACTOR_MANAGEMENT
 
 failed=()

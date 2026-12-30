@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 helm=${HELM:-helm}
-components=(agg-order agg-stock policy-order-deadline policy-order-stock projector-stock-reservations reactor-order-receipt)
+components=(agg-order agg-stock ingester-bank-payments policy-order-deadline policy-order-stock projector-stock-reservations reactor-order-receipt)
 declare -A schemes=([nats]=nats [rabbitmq]=amqp) ports=([nats]=4222 [rabbitmq]=5672)
 
 secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
@@ -27,9 +27,12 @@ case "$1" in
         kubectl rollout status "statefulset/$3" --timeout 120s
         kubectl create namespace shop
         kubectl label namespace shop pod-security.kubernetes.io/enforce=restricted
-        # The printer of the receipts, outside the shop: new, with nothing printed.
-        kubectl delete deployment/printer --ignore-not-found
-        sed "s|:TAG$|:$tag|" deploy/cluster/printer.yaml | kubectl apply --filename -
+        # The printer of the receipts and the bank, outside the shop: new, with nothing
+        # printed and nothing paid.
+        for outside in printer bank; do
+            kubectl delete "deployment/$outside" --ignore-not-found
+            sed "s|:TAG$|:$tag|" "deploy/cluster/$outside.yaml" | kubectl apply --filename -
+        done
         secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
         for component in "${components[@]}" agg-scheduler; do
@@ -64,7 +67,7 @@ case "$1" in
         ;;
     remove)
         kubectl delete namespace shop --ignore-not-found
-        kubectl delete --filename deploy/cluster/printer.yaml --ignore-not-found
+        kubectl delete --filename deploy/cluster/printer.yaml --filename deploy/cluster/bank.yaml --ignore-not-found
         ;;
     *)
         echo "$1 is none of install, upgrade, logs and remove" >&2
