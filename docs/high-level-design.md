@@ -72,6 +72,7 @@ What angzarr promises those who build on it:
 - **Close to bulletproof, without promising it.** Order, repeats, retries and recovery are hard in any system. angzarr takes them on once, so that no application has to. What will happen now and then in real use gets machinery. In a few limited situations, each needing a freak chain of events, it makes no such claim: they are named where they arise, and left for a person to repair, rather than given another moving part.
 - **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
+- **angzarr carries messages and does not read them.** A coordinator knows a message's type, its stream, its ids, its cause, its time and the name of its format: the [envelope](prior-art.md#envelope). What the message says belongs to the application. angzarr adds nothing to it, decides nothing by it, and cannot check, filter or protect it. Two things do open messages: the component library, which hands them to the business logic, and angzarr where the message is its own, such as an alarm or a deletion. `[proposed]`
 - **Exchangeable over built in.** Where enterprises differ, such as in brokers, stores and keys, angzarr defines an interface and a shared set of tests, not one product.
 - **Standards over our own.** An existing standard is used before anything is invented.
 
