@@ -178,15 +178,30 @@ impl Children {
     /// place, and the host knows. Before that, an event would still be given to the
     /// process that ends, and its call would break off, which is a try.
     fn loses(&self, name: &str) {
-        self.loses_by(name, Child::is_stopped);
+        self.loses_by(name, |child| {
+            child.is_stopped();
+            None
+        });
     }
 
-    /// The same, its process ended by `stopped`.
-    fn loses_by(&self, name: &str, stopped: fn(&Child)) {
+    /// The same, its process ended by `stopped`, or by what that started and answers.
+    fn loses_by(&self, name: &str, stopped: fn(&Child) -> Option<std::process::Child>) {
         let (child, before) = (self.child(name), self.ended(name));
         child.stays_away();
-        stopped(child);
-        until("its host knows", || self.ended(name) > before);
+        let mut killing = stopped(child);
+        until("its host knows", || {
+            let killed = killing.as_mut().map(|killing| killing.try_wait());
+            if let Some(Some(killed)) = killed.map(|killed| killed.expect("asked")) {
+                assert!(
+                    killed.success(),
+                    "{name}'s process was not killed: {killed}"
+                );
+            }
+            self.ended(name) > before
+        });
+        if let Some(mut killing) = killing {
+            assert!(killing.wait().expect("it ran").success());
+        }
     }
 
     fn child(&self, name: &str) -> &Child {
@@ -961,6 +976,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             given.retain(|one| one.of == of);
             assert_eq!(sequences(&given), [0, 1]);
             assert!(given.iter().all(|one| one.name == child::NEW), "{given:?}");
+            // However long the upcaster was away.
+            assert_eq!(children.tries(&first), 1, "{}", children.seen());
             done()
         },
     ),
@@ -1873,7 +1890,7 @@ fn a_projector_and_then_its_upcaster_that_end_in_a_call_cost_a_try_each() {
 fn an_event_that_comes_once_its_projector_is_lost_costs_no_try() {
     let mut children = a_projector_and_its_upcaster();
     let stream = an_order(1);
-    children.loses_by(PROJECTOR, Child::is_stopped_slowly);
+    children.loses_by(PROJECTOR, |child| Some(child.is_stopped_slowly()));
     children.records(&stream, "PlaceOrder", Vec::new());
     until("it is found away", || {
         children.unanswered(causes::NOT_RUNNING) >= 10
