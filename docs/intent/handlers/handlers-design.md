@@ -65,13 +65,13 @@ nothing up. Where other copies use the store, one of them may be at the event to
 compensation may be: when this handler has noted that it compensates the event, or when the event was read where its stream is. The note is
 [intent and reconciliation](../../prior-art.md#write-ahead-intent): it is written in the handler's own store before the compensation is sent, only if the handler still stands at the event,
 and saving the position clears it. Note and position are read together, just before each try of a command: if the handler no longer stands at the event, another copy has handled it, and
-this one drops the rest of its work. An event that the other coordinator cannot give may be the compensation, so that look fails, and the command is not sent *(proposed)*. If the look meets a delete of that stream, the compensation may have gone with it, so no command
+this one drops the rest of its work. An event that the other coordinator cannot give may be the compensation, so that look fails, and the command is not sent *(proposed)*. If the look finds that the stream was deleted since the event, wherever that stream is, the compensation may have gone with it, so no command
 of the event is sent any more, one that was never tried included; the event counts as handled, and the handler is told of the delete next *(proposed)*. So an event that comes for the first time costs its aggregate no call, and its commands go out also while that aggregate is away *(proposed)*.
 
 What stays, each time with a target that accepts what it refused before, so that the command and its compensation both stand:
 - **Two copies at one event.** One has looked, and its command is on its way while the other's is refused, noted and compensated: for as long as one try may take, 30 seconds unless the host
   says otherwise. Or the other way round: one is refused, the other's command is then accepted, and the first notes that it compensates before the second is done with the event: for as long as the handler
-  takes to answer the refusal.
+  takes to answer the refusal. A command that goes out so late may also be accepted after those of later events of the stream.
 - **A compensation that lands late.** The answer to it did not come, the event is handled again, and the look finds nothing yet. The command is sent; then the compensation is recorded. One copy is enough for that.
 - **The note is lost**: the handler's store was restored from an older copy, or moved by an export and import, while a compensation was out; or a release that keeps no such note compensated just before the
   upgrade. The event then comes with its message once more.

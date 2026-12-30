@@ -380,7 +380,7 @@ again itself, and what another copy makes progress on. While the broker is away,
 - **A dead letter is not tried by the clock**, nor what waits behind it. Once an operator throws the dead letter out, its stream is taken up like any other.
 - **A suspended handler's** streams are not opened. Once it is resumed they go on by themselves.
 - **What waits here for its next try** keeps its pauses.
-- **Two copies may come to one event**, as with a broker: when a handler takes longer than the look, or its target is away for both. One position is saved, each message is recorded once by its id, and a reactor records its start (Handlers).
+- **Two copies may come to one event**, as with a broker: when a handler takes longer than the look, or its target is away for both. That happens in a release too: a copy that starts takes up at once whatever waits, also what another is at. One position is saved, each message is recorded once by its id, and a reactor records its start (Handlers).
 - **The cost**: one small read for each handler and copy every 10 seconds, up to three more for each stream that waits. While a target is away, two copies try and alert twice as often. A handler that takes longer than about 20 seconds is run by a second copy too.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.

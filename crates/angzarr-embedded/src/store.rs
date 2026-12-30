@@ -336,6 +336,14 @@ impl<S: Store> StorePort<'_, S> {
             .await
     }
 
+    /// Whether `stream` still has its event at `sequence`: a delete takes it.
+    pub(crate) async fn has(&self, stream: &Cover, sequence: u64) -> Result<bool, StoreError> {
+        let stream = StreamRef::try_from(stream)?;
+        let alone = Some(sequence.saturating_add(1));
+        let read = angzarr_ports::EventStore::read(self.store, stream, sequence, alone).await?;
+        Ok(!read.pages.is_empty())
+    }
+
     pub(crate) async fn read_snapshot(
         &mut self,
         stream: &Cover,

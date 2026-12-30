@@ -965,30 +965,34 @@ struct Turn<'a> {
     compensates: bool,
 }
 
-/// Whether `port` has an event in `stream` that one of `ids` produced.
-async fn is_any_recorded<S: Store>(
+/// Whether the stream of `turn`'s event has what one of `ids` produced, or was deleted since
+/// the event: a delete takes that along, and whoever looks for it cannot tell whether it was
+/// there. `elsewhere` gives the events where another process has the stream, else `port` does.
+async fn is_any_caused<S: Store>(
     port: &mut StorePort<'_, S>,
-    stream: &Cover,
+    elsewhere: Option<&dyn DynEventRead>,
+    turn: Turn<'_>,
     ids: &[Uuid],
 ) -> Result<bool, StoreError> {
+    let (stream, at) = (turn.tries.stream, turn.event.pages.last());
+    let at = at.map(EventPage::plain_sequence);
+    if let Some(events) = elsewhere {
+        // It answers its events, and is not asked for an id.
+        let after = at.map_or(0, |at| at + 1);
+        let stream = StreamKey::try_from(stream)?;
+        return any_caused_by_or_deleted(events, (&stream, after), ids).await;
+    }
+    // By id, for to read on from the event would be to read the rest of a long stream for
+    // each of its events. Then the event: a delete that comes between the two is seen.
     for id in ids {
         if !port.find_command(stream, id).await?.is_empty() {
             return Ok(true);
         }
     }
-    Ok(false)
-}
-
-/// Whether `events` has one, after `turn`'s, that one of `ids` produced, or a delete: a
-/// process elsewhere answers its events, and is not asked for an id.
-async fn caused_elsewhere(
-    events: &dyn DynEventRead,
-    turn: Turn<'_>,
-    ids: &[Uuid],
-) -> Result<bool, StoreError> {
-    let after = (turn.event.pages.last()).map_or(0, |page| page.plain_sequence() + 1);
-    let stream = StreamKey::try_from(turn.tries.stream)?;
-    any_caused_by_or_deleted(events, (&stream, after), ids).await
+    match at {
+        Some(at) => Ok(!port.has(stream, at).await?),
+        None => Ok(false),
+    }
 }
 
 impl Turn<'_> {
@@ -1343,9 +1347,9 @@ impl<'k> Run<'k> {
     /// refused, and could take it now. Looked for only where one may be
     /// ([`Run::may_be_compensated`]); a fact and a delete are never refused.
     ///
-    /// Where another process has that stream and it was deleted since, the compensation
-    /// would be gone with the event, and nothing could undo the command: so it counts as
-    /// compensated, as if the delete had been met before the event `[proposed]`.
+    /// Where that stream was deleted since, the compensation would be gone with the event, and
+    /// nothing could undo the command: so it counts as compensated, as if the delete had been
+    /// met before the event `[proposed]`.
     ///
     /// [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
     async fn is_compensated<S: Store>(
@@ -1362,11 +1366,8 @@ impl<'k> Run<'k> {
         let ids = compensation_ids(declared, registry.catalog(), message.command_id(), stream);
         let mut tries = turn.tries.tries();
         loop {
-            let found = match registry.events_elsewhere(&stream.aggregate) {
-                Some(events) => caused_elsewhere(events, turn, &ids).await,
-                None => is_any_recorded(port, stream, &ids).await,
-            };
-            match found {
+            let elsewhere = registry.events_elsewhere(&stream.aggregate);
+            match is_any_caused(port, elsewhere, turn, &ids).await {
                 Ok(found) => return Ok(found),
                 Err(error) => tries.again(KernelError::Store(error)).await?,
             }

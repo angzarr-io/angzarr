@@ -645,6 +645,9 @@ pub trait Store: EventStore + SnapshotStore + PositionStore {
     /// shared database's says so. Then each copy looks regularly for what another left that is
     /// gone, and a reactor writes down that it is at work before it acts. By default no, and
     /// neither is done.
+    ///
+    /// **WARNING: a store that wraps another must pass this on.** Left at the default it turns
+    /// all of that off, and nothing says so.
     fn is_shared(&self) -> bool {
         false
     }
