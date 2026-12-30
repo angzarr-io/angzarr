@@ -762,6 +762,14 @@ impl DeadLetterStore for PostgresStore {
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.conn.exec().await?.next_passing(after).await
     }
+
+    /// Alone with the dead letters, as whatever else takes one.
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        let locks = Locks::shared().and(Locks::DEAD_LETTERS, true);
+        self.conn
+            .written(locks, async |ex| ex.discard(id).await)
+            .await
+    }
 }
 
 impl RuntimeStore for PostgresStore {

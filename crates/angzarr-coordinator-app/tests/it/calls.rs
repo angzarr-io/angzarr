@@ -55,7 +55,7 @@ const fn deleted(with: &'static str) -> Stands {
 }
 
 /// The calls, each by its service and its name.
-pub const CALLS: [(&str, Stands); 24] = [
+pub const CALLS: [(&str, Stands); 25] = [
     ("CommandHandlerCoordinatorService.Handle", Works),
     (
         "CommandHandlerCoordinatorService.HandleSync",
@@ -80,6 +80,7 @@ pub const CALLS: [(&str, Stands); 24] = [
     ("SuspensionAdminService.ResumeSuspension", Works),
     ("DeadLetterQueueService.ListDeadLetters", Works),
     ("DeadLetterQueueService.ReplayDeadLetters", Works),
+    ("DeadLetterQueueService.DiscardDeadLetter", Works),
     ("ReadinessAdminService.ListComponentReadiness", NOT_BUILT),
     ("ReadinessAdminService.GetComponentReadiness", Works),
     ("ReadinessAdminService.GetRuntimeReadiness", Works),
@@ -97,7 +98,7 @@ pub const SENT: [(&str, Stands); 3] = [
     ("a handler's fact", Works),
     (
         "a handler's delete",
-        deleted("a delete, in a build that deletes nothing"),
+        deleted("ANGZARR_REASON_DELETES_NOT_ENABLED"),
     ),
 ];
 

@@ -10,7 +10,7 @@ use angzarr_embedded::markup::{AggregateRoot as _, DomainMessage, pack_message};
 use angzarr_embedded::testing::{Attended, Logged, MemoryStore, mark};
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{
-    CommandBook, Cover, EventPage, FactOrigin, ReferenceBook, Sequence, Uuid,
+    CommandBook, Cover, DeleteStreamRequest, EventPage, FactOrigin, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_embedded::{
     Any, CommandBookExt as _, DeadLetterStore as _, EventStore as _, Kernel, PositionKey,
@@ -355,25 +355,28 @@ async fn a_fact_sent_again_after_a_crash_is_recorded_once() {
 
 /// Why: a deleted stream takes nothing more, so an operator who deletes a
 /// scheduler's stream ends the alarms of a target that lives on. The policy goes
-/// on, with no dead letter to put back: an alert is all that says it.
+/// on; a dead letter keeps which message was not taken, and its line in the log says why.
 #[tokio::test]
 async fn a_deleted_scheduler_stream_sets_no_alarm_again() {
     let mut shop = Shop::new(Has::All).await;
     let order = cover("order", 1);
     let scheduler = schedule(&order);
     shop.send(&order, PlaceOrder { pay_by: at(900) }).await;
-    let stream = StreamRef::try_from(&scheduler).expect("a stream");
-    let (now, id) = shop.next();
-    let removed = shop.kernel.purge(&shop.store, stream, 1, &id, now).await;
-    assert_eq!(removed.expect("deleted"), 1);
+    let request = DeleteStreamRequest {
+        stream: Some(scheduler.clone()),
+        request_id: Some(shop.next().1),
+        ..Default::default()
+    };
+    let deleted = shop.kernel.delete_stream(&shop.store, &request).await;
+    deleted.expect("deleted");
     let left = shop.pages(&scheduler).await;
 
     shop.send(&order, PlaceOrder { pay_by: at(1_200) }).await;
     assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderPlaced"]);
     assert_eq!(shop.pages(&scheduler).await, left, "no alarm is set");
-    assert_eq!(shop.letters().await, Vec::<String>::new());
-    let mut alerts = shop.logged.of(log::COMMAND);
-    alerts.retain(|line| line.level.as_str() == "ERROR");
-    let why: Vec<_> = alerts.iter().map(|line| line.field(log::REASON)).collect();
+    assert_eq!(shop.letters().await, ["policy-order-payment-deadline"]);
+    let mut refused = shop.logged.of(log::COMMAND);
+    refused.retain(|line| line.level.as_str() == "WARN");
+    let why: Vec<_> = refused.iter().map(|line| line.field(log::REASON)).collect();
     assert_eq!(why, [Some("ANGZARR_REASON_STREAM_PURGED")]);
 }

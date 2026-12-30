@@ -366,8 +366,8 @@ fn letter_as_before(w: &mut Coordinator) {
     assert_eq!(*event, present(w, HANDLED));
     assert_eq!(*failures, 4);
     assert_eq!((first.at, latest.at), (recorded_at(10), recorded_at(11)));
-    assert_eq!(first.why, Why::Reason(why()));
-    assert_eq!(latest.why, Why::Reason(why()));
+    assert_eq!(first.why, Why::from(why()));
+    assert_eq!(latest.why, Why::from(why()));
 }
 
 /// A new file beside the App's, as the earlier release left it: at its schema,

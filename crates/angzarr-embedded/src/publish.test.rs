@@ -399,9 +399,8 @@ async fn a_delete_is_sent_as_any_event_and_waits_for_nothing_it_took() {
     let handlers = world.running().await;
     world.commit(1).await;
     world.commit(2).await;
-    let (stream, request) = (account(), toys::command_id(40));
-    let purged = (world.kernel).purge(&*world.store, sref(&stream), 2, &request, toys::at(40));
-    assert_eq!(purged.await, Ok(2));
+    let stream = account();
+    toys::deletes(&world.kernel, &*world.store, &stream, 2).await;
     handlers.quiet().await;
     assert_eq!(broker.sequences_of(&stream), [2]);
     assert_eq!(broker.pages_of(&stream), pages(&*world.store, &stream));
@@ -428,9 +427,8 @@ async fn nothing_that_was_deleted_is_sent_after_the_send_under_way() {
     // The first alone is a turn, and the four that came meanwhile are the next.
     broker.hangs_from(Some(1));
     at_it().await;
-    let (stream, request) = (account(), toys::command_id(40));
-    let purged = (world.kernel).purge(&*world.store, sref(&stream), 5, &request, toys::at(40));
-    assert_eq!(purged.await, Ok(5));
+    let stream = account();
+    toys::deletes(&world.kernel, &*world.store, &stream, 5).await;
     at_it().await;
     broker.hangs(false);
     handlers.quiet().await;

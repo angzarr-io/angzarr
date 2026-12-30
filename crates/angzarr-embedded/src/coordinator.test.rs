@@ -697,10 +697,10 @@ mod snapshot {
             .ready()
             .unwrap();
         let cache = crate::StateCache::new(64 * 1024);
-        cache.put(&stream, &poisoned("v2", 555), None);
+        cache.put(&stream, &poisoned("v2", 555), None, cache.began());
         assert_eq!(cents_cached(&store, &cache), 555, "the cached state");
         let stale = crate::StateCache::new(64 * 1024);
-        stale.put(&stream, &poisoned("v1", 555), None);
+        stale.put(&stream, &poisoned("v1", 555), None, stale.began());
         assert_eq!(
             cents_cached(&store, &stale),
             999,
@@ -722,7 +722,7 @@ mod snapshot {
             sequence: Some(crate::v1::Sequence::at(5)),
             ..poisoned("v2", 555)
         };
-        cache.put(&stream, &ahead, None);
+        cache.put(&stream, &ahead, None, cache.began());
         assert_eq!(cents_cached(&store, &cache), 100, "folded from 0");
         assert_eq!(cache.held(), 0, "{cache:?}");
     }

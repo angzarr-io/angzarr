@@ -66,16 +66,17 @@ answers "$rabbitmq" rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
 export ANGZARR_TEST_RABBITMQ_CONTAINER=$rabbitmq ANGZARR_TEST_RABBITMQ_ENGINE=$engine
 
 echo "with $engine"
-features=server
 tests() {
     gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
         --package angzarr-coordinator-app --features "$features" "$@"
 }
-# Those over RabbitMQ one at a time: they share the server, and one kills it.
+# The ordinary build of the program, which does not start the shop's policy: that one
+# declares deletes. The shop's own tests run it on the build that makes them.
 rc=0
-tests -E 'not test(/_over_rabbitmq/)' || rc=$?
-tests --test-threads 1 -E 'test(/_over_rabbitmq/)' || rc=$?
-# The other build of the program, which deletes streams for good.
+features=server
+tests -E 'not test(/^(deletes::purging|held|hung|receipts|released|shop|telemetry|upcaster)::/)' || rc=$?
 features=server,purge
-tests -E 'test(/^(calls|deletes::purging)::/)' || rc=$?
+# Those over RabbitMQ one at a time: they share the server, and one kills it.
+tests -E 'not test(/_over_rabbitmq|::an_ordinary_program_/)' || rc=$?
+tests --test-threads 1 -E 'test(/_over_rabbitmq/)' || rc=$?
 exit "$rc"

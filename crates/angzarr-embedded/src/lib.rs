@@ -286,7 +286,7 @@ pub use client::{Accepted, SendOptions};
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
-pub use dead_letters::{list_dead_letters, put_back_unopened, PutBack};
+pub use dead_letters::{discard_unopened, list_dead_letters, put_back_unopened, PutBack};
 pub use digest::Folded;
 pub use error::{
     class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, UpcastError,
@@ -725,6 +725,9 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             component: component(),
             from_type: "toy.v0.Credited".to_string(),
             to_type: "toy.v9.Bonus".to_string(),
+        },
+        Misconfigured::DeletesNotEnabled {
+            component: component(),
         },
         Misconfigured::IngesterSendsCommand {
             component: "ingester-payments".to_string(),

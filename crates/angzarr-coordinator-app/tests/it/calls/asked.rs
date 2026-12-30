@@ -5,14 +5,15 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
-use angzarr_component_serve_app::adapters;
+use angzarr_component_serve_app::default_reservation::DefaultReservation;
 use angzarr_component_serve_app::domain::shop::v1::{
     AggregateRoot as _, Bug, OrderClient, OrderPlaced, OrderRoot, Outputs, ReactorContext,
     Receipts, ReceiptsSends, Verdict,
 };
+use angzarr_component_serve_app::{adapters, descriptors};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    AggregateFrom, CatchUpBehind, CatchUpRequest, DeregisterAdminRequest, EndStreamRequest,
-    GetComponentReadinessRequest, GetRuntimeReadinessRequest, IngestRequest,
+    AggregateFrom, CatchUpBehind, CatchUpRequest, DeregisterAdminRequest, DiscardDeadLetterRequest,
+    EndStreamRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest, IngestRequest,
     ListAdminRegistrationsRequest, ListComponentReadinessRequest, ListDeadLettersRequest,
     ListStreamsRequest, PositionRequest, Query, RegisterAdminRequest, ReplayDeadLettersRequest,
     ResumeSuspensionRequest, SubscribeRequest, SuspendAggregateRequest, SuspendStreamRequest,
@@ -28,11 +29,15 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
-    Cover, DeleteStreamRequest, ReadinessCondition, RuntimeCondition, Uuid,
+    AngzarrDeadLetter, Cover, DeleteStreamRequest, ReadinessCondition, RuntimeCondition, Uuid,
+    component_descriptor::Kind,
 };
-use angzarr_embedded::{SendOptions, type_name};
+use angzarr_embedded::{
+    GeneratedDescriptors as _, Misconfigured, Registry, SendOptions, type_name,
+};
 use angzarr_proto_status::from_status;
 use tokio::sync::{mpsc, watch};
+use tonic::transport::Channel;
 use tonic::{Response, Status};
 
 use super::{CALLS, SENT, Stands};
@@ -45,6 +50,7 @@ const RECEIPTS: &str = "reactor-order-receipt";
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
 const ENDED: &str = "io.angzarr.v1.StreamEnded";
+const DELETE: &str = "io.angzarr.v1.DeleteStreamRequest";
 const DELETED: &str = "io.angzarr.v1.StreamDeleted";
 
 /// At how many streams the core stops for good, unless it is told otherwise.
@@ -280,16 +286,8 @@ async fn a_handler_that_fails(world: &mut World, asked: &mut Asked) {
     until("it is suspended", async || suspended().await.then_some(())).await;
     asked.works("ReadinessAdminService.GetComponentReadiness");
 
-    let mut queue = DeadLetterQueueServiceClient::new(at.clone());
-    let first = ListDeadLettersRequest {
-        stream: Some(order(broken.start)),
-        ..Default::default()
-    };
-    let listed = queue.list_dead_letters(first).await.expect("listed");
-    let letters = listed.into_inner().dead_letters;
-    let [letter] = letters.as_slice() else {
-        panic!("one dead letter: {letters:?}");
-    };
+    let queue = DeadLetterQueueServiceClient::new(at.clone());
+    let letter = only_letter(&queue, order(broken.start)).await;
     assert_eq!(letter.handler, RECEIPTS);
     asked.works("DeadLetterQueueService.ListDeadLetters");
 
@@ -306,22 +304,70 @@ async fn a_handler_that_fails(world: &mut World, asked: &mut Asked) {
     assert_eq!(next(&mut handles, 1).await, [order(3).root]);
     asked.works("SuspensionAdminService.ResumeSuspension");
 
-    let which = Some(replay_dead_letters_request::Which::Id(letter.id));
+    replayed(&queue, letter.id).await;
+    assert_eq!(next(&mut handles, 1).await, [order(broken.start).root]);
+    asked.works("DeadLetterQueueService.ReplayDeadLetters");
+    a_letter_thrown_out(&queue, order(broken.start + 1), asked).await;
+}
+
+/// The dead letter `id` is handled as an operator puts it back.
+async fn replayed(queue: &DeadLetterQueueServiceClient<Channel>, id: i64) {
+    let which = Some(replay_dead_letters_request::Which::Id(id));
+    let mut queue = queue.clone();
     let replayed = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
     let mut replayed = replayed.await.expect("begun").into_inner();
     let answer = replayed.message().await.expect("tried").expect("one");
     let outcome = answer.outcome;
     let done = matches!(outcome, Some(replayed_dead_letter::Outcome::Handled(_)));
     assert!(done, "{outcome:?}");
-    assert_eq!(next(&mut handles, 1).await, [order(broken.start).root]);
-    asked.works("DeadLetterQueueService.ReplayDeadLetters");
+}
+
+/// The dead letters of `stream`.
+async fn letters(
+    queue: &DeadLetterQueueServiceClient<Channel>,
+    stream: Cover,
+) -> Vec<AngzarrDeadLetter> {
+    let its = ListDeadLettersRequest {
+        stream: Some(stream),
+        ..Default::default()
+    };
+    let listed = queue.clone().list_dead_letters(its).await;
+    listed.expect("listed").into_inner().dead_letters
+}
+
+/// The one dead letter of `stream`.
+async fn only_letter(
+    queue: &DeadLetterQueueServiceClient<Channel>,
+    stream: Cover,
+) -> AngzarrDeadLetter {
+    let mut letters = letters(queue, stream).await;
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    letters.remove(0)
+}
+
+/// An operator throws out the one dead letter of `stream`.
+async fn a_letter_thrown_out(
+    queue: &DeadLetterQueueServiceClient<Channel>,
+    stream: Cover,
+    asked: &mut Asked,
+) {
+    let letter = only_letter(queue, stream.clone()).await;
+    let thrown_out = DiscardDeadLetterRequest { id: letter.id };
+    let discarded = queue.clone().discard_dead_letter(thrown_out).await;
+    discarded.expect("thrown out");
+    assert_eq!(letters(queue, stream).await, []);
+    asked.works("DeadLetterQueueService.DiscardDeadLetter");
 }
 
 /// The policy, in a pod of its own, reserves stock, tells an order that there is too
-/// little, and has the stock of an item deleted.
+/// little, and has the stock of an item deleted. The ordinary build does not start it, as
+/// it declares deletes; there one that declares none stands in for it.
 async fn what_a_handler_sends(world: &mut World, asked: &mut Asked) {
-    let lines = Lines::default();
-    world.restart_coordinator(POLICY, &lines).await;
+    if !cfg!(feature = "purge") {
+        a_policy_that_deletes_is_not_started(world, asked).await;
+        world.stand_in(POLICY, keeping_all);
+        world.restart_coordinator(POLICY, &Lines::default()).await;
+    }
     world.callers.receives("chair", 5).await;
     world.callers.orders(11, "chair", 3).await;
     assert_eq!(world.reserved("chair", 1).await, [3]);
@@ -332,27 +378,36 @@ async fn what_a_handler_sends(world: &mut World, asked: &mut Asked) {
     assert_eq!(until("the order is told", told).await, [PLACED, SHORT]);
     asked.works("a handler's fact");
 
-    world.callers.recalls(13, "chair").await;
     if cfg!(feature = "purge") {
+        world.callers.recalls(13, "chair").await;
         let all = async || world.callers.all_of("chair").await;
         let deleted = async || all().await.filter(|events| events == &[DELETED]);
         until("the stock is deleted", deleted).await;
         asked.works("a handler's delete");
-        return;
     }
+}
+
+/// The policy's coordinator says that it has no use for one that deletes.
+async fn a_policy_that_deletes_is_not_started(world: &mut World, asked: &mut Asked) {
     let Some((delete, Stands::Refused { with, .. })) = SENT.last() else {
         panic!("this build deletes nothing");
     };
-    let said = async || {
-        lines
-            .all()
-            .iter()
-            .any(|line| line.contains(with))
-            .then_some(())
-    };
-    until("the log says that it is not sent", said).await;
-    assert_eq!(world.callers.all_of("chair").await.expect("read").len(), 2);
+    let lines = Lines::default();
+    world.replace_coordinator(POLICY, &lines).await;
+    let said = || lines.all().iter().any(|line| line.contains(with));
+    until("the log says so", async || said().then_some(())).await;
     asked.refused(delete, *with);
+}
+
+/// The shop's policy, which declares every message of its own but the delete.
+fn keeping_all(registry: &mut Registry) -> Result<(), Misconfigured> {
+    let mut descriptor = descriptors::DESCRIPTORS.descriptor(POLICY)?;
+    let Some(Kind::Policy(policy)) = &mut descriptor.kind else {
+        panic!("a policy: {descriptor:?}");
+    };
+    policy.sends.retain(|sent| sent != DELETE);
+    let policy = adapters::Reservation(DefaultReservation);
+    registry.policy(descriptor, policy).map(|_| ())
 }
 
 /// Order 2 ends, and takes nothing more.
@@ -421,16 +476,16 @@ async fn not_offered(world: &World, asked: &mut Asked) {
     asked.refuses("AdminRegistryService.ListAdminRegistrations", all.await);
 }
 
-/// The policy's business process ends, and its coordinator says that it has none.
+/// The stock's business process ends, and its coordinator says that it has none.
 async fn a_process_that_is_lost(world: &mut World, asked: &mut Asked) {
-    let at = channel(world.management(POLICY));
+    let at = channel(world.management("stock"));
     let conditions = async || {
         let mut readiness = ReadinessAdminServiceClient::new(at.clone());
         let stands = readiness.get_runtime_readiness(GetRuntimeReadinessRequest::default());
         stands.await.expect("answered").into_inner().conditions
     };
     assert_eq!(conditions().await, [0; 0], "all is well");
-    world.loses(POLICY);
+    world.loses("stock");
     let lost = [i32::from(RuntimeCondition::Unregistered)];
     let told = async || (conditions().await == lost).then_some(());
     until("it is told", told).await;

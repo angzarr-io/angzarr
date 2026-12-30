@@ -13,8 +13,10 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::deletes::{deletes, is_gone};
+use crate::tests::ended_streams::ends;
 use crate::tests::failed_messages::{away, goes_on, waits};
 use crate::tests::on_tasks::starts_again;
+use crate::tests::over::names_each;
 use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Reaction, Root, Script, Translation};
 use crate::tests::policy_facts::{reached, the_events_letter};
@@ -64,6 +66,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r#"^the policy "(\w+)", which declares that it sends deletes, answers a customer's "ContractExpired" with a delete of that same customer and a delete of order "([\w-]+)"$"#,
+        |w, c| {
+            let header = customers(c.arg(0), "order");
+            // Its own named first: what goes last is no matter of order.
+            for stream in [customer(w), w.cover("order", c.text(1))] {
+                w.write(&stream, &["Noted"]);
+                reacts(w, &header, delete_on(EXPIRED, &stream));
+            }
+            script(w).sends_deletes = true;
+            done()
+        },
+    ),
+    given(
         r"^its refusal callback compensates with a (\w+) fact$",
         |w, c| {
             let name = last_policy(w).name;
@@ -85,12 +100,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"billing" handles CloseAccount, and then customer "cust-1" is deleted, its delete naming that "ContractExpired" as its cause, and "(\w+)" is handed that delete$"#,
+        r#"^(?:"billing" handles CloseAccount|order "([\w-]+)" is deleted), and then customer "cust-1" is deleted, its delete naming that "ContractExpired" as its cause, and "(\w+)" is handed that delete$"#,
         |w, c| {
             let customer = customer(w);
-            closed_then_deleted(w, &customer);
+            match c.text(0) {
+                "" => closed_then_deleted(w, &customer),
+                order => {
+                    let order = w.cover("order", order);
+                    assert!(is_gone(w, &order) && is_gone(w, &customer));
+                    goes_before(w, &order, &customer);
+                    assert_eq!(w.letters(), []);
+                }
+            }
             names_its_event(w, &customer);
-            assert_eq!(w.position(c.text(0), &customer), 3, "past its delete");
+            assert_eq!(w.position(c.text(1), &customer), 3, "past its delete");
             let handed = script(w).sources.pop().expect("handed");
             assert!(tombstone::is(&handed.pages[0]), "{handed:?}");
             done()
@@ -157,9 +180,42 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2507
+    given(
+        r#"^the (policy|reactor) "(\w+)", which declares that it sends deletes, answers a customer's "ContractExpired" with a delete of order "([\w-]+)" and a CloseAccount command for "billing" "([\w-]+)", which was ended$"#,
+        |w, c| {
+            Box::pin(async move {
+                let header = customers(c.arg(1), "billing");
+                let order = w.cover("order", c.text(2));
+                w.write(&order, &["Noted"]);
+                reacts(w, &header, delete_on(EXPIRED, &order));
+                let account = Root::Named(c.arg(3));
+                reacts(w, &header, reaction(EXPIRED, "billing", CLOSE, account));
+                let def = w.policies.last_mut().expect("just added");
+                def.reactor = c.text(0) == "reactor";
+                locked(&def.script).sends_deletes = true;
+                let account = w.cover("billing", c.text(3));
+                w.write(&account, &["AccountOpened"]);
+                ends(w, &account).await;
+            })
+        },
+    ),
+    then(r#"^order "([\w-]+)" is deleted$"#, |w, c| {
+        assert!(is_gone(w, &w.cover("order", c.text(0))));
+        done()
+    }),
+    then(
+        r#"^one dead letter holds the "(\w+)" event, with reason (\w+) naming "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            the_events_letter(w, c.text(0), c.text(1));
+            names_each(&w.letters()[0], &[(c.text(1), c.text(2), c.text(3))]);
+            assert_eq!(w.position(&last_policy(w).name, &customer(w)), 1, "past it");
+            done()
+        },
+    ),
     // C-1713
     given(
-        r#"^a policy "(\w+)" answers a customer's "ContractExpired" with a delete of order "([\w-]+)", and (there is no such order|the order was deleted before|the process that holds the order cannot delete)$"#,
+        r#"^a policy "(\w+)" answers a customer's "ContractExpired" with a delete of order "([\w-]+)", and (there is no such order|the order was deleted before|the order was ended|the process that holds the order cannot delete)$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(1));
@@ -172,14 +228,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     w.write(&order, &["OrderPlaced"]);
                     return deletes(w, &order).await;
                 }
+                if c.text(2) == "the order was ended" {
+                    w.write(&order, &["OrderPlaced"]);
+                    return ends(w, &order).await;
+                }
                 let remote = Remote::holding(&order, &["OrderPlaced"]).of_a_plain_build();
                 w.remotes.insert("order".to_string(), remote);
             })
         },
     ),
     then(
-        r"^the event counts as handled, and nothing is dead-lettered$",
-        |w, _| {
+        r"^(the order is deleted, )?the event counts as handled, and nothing is dead-lettered$",
+        |w, c| {
+            assert!(c.text(0).is_empty() || is_gone(w, &w.order()));
             let name = last_policy(w).name;
             assert_eq!(w.position(&name, &customer(w)), 1);
             assert_eq!(w.letters(), []);
@@ -433,7 +494,7 @@ fn names_its_event(w: &Coordinator, stream: &Cover) {
 }
 
 /// Whether the policy was handed an `event`.
-fn was_handed(w: &Coordinator, event: &str) -> bool {
+pub(crate) fn was_handed(w: &Coordinator, event: &str) -> bool {
     let script = script(w);
     let mut pages = script.sources.iter().flat_map(|book| &book.pages);
     pages.any(|page| {

@@ -1,13 +1,19 @@
 //! The program that is built to purge.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use angzarr_component_serve_app::adapters;
 use angzarr_component_serve_app::domain::shop::v1::{
     Bug, OrderPlaced, Outputs, ReactorContext, Receipts, ReceiptsSends, Verdict,
 };
+use angzarr_embedded::angzarr_ports::{RuntimeStore as _, Suspended, Suspension};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::EndStreamRequest;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
-use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
+use angzarr_embedded::{StreamRef, Timestamp};
+use angzarr_embedded_host::TokioTime;
+use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection, PgPool};
+use angzarr_store_postgres::{PostgresConnections, PostgresStore, Settings};
 use tokio::io::copy;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -105,6 +111,62 @@ async fn an_operator_removes_a_stream_and_each_handler_is_told() {
     let told = tokio::time::timeout(crate::program::SAFETY_NET, reactors.recv()).await;
     assert_eq!(told.expect("the reactor is told"), Some(order(1)));
     shown(&world).await;
+}
+
+/// Why (BUS-STUCK-008, STORE-DELETE-001): the stock that an order asks for may be over, in
+/// another pod, and no wait brings it back: each order after it is to go on, with a dead
+/// letter for a person. That has the order's event in it, in the policy's own database,
+/// which the order's delete does not reach: it is to go with what the broker tells of the
+/// delete, though the policy is suspended and handed nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_of_a_stock_that_is_over_holds_none_up_and_goes_with_its_delete() {
+    let world = World::open("over", Broker::nats()).await;
+    for item in ["lamp", "rug", "chair"] {
+        world.callers.receives(item, 5).await;
+    }
+    let ends = EndStreamRequest {
+        stream: Some(stock("lamp")),
+        request_id: Some(Uuid::from_bytes([8; 16])),
+        ..Default::default()
+    };
+    let mut admin = StreamAdminServiceClient::new(channel(world.management("stock")));
+    admin.end_stream(ends).await.expect("ended");
+    let deleted = asked(world.management("stock"), request(stock("rug"))).await;
+    deleted.expect("deleted");
+
+    world.callers.orders(1, "lamp", 3).await;
+    world.callers.orders(2, "rug", 3).await;
+    for n in [1, 2] {
+        let added = world.callers.adds(n, "chair", 100 + n).await;
+        assert_eq!(added, Ok(()));
+    }
+    assert_eq!(world.reserved("chair", 2).await, [1, 1], "each goes on");
+    let database = world.database(POLICY);
+    let counts = dead_letters_and_position(&world).await;
+    assert_eq!(counts, (2, 2), "one for each stock that is over");
+    for item in ["lamp", "rug"] {
+        assert!(holds(&database, item).await, "{item}");
+    }
+
+    let pool = PgPool::connect(&database).await.expect("Postgres answers");
+    let connections = PostgresConnections::new(pool, Arc::new(TokioTime::new()));
+    let store = PostgresStore::open(connections, Settings::default()).await;
+    let suspended = order(1);
+    let suspended = StreamRef::try_from(&suspended).expect("a stream");
+    let suspended = Suspended {
+        suspension: Suspension::of_stream(suspended, POLICY),
+        since: Timestamp::UNIX_EPOCH,
+    };
+    let store = store.expect("opened");
+    (store.suspend(&suspended).await).expect("suspended");
+    for (n, item) in [(1, "lamp"), (2, "rug")] {
+        let deleted = asked(world.management("order"), request(order(n))).await;
+        deleted.expect("deleted");
+        let gone = async || (!holds(&database, item).await).then_some(());
+        until("the policy's database has nothing of it", gone).await;
+    }
+    assert_eq!(dead_letters_and_position(&world).await.0, 0);
+    world.close().await;
 }
 
 /// Why (HANDLER-DELETE-001): a policy's answer may be a delete, wherever the stream is.

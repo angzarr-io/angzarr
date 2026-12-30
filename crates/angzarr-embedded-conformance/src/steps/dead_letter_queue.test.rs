@@ -49,6 +49,8 @@ pub(crate) struct Dlq {
     pub(crate) every: Vec<Vec<AngzarrDeadLetter>>,
     /// What was told of each letter put back last, or why it was refused.
     told: Option<Result<Vec<ReplayedDeadLetter>, CodedError>>,
+    /// What he was answered as he threw one out.
+    pub(crate) thrown_out: Option<Result<(), CodedError>>,
 }
 
 impl Dlq {
@@ -57,6 +59,7 @@ impl Dlq {
         let refused = [
             self.listed.as_ref().map(|listed| listed.as_ref().err()),
             self.told.as_ref().map(|told| told.as_ref().err()),
+            self.thrown_out.as_ref().map(|gone| gone.as_ref().err()),
         ];
         let mut called = refused.into_iter().flatten();
         called.next().map(|refused| refused.expect("it is refused"))
@@ -102,7 +105,7 @@ pub(crate) fn numbered(w: &mut Coordinator, n: i64, (handler, stream): (&str, &C
     w.dlq.numbers.insert(n, id_of(letter));
 }
 
-fn id_of(letter: &Letter) -> i64 {
+pub(crate) fn id_of(letter: &Letter) -> i64 {
     i64::try_from(letter.id.0).expect("an id")
 }
 
@@ -170,6 +173,16 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
     w.dlq.after = w.letters();
 }
 
+/// The letter that a scenario numbers `n`, thrown out.
+pub(crate) async fn throws_out(w: &mut Coordinator, n: i64) {
+    w.begin();
+    let store = store(w);
+    let kernel = w.kernel(&Arc::new(w.registry()));
+    let call = kernel.kernel().discard_dead_letter(&store, w.dlq.id(n));
+    let gone = w.heard(kernel.during(&store, call)).await;
+    w.dlq.thrown_out = Some(gone);
+}
+
 /// The events `handler`, a projector, was handed, by stream, in order.
 fn handed(w: &Coordinator, handler: &str, stream: &Cover) -> Vec<String> {
     let projector = inline_named(w, handler).expect("a projector");
@@ -199,8 +212,8 @@ fn nothing_is_handed(w: &Coordinator) {
 
 fn why(failure: &DeadLetterFailure) -> &angzarr_embedded::v1::Diagnostic {
     match &failure.why {
-        Some(Why::Reason(reason)) => reason,
-        other => panic!("a reason: {other:?}"),
+        Some(Why::Reasons(reasons)) if reasons.items.len() == 1 => &reasons.items[0],
+        other => panic!("one reason: {other:?}"),
     }
 }
 
@@ -377,6 +390,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         forgets_what_was_handed(w);
         done()
     }),
+    given(r"^dead letter (\d+) was thrown out before$", |w, c| {
+        Box::pin(async move {
+            throws_out(w, c.arg(0)).await;
+            assert_eq!(w.dlq.thrown_out.take(), Some(Ok(())));
+            forgets_what_was_handed(w);
+        })
+    }),
     given(
         r#"^"(\w+)" has since handled the event of dead letter (\d+), which so left the DLQ$"#,
         |w, c| {
@@ -461,6 +481,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r"^the operator puts back dead letter (\d+)$", |w, c| {
         let which = Which::Id(w.dlq.id(c.arg(0)));
         Box::pin(async move { puts_back(w, Some(which)).await })
+    }),
+    when(r"^the operator throws out dead letter (\d+)$", |w, c| {
+        Box::pin(async move { throws_out(w, c.arg(0)).await })
     }),
     when(
         r#"^the operator puts back all dead letters of (order )?"([\w-]+)"$"#,

@@ -968,9 +968,7 @@ async fn a_stored_event_of_an_edition_runs_no_effect_and_is_dead_lettered() {
     let [letter] = &crate::toys::letters(&store)[..] else {
         panic!("one letter: {:?}", letters(&store));
     };
-    let crate::Why::Reason(why) = &letter.latest.why else {
-        panic!("a reason: {:?}", letter.latest.why);
-    };
+    let why = crate::toys::last_reason(letter);
     let unknown = crate::v1::DiagnosticArg::text("cause", "angzarr-router-unknown-edition");
     assert!(why.typed_args.contains(&unknown), "{why:?}");
 }

@@ -59,7 +59,8 @@ as the refusal's message says.
 | 0025 | When a dead letter's latest failure was, if it can pass by itself (`dead_letters.passing_at`, NULL of a permanent one), with the index that finds the one that failed the longest ago. |
 | 0026 | No reactors' states: their table with its triggers, and any row still in it. |
 | 0027 | Who has yet to have which event (`outbox`), with the index that a deleted event's entries are found by. |
-| 0028 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
+| 0028 | A dead letter that holds nothing up (`dead_letters.behind`), and why a try failed as a list of reasons. |
+| 0029 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
 position is at. A failure there again counts on the dead letter it finds
@@ -132,6 +133,12 @@ event. A row comes in the event's own transaction, and goes in the one in which 
 hearer has the event or the event is deleted. The migration adds the table empty: a
 store that is brought up to it knows of nothing that waited before, which a backfill of
 each handler finds.
+
+Migration 0028 gives `dead_letters` the column `behind` (angzarr-ports' `Letter`): a
+dead letter whose handler has gone on past the event holds nothing up, so a stream may
+have several, and the write that moves the position leaves them. It makes the table anew,
+each dead letter as it was, and keeps the last id given. Why each failed becomes a list
+(`DiagnosticList`) of the one reason that it held (`Diagnostic`).
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone.

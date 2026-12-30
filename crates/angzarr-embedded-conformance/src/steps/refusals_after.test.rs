@@ -18,8 +18,10 @@ use crate::tests::compensated::{answers, buy_in, crashes_after, holds};
 use crate::tests::deletes::{handed, is_gone};
 use crate::tests::ended_streams::ends;
 use crate::tests::on_tasks::starts_again;
+use crate::tests::over::names_each;
 use crate::tests::policies::{last_policy, reaction};
 use crate::tests::policy::{bare, locked, Root, Translation};
+use crate::tests::policy_facts::the_events_letter;
 use crate::tests::refusals::{insufficient_funds, unrecorded};
 use crate::tests::world::Coordinator;
 
@@ -162,11 +164,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the ended buy-in records nothing of what it compensates with, which is logged and alerted$",
-        |w, _| {
-            unrecorded(w, ("buy-in", DECLINE), AngzarrReason::StreamEnded);
+        r#"^the ended buy-in records nothing of what it compensates with: a dead letter of the (?:policy|reactor) "(\w+)" holds that end, with reason (\w+), and an alert is raised$"#,
+        |w, c| {
             assert_eq!(w.pages(&buy_in(w)).len(), 2, "its start and its end");
-            assert_eq!(w.letters(), []);
+            the_events_letter(w, ENDED, c.text(1));
+            let letter = &w.letters()[0];
+            assert_eq!(letter.handler, c.text(0));
+            names_each(letter, &[(c.text(1), "buy-in", "the-buy-in")]);
+            assert_eq!(w.alerts(), [c.text(1)]);
             done()
         },
     ),

@@ -44,8 +44,8 @@ pub enum Positions {
     StartUntil,
 }
 
-/// Dead letters: one of a handler and a stream at
-/// most, `id` the store's row number.
+/// Dead letters: one that holds a handler at a stream's event at most, and one of each
+/// event behind it, `id` the store's row number.
 #[derive(Iden, Clone, Copy, PartialEq)]
 pub enum DeadLetters {
     Table,
@@ -65,6 +65,7 @@ pub enum DeadLetters {
     LatestWhy,
     Counts,
     PassingAt,
+    Behind,
     PayloadFormat,
 }
 

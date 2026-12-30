@@ -268,7 +268,8 @@ async fn silent_database() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
 
 /// Why: the pod has a fixed time for its whole stop, in which the business process ends
 /// too. A stop that waited for a database that does not answer would use that up, and the
-/// process would be killed in its work.
+/// process would be killed in its work. Whether the log says that the database was given up
+/// depends on what was open as its pool closed (`src/store.test.rs` has each order).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_that_does_not_answer_holds_up_no_stop() {
     let (at, mut asked) = silent_database().await;
@@ -285,9 +286,6 @@ async fn a_database_that_does_not_answer_holds_up_no_stop() {
     // A second for each of what it lets go of, as the time for the work is over.
     let took = stops.elapsed();
     assert!(took < Duration::from_secs(4), "{took:?}");
-    let left = async || (lines.all().into_iter()).find(|line| line.contains("is not waited for"));
-    let said = until("it says that it did not wait", left).await;
-    assert!(said.trim_start().starts_with("WARN"), "{said}");
 }
 
 /// Why: a `preStop` hook hands off the coordinator's work while the business process

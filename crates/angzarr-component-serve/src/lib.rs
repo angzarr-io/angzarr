@@ -96,7 +96,7 @@ impl Component {
     /// an ingester, or an aggregate with an upcaster
     /// ([`ServeError::NotOneComponent`]).
     pub fn registered(component: impl Register) -> Result<Component, ServeError> {
-        let mut registry = Registry::new();
+        let mut registry = Registry::of_a_served_one();
         (component.register(&mut registry)).map_err(ServeError::Refused)?;
         match (registry.descriptors(), registry.logic()) {
             ([descriptor], Some(logic)) => Ok(Component {

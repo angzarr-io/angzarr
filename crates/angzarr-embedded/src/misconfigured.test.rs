@@ -4,11 +4,11 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor, ProjectorDescriptor,
-    StateDescriptor, UpcastRule, UpcasterDescriptor,
+    ReactorDescriptor, StateDescriptor, UpcastRule, UpcasterDescriptor,
 };
 use coded_diagnostic::Diagnostic;
 
-use super::{kind_of, validate_descriptor};
+use super::{deletes_enabled, kind_of, validate_descriptor, Misconfigured};
 
 fn state() -> Option<StateDescriptor> {
     Some(StateDescriptor {
@@ -75,6 +75,42 @@ fn a_well_formed_descriptor_of_each_kind_passes() {
             Ok(()),
             "{kind:?}"
         );
+    }
+}
+
+/// Why (HANDLER-DELETE-003, C-1349, ruling 762): in a build that cannot delete, a
+/// handler that answers with a delete would have its event counted as handled and
+/// the stream kept, a person's data in it. Found by what it declares, before any
+/// event; whoever declares none runs in every build. `just plain-purge` holds this
+/// of a program that is built so.
+#[test]
+fn a_handler_that_declares_deletes_is_refused_where_the_build_cannot_delete() {
+    let deletes = || {
+        let deletes = "io.angzarr.v1.DeleteStreamRequest";
+        vec!["order.Close".to_string(), deletes.to_string()]
+    };
+    let policy = |sends| Kind::Policy(PolicyDescriptor { sends, ..policy() });
+    let reactor = |sends| {
+        Kind::Reactor(ReactorDescriptor {
+            input_aggregates: vec!["cart".to_string()],
+            sends,
+            ..ReactorDescriptor::default()
+        })
+    };
+    let closes = || vec!["order.Close".to_string()];
+    for kind in [policy(deletes()), reactor(deletes())] {
+        let refused = deletes_enabled(&named(kind.clone()), false).expect_err("refused");
+        let component = "order".to_string();
+        assert_eq!(refused, Misconfigured::DeletesNotEnabled { component });
+        assert_eq!(refused.code(), "ANGZARR_REASON_DELETES_NOT_ENABLED");
+        assert_eq!(deletes_enabled(&named(kind), true), Ok(()));
+    }
+    for kind in [
+        policy(closes()),
+        reactor(closes()),
+        Kind::Projector(projector()),
+    ] {
+        assert_eq!(deletes_enabled(&named(kind), false), Ok(()));
     }
 }
 

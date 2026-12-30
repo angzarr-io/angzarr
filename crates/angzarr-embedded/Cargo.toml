@@ -79,9 +79,10 @@ opentelemetry-trace = ["angzarr-ports/opentelemetry-trace"]
 # with no store (`Stream::execute`), for tests of the pipeline's steps.
 # Tests only; an application runs `Kernel::handle`.
 test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
-# The purge capability: purging enabled on the ports and in `Kernel::purge`,
-# not in a store, which has a `purge` of its own. OFF by default: the default build keeps all history;
-# `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and
+# The purge capability: purging enabled on the ports and in `Kernel::delete_stream`,
+# not in a store, which has a `purge` of its own. OFF by default: the default build
+# keeps all history;
+# `Purge` and `Kernel::delete_stream` are in it and refuse (`PurgeNotEnabled`), and
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
 purge = ["angzarr-ports/purge"]

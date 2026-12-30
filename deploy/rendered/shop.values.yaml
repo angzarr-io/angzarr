@@ -1,5 +1,9 @@
 # The example shop (crates/angzarr-component-serve-app) as an application of the
 # chart: what an author writes. shop.yaml beside it is what Helm makes of it.
+# policy-order-stock answers a recall with the delete of a stream, which the ordinary
+# coordinator makes none of.
+coordinator:
+  purge: true
 components:
   agg-order:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-order:v0.5.1

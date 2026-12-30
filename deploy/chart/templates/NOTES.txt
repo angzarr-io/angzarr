@@ -20,7 +20,9 @@ The chart's values.yaml says how a NetworkPolicy closes them.
 The bytes of what is deleted stay on Postgres' disk until `VACUUM FULL` has run, and in
 its write-ahead log, archive and backups until those are replaced (values.yaml too).
 {{- else }}
-No stream can be deleted: this coordinator refuses it (coordinator.purge is false).
+No stream can be deleted: this coordinator refuses it (coordinator.purge is false). The
+pod of a policy or a reactor that declares deletes stays unready, and its coordinator's
+log says so.
 {{- end }}
 
 Not there yet: a command cannot wait for a handler (HandleSync is refused), and with more

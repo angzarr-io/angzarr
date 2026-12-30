@@ -102,7 +102,8 @@ coordinator:
   # v<this chart's version> unless said.
   tag: ""
   # true: the image <image>-purge, which deletes streams for good when it is asked. The
-  # ordinary one refuses every delete, and keeps all history.
+  # ordinary one refuses every delete, and keeps all history; it starts no policy or
+  # reactor that declares deletes, whose pod is then not ready and says so in its log.
   #
   # WARNING: no port asks who calls. With this image, whoever reaches a coordinator can
   # remove history for good: on port 50052 by an operator's request, and on port 50051,

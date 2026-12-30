@@ -79,9 +79,9 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
     assert_eq!(named, names, "nothing of the message or the refusal");
 }
 
-/// Why (C-2298, AGG-RECORD-002): a compensation that nobody will record is an
-/// alert, and the alert is the line of its arrival: told twice, one trouble
-/// would look like two.
+/// Why (BUS-STUCK-008, AGG-RECORD-002): a compensation that nobody will record is an
+/// alert, and the alert is its event's dead letter, so the line of its arrival is
+/// none: told twice, one trouble would look like two.
 #[tokio::test(start_paused = true)]
 async fn a_compensation_to_a_stream_that_is_over_is_told_of_in_one_line() {
     let rule = Rule::new((POLICY, "order"), |value, _| match value {
@@ -101,10 +101,11 @@ async fn a_compensation_to_a_stream_that_is_over_is_told_of_in_one_line() {
     live.quiet().await;
     assert_eq!(caught.as_str_name(), "CATCH_UP_OUTCOME_CAUGHT_UP");
     let told = told(&logged, &cover("order", 1));
-    assert_eq!(told, [line(Level::ERROR, "failed", over)]);
-    let alert = logged.of(log::FACT).pop().expect("the alert");
-    let said = "a compensation to a stream that is over";
-    assert_eq!(alert.field("message"), Some(said), "what is wrong");
+    assert_eq!(told, [line(Level::WARN, "failed", over)]);
+    assert_eq!(
+        (world.letter(), world.alerts()),
+        ((0, over.to_string(), 1), 1)
+    );
 }
 
 /// Why (C-1714, AGG-RECORD-002): a fact that meets a bug is an operator's to

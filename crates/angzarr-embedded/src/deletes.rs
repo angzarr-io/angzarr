@@ -3,9 +3,8 @@
 //! ([`tombstone`](angzarr_ports::tombstone)), which its handlers are handed as
 //! any event. The mark's meta says what the delete was asked by.
 //!
-//! - **The application's own** ([`Kernel::purge`]), at the head it read.
-//! - **Anyone's** ([`Kernel::delete_stream`]), as `StreamAdminService` asks for
-//!   one: a person, or a handler of another process.
+//! - **A request's** ([`Kernel::delete_stream`]), as `StreamAdminService` asks for
+//!   one: the application itself, a person, or a handler of another process.
 //! - **An event handler's** ([`Run::delete`]): what it answers an event with
 //!   goes out after everything else of the answer, once all of that is
 //!   answered, for a delete of the stream that the handler is on takes the
@@ -37,52 +36,21 @@ use crate::payload::type_name;
 use crate::watched::within;
 use crate::DiagnosticToWire as _;
 
-/// Whether this build can delete.
-const ENABLED: bool = cfg!(feature = "purge");
-
 impl Kernel {
-    /// **Enabled by the `purge` feature, visible in every build.** Without
-    /// the feature, purge is not enabled: the call answers
-    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
-    /// reaching neither the store nor a projector, and removes nothing; the
-    /// code that removes history is not compiled in. Build with the `purge`
-    /// feature to purge; what follows is a purge where it is enabled.
-    ///
-    /// Purge `stream` of the events after its last tombstone, guarded by
-    /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
-    /// how many events were removed. The tombstone the purge appended is
-    /// an event of the stream as any other, handed to the stream's
-    /// readers; it names `request`, the caller's id of it, as what caused it, and as
-    /// its correlation. A purge that removed none appended no tombstone; a
-    /// refused one (a stale `expected`) changed nothing and is the call's
-    /// [`Failure::Kernel`]. A stream of an edition is refused, in every build
-    /// ([`Malformed::UnknownEdition`](crate::Malformed::UnknownEdition)).
-    pub async fn purge<S: Store + Purge>(
-        &self,
-        store: &S,
-        stream: StreamRef<'_>,
-        expected: u64,
-        request: &Uuid,
-        now: Timestamp,
-    ) -> Result<u64, Failure<Infallible>> {
-        let cover = stream.to_cover();
-        let malformed = |e| Failure::Kernel(KernelError::Malformed(e));
-        known_edition(&cover).map_err(malformed)?;
-        well_formed(Some(request), |len| Malformed::BadCommandId { len }).map_err(malformed)?;
-        let mut port = self.port(store);
-        let purged = purged(&mut port, &cover, expected, (request, now)).await;
-        purged.map_err(|e| Failure::Kernel(KernelError::Store(e)))
-    }
-
     /// The one stream that `request` names deleted
     /// (`StreamAdminService.DeleteStream`): deleted now or before, moved on
     /// from the sequence that was expected, or never there. Its mark names the
     /// request as its cause, or, for an event handler of another process
     /// (`produced`), the event that led to it, so that its hops are counted on
     /// (HANDLER-SEND-003). That is believed, as on a command: who may say it is the
-    /// deployment's to enforce. The mark is recorded at the kernel's time. In a build without the `purge` feature a stream
-    /// that holds events keeps them, and a deleted one is so still. An
-    /// operator's act, told in one line of the log (`crate::log::ACTS`).
+    /// deployment's to enforce. The mark is recorded at the kernel's time, and is an
+    /// event as any other to who follows the stream. An operator's act, told in one line
+    /// of the log (`crate::log::ACTS`).
+    ///
+    /// **Enabled by the `purge` feature, visible in every build.** Without the feature a
+    /// stream that holds events keeps them, and the call says so
+    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`): the code that removes history is not
+    /// compiled in. One that is deleted already is so in that build too.
     ///
     /// # Errors
     ///
@@ -154,7 +122,8 @@ impl Kernel {
     ) -> Result<Outcome, KernelError> {
         let mut tries = Tries::default();
         loop {
-            let (head, last) = last_of(port, stream).await.map_err(KernelError::Store)?;
+            let last = last_or_its_place(port, stream).await;
+            let (head, last) = last.map_err(KernelError::Store)?;
             let Some(last) = last else {
                 return Ok(Outcome::NoSuchStream(NoSuchStream {}));
             };
@@ -209,28 +178,6 @@ impl Kernel {
             Failure::Rejected(rejected) => undeclared(rejected.refusal_object()),
         })
     }
-}
-
-/// [`Kernel::purge`], of a stream of no edition.
-async fn purged<S: Store + Purge>(
-    port: &mut StorePort<'_, S>,
-    stream: &Cover,
-    expected: u64,
-    (request, now): (&Uuid, Timestamp),
-) -> Result<u64, StoreError> {
-    if !ENABLED {
-        return Err(StoreError::PurgeNotEnabled);
-    }
-    let (head, last) = last_of(port, stream).await?;
-    if head != expected {
-        let stream = StreamRef::try_from(stream)?;
-        return Err(StoreError::conflict(stream, expected, head));
-    }
-    let meta = EventMeta {
-        recorded_at: Some(WireTime::of(recorded_after(last.as_ref(), now))),
-        ..asked_by(request, None)
-    };
-    port.purge(stream, expected, &meta).await
 }
 
 /// Why a delete is not to be done as it is asked for: a caller's fault, or a
@@ -363,13 +310,31 @@ pub(super) async fn last_of<S: Store>(
     Ok((read.next_sequence, read.pages.pop()))
 }
 
+/// [`last_of`], for who asks whether `stream` is deleted: a last event that does not
+/// decode is no mark, and has its place alone. Damage must keep no person's data here.
+async fn last_or_its_place<S: Store>(
+    port: &mut StorePort<'_, S>,
+    stream: &Cover,
+) -> Result<(u64, Option<EventPage>), StoreError> {
+    match last_of(port, stream).await {
+        Err(StoreError::Unreadable { sequence, .. }) => {
+            let place = EventPage {
+                sequence: Some(Sequence::at(sequence)),
+                ..EventPage::default()
+            };
+            Ok((sequence + 1, Some(place)))
+        }
+        read => read,
+    }
+}
+
 /// Whether `stream` is deleted.
 pub(super) async fn is_gone<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: Option<&Cover>,
 ) -> Result<bool, StoreError> {
     match stream {
-        Some(stream) => Ok(last_of(port, stream)
+        Some(stream) => Ok(last_or_its_place(port, stream)
             .await?
             .1
             .is_some_and(|last| tombstone::is(&last))),
@@ -412,9 +377,7 @@ pub(super) fn is_delete(message: &Checked) -> bool {
 impl Run<'_> {
     /// `deletes`, those of `turn`'s answers, once everything else of them is
     /// answered: the stream that the event is on last, and not while another
-    /// is not deleted. A build that cannot delete sends none, and logs each: the
-    /// handler asked for what this build is not to do, which is no failure of
-    /// its event. None is sent either if the event was deleted meanwhile: what a
+    /// is not deleted. None is sent if the event was deleted meanwhile: what a
     /// delete removes nothing brings back, and the handler goes on from the
     /// delete that overtook it. The store is asked for that only where there is a
     /// delete to send, or a message found the stream over.
@@ -432,13 +395,8 @@ impl Run<'_> {
         let deletes = deletes.into_iter().map(|one| one.identify());
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
         let none = first.is_empty() && last.is_empty();
-        if (self.over || (ENABLED && !none)) && self.event_gone(port, turn).await? {
+        if (self.over || !none) && self.event_gone(port, turn).await? {
             return Ok(Reacted::Deleted);
-        }
-        if !ENABLED {
-            let deletes = first.iter().chain(&last);
-            deletes.for_each(log::delete_not_sent);
-            return Ok(Reacted::Sent);
         }
         for deletes in [first, last] {
             let mut failed = None;
@@ -466,7 +424,7 @@ impl Run<'_> {
         };
         let mut tries = turn.tries.sending(None);
         loop {
-            match last_of(port, stream).await {
+            match last_or_its_place(port, stream).await {
                 Ok((_, last)) => return Ok(last.as_ref().is_some_and(tombstone::is)),
                 Err(error) => tries.again(KernelError::Store(error)).await?,
             }

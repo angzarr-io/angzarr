@@ -665,12 +665,15 @@ fn given_up(w: &mut Coordinator, reason: &str) {
     assert_eq!(letter.event.plain_sequence(), 0);
     assert_eq!(letter.failures, THREE);
     match &letter.latest.why {
-        Why::Reason(why) => assert_eq!(why.code, reason),
+        Why::Reasons(why) => {
+            let codes: Vec<_> = why.items.iter().map(|one| one.code.as_str()).collect();
+            assert_eq!(codes, [reason]);
+        }
         Why::Transport(why) => assert!(names(why, reason), "{why:?}"),
     }
     until("an alert", || {
         let failed = locked(&children.failed);
-        let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered;
+        let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered { behind: false };
         failed.iter().filter(given_up).count() == 1
     });
 }

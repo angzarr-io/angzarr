@@ -82,7 +82,7 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use prost::Message;
 
-use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
+use super::misconfigured::{kind_of, says_what_it_is, Misconfigured};
 
 /// angzarr-build's generated descriptors (`descriptors::DESCRIPTORS` of the
 /// crate's generated code: each component's `ComponentDescriptor`, encoded, by its
@@ -115,7 +115,7 @@ pub(crate) fn of_kind(
     descriptor: &ComponentDescriptor,
     expected: ComponentKind,
 ) -> Result<(), Misconfigured> {
-    validate_descriptor(descriptor)?;
+    says_what_it_is(descriptor)?;
     let kind = kind_of(descriptor);
     if kind == expected {
         return Ok(());

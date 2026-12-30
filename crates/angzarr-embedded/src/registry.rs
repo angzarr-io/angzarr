@@ -36,7 +36,7 @@ use super::error::PayloadError;
 use super::hatch::Projector;
 use super::log;
 use super::markup::{self, AsyncProjector};
-use super::misconfigured::Misconfigured;
+use super::misconfigured::{deletes_enabled, Misconfigured};
 use super::payload::Payload;
 use super::reactor::{Reacting, Reaction};
 use super::remote::Remote;
@@ -225,11 +225,24 @@ pub struct Registry {
     ingesters: Vec<IngesterEntry>,
     /// Every component's descriptor as it was registered, in that order.
     descriptors: Vec<ComponentDescriptor>,
+    /// Another program does what its component answers ([`Registry::of_a_served_one`]).
+    is_served: bool,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The registry of a program that serves one component alone ([`Registry::logic`]). A
+    /// policy or a reactor that declares deletes is registered whether this build can
+    /// delete or not: the coordinator that is given its answers is who deletes, and refuses
+    /// it if it cannot ([`Misconfigured::DeletesNotEnabled`]).
+    pub fn of_a_served_one() -> Self {
+        Registry {
+            is_served: true,
+            ..Registry::default()
+        }
     }
 
     /// Registers `components`: a crate's generated `Components`, one component
@@ -594,6 +607,7 @@ impl Registry {
         descriptor: ComponentDescriptor,
         entry: PolicyEntry,
     ) -> Result<&mut Self, Misconfigured> {
+        deletes_enabled(&descriptor, self.is_served || cfg!(feature = "purge"))?;
         self.catalog.unnamed(&entry.name)?;
         self.catalog.list_reader(&entry.name, entry.kind);
         self.policies.push(entry);

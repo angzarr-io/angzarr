@@ -108,4 +108,4 @@ impl Visit for Said {
 
 #[cfg(test)]
 #[path = "log.test.rs"]
-mod tests;
+pub mod tests;

@@ -96,14 +96,35 @@ async fn a_row_of_another_serialization_is_refused() {
              UPDATE events SET payload_format = 'json'; \
              INSERT INTO _sqlx_migrations \
              (version, description, success, checksum, execution_time) \
-             VALUES (4, 'json', true, '\\x00', 0)",
+             VALUES (5, 'json', true, '\\x00', 0)",
         )
         .await;
     let newer = StoreError::NewerThanBuild {
-        applied: 4,
-        build: 3,
+        applied: 5,
+        build: 4,
     };
     assert_eq!(refused(&database).await, newer);
     let late = append(&store, s, 1, &[page(1, 1)]).await;
     assert_eq!(late, Err(StoreError::FormatChanged));
+}
+
+/// Why: a person's data is in the events before the last one, and no other call removes
+/// it. Damage to the last event must not keep it.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_stream_whose_last_event_is_damaged_can_be_deleted() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    let s = main_stream("task", 1);
+    let events = [page(0, 1), page(1, 2)];
+    append(&store, s, 0, &events).await.expect("lands");
+    database
+        .run("UPDATE events SET page = '\\xff' WHERE sequence = 1")
+        .await;
+    let meta = Default::default();
+    let purged = angzarr_ports::Purge::purge(&store, s, 2, &meta, &[]).await;
+    assert_eq!(purged, Ok(2));
+    let left = angzarr_ports::EventRead::read(&store, s, 0, None).await;
+    let left = left.expect("reads").pages;
+    assert!(matches!(&left[..], [mark] if angzarr_ports::tombstone::is(mark)));
 }

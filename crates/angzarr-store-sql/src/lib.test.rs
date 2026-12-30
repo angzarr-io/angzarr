@@ -53,7 +53,7 @@ fn a_root_not_sixteen_bytes_is_the_stores_damage() {
 /// failure is made up in its place.
 #[test]
 fn a_dead_letter_with_a_bad_value_is_unreadable_naming_its_column() {
-    let failed = || (Vec::new(), "reason".to_string(), Vec::new());
+    let failed = || (Vec::new(), "reasons".to_string(), Vec::new());
     let row = rows::LetterRow {
         id: 1,
         handler: "summary".to_string(),
@@ -64,6 +64,7 @@ fn a_dead_letter_with_a_bad_value_is_unreadable_naming_its_column() {
         latest: failed(),
         counts: false,
         passing_at: None,
+        behind: rows::HELD,
     };
     assert_eq!(
         row.letter(Cover::default()),

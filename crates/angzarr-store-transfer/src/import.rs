@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 
 use angzarr_ports::angzarr_proto::v1::{
-    ComponentKind, Cover, Diagnostic, EventPage, Snapshot, Uuid,
+    ComponentKind, Cover, DiagnosticList, EventPage, Snapshot, Uuid,
 };
 use angzarr_ports::{
     Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StoredInstant,
@@ -267,7 +267,7 @@ pub(crate) struct Decoder<'p> {
     cover: MessageDescriptor,
     page: MessageDescriptor,
     snapshot: MessageDescriptor,
-    reason: MessageDescriptor,
+    reasons: MessageDescriptor,
     timestamp: MessageDescriptor,
     uuid: MessageDescriptor,
 }
@@ -284,7 +284,7 @@ impl<'p> Decoder<'p> {
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
-            reason: get(Diagnostic::full_name())?,
+            reasons: get(DiagnosticList::full_name())?,
             timestamp: get(TIMESTAMP.to_string())?,
             uuid: get(Uuid::full_name())?,
         })
@@ -364,6 +364,7 @@ impl<'p> Decoder<'p> {
             latest: self.failure(&d.latest, line)?,
             counts: d.counts,
             passes: d.passes,
+            behind: d.behind,
         })
     }
 
@@ -377,7 +378,7 @@ impl<'p> Decoder<'p> {
         Ok(LetterFailure {
             at: self.instant(&f.at, line)?,
             why: match &f.why {
-                WhyRecord::Reason(why) => Why::Reason(self.message(&self.reason, why, line)?),
+                WhyRecord::Reasons(why) => Why::Reasons(self.message(&self.reasons, why, line)?),
                 WhyRecord::Transport(why) => Why::Transport(self.any(why, line)?),
             },
         })

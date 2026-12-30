@@ -32,7 +32,7 @@ fn cost(stream: &Cover, snapshot: &Snapshot) -> usize {
 fn a_state_put_is_got_and_counted() {
     let cache = StateCache::new(10_000);
     let (one, two) = (cover("account", 1), cover("account", 2));
-    cache.put(&one, &state(3, 10), None);
+    cache.put(&one, &state(3, 10), None, cache.began());
     assert_eq!(cache.get(&one), Some((state(3, 10), None)));
     assert_eq!(cache.get(&two), None);
     assert_eq!((cache.held(), cache.used()), (1, cost(&one, &state(3, 10))));
@@ -50,10 +50,10 @@ fn past_its_budget_the_least_recently_used_goes_first() {
     );
     let each = cost(&one, &state(0, 100));
     let cache = StateCache::new(2 * each);
-    cache.put(&one, &state(0, 100), None);
-    cache.put(&two, &state(0, 100), None);
+    cache.put(&one, &state(0, 100), None, cache.began());
+    cache.put(&two, &state(0, 100), None, cache.began());
     assert!(cache.get(&one).is_some(), "one used since two");
-    cache.put(&three, &state(0, 100), None);
+    cache.put(&three, &state(0, 100), None, cache.began());
     let held: Vec<bool> = [&one, &two, &three]
         .iter()
         .map(|stream| cache.get(stream).is_some())
@@ -62,17 +62,34 @@ fn past_its_budget_the_least_recently_used_goes_first() {
     assert!(cache.used() <= cache.budget());
 }
 
+/// Why (STORE-DELETE-001): a call that began before a delete may have read what the
+/// delete took, and has it still. Its state is not kept, nor any other's that it
+/// read then; a call that begins after the delete is as any.
+#[test]
+fn a_call_that_began_before_a_delete_leaves_no_state() {
+    let cache = StateCache::new(10_000);
+    let (one, two) = (cover("account", 1), cover("account", 2));
+    let before = cache.began();
+    cache.put(&two, &state(3, 10), None, before);
+    cache.deleted(&one);
+    cache.put(&one, &state(3, 10), None, before);
+    assert_eq!(cache.get(&one), None);
+    assert!(cache.get(&two).is_some(), "of another stream, and it stays");
+    cache.put(&one, &state(4, 10), None, cache.began());
+    assert!(cache.get(&one).is_some());
+}
+
 /// A state larger than the whole budget is not kept, and drops nothing
 /// held to make room it could never have. A budget of 0 keeps nothing.
 #[test]
 fn a_state_larger_than_the_budget_is_not_kept() {
     let (one, two) = (cover("account", 1), cover("account", 2));
     let cache = StateCache::new(cost(&one, &state(0, 100)));
-    cache.put(&one, &state(0, 100), None);
-    cache.put(&two, &state(0, 1_000), None);
+    cache.put(&one, &state(0, 100), None, cache.began());
+    cache.put(&two, &state(0, 1_000), None, cache.began());
     assert_eq!((cache.get(&one).is_some(), cache.get(&two)), (true, None));
     let none = StateCache::new(0);
-    none.put(&one, &state(0, 1), None);
+    none.put(&one, &state(0, 1), None, none.began());
     assert_eq!((none.held(), none.used()), (0, 0));
 }
 
@@ -83,9 +100,9 @@ fn a_state_larger_than_the_budget_is_not_kept() {
 fn a_later_state_replaces_an_earlier_and_never_the_reverse() {
     let one = cover("account", 1);
     let cache = StateCache::new(10_000);
-    cache.put(&one, &state(1, 10), None);
-    cache.put(&one, &state(4, 20), None);
-    cache.put(&one, &state(2, 30), None);
+    cache.put(&one, &state(1, 10), None, cache.began());
+    cache.put(&one, &state(4, 20), None, cache.began());
+    cache.put(&one, &state(2, 30), None, cache.began());
     assert_eq!(cache.get(&one), Some((state(4, 20), None)));
     assert_eq!(cache.used(), cost(&one, &state(4, 20)));
     cache.forget(&one);
@@ -99,9 +116,9 @@ fn each_stores_streams_are_its_own_within_one_budget() {
     let one = cover("account", 1);
     let cache = StateCache::new(10_000);
     let (a, b) = (cache.for_store("a"), cache.for_store("b"));
-    a.put(&one, &state(1, 10), None);
+    a.put(&one, &state(1, 10), None, a.began());
     assert_eq!(b.get(&one), None);
-    b.put(&one, &state(2, 10), None);
+    b.put(&one, &state(2, 10), None, b.began());
     assert_eq!(a.get(&one), Some((state(1, 10), None)));
     assert_eq!(cache.held(), 2);
 }

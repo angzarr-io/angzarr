@@ -15,11 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
-use angzarr_embedded::v1::{DeleteStreamRequest, Uuid};
-
-use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago, stock};
-use crate::program::{Lines, Program, channel, until};
+use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago};
+use crate::program::{Lines, Program, until};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
@@ -213,7 +210,6 @@ fn following(pod: &str, lines: &Lines) -> Program {
 struct Cluster {
     broker: String,
     callers: Callers,
-    stock: SocketAddr,
     policy: SocketAddr,
     projector: SocketAddr,
     reactor: SocketAddr,
@@ -227,7 +223,6 @@ impl Cluster {
         let cluster = Cluster {
             broker: given("BUS"),
             callers: Callers::at(at("ORDER_CALLS"), at("STOCK_CALLS")),
-            stock: at("STOCK_MANAGEMENT"),
             policy: at("POLICY_MANAGEMENT"),
             projector: at("PROJECTOR_MANAGEMENT"),
             reactor: at("REACTOR_MANAGEMENT"),
@@ -312,30 +307,16 @@ async fn the_shop_runs_in_kubernetes() {
     an_order_waits_for_the_stock(&mut cluster).await;
     an_aggregate_killed_among_orders_loses_none(&mut cluster).await;
     a_reactor_killed_as_it_acts_repeats_none(&mut cluster).await;
-    a_stock_is_deleted_by_the_coordinator_that_can(&mut cluster).await;
+    a_stock_is_deleted_for_the_policy_of_another_pod(&mut cluster).await;
     a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(&mut cluster).await;
     a_program_that_hangs_is_restarted(&mut cluster).await;
 }
 
-/// Why (ruling 755): the shop as it is installed removes nothing, whoever asks. Once its
-/// operator picks the image that can, the policy's answer, a delete, removes the stream
+/// Why (rulings 755, 762): the shop's policy declares deletes, so the shop is installed
+/// with the coordinator that makes them. The policy's answer, a delete, removes the stream
 /// of another pod, and the projector's pod hears of it.
-async fn a_stock_is_deleted_by_the_coordinator_that_can(cluster: &mut Cluster) {
+async fn a_stock_is_deleted_for_the_policy_of_another_pod(cluster: &mut Cluster) {
     cluster.callers.receives("kettle", 5).await;
-    let mut admin = StreamAdminServiceClient::new(channel(cluster.stock));
-    let request = DeleteStreamRequest {
-        stream: Some(stock("kettle")),
-        request_id: Some(Uuid::from_bytes([7; 16])),
-        ..Default::default()
-    };
-    let refused = admin.delete_stream(request).await.expect_err("it cannot");
-    let refused = angzarr_proto_status::from_status(&refused);
-    assert_eq!(refused.key, "ANGZARR_REASON_PURGE_NOT_ENABLED");
-    let kept = cluster.callers.all_of("kettle").await.expect("read");
-    assert_eq!(kept, ["shop.v1.StockReceived"]);
-
-    let changed = tokio::task::spawn_blocking(|| shop("purging")).await;
-    assert!(changed.expect("ran"), "every pod is replaced");
     cluster.callers.recalls(7000, "kettle").await;
     let deleted = async || {
         let all = cluster.callers.all_of("kettle").await?;
@@ -350,8 +331,7 @@ async fn a_stock_is_deleted_by_the_coordinator_that_can(cluster: &mut Cluster) {
     cluster.no_dead_letter().await;
     cluster.shown(
         9,
-        "the ordinary coordinator refuses to delete a stock and keeps it; the one with \
-         coordinator.purge deletes it for the policy of another pod, and the projector's hears",
+        "a stock is deleted for the policy of another pod, and the projector's hears",
     );
 }
 
@@ -520,13 +500,8 @@ async fn an_order_waits_for_the_broker(cluster: &mut Cluster) {
 
 /// `helm upgrade`, which replaces every pod; whether it went well.
 fn released() -> bool {
-    shop("upgrade")
-}
-
-/// The shop's pods replaced, as the script's `command` says; whether it went well.
-fn shop(command: &str) -> bool {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy-shop.sh");
-    let release = Command::new(script).arg(command).status();
+    let release = Command::new(script).arg("upgrade").status();
     release.expect("the script runs").success()
 }
 

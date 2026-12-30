@@ -12,7 +12,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::EndStreamRequest;
 use angzarr_embedded::angzarr_router::{EventMetaExt as _, page_event};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::{AggregateRoot as _, pack_message};
-use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, Uuid};
 use angzarr_embedded::{CommandBookExt as _, Registry, Timestamp, type_name};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
@@ -240,15 +240,19 @@ async fn reported_once_and_gone(deleted: bool, why: &str) {
         root: Some(scheduler_of(&order).uuid().clone()),
         edition: None,
     };
-    let request = Uuid::from_bytes([2; 16]);
+    let request = Some(Uuid::from_bytes([2; 16]));
     if deleted {
-        let removed = shop.app.purge(&schedule, 1, &request).await;
-        assert_eq!(removed.expect("deleted"), 1);
+        let request = DeleteStreamRequest {
+            stream: Some(schedule),
+            request_id: request,
+            ..Default::default()
+        };
+        shop.app.delete_stream(&request).await.expect("deleted");
     } else {
         let request = EndStreamRequest {
             stream: Some(schedule),
-            request_id: Some(request),
-            ..EndStreamRequest::default()
+            request_id: request,
+            ..Default::default()
         };
         shop.app.end_stream(&request).await.expect("ended");
     }

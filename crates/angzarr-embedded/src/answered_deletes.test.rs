@@ -221,9 +221,7 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
 
 /// The one event of `stream` deleted by a person: whoever waits for it is told so.
 async fn delete(world: &World, stream: &Cover) {
-    let (request, now) = (crate::toys::another_id(), crate::toys::at(1));
-    let purged = (world.kernel).purge(&*world.store, sref(stream), 1, &request, now);
-    assert_eq!(purged.await.expect("deleted"), 1);
+    crate::toys::deletes(&world.kernel, &*world.store, stream, 1).await;
 }
 
 /// How the order is deleted while its handler works on its event.
@@ -353,12 +351,11 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         assert_eq!(*told.lock().unwrap(), 1);
         assert_eq!(world.recorded("order", 1), [GONE]);
         assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
-        let levels = logged
-            .of(crate::log::FACT)
-            .into_iter()
-            .map(|line| line.level);
-        let alerted = levels.filter(|level| *level == tracing::Level::ERROR);
-        assert_eq!(alerted.count(), 1, "alerted once, reactor: {reactor}");
+        let mut alerts = logged.of(crate::log::FACT);
+        alerts.retain(|line| line.level == tracing::Level::ERROR);
+        let said: Vec<_> = alerts.iter().map(|line| line.field("message")).collect();
+        let once = [Some("a compensation to a stream that is over")];
+        assert_eq!(said, once, "reactor: {reactor}");
     }
 }
 

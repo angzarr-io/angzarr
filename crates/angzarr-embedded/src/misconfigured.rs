@@ -8,8 +8,11 @@
 use std::fmt;
 
 use angzarr_proto::v1::reason_args as args;
-use angzarr_proto::v1::{component_descriptor, AngzarrReason, ComponentDescriptor, ComponentKind};
+use angzarr_proto::v1::{
+    component_descriptor, AngzarrReason, ComponentDescriptor, ComponentKind, DeleteStreamRequest,
+};
 use coded_diagnostic::{Arg, Diagnostic};
+use prost::Name as _;
 
 /// Why a component could not be registered: angzarr refuses the same
 /// configuration when it is loaded or the component registers. Every
@@ -109,6 +112,10 @@ pub enum Misconfigured {
         component: String,
         output_type: String,
     },
+    /// A policy or a reactor, `component`, whose sends list a delete, in a build
+    /// without the feature `purge`, which could not make one: refused before any event
+    /// asks for it. `ANGZARR_REASON_DELETES_NOT_ENABLED`.
+    DeletesNotEnabled { component: String },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
@@ -156,6 +163,7 @@ impl Diagnostic for Misconfigured {
             M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
             M::NoSpawner => AngzarrReason::NoExecutor,
             M::IngesterSendsCommand { .. } => AngzarrReason::UndeclaredOutput,
+            M::DeletesNotEnabled { .. } => AngzarrReason::DeletesNotEnabled,
         };
         key.as_str_name()
     }
@@ -181,7 +189,9 @@ impl Diagnostic for Misconfigured {
                 ]
             }
             M::Unnamed => Vec::new(),
-            M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
+            M::MissingRulesVersion { component }
+            | M::DescriptorNoKind { component }
+            | M::DeletesNotEnabled { component } => {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorNoAggregate { component, kind }
@@ -286,10 +296,18 @@ fn names_are_storable(descriptor: &ComponentDescriptor) -> bool {
 /// of component dispatched to, so neither none nor the upcaster arm, a
 /// sidecar's (decision 14.155); an aggregate's aggregate; a policy's, a
 /// projector's and a reactor's input aggregates (decision 14.173). A state is
-/// never required: one declaring none is never snapshotted (decision 14.170).
+/// never required: one declaring none is never snapshotted (decision 14.170). A policy
+/// or a reactor that declares deletes is refused in a build that cannot delete
+/// ([`Misconfigured::DeletesNotEnabled`]).
 /// The one check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
 pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
+    says_what_it_is(descriptor)?;
+    deletes_enabled(descriptor, cfg!(feature = "purge"))
+}
+
+/// [`validate_descriptor`], but for what the build can do for the component.
+pub(crate) fn says_what_it_is(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
     use component_descriptor::Kind;
     let component = || descriptor.name.clone();
     let kind_name = || kind_of(descriptor).as_str_name().to_string();
@@ -349,6 +367,27 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
         });
     }
     Ok(())
+}
+
+/// `descriptor` refused where its component declares deletes and the build is not
+/// `enabled` to delete.
+pub(crate) fn deletes_enabled(
+    descriptor: &ComponentDescriptor,
+    enabled: bool,
+) -> Result<(), Misconfigured> {
+    use component_descriptor::Kind;
+    let sends = match &descriptor.kind {
+        Some(Kind::Policy(policy)) => &policy.sends[..],
+        Some(Kind::Reactor(reactor)) => &reactor.sends[..],
+        _ => &[],
+    };
+    let deletes = DeleteStreamRequest::full_name();
+    if enabled || !sends.contains(&deletes) {
+        return Ok(());
+    }
+    Err(Misconfigured::DeletesNotEnabled {
+        component: descriptor.name.clone(),
+    })
 }
 
 #[cfg(test)]

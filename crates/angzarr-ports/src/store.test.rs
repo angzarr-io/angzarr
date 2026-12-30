@@ -36,7 +36,8 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
         failures: 5,
         counts: false,
         passes: false,
-        first: failed(1, Why::Reason(reason.clone())),
+        behind: false,
+        first: failed(1, reason.clone().into()),
         latest: failed(2, Why::Transport(transport.clone())),
     };
     let told = |seconds, why| {
@@ -56,7 +57,12 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
             next_sequence: Some(Sequence::at(8)),
         }),
         failures: 5,
-        first: told(1, dead_letter_failure::Why::Reason(reason)),
+        first: told(
+            1,
+            dead_letter_failure::Why::Reasons(DiagnosticList {
+                items: vec![reason],
+            }),
+        ),
         latest: told(2, dead_letter_failure::Why::Transport(transport)),
     };
     assert_eq!(AngzarrDeadLetter::from(letter), wire);
