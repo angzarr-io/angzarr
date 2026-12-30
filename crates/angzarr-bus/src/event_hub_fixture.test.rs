@@ -29,9 +29,9 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Hearer,
-    Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef, Touched,
-    Uuid, Why, Write, Written,
+    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Head,
+    Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef,
+    Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -134,6 +134,7 @@ pub(crate) struct Disk {
     stood: Mutex<BTreeMap<Vec<u8>, u64>>,
     lost: Mutex<Option<(Cover, Range<u64>)>>,
     blind: AtomicU32,
+    headless: AtomicBool,
     /// As of [`Disk::hang_position`].
     hanging: Mutex<Option<oneshot::Receiver<()>>>,
     panicking: AtomicBool,
@@ -174,6 +175,11 @@ impl Disk {
     /// The hub's next `times` reads of a position fail.
     pub(crate) fn hide_positions(&self, times: u32) {
         self.blind.store(times, Ordering::Relaxed);
+    }
+
+    /// From here on the store cannot say how far a stream goes.
+    pub(crate) fn hide_heads(&self) {
+        self.headless.store(true, Ordering::Relaxed);
     }
 
     /// The hub's next read of a position answers once this is sent to, or dropped.
@@ -374,6 +380,13 @@ impl EventStore for Disk {
             }
         }
         Ok(read)
+    }
+
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        match self.headless.load(Ordering::Relaxed) {
+            true => Err(unreadable()),
+            false => EventStore::head(&self.faulty, stream).await,
+        }
     }
 
     async fn find_command(

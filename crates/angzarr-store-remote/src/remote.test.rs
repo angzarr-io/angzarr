@@ -1,7 +1,7 @@
 //! The reads and the credential, against a scripted writer.
 
 use angzarr_ports::contract::{main_stream, page};
-use angzarr_ports::{EventRead, ListStreams};
+use angzarr_ports::{EventRead, Head, ListStreams};
 use angzarr_proto::time::WireTime;
 use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::SequenceRange;
@@ -90,6 +90,47 @@ async fn a_read_that_met_the_end_asks_once() {
         assert_eq!(slice.pages.len(), pages, "from {from}, to {to:?}");
     }
     assert_eq!(writer.asked().len(), 4);
+}
+
+/// Why: a head is asked for one number and one time. Read as a whole stream, each of its
+/// events would cross the network for them.
+#[tokio::test]
+async fn a_head_brings_one_event_of_its_stream() {
+    let writer = Writer::default();
+    let (before, s) = (cover("a", 1), main_stream("a", 2));
+    writer.holds(before, vec![page(0, 1)]);
+    let pages: Vec<_> = (0..50u8).map(|n| page(n.into(), n)).collect();
+    writer.holds(s.to_cover(), pages.clone());
+    let store = writer.serve().await;
+    let head = store.head(s).await.unwrap();
+    let last = pages[49].meta.as_ref().and_then(|meta| meta.recorded_at);
+    assert_eq!(head.next_sequence, 50);
+    assert_eq!(head.last_recorded_at, last.and_then(|at| at.time()));
+    assert!(head.last_recorded_at.is_some());
+    assert_eq!(writer.sent(), 1, "of its events");
+    let from_the_last = SequenceRange {
+        lower: Some(Sequence::at(49)),
+        upper: None,
+    };
+    let asked = [
+        Asked::ListStreams(Some("a".to_string())),
+        Asked::GetEvents(Some(s.to_cover()), Some(from_the_last)),
+    ];
+    assert_eq!(writer.asked(), asked);
+}
+
+/// Why: the listing names no deleted stream (C-1220) and none that there never was, and
+/// the first of these has the mark of its delete to be read: taken for one with no
+/// events, it would begin again at 0.
+#[tokio::test]
+async fn a_stream_that_is_not_listed_has_the_head_that_its_events_say() {
+    let writer = Writer::default();
+    let (deleted, none) = (main_stream("a", 1), main_stream("a", 2));
+    writer.holds(deleted.to_cover(), vec![page(7, 1)]);
+    writer.lists_not(&deleted.to_cover());
+    let store = writer.serve().await;
+    assert_eq!(store.head(deleted).await.unwrap().next_sequence, 8);
+    assert_eq!(store.head(none).await, Ok(Head::default()));
 }
 
 /// Why: a read says when the stream's last event was recorded only when it

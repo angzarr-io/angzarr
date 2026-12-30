@@ -487,7 +487,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=eda7f7e7abdb6231837f71ed8d7107e19db37b2f#eda7f7e7abdb6231837f71ed8d7107e19db37b2f"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=f83ab3cde349bc6f5c3b60e51d88ca939c47fb91#f83ab3cde349bc6f5c3b60e51d88ca939c47fb91"
 
 [[package]]
 name = "angzarr-proto"
@@ -532,6 +532,7 @@ dependencies = [
  "angzarr-proto",
  "prost",
  "tonic",
+ "tracing",
 ]
 
 [[package]]

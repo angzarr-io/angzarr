@@ -29,6 +29,8 @@ enum Does {
     AnswersAndCloses,
     /// It answers, and the stream breaks off before another event is sent.
     AnswersAndBreaks,
+    /// It answers twice.
+    AnswersTwice,
     /// The stream breaks off with no answer.
     Breaks,
     /// It closes the stream in order, with no answer.
@@ -84,6 +86,9 @@ impl Served for Scripted {
                     sequence: Some(pb::Sequence::at(named)),
                     ..Default::default()
                 };
+                if does == Does::AnswersTwice {
+                    answers.send(Ok(answer.clone())).await.expect("heard");
+                }
                 match does {
                     Does::Closes | Does::Breaks => return,
                     Does::Fails => over = Some(Status::failed_precondition("")),
@@ -252,6 +257,42 @@ async fn a_stream_that_ends_between_two_events_costs_no_try() {
         assert_eq!(handled, [Ok(5), Ok(6), Ok(7)]);
         assert_eq!(given(&scripted), [(0, 5), (1, 6), (1, 7)]);
     }
+}
+
+/// Why (handler-contract.md section 9.1): an answer too many is the logic's bug, and the
+/// event before it is handled and cannot fail for it. Taken for the answer to the next
+/// event, it would fail that one, or have it handled though the logic never saw it. So
+/// the next goes in a new stream, and only the log says that something is wrong with the
+/// logic: of the last event of a delivery too, which has no next.
+#[tokio::test]
+async fn an_answer_too_many_fails_no_event_and_is_logged_as_the_logics_bug() {
+    let logged = angzarr_embedded::testing::Logged::new();
+    let _installed = tracing::dispatcher::set_default(&logged.dispatch());
+    let scripted = Scripted {
+        does: vec![(5, Does::AnswersTwice), (7, Does::AnswersTwice)],
+        ..Scripted::default()
+    };
+    let projector = remote(&scripted).await;
+    let told = || {
+        let lines = logged.of("angzarr_proto_status::call").into_iter();
+        let said = lines.map(|line| {
+            assert_eq!(
+                line.field("call"),
+                Some("io.angzarr.component.v1.ProjectorService/Project")
+            );
+            (
+                line.level.to_string(),
+                line.field("component").map(str::to_string),
+            )
+        });
+        said.collect::<Vec<_>>()
+    };
+    let warned = ("WARN".to_string(), Some("view".to_string()));
+    assert_eq!(delivered(&projector, &[5, 6]).await, [Ok(5), Ok(6)]);
+    assert_eq!(given(&scripted), [(0, 5), (1, 6)]);
+    assert_eq!(told(), std::slice::from_ref(&warned));
+    assert_eq!(delivered(&projector, &[7]).await, [Ok(7)]);
+    assert_eq!(told(), [warned.clone(), warned]);
 }
 
 /// Why (C-2572, C-2573): a stream that breaks off before it answers 6 is a try of 6 and

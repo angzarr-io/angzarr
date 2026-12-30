@@ -1,14 +1,14 @@
 //! [`RemoteStore`]: a subscriber's reads of the writer's store, and its
 //! subscriptions.
 
-use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
+use angzarr_ports::{Arg, Cause, EventRead, Head, ListStreams, Slice, StoreError, StreamRef};
 use angzarr_proto::time::StoredInstant;
 use angzarr_proto::v1::{Cover, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, subscribe_response, AggregateFrom, ListStreamsRequest, Query,
-    SequenceRange, SubscribeRequest, SubscribeResponse,
+    SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse,
 };
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
@@ -109,15 +109,7 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
     /// Every stream of `aggregate` (every aggregate when `None`) the caller
     /// may see, every timeline's, in the store's order.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let request = Request::new(ListStreamsRequest {
-            aggregate: aggregate.map(str::to_string),
-        });
-        let mut heads = self
-            .queries()
-            .list_streams(request)
-            .await
-            .map_err(|status| unavailable(&status))?
-            .into_inner();
+        let mut heads = self.heads(aggregate).await?;
         let mut listed = Vec::new();
         while let Some(head) = heads
             .message()
@@ -132,6 +124,31 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
 }
 
 impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
+    /// The writer's listing of `aggregate`'s streams, or of all, as it comes.
+    async fn heads(&self, aggregate: Option<&str>) -> Result<Streaming<StreamHead>, StoreError> {
+        let request = Request::new(ListStreamsRequest {
+            aggregate: aggregate.map(str::to_string),
+        });
+        let heads = self.queries().list_streams(request).await;
+        Ok(heads.map_err(|status| unavailable(&status))?.into_inner())
+    }
+
+    /// The sequence of `stream`'s last event, if the writer lists the stream.
+    async fn listed(&self, stream: StreamRef<'_>) -> Result<Option<u64>, StoreError> {
+        let mut heads = self.heads(Some(stream.aggregate)).await?;
+        while let Some(head) = heads
+            .message()
+            .await
+            .map_err(|status| unavailable(&status))?
+        {
+            let cover = head.cover.unwrap_or_default();
+            if StreamRef::try_from(&cover) == Ok(stream) {
+                return Ok(head.last_sequence.map(|at| at.sequence));
+            }
+        }
+        Ok(None)
+    }
+
     /// What the writer answers of `stream`'s events from `from` on, before `to`.
     async fn part(
         &self,
@@ -179,6 +196,20 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
         Ok(Slice {
             last_recorded_at: recorded.map(|at| at.nearest()),
             pages,
+        })
+    }
+
+    /// The writer has no call for one stream's head, so its last event's sequence is
+    /// looked up in the listing of its aggregate, read no further than to it, and that
+    /// event is read, which says when it was recorded. A stream that is not listed, a
+    /// deleted one or none (C-1220), has at most the mark of its delete to be read.
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        let last = self.listed(stream).await?.unwrap_or(0);
+        // With no upper end: a delete since then took that event, and left a mark after it.
+        let read = self.read(stream, last, None).await?;
+        Ok(Head {
+            next_sequence: (read.pages.last()).map_or(0, |page| page.plain_sequence() + 1),
+            last_recorded_at: read.last_recorded_at,
         })
     }
 

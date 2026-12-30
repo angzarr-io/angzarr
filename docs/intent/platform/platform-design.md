@@ -136,6 +136,8 @@ any other. Logic in the program runs inside its step, so what its author traces 
 
 **Other releases** *(planned)*. Processes are not all replaced at once. So a released message format is only added to, and a break is a new version beside the old one ([parallel change](../../prior-art.md#parallel-change)).
 
+**Before 1.0 nothing older is supported**, so whoever runs angzarr upgrades with care. A coordinator and the business logic beside it are upgraded together: in a mixed pair the events of policies and projectors turn into dead letters instead of being handled, and are put back once both are of one release. A program that follows another's streams is upgraded no later than the one it follows: an older one passes over a page that only names its event, the one for an event that could not be translated, and says nothing.
+
 **Editions.** Every address has a place for an edition's name, on each message and in a broker's subject. Until editions are built, whatever names one is refused at the door as "unknown edition", an event or an import too. A subscription or read that names none means the real history ([Editions](../editions/editions-design.md)).
 
 ## Reading events
