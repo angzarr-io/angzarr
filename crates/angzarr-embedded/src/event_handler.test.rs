@@ -120,7 +120,13 @@ impl cpb::PolicyService for Books {
                 ..Default::default()
             }
         });
-        Box::pin(std::future::ready(answered))
+        let busy = self.0 .0.lock().unwrap().busy.clone();
+        Box::pin(async move {
+            if let Some(busy) = busy {
+                busy.notified().await;
+            }
+            answered
+        })
     }
 
     fn handle_refusal<'a>(

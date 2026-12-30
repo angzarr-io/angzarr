@@ -640,11 +640,23 @@ pub trait Store: EventStore + SnapshotStore + PositionStore {
     /// that of the one underneath. `runtime_store_contract!` holds a store
     /// that keeps its own to it, and no store over another.
     fn runtime_store(&self) -> &impl crate::RuntimeStore;
+
+    /// Whether other copies of the program may be at work on this store now `[proposed]`: a
+    /// store server's says so. Then each copy looks regularly for what another left that is
+    /// gone, and a reactor writes down that it is at work before it acts. By default no, and
+    /// neither is done.
+    fn is_shared(&self) -> bool {
+        false
+    }
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
     fn runtime_store(&self) -> &impl crate::RuntimeStore {
         (**self).runtime_store()
+    }
+
+    fn is_shared(&self) -> bool {
+        (**self).is_shared()
     }
 }
 

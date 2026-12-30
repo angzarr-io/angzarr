@@ -605,3 +605,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "outbox.test.rs"]
 mod outbox_tests;
+
+#[cfg(test)]
+#[path = "left_by_another.test.rs"]
+mod left_by_another_tests;

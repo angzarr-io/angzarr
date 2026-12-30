@@ -532,7 +532,9 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         at: (&Step, &AtHandler<'_>),
     ) -> Handled<Answered> {
         let starts = match &self.receives {
-            Receives::Reacts(policy) => policy.acts_once() && book.is_brokered(),
+            Receives::Reacts(policy) => {
+                policy.acts_once() && (book.is_brokered() || self.store.is_shared())
+            }
             Receives::Projector(_) | Receives::Ingester(_) => false,
         };
         if !starts {
@@ -1208,9 +1210,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
         }
     }
 
-    /// An ingester's program hands in to one copy, which may be gone for good.
+    /// Its events are told to the copy that saved them, and by no broker: another may have
+    /// saved one and be gone. An ingester's program hands in to one copy, whatever the store.
     fn is_looked_after(&self) -> bool {
-        self.is_ingester()
+        self.is_ingester() || self.store.is_shared()
     }
 
     fn waits_at<'a>(
@@ -1218,6 +1221,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
         stream: &'a StreamKey,
     ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
         Box::pin(async move {
+            // It is handed nothing until an operator resumes it.
+            if suspension::holds(&*self.store, self.name(), stream.at()).await? {
+                return Ok(None);
+            }
             let on = (self.name(), stream.at());
             let held = dead_letters::on(&*self.store, on, |one| !one.behind).await?;
             match held {

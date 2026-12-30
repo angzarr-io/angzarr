@@ -263,6 +263,8 @@ async fn late_after<T>(
 pub struct FaultyStore<S> {
     inner: Arc<S>,
     script: Arc<Mutex<Script<S>>>,
+    /// As of [`FaultyStore::shared`].
+    shared: bool,
 }
 
 impl<S: Default> Default for FaultyStore<S> {
@@ -276,6 +278,7 @@ impl<S> Clone for FaultyStore<S> {
         FaultyStore {
             inner: Arc::clone(&self.inner),
             script: Arc::clone(&self.script),
+            shared: self.shared,
         }
     }
 }
@@ -286,6 +289,17 @@ impl<S> FaultyStore<S> {
         FaultyStore {
             inner: Arc::new(inner),
             script: Arc::new(Mutex::new(Script::default())),
+            shared: false,
+        }
+    }
+
+    /// It, saying that other copies may use it ([`Store::is_shared`](crate::Store::is_shared)),
+    /// whatever the store underneath says `[proposed]`.
+    #[must_use]
+    pub fn shared(self) -> FaultyStore<S> {
+        FaultyStore {
+            shared: true,
+            ..self
         }
     }
 
@@ -659,6 +673,10 @@ impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
 impl<S: crate::Store> crate::Store for FaultyStore<S> {
     fn runtime_store(&self) -> &impl crate::RuntimeStore {
         self.inner.runtime_store()
+    }
+
+    fn is_shared(&self) -> bool {
+        self.shared || self.inner.is_shared()
     }
 }
 

@@ -1,6 +1,6 @@
 //! A reactor's start at an event ([write-ahead intent]; HANDLER-ACT-002;
 //! angzarr-project's `docs/design/reactors.md` §6): of the copies that a broker feeds,
-//! one is at work on the event, asks for its verdict and acts.
+//! or that share a store server, one is at work on the event, asks for its verdict and acts.
 //!
 //! - **It is begun** ([`Starts::begin`]) before the verdict is asked, in the store of
 //!   the reactor's positions, and holds for as long as the verdict and the effect may
@@ -16,7 +16,9 @@
 //! ([`Tries::again`](super::attempts::Tries::again)), so that the start is no longer
 //! held while the event waits for its next try, which any copy may make.
 //!
-//! A reactor declared idempotent has none, nor one that no broker feeds.
+//! A reactor declared idempotent has none, nor one that no broker feeds and
+//! whose store no other copy uses ([`Store::is_shared`](angzarr_ports::Store::is_shared)):
+//! its event waits for nothing after a crash.
 //!
 //! [write-ahead intent]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#write-ahead-intent
 

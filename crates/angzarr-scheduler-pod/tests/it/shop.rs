@@ -41,6 +41,16 @@ pub fn stream(aggregate: &str) -> Cover {
     }
 }
 
+/// The payment `n`, one of many.
+pub fn payment(n: u16) -> Cover {
+    let mut id = [2; 16];
+    id[..2].copy_from_slice(&n.to_be_bytes());
+    Cover {
+        root: Some(Uuid::from_bytes(id)),
+        ..stream("payment")
+    }
+}
+
 /// `events`, by name.
 fn names<'a>(events: impl Iterator<Item = &'a angzarr_embedded::Any>) -> Vec<String> {
     let full = events.map(|event| type_name(&event.type_url).to_string());
@@ -109,8 +119,21 @@ impl Shop {
 
     /// The events of the stream of `aggregate`, by name.
     pub async fn events(&self, aggregate: &str) -> Vec<String> {
-        let pages = self.app.events(&stream(aggregate)).await.expect("read");
+        self.events_of(&stream(aggregate)).await
+    }
+
+    async fn events_of(&self, stream: &Cover) -> Vec<String> {
+        let pages = self.app.events(stream).await.expect("read");
         names(pages.iter().filter_map(page_event))
+    }
+
+    /// How often each of the first `many` of the [`payment`]s was told.
+    pub async fn told_each(&self, many: u16) -> Vec<usize> {
+        let mut told = Vec::new();
+        for n in 0..many {
+            told.push(self.events_of(&payment(n)).await.len());
+        }
+        told
     }
 
     /// Waits until the payment was told `many` times, and of nothing more.

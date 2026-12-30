@@ -574,6 +574,11 @@ impl angzarr_ports::Store for PostgresStore {
     fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self
     }
+
+    /// The server is there for every copy of the program.
+    fn is_shared(&self) -> bool {
+        true
+    }
 }
 
 impl EventStore for PostgresStore {
