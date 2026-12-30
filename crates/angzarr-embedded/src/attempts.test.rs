@@ -92,6 +92,7 @@ fn away(error: KernelError) -> Ended {
         Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => {
             Ended::Away(Box::new(Tried { error, ..*tried }))
         }
+        Ended::Moved(_) => unreachable!("it failed"),
     }
 }
 
@@ -155,6 +156,21 @@ fn the_handlers_own_logic_is_told_over_a_target_that_is_away() {
     }
 }
 
+/// Why (ruling 607): another copy has handled the event, so whatever failed here is no
+/// failure of it: told instead, an event that is done has a dead letter, or is waited for.
+#[test]
+fn an_event_that_another_copy_handled_failed_for_nothing_here() {
+    let moved = || {
+        let stream = angzarr_ports::StreamRef::main("order", angzarr_ports::Uuid::from_u128(1));
+        Ended::Moved(StoreError::position_moved("notes", stream, 0, 1))
+    };
+    for other in [|| failed(1, "a", "b"), target_away] {
+        for both in [moved().and(other()), other().and(moved())] {
+            assert!(matches!(both, Ended::Moved(_)), "{both:?}");
+        }
+    }
+}
+
 /// Why (C-2506): a message to a stream that is over is settled as soon as it is sent,
 /// and the other one of the event is not. Told first, it would have the handler go on
 /// past a message that nobody took.
@@ -162,6 +178,7 @@ fn the_handlers_own_logic_is_told_over_a_target_that_is_away() {
 fn a_stream_that_is_over_is_told_last() {
     let over = || match failed(1, "over", "over") {
         Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => Ended::Over(tried),
+        Ended::Moved(_) => unreachable!("it failed"),
     };
     for both in [target_away().and(over()), over().and(target_away())] {
         assert!(matches!(both, Ended::Away(_)), "{both:?}");

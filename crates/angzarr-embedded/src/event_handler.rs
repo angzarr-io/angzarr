@@ -67,7 +67,7 @@ use super::attempts::{is_unmade, Attempts, Ended, Tried};
 use super::dead_letters;
 use super::disk_waits::{DiskWaits, Found};
 use super::error::{ended_by, fault_of_kernel, on_write, unreadable, KernelError};
-use super::handle::{Kernel, Reacted};
+use super::handle::{Kernel, Known, Reacted};
 use super::hatch::Projector;
 use super::log;
 use super::observed::damaged;
@@ -430,13 +430,19 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         page: &EventPage,
         (attempts, ended): (&Attempts<'_>, Ended),
     ) -> Handled<Answered> {
-        let (Ended::Away(tried) | Ended::Failed(tried) | Ended::Over(tried)) = &ended;
-        // Where it was a message that failed, the try is under way still.
-        if !is_unmade(&tried.error) {
-            (attempts.at).failed(&tried.error, matches!(ended, Ended::Away(_)));
-        }
+        let failed = |tried: &Tried, away| {
+            // Where it was a message that failed, the try is under way still.
+            if !is_unmade(&tried.error) {
+                attempts.at.failed(&tried.error, away);
+            }
+        };
         match ended {
+            Ended::Moved(error) => {
+                self.moved(&error, book);
+                Handled::Moved
+            }
             Ended::Away(tried) => {
+                failed(&tried, true);
                 attempts.at.kept();
                 if tried.at_target {
                     attempts.step.outlived();
@@ -448,9 +454,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 }
             }
             Ended::Failed(tried) if !book.is_behind() => {
+                failed(&tried, false);
                 self.given_up(book, page, (attempts, *tried)).await
             }
             Ended::Failed(tried) | Ended::Over(tried) => {
+                failed(&tried, false);
                 self.left(book, page, (attempts, *tried)).await
             }
         }
@@ -561,11 +569,16 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             true => self.positions.position(&book.stream).await?,
             false => book.position(),
         };
-        Ok(self.saved(&Mark {
+        Ok(self.stood(book, expected))
+    }
+
+    /// Where the store has the handler that begins `book` at `expected`.
+    fn stood(&self, book: &Book, expected: u64) -> u64 {
+        self.saved(&Mark {
             stream: book.stream.at(),
             expected,
             next: book.next(),
-        }))
+        })
     }
 
     /// The position that the store has for a write that says `mark`.
@@ -930,7 +943,15 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     ) -> Result<Reacted, Ended> {
         let now = self.kernel.time().now();
         let at = (attempts.stream, stored);
-        let step = (now, attempts, book.may_be_again());
+        let known = Known {
+            again: book.may_be_again(),
+            read: book.was_read(),
+            stands: match book.is_behind() {
+                true => None,
+                false => Some(self.stood(book, book.position())),
+            },
+        };
+        let step = (now, attempts, known);
         let step = Box::pin((self.kernel).react_served(&*self.store, policy, at, step));
         step.await
     }

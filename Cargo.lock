@@ -465,6 +465,7 @@ dependencies = [
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
  "angzarr-router",
+ "angzarr-store-postgres",
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "file-system",

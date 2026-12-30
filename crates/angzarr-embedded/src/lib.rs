@@ -206,6 +206,11 @@ mod late_fact;
 #[path = "sqlite.test.rs"]
 mod sqlite;
 
+// A store on the Postgres that `just test-postgres` starts.
+#[cfg(all(test, feature = "server"))]
+#[path = "server.test.rs"]
+mod server_tests;
+
 // The crates re-exported at the root, as a dependent names them.
 #[cfg(test)]
 #[path = "reexports.test.rs"]

@@ -143,6 +143,8 @@ _lint:
     # What runs the scheduler on Postgres, for the same reason.
     cargo clippy "${terse[@]}" -p angzarr-scheduler -p angzarr-scheduler-app --all-targets \
         --features angzarr-scheduler/server,angzarr-scheduler-app/server -- -D warnings
+    # The kernel's tests on Postgres, too.
+    cargo clippy "${terse[@]}" -p angzarr-embedded --all-targets --features angzarr-embedded/server -- -D warnings
     # angzarr-bus-rabbitmq's, for the same reason (`just test-rabbitmq`).
     cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
     cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
@@ -288,13 +290,13 @@ test-pkg +packages: (_require-nextest "test-pkg")
 
 # angzarr-store-postgres's integration tests (its tests/it: the ports'
 # conformance suite, its races, its migrations and its connections), plain and
-# with `purge`, and the scheduler's on Postgres (its list, and two copies of an
-# application with alarms), against a Postgres in a container. CONTAINER_ENGINE picks podman
+# with `purge`, the scheduler's on Postgres (its list, and two copies of an
+# application with alarms), and the kernel's (a refusal cut off at each point), against a Postgres in a container. CONTAINER_ENGINE picks podman
 # (the default) or docker. A `server` feature gates them, so that `test` needs no
 # container engine.
 [no-exit-message]
 test-postgres: (_require-nextest "test-postgres")
-    @just _run test-postgres "angzarr-store-postgres angzarr-scheduler angzarr-scheduler-app" tests scripts/test-postgres.sh
+    @just _run test-postgres "angzarr-store-postgres angzarr-scheduler angzarr-scheduler-app angzarr-embedded" tests scripts/test-postgres.sh
 
 # angzarr-bus-rabbitmq's integration tests (its tests/it: the bus contract, and what
 # RabbitMQ alone can go wrong in), and the coordinator contract's rows over RabbitMQ

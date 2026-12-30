@@ -19,7 +19,7 @@ use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 
-use super::{Attempts, Ended};
+use super::{Attempts, Ended, Known};
 use crate::testing::Attended;
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -124,6 +124,13 @@ fn at_clock() -> crate::Timestamp {
     clock()
 }
 
+/// An event that came with its message, for the first time.
+const FIRST: Known = Known {
+    again: false,
+    read: false,
+    stands: Some(0),
+};
+
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
 async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_ports::Purge>(
     store: &S,
@@ -152,7 +159,7 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
         has_waited: false,
     };
     let (at, sampled) = ((&account, page), at_clock());
-    let step = kernel.react_served(store, policy, at, (sampled, &tries, false));
+    let step = kernel.react_served(store, policy, at, (sampled, &tries, FIRST));
     step.await.map(drop)
 }
 

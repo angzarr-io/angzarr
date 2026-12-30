@@ -343,6 +343,29 @@ impl<S: Store> StorePort<'_, S> {
         self.store.read_snapshot(StreamRef::try_from(stream)?).await
     }
 
+    /// Note that a compensation may be out for the event that `handler` stands at on
+    /// `stream` ([`PositionStore::note_compensation`](angzarr_ports::PositionStore::note_compensation)).
+    pub(crate) async fn note_compensation(
+        &mut self,
+        (handler, stream): (&str, &Cover),
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let stream = StreamRef::try_from(stream)?;
+        let key = PositionKey { handler, stream };
+        self.store.note_compensation(key, position).await
+    }
+
+    /// Whether one is noted.
+    pub(crate) async fn is_compensation_noted(
+        &mut self,
+        handler: &str,
+        stream: &Cover,
+    ) -> Result<bool, StoreError> {
+        let stream = StreamRef::try_from(stream)?;
+        let key = PositionKey { handler, stream };
+        self.store.is_compensation_noted(key).await
+    }
+
     /// `handler`'s next sequence on `stream`.
     pub(crate) async fn position(
         &mut self,

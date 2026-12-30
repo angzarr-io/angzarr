@@ -517,6 +517,7 @@ pub(crate) struct Ledger {
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     /// Beside each book, whether its first event may have been handed before.
     again: Mutex<Vec<(Cover, bool)>>,
+    read: Mutex<Vec<(Cover, bool)>>,
     /// Each event it was given, and the trace it is handled in.
     traces: Mutex<Vec<(u64, Option<String>)>>,
     /// Beside each book, whether its stream had waited.
@@ -565,6 +566,7 @@ impl Ledger {
             disk,
             books: Mutex::default(),
             again: Mutex::default(),
+            read: Mutex::default(),
             traces: Mutex::default(),
             waited: Mutex::default(),
             held: Mutex::default(),
@@ -639,6 +641,11 @@ impl Ledger {
     /// been handed before.
     pub(crate) fn again_on(&self, root: u8) -> Vec<bool> {
         said_on(&self.again, root)
+    }
+
+    /// Whether each book of `root`'s was read, as it said.
+    pub(crate) fn read_on(&self, root: u8) -> Vec<bool> {
+        said_on(&self.read, root)
     }
 
     /// Of each of those of the ledger of `root`, whether the stream had waited.
@@ -877,6 +884,7 @@ impl Handler for Ledger {
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
             locked(&self.again).push((stream.clone(), book.may_be_again()));
+            locked(&self.read).push((stream.clone(), book.was_read()));
             for sequence in book.pages.iter().map(|page| page.plain_sequence()) {
                 let trace = book.trace(sequence).map(|trace| trace.traceparent.clone());
                 locked(&self.traces).push((sequence, trace));

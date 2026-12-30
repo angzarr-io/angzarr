@@ -86,6 +86,9 @@ test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
 purge = ["angzarr-ports/purge"]
+# The tests that need a Postgres server, off by default so that `just test` needs no
+# container engine; `just test-postgres` starts one and turns it on.
+server = []
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written
@@ -99,6 +102,9 @@ purge = ["angzarr-ports/purge"]
 angzarr-embedded = { path = ".", features = ["test-support", "purge", "opentelemetry-trace"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
+# What several copies of a handler share: a crash at each point of a refusal's way
+# (`first_time.test.rs`), on the server of `just test-postgres`.
+angzarr-store-postgres = { path = "../angzarr-store-postgres", features = ["purge"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 # What an application installs to have its traces (`traced.test.rs`): the kernel's steps
 # are read back as a tracing system is sent them.
