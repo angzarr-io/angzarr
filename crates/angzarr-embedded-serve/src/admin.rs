@@ -172,8 +172,7 @@ where
         &self,
         request: Request<DiscardDeadLetterRequest>,
     ) -> Result<Response<DiscardDeadLetterResponse>, Status> {
-        let id = request.get_ref().id;
-        let discarded = self.0.discard_dead_letter(id).await;
+        let discarded = self.0.discard_dead_letter(request.get_ref()).await;
         let answer = discarded.map(|()| DiscardDeadLetterResponse {});
         (answer.map(Response::new)).map_err(|error| to_status(&error))
     }

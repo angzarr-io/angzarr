@@ -93,8 +93,9 @@ use angzarr_embedded::{
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse, IngestService,
-    ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
+    CatchUpOutcome, DeleteStreamResponse, DiscardDeadLetterRequest, EndStreamRequest,
+    EndStreamResponse, IngestService, ListDeadLettersRequest, ListDeadLettersResponse,
+    ResumeSuspensionRequest, StreamCatchUp,
 };
 use coded_diagnostic::Report;
 
@@ -382,15 +383,20 @@ impl<R: Stores> App<R> {
         open.kernel.put_back(store, which).await
     }
 
-    /// The dead letter `id` in the store of `key` thrown out, and nothing with it but, of an
-    /// ingester's without a feed, its fact ([`Kernel::discard_dead_letter`]).
-    pub async fn discard_dead_letter_in(&self, key: &R::Key, id: i64) -> Result<(), CodedError>
+    /// The dead letter that `request` names in the store of `key` thrown out, and nothing with
+    /// it but, of an ingester's, its fact ([`Kernel::discard_dead_letter`]).
+    pub async fn discard_dead_letter_in(
+        &self,
+        key: &R::Key,
+        request: &DiscardDeadLetterRequest,
+    ) -> Result<(), CodedError>
     where
         R::Store: DeadLetterStore,
     {
         let open = self.open_in(key).await;
-        let open = open.map_err(|cause| discard_unopened(id, cause))?;
-        open.kernel.discard_dead_letter(&*open.store, id).await
+        let open = open.map_err(|cause| discard_unopened(request.id, cause))?;
+        let store = &*open.store;
+        open.kernel.discard_dead_letter(store, request).await
     }
 
     /// The one stream that `request` names deleted, in the store of `key`
@@ -1003,11 +1009,14 @@ impl<R: Stores<Key = ()>> App<R> {
     }
 
     /// [`App::discard_dead_letter_in`] the one store.
-    pub async fn discard_dead_letter(&self, id: i64) -> Result<(), CodedError>
+    pub async fn discard_dead_letter(
+        &self,
+        request: &DiscardDeadLetterRequest,
+    ) -> Result<(), CodedError>
     where
         R::Store: DeadLetterStore,
     {
-        self.discard_dead_letter_in(&(), id).await
+        self.discard_dead_letter_in(&(), request).await
     }
 
     /// [`App::delete_stream_in`] the one store.

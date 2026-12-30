@@ -18,7 +18,6 @@ use angzarr_component_serve_app::domain::shop::v1::{
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::ingest_service_client::IngestServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
@@ -27,9 +26,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     replay_dead_letters_request,
 };
 use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
-use angzarr_embedded::v1::{
-    AngzarrDeadLetter, DeleteStreamRequest, DeliveryOutcome, ReadinessCondition,
-};
+use angzarr_embedded::v1::{AngzarrDeadLetter, DeliveryOutcome, ReadinessCondition};
 use angzarr_embedded::{
     BoxFuture, CodedError, Deadline, GeneratedDescriptors as _, Misconfigured, Registry, pack,
 };
@@ -489,57 +486,44 @@ async fn an_operator_finds_what_could_not_be_recorded_as_any_handlers() {
     shop.world.close().await;
 }
 
-/// The three steps that an operator is told to take for a payment that no release will ever
-/// let into its order, which has events: the order's stream is ended or deleted, the dead letter
-/// is put back, which fails once more, and then it is thrown out. Before it is put back
-/// it is not to be thrown out, though its stream is over; and afterwards the statement goes on with the payments that waited behind it.
+/// A payment that its order does not record: an operator throws it out, is refused and told
+/// which one it is, and says then that it may be lost. The statement goes on to the payment
+/// behind it, which fails on the same bug and, once that is mended, is recorded. The lost one
+/// never is.
 ///
-/// Why: the reason that angzarr gives for refusing the throw-out says so, and so does
-/// `/operations/` of the website. It is money, and each step is one that cannot be undone:
-/// an operator who took them and still had a statement that stands would be lost.
+/// Why (C-2599, 821): the field has to come through the call, the coordinator's image and
+/// Postgres. An operator who said so and still had a statement that stands, or had the payment
+/// come back a day later, would be lost.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_payment_that_no_release_lets_in_is_given_up_in_three_steps() {
+async fn a_payment_is_lost_by_who_says_so_and_the_statement_goes_on() {
     let mut shop = Shop::open("payments_given_up").await;
     let queue = Queue(shop.world.management(PAYMENTS));
-    let (management, mended) = (shop.world.management("order"), Arc::default());
+    let mended = Arc::default();
     shop.world.stand_in("order", failing(&mended));
-    for (n, over, reason) in OVER {
-        let behind = n + 1;
-        mended.store(true, Ordering::Relaxed);
-        shop.is_paid_by(&format!("earlier-{n}"), n).await;
-        assert_eq!(shop.recorded(n).await, [PAID]);
-        mended.store(false, Ordering::Relaxed);
-        shop.is_paid(n).await;
-        shop.is_paid(behind).await;
-        shop.has_taken(behind).await;
-        let letter = queue.one().await;
+    shop.is_paid(1).await;
+    shop.is_paid(2).await;
+    shop.has_taken(2).await;
+    let letter = queue.one().await;
+    let refused = queue.thrown_out(&letter).await.expect_err("the only copy");
+    assert_eq!(refused.key, "ANGZARR_REASON_DEAD_LETTER_ONLY_COPY");
+    let told = ["fact_type", "stream"].map(|name| refused.args[name].clone());
+    let stream = format!("order/{}", id(1));
+    assert_eq!(told, ["shop.v1.RecordPaid".to_string(), stream]);
 
-        match over {
-            ENDED => ends(management, n).await,
-            _ => deletes(management, n).await,
-        }
-        // The order's logic would take it now: that its stream is over is what stops it.
-        mended.store(true, Ordering::Relaxed);
-        let early = queue.thrown_out(&letter).await.expect_err("one step early");
-        assert_eq!(early.key, "ANGZARR_REASON_DEAD_LETTER_ONLY_COPY");
-        let waits = shop.world.callers.events(behind).await;
-        assert_eq!(waits.expect("read"), [""; 0]);
-
-        let Some(Outcome::FailedAgain(failed)) = queue.put_back(&letter).await else {
-            panic!("its stream is over");
-        };
-        let why = format!("{failed:?}");
-        assert!(why.contains(reason), "{why}");
-        shop.each_is_paid_once([behind]).await;
-        queue.thrown_out(&letter).await.expect("thrown out");
-        assert_eq!(queue.all().await, []);
-        let events = shop.world.callers.events(n).await.expect("read");
-        assert_eq!(events.last().map(String::as_str), Some(over));
-        assert_eq!(
-            events.iter().filter(|event| *event == PAID).count(),
-            usize::from(over == ENDED)
-        );
-    }
+    queue.lost(&letter).await.expect("thrown out");
+    let behind = queue.one().await;
+    let fact = behind.rejected_fact.clone().and_then(|its| its.fact);
+    assert_eq!(fact.and_then(|fact| fact.cover), Some(order(2)));
+    mended.store(true, Ordering::Relaxed);
+    queue.put_back(&behind).await;
+    shop.each_is_paid_once([2]).await;
+    let again = queue.lost(&letter).await.expect_err("it is gone");
+    assert_eq!(again.key, "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND");
+    shop.is_paid(3).await;
+    shop.each_is_paid_once([3]).await;
+    let events = shop.world.callers.events(1).await;
+    assert_eq!(events.expect("read"), [""; 0], "it is lost");
+    assert_eq!(queue.all().await, []);
     shop.world.close().await;
 }
 
@@ -555,33 +539,6 @@ fn failing(
         registry.command_handler("order", fails, order)?;
         Ok(())
     }
-}
-
-/// The orders whose streams an operator has over, and what each ends with: the ordinary
-/// program deletes nothing.
-#[cfg(not(feature = "delete"))]
-const OVER: [(u32, &str, &str); 1] = [(1, ENDED, "ANGZARR_REASON_STREAM_ENDED")];
-#[cfg(feature = "delete")]
-const OVER: [(u32, &str, &str); 2] = [
-    (1, ENDED, "ANGZARR_REASON_STREAM_ENDED"),
-    (
-        11,
-        "io.angzarr.v1.StreamDeleted",
-        "ANGZARR_REASON_STREAM_DELETED",
-    ),
-];
-
-/// The stream of order `n` deleted by an operator of the order's coordinator, `at` its port.
-async fn deletes(at: SocketAddr, n: u32) {
-    let request = DeleteStreamRequest {
-        stream: Some(order(n)),
-        request_id: Some(id(1_000_000 + n)),
-        ..Default::default()
-    };
-    let deleted = StreamAdminServiceClient::new(channel(at))
-        .delete_stream(request)
-        .await;
-    deleted.expect("deleted");
 }
 
 /// 128 orders whose payments cannot be recorded suspend the ingester whole, which takes in
@@ -656,22 +613,34 @@ impl Queue {
     }
 
     async fn thrown_out(&self, letter: &AngzarrDeadLetter) -> Result<(), CodedError> {
-        let which = DiscardDeadLetterRequest { id: letter.id };
+        self.discarded(letter, false).await
+    }
+
+    /// Thrown out by who says that its only copy may be lost.
+    async fn lost(&self, letter: &AngzarrDeadLetter) -> Result<(), CodedError> {
+        self.discarded(letter, true).await
+    }
+
+    async fn discarded(
+        &self,
+        letter: &AngzarrDeadLetter,
+        lose_only_copy: bool,
+    ) -> Result<(), CodedError> {
+        let which = DiscardDeadLetterRequest {
+            id: letter.id,
+            lose_only_copy,
+        };
         let mut queue = DeadLetterQueueServiceClient::new(channel(self.0));
         let thrown_out = queue.discard_dead_letter(which).await;
         thrown_out.map(drop).map_err(|status| from_status(&status))
     }
 
-    /// Put back, and what came of it.
-    async fn put_back(&self, letter: &AngzarrDeadLetter) -> Option<Outcome> {
+    /// Put back, and what came of it waited for.
+    async fn put_back(&self, letter: &AngzarrDeadLetter) {
         let which = Some(replay_dead_letters_request::Which::Id(letter.id));
         let mut queue = DeadLetterQueueServiceClient::new(channel(self.0));
         let tried = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
         let mut tried = tried.await.expect("begun").into_inner();
-        let mut outcome = None;
-        while let Some(told) = tried.message().await.expect("tried") {
-            outcome = told.outcome;
-        }
-        outcome
+        while tried.message().await.expect("tried").is_some() {}
     }
 }

@@ -30,8 +30,10 @@
 //! [`Kernel::discard_dead_letter`] throws one out, whatever it says and holds up:
 //! nothing else changes and nothing is handed on, so a stream that waited at its event
 //! waits there still, and the next turn there starts with that event. Not so an ingester's,
-//! which is the only copy of its fact. While its feed waits at it, it stays. Of a source
-//! without a feed it goes, the ingester goes on past it, and what waits behind it is sent.
+//! which is the only copy of its fact. While its feed waits at it, it stays, unless the caller
+//! says `lose_only_copy`. Of a source without a feed nobody need say so. Where it goes, the
+//! ingester goes on past it, and what waits behind it is sent; the feed's place stays as it is.
+//! One line of the log warns of each fact lost so ([`crate::log::FACT`]).
 //! With the dead letter the ingester forgets the fact's id, and at no other end of it. A
 //! running ingester does so in the stream's turn: a fact that is on its way to its aggregate
 //! once more is waited for, and one that is recorded then is not thrown out. Another
@@ -52,18 +54,20 @@ use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_coordinator_base::Refusal;
 use angzarr_proto::v1::{
     dead_letter_failure::Why, reason_args as args, AngzarrReason, ComponentKind, Cover,
-    DeadLetterFailure, DiagnosticList,
+    DeadLetterFailure, DiagnosticList, ReferenceBook, RejectedFact,
 };
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    Handled, ListDeadLettersRequest, ListDeadLettersResponse, ReplayedDeadLetter, Suspended,
+    DiscardDeadLetterRequest, Handled, ListDeadLettersRequest, ListDeadLettersResponse,
+    ReplayedDeadLetter, Suspended,
 };
 
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
 use crate::handle::catch_up::{ended, stopped};
 use crate::log;
+use crate::payload::type_name;
 use crate::route::spec_coded;
 use crate::trace_steps;
 use crate::{
@@ -217,12 +221,45 @@ async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Lette
     Ok(found.filter(|letter| letter.id == id))
 }
 
-/// The dead letter `id` of an ingester's, whose feed waits at it, cannot go.
-fn only_copy(id: LetterId, ingester: String) -> CodedError {
+/// What a person is told of an ingester's fact, and never what it says.
+pub(crate) struct FactNamed {
+    /// Empty: of a source that keeps its own place.
+    pub(crate) feed: String,
+    pub(crate) of_type: String,
+    pub(crate) stream: String,
+    pub(crate) id: String,
+}
+
+impl From<RejectedFact> for FactNamed {
+    fn from(RejectedFact { feed, fact }: RejectedFact) -> FactNamed {
+        let ReferenceBook { cover, page } = fact.unwrap_or_default();
+        let page = page.unwrap_or_default();
+        let payload = page.payload.unwrap_or_default();
+        FactNamed {
+            feed,
+            of_type: type_name(&payload.type_url).to_string(),
+            stream: cover.as_ref().map(cover_text).unwrap_or_default(),
+            id: (page.fact_id.as_ref()).map_or_else(String::new, ToString::to_string),
+        }
+    }
+}
+
+/// The fact that `letter` has, nameless where it cannot be read.
+fn fact_named(letter: &Letter) -> FactNamed {
+    fact_of(&letter.event).unwrap_or_default().into()
+}
+
+/// `letter`, an ingester's whose feed waits at it, cannot go unless its fact may be lost.
+fn only_copy(letter: Letter) -> CodedError {
+    let fact = fact_named(&letter);
     let args = [
-        (args::ID.to_string(), id.0.to_string()),
-        (args::COMPONENT.to_string(), ingester),
+        (args::ID, letter.id.0.to_string()),
+        (args::COMPONENT, letter.handler),
+        (args::FACT_TYPE, fact.of_type),
+        (args::STREAM, fact.stream),
+        (args::FACT_ID, fact.id),
     ];
+    let args = args.map(|(name, value)| (name.to_string(), value));
     spec_coded(AngzarrReason::DeadLetterOnlyCopy, args)
 }
 
@@ -268,8 +305,8 @@ where
     }
 }
 
-/// `letter` gone from `store`, and what is known of an ingester's fact in it: false where
-/// another act was first.
+/// `letter` gone from `store`, and what is known of an ingester's fact in it, which is lost,
+/// and the log says so: false where another act was first.
 pub(crate) async fn given_up<S>(store: &S, letter: &Letter) -> Result<bool, CodedError>
 where
     S: Store + DeadLetterStore,
@@ -283,7 +320,11 @@ where
             return Ok(false);
         }
     }
-    store.discard(letter.id, true).await.map_err(unavailable)
+    let gone = store.discard(letter.id, true).await.map_err(unavailable)?;
+    if gone && letter.handler_kind == ComponentKind::Ingester {
+        log::only_copy_lost(&letter.handler, &fact_named(letter));
+    }
+    Ok(gone)
 }
 
 /// An ingester that `runs`, past a fact whose dead letter is there still, goes on with what
@@ -362,22 +403,28 @@ impl Kernel {
         }
     }
 
-    /// The dead letter `id` of `store` thrown out (see the module). An operator's act.
+    /// The dead letter of `store` that `request` names thrown out (see the module). An
+    /// operator's act.
     ///
     /// # Errors
     ///
     /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where there is none;
-    /// `ANGZARR_REASON_DEAD_LETTER_ONLY_COPY` of an ingester's whose feed waits at it; else
-    /// the store's.
+    /// `ANGZARR_REASON_DEAD_LETTER_ONLY_COPY` of an ingester's whose feed waits at it,
+    /// unless `request` says `lose_only_copy`; else the store's.
     // @spec INGEST-STUCK-001
-    pub async fn discard_dead_letter<S>(&self, store: &S, id: i64) -> Result<(), CodedError>
+    pub async fn discard_dead_letter<S>(
+        &self,
+        store: &S,
+        request: &DiscardDeadLetterRequest,
+    ) -> Result<(), CodedError>
     where
         S: Store + DeadLetterStore,
     {
+        let id = request.id;
         let asked = asked_for(Some(&Which::Id(id)));
         let mut act = log::Act::asked(&**self.settings().traced_by(), log::THROW_OUT, asked);
         let thrown_out = match u64::try_from(id) {
-            Ok(at) => self.thrown_out(store, LetterId(at)).await,
+            Ok(at) => self.thrown_out(store, LetterId(at), request).await,
             Err(_) => Ok(false),
         };
         let refused = match thrown_out {
@@ -392,17 +439,22 @@ impl Kernel {
         Err(refused)
     }
 
-    /// The dead letter `id` of `store` gone, if that has it.
-    async fn thrown_out<S>(&self, store: &S, id: LetterId) -> Result<bool, CodedError>
+    /// The dead letter `id` of `store` gone, if that has it, as `request` asks.
+    async fn thrown_out<S>(
+        &self,
+        store: &S,
+        id: LetterId,
+        request: &DiscardDeadLetterRequest,
+    ) -> Result<bool, CodedError>
     where
         S: Store + DeadLetterStore,
     {
         let Some(letter) = kept(store, id).await? else {
             return Ok(false);
         };
-        if holds_a_fact(&letter) && fact_of(&letter.event).is_none_or(|fact| !fact.feed.is_empty())
-        {
-            return Err(only_copy(id, letter.handler));
+        let feed_waits = || fact_of(&letter.event).is_none_or(|fact| !fact.feed.is_empty());
+        if holds_a_fact(&letter) && !request.lose_only_copy && feed_waits() {
+            return Err(only_copy(letter));
         }
         let runs = match letter.handler_kind {
             ComponentKind::Ingester => self.memory().on_tasks(&letter.handler),

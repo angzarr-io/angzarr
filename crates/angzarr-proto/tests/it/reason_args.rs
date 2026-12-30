@@ -238,6 +238,9 @@ fn every_declared_name_has_its_constant() {
         reason_args::CHECK,
         // Decision 14.173: the verdict an invalid one answered.
         reason_args::VERDICT,
+        // The only copy of a fact, which a throw-out would lose.
+        reason_args::FACT_ID,
+        reason_args::FACT_TYPE,
         reason_args::TABLES,
         // What a chain of reactions is stopped at.
         reason_args::LIMIT,

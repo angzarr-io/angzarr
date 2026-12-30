@@ -14,7 +14,8 @@ use angzarr_proto::v1::dead_letter_failure::Why;
 use angzarr_proto::v1::DeadLetterFailure;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    catch_up_request::Scope, Handled, ListDeadLettersRequest, ReplayedDeadLetter,
+    catch_up_request::Scope, DiscardDeadLetterRequest, Handled, ListDeadLettersRequest,
+    ReplayedDeadLetter,
 };
 
 use super::{list_dead_letters, Which};
@@ -786,10 +787,15 @@ async fn throwing_a_dead_letter_out_is_told_in_one_line() {
     let (_, world, letter) = failed_once([]).await;
     let store = FaultyStore::new(Arc::clone(&world.store));
     let id = id_of(&letter);
+    // Of what is no only copy, that a caller would lose one changes nothing (C-2599).
+    let request = DiscardDeadLetterRequest {
+        id,
+        lose_only_copy: true,
+    };
     let logged = Logged::new();
     let throw_out = async || {
         logged
-            .during(world.kernel.discard_dead_letter(&store, id))
+            .during(world.kernel.discard_dead_letter(&store, &request))
             .await
     };
     let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
@@ -804,6 +810,8 @@ async fn throwing_a_dead_letter_out_is_told_in_one_line() {
     let asked = format!("dead letter {id}");
     let told_of = [&lost, "gone: 1", &none].map(|outcome| (asked.clone(), outcome.to_string()));
     assert_eq!(told, told_of);
+    assert!(logged.of(crate::log::FACT).is_empty());
+    assert_eq!(world.position(PROJECTOR), 0, "its stream waits as it did");
 }
 
 /// Why (dead-letters.md, section 7): with the store gone in the middle, what

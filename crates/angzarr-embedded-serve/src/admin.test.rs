@@ -370,11 +370,15 @@ async fn a_dead_letter_is_thrown_out_over_the_wire() {
     assert_eq!(first.len(), 1);
 
     let id = first[0].id;
-    let thrown_out = admin.discard_dead_letter(DiscardDeadLetterRequest { id });
+    let which = |id| DiscardDeadLetterRequest {
+        id,
+        ..Default::default()
+    };
+    let thrown_out = admin.discard_dead_letter(which(id));
     thrown_out.await.expect("thrown out");
     assert_eq!(listed().await, []);
     for id in [id, 0, -1] {
-        let refused = admin.discard_dead_letter(DiscardDeadLetterRequest { id });
+        let refused = admin.discard_dead_letter(which(id));
         let refused = from_status(&refused.await.expect_err("there is none"));
         let key = "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND";
         assert_eq!((refused.code, &*refused.key), (Code::NotFound, key));

@@ -23,7 +23,7 @@ use angzarr_embedded::v1::{
     component_descriptor, AngzarrDeadLetter, AngzarrReason, ComponentDescriptor, DeliveryOutcome,
     IngesterDescriptor, ReferenceBook, RejectedFact,
 };
-use angzarr_embedded::{Kernel, Registry, Settings, StoreError, Which};
+use angzarr_embedded::{log, Kernel, Registry, Settings, StoreError, Which};
 use angzarr_proto_transport_distributed::v1::{
     FeedCursor, IngestRequest, IngestService, PositionRequest,
 };
@@ -269,6 +269,17 @@ fn the_letter(w: &Coordinator) -> AngzarrDeadLetter {
         panic!("one: {:?}", w.letters());
     };
     AngzarrDeadLetter::from(one.clone())
+}
+
+/// The type, the stream and the id of the fact of "pi_3", as a person is told of them.
+fn the_lost(w: &Coordinator) -> [String; 3] {
+    let account = w.cover("payment", &account_of("pi_3"));
+    let root = account.root.as_ref().expect("a root");
+    [
+        format!("{}{SETTLED}", package("payment")),
+        format!("payment/{root}"),
+        angzarr_embedded::ids::external_fact_id("pi_3").to_string(),
+    ]
 }
 
 #[track_caller]
@@ -878,6 +889,57 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let reason = AngzarrReason::DeadLetterOnlyCopy.as_str_name();
             assert_eq!(refused.key, reason);
             assert_eq!(w.letters(), w.dlq.before);
+            done()
+        },
+    ),
+    then(
+        r"^he is told which fact would be lost, by its type, its stream and its id$",
+        |w, _| {
+            let [of_type, stream, id] = the_lost(w);
+            let refused = w.dlq.refused().expect("refused");
+            let told = ["fact_type", "stream", "fact_id"].map(|name| &*refused.args[name]);
+            assert_eq!(told, [&*of_type, &*stream, &*id]);
+            done()
+        },
+    ),
+    // C-2599
+    then(
+        r#"^dead letter 41 and its alert are gone, "pi_3" is never recorded, and "pi_4" is recorded$"#,
+        |w, _| {
+            assert_eq!(w.dlq.thrown_out, Some(Ok(())));
+            w.quiet();
+            assert_eq!(w.letters(), []);
+            let paid = ["pi_3", "pi_4"].map(|id| recorded(w, &account_of(id)));
+            assert_eq!(paid, [0, 1]);
+            done()
+        },
+    ),
+    then(
+        r"^the log warns which fact was lost, by its type, its stream and its id, and holds nothing of what it says$",
+        |w, _| {
+            let lines = w.logged.of(log::FACT).into_iter();
+            let lost = lines.filter(|line| line.field(log::OUTCOME) == Some("lost"));
+            let lost: Vec<_> = lost.collect();
+            let [line] = &lost[..] else {
+                panic!("one line: {lost:?}");
+            };
+            assert_eq!(line.level, tracing::Level::WARN);
+            let told = [log::FACT_TYPE, log::STREAM, log::FACT_ID];
+            let told = told.map(|name| line.field(name).unwrap_or_default().to_string());
+            assert_eq!(told, the_lost(w));
+            // Its names, and whose it was; no field for what it says.
+            let named: Vec<&str> = line.fields.keys().map(String::as_str).collect();
+            let all = [
+                log::ACT,
+                log::COMPONENT,
+                log::FACT_ID,
+                log::FACT_TYPE,
+                log::FEED,
+                "message",
+                log::OUTCOME,
+                log::STREAM,
+            ];
+            assert_eq!(named, all);
             done()
         },
     ),

@@ -240,7 +240,7 @@ of its own. A failed command, fact or delete is never a dead letter: the event t
 
 **Throwing one out** (MANAGE-DISCARD-001). An operator can throw out one dead letter, by its id. The entry and its alert go, and nothing else changes: the event is still in the store and its stream still
 waits, though nothing shows that any more until the stream's next event has the failed one given again. So it mends nothing. What does is a release that copes
-with the event: logic that treats it as a no-op, or an upcaster. Only where a message had gone to a stream that is over is the matter ended so, since nothing waits there.
+with the event: logic that treats it as a no-op, or an upcaster. An ingester's fact is different: it is in no store but its dead letter, and is lost with it (Management). Only where a message had gone to a stream that is over is the matter ended so, since nothing waits there.
 
 **Order stays.** With most brokers the queue goes on past a dead letter. Here the event is not taken out of its stream: the later events of that stream wait behind it, for that handler. The one exception is a message to a stream that is over.
 

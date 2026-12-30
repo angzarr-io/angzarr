@@ -16,7 +16,10 @@ use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, DeadLetterFailure, EventPag
 use angzarr_embedded::{list_dead_letters, CodedError, Letter};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
-use angzarr_proto_transport_distributed::v1::{ListDeadLettersRequest, ReplayedDeadLetter};
+use angzarr_proto_transport_distributed::v1::{
+    DiscardDeadLetterRequest, ListDeadLettersRequest, ReplayedDeadLetter,
+};
+use tracing::instrument::WithSubscriber as _;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -180,17 +183,27 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
 
 /// The letter that a scenario numbers `n`, thrown out.
 pub(crate) async fn throws_out(w: &mut Coordinator, n: i64) {
+    let request = DiscardDeadLetterRequest {
+        id: w.dlq.id(n),
+        ..Default::default()
+    };
+    asks_to_throw_out(w, request).await;
+}
+
+/// A dead letter thrown out, as `request` asks.
+async fn asks_to_throw_out(w: &mut Coordinator, request: DiscardDeadLetterRequest) {
     w.begin();
     if w.hosted.is_some() {
-        let id = w.dlq.id(n);
+        let logged = w.listener();
         let running = w.started();
-        let gone = running.block_on("the call", running.app.discard_dead_letter(id));
+        let call = running.app.discard_dead_letter(&request);
+        let gone = running.block_on("the call", call.with_subscriber(logged));
         w.dlq.thrown_out = Some(gone);
         return;
     }
     let store = store(w);
     let kernel = w.kernel(&Arc::new(w.registry()));
-    let call = kernel.kernel().discard_dead_letter(&store, w.dlq.id(n));
+    let call = kernel.kernel().discard_dead_letter(&store, &request);
     let gone = w.heard(kernel.during(&store, call)).await;
     w.dlq.thrown_out = Some(gone);
 }
@@ -494,6 +507,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         let which = Which::Id(w.dlq.id(c.arg(0)));
         Box::pin(async move { puts_back(w, Some(which)).await })
     }),
+    when(
+        r"^the operator throws out dead letter (\d+), saying that its only copy may be lost$",
+        |w, c| {
+            let n = c.arg(0);
+            Box::pin(async move {
+                let request = DiscardDeadLetterRequest {
+                    id: w.dlq.id(n),
+                    lose_only_copy: true,
+                };
+                asks_to_throw_out(w, request).await;
+            })
+        },
+    ),
     when(r"^the operator throws out dead letter (\d+)$", |w, c| {
         Box::pin(async move { throws_out(w, c.arg(0)).await })
     }),

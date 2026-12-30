@@ -352,7 +352,10 @@ async fn a_letter_thrown_out(
     asked: &mut Asked,
 ) {
     let letter = only_letter(queue, stream.clone()).await;
-    let thrown_out = DiscardDeadLetterRequest { id: letter.id };
+    let thrown_out = DiscardDeadLetterRequest {
+        id: letter.id,
+        ..Default::default()
+    };
     let discarded = queue.clone().discard_dead_letter(thrown_out).await;
     discarded.expect("thrown out");
     assert_eq!(letters(queue, stream).await, []);

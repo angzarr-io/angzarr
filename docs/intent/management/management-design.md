@@ -112,7 +112,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
 | **Replay** | a dead letter, or all of one handler or of one stream | handled; or failed again, and why; or suspended, and nothing was tried | Bus |
-| **Throw out** | one dead letter, by its id | that it is gone | Bus |
+| **Throw out** | one dead letter, by its id; and, of the only copy of a fact that its feed waits for, that it may be lost `[proposed]` | that it is gone | Bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
 | **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
@@ -122,7 +122,9 @@ ways: a listener that writes each step with its duration to the program's own lo
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
 for the outcome of each dead letter's event. What waits behind it in its stream then follows without him.
 
-**Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus).
+**Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus). An ingester's fact is lost with
+it, for the dead letter is its only copy. While its feed waits for it, the call is refused, and names the fact's type, stream and id. Only a caller who says `lose_only_copy` `[proposed]` has it thrown out all the same, and the feed goes on.
+**Warning: the fact may be a payment, and nothing brings it back.** One line of the log says which one it was.
 
 **Many streams.** A replay of all, or a backfill of all, takes its ordinary place among other work, so that a repair does not hold up today's work.
 Each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;

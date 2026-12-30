@@ -59,6 +59,10 @@
 //!   its stream, `#` and its sequence), the stream, the fact's type, its
 //!   `fact_id` and the reason.
 //!
+//! - an ingester's fact lost for good, its only copy, a dead letter, thrown out: at warn under
+//!   [`FACT`], beside the act's own line, `lost`, naming the act ([`ACT`]), the ingester
+//!   ([`COMPONENT`]), the feed ([`FEED`]), the stream, the fact's type and its `fact_id`.
+//!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
 //!   sidecar, what it upcasts for and the reason; the sidecar counts as
@@ -213,6 +217,7 @@ use tracing::Span;
 use super::answer::undeclared;
 use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
+use super::dead_letters::FactNamed;
 use super::error::{cover_text, crashed, told_as, Failure, KernelError, UpcastError};
 use super::handle::is_mismatch;
 use super::payload::type_name;
@@ -286,6 +291,8 @@ pub const PAIRS: &str = "pairs";
 pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
+/// The field naming an ingester's feed; empty, of a source that keeps its own place.
+pub const FEED: &str = "feed";
 /// The field naming a command's full type name.
 pub const COMMAND_TYPE: &str = "command_type";
 /// The field naming a command's id.
@@ -309,7 +316,8 @@ pub const ACTUAL: &str = "actual";
 /// (`covered`, `rerun` or `given_up`), of an event
 /// its handler failed on (`tried`, `dead_lettered`, `held` or `released`), or of a command
 /// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
-/// `failed` or `unanswered`).
+/// `failed` or `unanswered`), or of an ingester's fact whose only copy was thrown out
+/// (`lost`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events that a message recorded.
 pub const FIRST: &str = "first";
@@ -786,6 +794,23 @@ pub(crate) fn fact_not_taken(
         fact_id = %id.map(ToString::to_string).unwrap_or_default(),
         reason = reason.as_str_name(),
         "a fact to an aggregate that does not take it",
+    );
+}
+
+/// `fact` of `ingester`'s, whose only copy an operator threw out: this line is all that is
+/// left of it.
+pub(crate) fn only_copy_lost(ingester: &str, fact: &FactNamed) {
+    tracing::warn!(
+        target: FACT,
+        parent: None,
+        act = THROW_OUT,
+        component = %ingester,
+        feed = %fact.feed,
+        fact_type = %fact.of_type,
+        stream = %fact.stream,
+        fact_id = %fact.id,
+        outcome = "lost",
+        "the only copy of a fact was thrown out",
     );
 }
 
