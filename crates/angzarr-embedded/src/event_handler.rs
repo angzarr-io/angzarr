@@ -98,6 +98,9 @@ pub enum Answered {
     Deleted,
     /// Any other handler's, and a projector's that was handed nothing.
     Nothing,
+    /// The handler went on past it and did not handle it: it met a stream that is over, or
+    /// an operator threw its fact out.
+    NotHandled,
 }
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
@@ -959,7 +962,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 attempts.tell(&tried.error, Outcome::DeadLettered { behind: true });
                 match book.is_behind() {
                     true => Handled::Stopped(coded(&tried.error)),
-                    false => gone_past(book, stored, Answered::Nothing),
+                    false => gone_past(book, stored, Answered::NotHandled),
                 }
             }
             Err(error) if self.moved(&error, book) => Handled::Moved,
@@ -1140,7 +1143,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
                 return match gone {
                     Ok(true) => Handled::To {
                         next: book.next(),
-                        answer: Answered::Nothing,
+                        answer: Answered::NotHandled,
                     },
                     Ok(false) => Handled::Moved,
                     // Nobody asked for the fact to be tried.

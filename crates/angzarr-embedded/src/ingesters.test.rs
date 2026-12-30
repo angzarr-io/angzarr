@@ -11,6 +11,7 @@ use angzarr_ports::faulty::{At, Fault};
 use angzarr_ports::RuntimeStore as _;
 use angzarr_ports::{BoxFuture, EventStore as _, Mark, Pending, SignedDuration, StreamRef, Write};
 use angzarr_proto::google::rpc::Code;
+use angzarr_proto::v1::dead_letter_failure::Why;
 use angzarr_proto::v1::DeliveryOutcome::{self, Applied, Duplicate};
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
@@ -934,6 +935,20 @@ async fn put_back(world: &World, id: i64) -> Outcome {
     told.expect("handed out").outcome.expect("an outcome")
 }
 
+/// Of one that was put back: it failed again, for its dead letter is there no more.
+#[track_caller]
+fn assert_gone(told: &Outcome, of: &str) {
+    let Outcome::FailedAgain(failure) = told else {
+        panic!("{of}: {told:?}");
+    };
+    let Some(Why::Reasons(reasons)) = &failure.why else {
+        panic!("{of}: {told:?}");
+    };
+    let keys: Vec<_> = reasons.items.iter().map(|one| &*one.code).collect();
+    let not_found = AngzarrReason::DeadLetterNotFound.as_str_name();
+    assert_eq!(keys, [not_found], "{of}");
+}
+
 /// The dead letter `id` thrown out, cut off between the two writes that it takes.
 async fn cut_off(world: &World, asked: &DiscardDeadLetterRequest) {
     let away = || {
@@ -1160,6 +1175,8 @@ async fn the_only_copy_whose_throw_out_was_cut_off_is_not_lost_yet() {
 /// Why (C-2599): two copies of the ingester's coordinator run, and the call reaches the one
 /// that does not have the feed, while the other tries the fact once more. If that fails it
 /// must not leave the dead letter again that the operator was told is gone, nor stand still.
+/// And who put the fact back must not be told that it was handled: he would look no further
+/// for a payment that nobody recorded.
 #[tokio::test(start_paused = true)]
 async fn a_try_that_fails_in_another_copy_brings_no_lost_fact_back() {
     let world = world();
@@ -1184,7 +1201,8 @@ async fn a_try_that_fails_in_another_copy_brings_no_lost_fact_back() {
         gone.await.expect("thrown out");
         world.desk.meets().await;
     };
-    tokio::join!(put_back(&world, id), thrown_out);
+    let (told, ()) = tokio::join!(put_back(&world, id), thrown_out);
+    assert_gone(&told, "put back");
     // It looks for what waits every ten seconds.
     tokio::time::sleep(Duration::from_secs(60)).await;
     live.quiet().await;
@@ -1206,7 +1224,8 @@ enum Again {
 /// Why (C-2595): an operator throws a dead letter out while its fact is on its way to the
 /// aggregate once more, put back or before its stream's next fact. If it is recorded then,
 /// he must not be told that it was given up, nor the source that its id is new. If it fails
-/// again it is given up as he asked. So the throw-out waits for its stream's turn.
+/// again it is given up as he asked. So the throw-out waits for its stream's turn. And who
+/// put it back hears "handled" only of a fact that is recorded.
 #[tokio::test(start_paused = true)]
 async fn a_throw_out_waits_for_the_try_that_is_under_way() {
     let ways = [Again::PutBack, Again::PutBackOnceCut, Again::Next];
@@ -1236,7 +1255,7 @@ async fn a_throw_out_waits_for_the_try_that_is_under_way() {
         world.desk.answers(&cover("stock", 7), [Does::Meets, then]);
         let again = async {
             match by {
-                Again::PutBack | Again::PutBackOnceCut => drop(put_back(&world, id).await),
+                Again::PutBack | Again::PutBackOnceCut => Some(put_back(&world, id).await),
                 Again::Next => {
                     let next = of_feed(
                         &calls,
@@ -1245,6 +1264,7 @@ async fn a_throw_out_waits_for_the_try_that_is_under_way() {
                     )
                     .await;
                     next.expect("confirmed");
+                    None
                 }
             }
         };
@@ -1266,8 +1286,13 @@ async fn a_throw_out_waits_for_the_try_that_is_under_way() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             world.desk.meets().await;
         };
-        let ((), thrown_out, ()) = tokio::join!(again, thrown_out, goes_on);
+        let (told, thrown_out, ()) = tokio::join!(again, thrown_out, goes_on);
         live.quiet().await;
+        match told {
+            Some(told) if fails => assert_gone(&told, &of),
+            Some(told) => assert_eq!(told, Outcome::Handled(Default::default()), "{of}"),
+            None => {}
+        }
 
         let mut recorded = match fails {
             true => {
@@ -1289,6 +1314,90 @@ async fn a_throw_out_waits_for_the_try_that_is_under_way() {
         assert_eq!(known.expect("confirmed"), [expected], "{of}");
         live.quiet().await;
     }
+}
+
+/// The payment of [`FEED`] for stock 7, which failed for good, and one behind it for stock
+/// 8: the dead letter's id.
+async fn stuck(world: &World, live: &super::direct_tests::Live) -> i64 {
+    world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+    let facts = [paid(7, 3, "pi_3"), paid(8, 4, "pi_4")];
+    let taken = of_feed(&calls(world), (FEED, "", "p4"), facts).await;
+    taken.expect("confirmed");
+    live.quiet().await;
+    letter_id(world)
+}
+
+/// Why (C-2599): one operator puts a payment back and another throws it out before its turn
+/// has come. That turn throws it out and tries nothing. Told "handled", the first would
+/// look no further for a payment that nobody recorded.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_thrown_out_before_its_turn_is_not_told_as_handled() {
+    let world = world();
+    let live = world.started().await;
+    let id = stuck(&world, &live).await;
+    let request = for_good(id);
+    let thrown_out = world.kernel.discard_dead_letter(&*world.store, &request);
+    let (told, thrown_out) = tokio::join!(put_back(&world, id), thrown_out);
+    thrown_out.expect("thrown out");
+    live.quiet().await;
+    assert_gone(&told, "put back");
+    assert_eq!(world.recorded("stock", 7), [0_u64; 0]);
+    assert_eq!(world.recorded("stock", 8), [4]);
+}
+
+/// Why (C-2599): the try has failed, and another copy throws the payment out while the
+/// answer for who put it back is made up, from the dead letter and then from the ingester's
+/// position. Wherever it comes in between, he must not hear "handled".
+#[tokio::test(start_paused = true)]
+async fn one_that_is_thrown_out_while_its_answer_is_made_up_is_not_told_as_handled() {
+    let reads = [At::Letters, At::Position].map(|at| (1..=7).map(move |nth| (at, nth)));
+    let mut after_the_try = vec![];
+    for (at, nth) in reads.into_iter().flatten() {
+        let world = world();
+        let live = world.started().await;
+        let id = stuck(&world, &live).await;
+        world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+        let other = self::world();
+        let tries = Arc::new(Mutex::new(None));
+        let (tried, desk) = (Arc::clone(&tries), Arc::clone(&world.desk));
+        world.store.before_nth(at, nth, move |store| {
+            let request = for_good(id);
+            let gone = block_on_ready(other.kernel.discard_dead_letter(store, &request));
+            gone.expect("thrown out");
+            *tried.lock().expect("a count") = Some(desk.reached(&cover("stock", 7)).len());
+        });
+        let store = &*world.store;
+        let back = world.kernel.put_back(store, Some(Which::Id(id))).await;
+        // Thrown out before it was looked up, there is none to put back.
+        let Ok(mut back) = back else { continue };
+        let told = back.next().await.expect("one").expect("handed out");
+        let tries = *tries.lock().expect("a count");
+        live.quiet().await;
+        if tries.is_some() {
+            assert_gone(&told.outcome.expect("an outcome"), &format!("{at:?} {nth}"));
+        }
+        after_the_try.extend((tries == Some(2)).then_some(at));
+    }
+    let each = [At::Letters, At::Position].map(|at| after_the_try.contains(&at));
+    assert_eq!(each, [true; 2], "after the try: {after_the_try:?}");
+}
+
+/// Why (C-2593): put back, the fact meets a stream that is over, so the feed goes on and its
+/// dead letter stays; another operator throws that out at once. The fact was recorded
+/// nowhere, and who put it back must not hear "handled".
+#[tokio::test(start_paused = true)]
+async fn one_that_met_a_stream_that_is_over_and_is_thrown_out_is_not_told_as_handled() {
+    let world = world();
+    let live = world.started().await;
+    let id = stuck(&world, &live).await;
+    let ended = over(AngzarrReason::StreamEnded);
+    world.desk.answers(&cover("stock", 7), [ended]);
+    let went = super::over_tests::thrown_out_once_left_behind(&world.store);
+    let told = put_back(&world, id).await;
+    live.quiet().await;
+    assert!(went.load(std::sync::atomic::Ordering::SeqCst));
+    assert_gone(&told, "put back");
+    assert_eq!(world.recorded("stock", 7), [0_u64; 0]);
 }
 
 /// Why: 128 bad facts suspend the ingester, and an operator throws them out before he resumes

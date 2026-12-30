@@ -124,7 +124,9 @@ for the outcome of each dead letter's event. What waits behind it in its stream 
 
 **Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus). An ingester's fact is lost with
 it, for the dead letter is its only copy. While its feed waits for it, the call is refused, and names the fact's type, stream and id. Only a caller who says `lose_only_copy` `[proposed]` has it thrown out all the same, and the feed goes on.
-**Warning: the fact may be a payment, and nothing brings it back.** One line of the log says which one it was.
+**Put it back once more first. If that answers handled, it is recorded. Look in its stream before you enter it by hand.**
+**Warning: the fact may be a payment, and nothing brings it back.** Who put the same dead letter back meanwhile hears that it is there no more, never that it was
+handled `[proposed]`. One line of the log says which one it was.
 
 **Many streams.** A replay of all, or a backfill of all, takes its ordinary place among other work, so that a repair does not hold up today's work.
 Each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;

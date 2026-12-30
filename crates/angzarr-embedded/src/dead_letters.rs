@@ -14,7 +14,10 @@
 //! why, or suspended. What became of it is read from the store: the handler's
 //! position is past the event, or the dead letter is still there. One whose event
 //! was deleted meanwhile is told as failed again, for a dead letter that is not
-//! found. It writes nothing of its own: the handler's own step moves the
+//! found. So is one that somebody threw out meanwhile. An ingester's fact that is gone
+//! without this try having handled it may have been recorded by another copy, or lost, and
+//! nothing says which: that is told as failed again too. It writes nothing of its own: the
+//! handler's own step moves the
 //! position, and takes the dead letter off with it.
 //!
 //! One whose handler went on past its event ([`Letter::behind`]) has that event given
@@ -64,6 +67,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use crate::error::cover_text;
+use crate::event_handler::Answered;
 use crate::event_handlers::Runs;
 use crate::handle::catch_up::{ended, stopped};
 use crate::log;
@@ -608,6 +612,19 @@ where
     }
 }
 
+/// Whether the event of `letter`, which is gone, was handled, its handler past it: `answer`
+/// is what the try answered, if that is what moved it. Moved by another, an ingester may
+/// have had the fact thrown out, and a handler that was past the event already has had no
+/// more than its dead letter taken away: who asks is not told that it was handled, though
+/// it may have been.
+fn is_handled(letter: &Named, answer: Option<&Answered>) -> bool {
+    match answer {
+        Some(Answered::NotHandled) => false,
+        Some(_) => true,
+        None => !letter.behind && letter.kind != ComponentKind::Ingester,
+    }
+}
+
 /// A handler given a dead letter's event, and what became of it.
 struct Trying<P> {
     kernel: Kernel,
@@ -638,7 +655,7 @@ where
                 return Err(stopped(name));
             };
             let called = asked.await?;
-            let handled = called.answer.is_some();
+            let answer = called.answer;
             match ended(called.turned)? {
                 Turned::To { next } if next >= past => {
                     let turned = Turned::To { next };
@@ -647,7 +664,7 @@ where
                             Ok(self.stood(letter, &turned, Some(behind)))
                         }
                         // It went with its event, or another act was before this one.
-                        None if letter.behind && !handled => Ok(self.gone(letter)),
+                        None if !is_handled(letter, answer.as_ref()) => Ok(self.gone(letter)),
                         _ => self.passed(letter, &stream, next).await,
                     };
                 }
@@ -662,9 +679,14 @@ where
         let position = port.position(name, &letter.stream).await;
         // It may have been left behind since it was named.
         let behind = letter.behind || kept.as_ref().is_some_and(|kept| kept.behind);
-        match position.map_err(unavailable)? {
-            position if position < past || behind => Ok(self.stood(letter, &turned, kept)),
-            position => self.passed(letter, &stream, position).await,
+        let position = position.map_err(unavailable)?;
+        if position < past || behind {
+            return Ok(self.stood(letter, &turned, kept));
+        }
+        // Another try or act may have come between the two reads.
+        match self::kept(&*self.store, letter.id).await? {
+            None if is_handled(letter, None) => self.passed(letter, &stream, position).await,
+            kept => Ok(self.stood(letter, &turned, kept)),
         }
     }
 

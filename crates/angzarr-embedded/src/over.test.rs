@@ -2,7 +2,7 @@
 //! letter, behind a handler that goes on. The clock is tokio's, stopped: it moves only
 //! when every task waits.
 
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 
 use angzarr_ports::faulty::{At, Fault};
@@ -595,6 +595,115 @@ async fn one_that_its_handler_left_behind_meanwhile_is_told_as_failed_again() {
     let told = asked.expect("asked").next().await.expect("one");
     assert_eq!(failed_again(told.map(|told| told.outcome)), ENDED);
     assert_eq!(the_letter(&world), behind(ENDED, 3));
+}
+
+/// An order's event that failed for good, whose target is over by now: its dead letter, which
+/// holds the order.
+async fn held() -> (World, super::direct_tests::Live, crate::LetterId) {
+    let to = 6;
+    let world = world(move || vec![does("stock", to, 1)]);
+    let broken = Does::Fails(Code::Internal, "test-broken");
+    let over = Does::Fails(Code::FailedPrecondition, ENDED);
+    world.desk.answers(&cover("stock", to), [broken, over]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let id = crate::toys::one_letter(world.store.inner()).id;
+    (world, live, id)
+}
+
+/// The one dead letter of `store` thrown out before the first read of it that would find it
+/// left behind: whether that came.
+pub(super) fn thrown_out_once_left_behind(
+    store: &crate::testing::FaultyStore<angzarr_ports::memory::MemoryStore>,
+) -> Arc<AtomicBool> {
+    let went = Arc::new(AtomicBool::new(false));
+    for nth in 1..=20 {
+        let went = Arc::clone(&went);
+        store.before_nth(At::Letters, nth, move |store| {
+            use crate::toys::prelude::*;
+            let behind = crate::toys::letters(store)
+                .into_iter()
+                .find(|one| one.behind);
+            if let Some(letter) = behind {
+                assert_eq!(store.discard(letter.id, true).ready(), Ok(true));
+                went.store(true, SeqCst);
+            }
+        });
+    }
+    went
+}
+
+/// Why (C-2508, MANAGE-REPLAY-001): the event met a stream that is over, so its handler goes
+/// on past it, and another operator throws its dead letter out at once. Nothing came of the
+/// event, and who put it back must not hear "handled".
+#[tokio::test(start_paused = true)]
+async fn one_that_is_left_behind_and_thrown_out_is_not_told_as_handled() {
+    let (world, live, id) = held().await;
+    let went = thrown_out_once_left_behind(&world.store);
+    let told = put_back_of(&world, id).await;
+    live.quiet().await;
+    assert!(went.load(SeqCst));
+    assert_eq!(failed_again(told), "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND");
+}
+
+/// Why (BUS-STUCK-008, MANAGE-REPLAY-001): as for one that its handler left behind meanwhile,
+/// where another copy's try does that while the answer is made up: the dead letter is read as
+/// holding its stream, and then the position as past it. Told "handled", he would leave an
+/// event that failed.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_left_behind_while_its_answer_is_made_up_is_told_as_failed_again() {
+    let mut after_the_try = 0;
+    for nth in 1..=5 {
+        let (world, live, id) = held().await;
+        let broken = Does::Fails(Code::Internal, "test-broken");
+        world.desk.answers(&cover("stock", 6), [broken]);
+        let tries = Arc::new(AtomicU64::new(0));
+        let (tried, desk) = (Arc::clone(&tries), Arc::clone(&world.desk));
+        world.store.before_nth(At::Position, nth, move |store| {
+            another_copy_leaves_it_behind(store);
+            let reached = desk.reached(&cover("stock", 6)).len();
+            tried.store(reached as u64, SeqCst);
+        });
+        let told = put_back_of(&world, id).await;
+        live.quiet().await;
+        let handled = matches!(told, Ok(Some(Outcome::Handled(_))));
+        assert!(!handled, "before read {nth} of the position: {told:?}");
+        after_the_try += u64::from(tries.load(SeqCst) == 2);
+    }
+    assert!(after_the_try > 0, "none came after the try");
+}
+
+/// What another copy writes whose try of the one dead letter's event met a stream that is
+/// over.
+fn another_copy_leaves_it_behind(store: &angzarr_ports::memory::MemoryStore) {
+    use angzarr_ports::{EventStore as _, FailedEvent, Mark, StreamRef, Write};
+    let letter = crate::toys::one_letter(store);
+    let at = letter.event.plain_sequence();
+    let stream = StreamRef::try_from(&letter.stream).expect("a stream");
+    let marks = [Mark {
+        stream,
+        expected: at,
+        next: at + 1,
+    }];
+    let failure = FailedEvent {
+        stream,
+        position: at,
+        behind: true,
+        handler_kind: letter.handler_kind,
+        event: &letter.event,
+        tries: std::num::NonZeroU32::MIN,
+        first: &letter.first,
+        latest: &letter.latest,
+        counts: None,
+        passes: false,
+    };
+    let write = Write {
+        failure: Some(failure),
+        ..Write::marks(&letter.handler, &marks)
+    };
+    let written = crate::testing::block_on_ready(store.write(write));
+    drop(written);
 }
 
 /// Why (C-1487, BUS-STUCK-008): the compensation of a refused command, to a stream that

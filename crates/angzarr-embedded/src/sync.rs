@@ -434,7 +434,7 @@ impl Events<'_> {
                 Ok(false) => handled,
                 Err(error) => self.unread(name, error),
             },
-            (Turned::To { .. }, Some(Answered::Nothing) | None) => handled,
+            (Turned::To { .. }, Some(Answered::Nothing | Answered::NotHandled) | None) => handled,
             (Turned::Away(error) | Turned::NeedAway(error) | Turned::Stopped(error), _) => {
                 match gone.await {
                     Ok(true) => self.deleted(),
