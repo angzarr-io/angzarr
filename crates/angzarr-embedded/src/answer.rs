@@ -165,7 +165,7 @@ pub struct Recorded {
     /// the history it loaded, then what it wrote.
     pub(crate) histories: Vec<(Cover, History)>,
     /// One book per stream touched, in the order first touched: the pages
-    /// appended, `next_sequence` the new length.
+    /// appended.
     pub(crate) books: Vec<EventBook>,
     /// Each step's events, one book per step that wrote any, in the order
     /// written.

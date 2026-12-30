@@ -22,48 +22,44 @@
 //! What a projector is handed, any way, is per stream; no order crosses
 //! streams, and nothing numbers across them:
 //!
-//! - a book of one stream's events, in sequence order, after the last it
-//!   was handed of that stream, `next_sequence` one past the last of them;
+//! - one stream's events, one at a time in sequence order, after the last it
+//!   was handed of that stream;
 //! - a TOMBSTONE ([`angzarr_ports::tombstone`]), the event a delete leaves
-//!   of a stream, is an ordinary event in a book: it resets that stream.
+//!   of a stream, is an ordinary event: it resets that stream.
 //!   Whatever the projector held of it before is gone, and the events
 //!   after it are the stream's again. Sequences never restart, so a
 //!   projector's position on a deleted stream stays valid and it is handed
 //!   the tombstone, then what is written after it. A stream whose last
 //!   event is a tombstone is destroyed.
 
-use angzarr_proto::v1::{Cover, EventBook, EventPage};
-use angzarr_router::cpb::ProjectRequest;
+use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_router::cpb::EventCall;
 
+use super::attempts::Attempts;
 use super::catalog::Catalog;
 use super::error::KernelError;
-use super::open_calls::Step;
 
-/// The request handing a projector `page`, the event of `step`, read from `cover`'s
-/// stream, `next_sequence` long, upcast through its aggregate's upcast port: the
-/// event a page hands over ([`angzarr_router::page_event`]), the stream's delete
-/// and its end among them. Refused with the upcast's error.
-pub(super) async fn project_request(
+/// `page`, the event of `tries`, read from `cover`'s stream, as a projector is
+/// handed it: upcast through its aggregate's upcast port, the stream's delete
+/// and its end like any other. None for a page that hands no event over
+/// ([`angzarr_router::page_event`]). Refused with the upcast's error.
+pub(super) async fn event_call(
     catalog: &Catalog,
-    (cover, step): (&Cover, &Step),
+    (cover, tries): (&Cover, &Attempts<'_>),
     page: EventPage,
-    next_sequence: u64,
-) -> Result<ProjectRequest, KernelError> {
-    let pages = (catalog.upcast_event(&cover.aggregate, page, step).await).map_err(|error| {
-        KernelError::Upcast {
-            stream: Box::new(cover.clone()),
-            error,
-        }
+) -> Result<Option<EventCall>, KernelError> {
+    let upcast = catalog
+        .upcast_event(&cover.aggregate, page, tries.step)
+        .await;
+    let pages = upcast.map_err(|error| KernelError::Upcast {
+        stream: Box::new(cover.clone()),
+        error,
     })?;
-    let pages = pages
-        .into_iter()
-        .filter(|page| angzarr_router::page_event(page).is_some())
-        .collect();
-    let book = EventBook {
-        cover: Some(cover.clone()),
-        pages,
-        next_sequence: Some(angzarr_proto::v1::Sequence::at(next_sequence)),
-        snapshot: None,
-    };
-    Ok(ProjectRequest { events: Some(book) })
+    let mut events = pages.into_iter();
+    let event = events.find(|page| angzarr_router::page_event(page).is_some());
+    Ok(event.map(|event| EventCall {
+        cover: cover.clone(),
+        event,
+        delivery: tries.delivery.clone(),
+    }))
 }

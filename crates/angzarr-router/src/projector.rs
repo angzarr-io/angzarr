@@ -1,21 +1,18 @@
 //! ProjectorDispatch — the events → projection table.
 //!
-//! `ProjectorService.Project` (decision 14.78): one projection instance
-//! per delivery folds every declared event page of one stream's run in
-//! order (the instance is reused across pages — spec C-0086), then an
-//! optional Finish answers what the projector publishes
+//! `ProjectorService.Project` (decision 14.78), one event a call
+//! ([`cpb::EventCall`]; handler-contract.md §9.1): a fresh projection folds the event,
+//! then an optional Finish answers what the projector publishes
 //! (`ProjectResponse.publish`), nothing without one: the coordinator marks
-//! the run only on this affirmative answer (decision 14.97). The instance ends
+//! the event only on this affirmative answer (decision 14.97). The instance ends
 //! with the call: a projector's read model is its own. Unlike the aggregate there is no prior-state
 //! rebuild, no snapshot, and no refusal path: an event with no registered
-//! handler is skipped with a warn; a run whose cover carries an undeclared
+//! handler is skipped with a warn; one whose cover carries an undeclared
 //! aggregate never folds, though Finish still runs. There is no wildcard
 //! aggregate (decision 14.53): a projector lists every aggregate it reads.
 //!
 //! A TOMBSTONE ([`angzarr_ports::tombstone`], what a delete leaves of a
-//! stream) puts the projection back to its default, as it does an
-//! aggregate's state: what the run folded before it is gone and the events
-//! after it are the projection's alone. It is then handed to the handler
+//! stream) is handed to the handler
 //! registered for [`StreamDeleted`](pb::StreamDeleted)'s type name
 //! ([`ProjectorDispatch::on_event`]), as the stream's end is to
 //! [`StreamEnded`](pb::StreamEnded)'s. A projector with no handler for one
@@ -30,7 +27,7 @@ use crate::error::{
     call_handler, map_handler_error, Code, CodedError, HandlerError, RetryableStatus,
 };
 use crate::pb;
-use crate::rebuild::{fold_cause, folded, is_tombstone, page_fold_error, PageOrigin};
+use crate::rebuild::{fold_cause, folded, page_fold_error, PageOrigin};
 
 pub use crate::PageContext;
 
@@ -39,9 +36,9 @@ pub use crate::PageContext;
 pub type EventFn<P> =
     Box<dyn for<'a> Fn(&mut P, &Any, &PageContext<'a>) -> Result<(), HandlerError> + Send + Sync>;
 
-/// What the projector publishes of the run it folded; nothing when absent.
+/// What the projector publishes of the event it folded; nothing when absent.
 pub type FinishFn<P> =
-    Box<dyn Fn(&mut P, &pb::EventBook) -> Result<Vec<Any>, HandlerError> + Send + Sync>;
+    Box<dyn Fn(&mut P, &cpb::EventCall) -> Result<Vec<Any>, HandlerError> + Send + Sync>;
 
 /// The dispatch table for one projector component.
 pub struct ProjectorDispatch<P> {
@@ -99,10 +96,13 @@ impl<P> ProjectorDispatch<P> {
     }
 
     /// Registers the finisher, answering what the projector publishes of the
-    /// run it folded.
+    /// event it folded.
     pub fn finish(
         mut self,
-        thunk: impl Fn(&mut P, &pb::EventBook) -> Result<Vec<Any>, HandlerError> + Send + Sync + 'static,
+        thunk: impl Fn(&mut P, &cpb::EventCall) -> Result<Vec<Any>, HandlerError>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
         self.finish = Some(Box::new(thunk));
         self
@@ -118,75 +118,67 @@ impl<P> ProjectorDispatch<P> {
         self.handlers.keys().cloned().collect()
     }
 
-    /// `ProjectorService.Project`: folds every page of the request's run
-    /// into one projection instance, then runs the finisher, answering what
+    /// `ProjectorService.Project`: folds the event into a fresh projection, then
+    /// runs the finisher, answering what
     /// it publishes (nothing without one). An undeclared aggregate folds nothing but
     /// still finishes; an event type with no thunk is skipped, but for the
     /// stream's delete and its end, which fail UNIMPLEMENTED. It guards no envelope
-    /// (decision 14.42) but a named edition: a request with no
-    /// run is an empty one, and a run with no cover is read as one with an
-    /// empty cover.
-    pub fn dispatch(&self, req: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        let unsent = pb::EventBook::default();
-        let events = req.events.as_ref().unwrap_or(&unsent);
-        let uncovered = pb::Cover::default();
-        let cover = events.cover.as_ref().unwrap_or(&uncovered);
-        crate::known_edition([Some(cover)])?;
-
+    /// (decision 14.42) but a named edition.
+    pub fn dispatch(&self, req: &cpb::EventCall) -> Result<cpb::ProjectResponse, CodedError> {
+        crate::known_edition([Some(&req.cover)])?;
         let mut projection = (self.factory)();
         let consumed = match self.aggregates.as_ref() {
-            Some(set) => set.contains(&cover.aggregate),
+            Some(set) => set.contains(&req.cover.aggregate),
             None => true,
         };
-
         if consumed {
-            for page in &events.pages {
-                let Some(event_any) = crate::page_event(page) else {
-                    continue;
-                };
-                let closes = is_tombstone(page);
-                if closes {
-                    projection = (self.factory)();
-                }
-                let Some(thunk) = self
-                    .handlers
-                    .get(crate::type_name_from_url(&event_any.type_url))
-                else {
-                    if let Some(unwritten) = crate::unwritten(event_any) {
-                        return Err(unwritten);
-                    }
-                    // Parity with the Go engine's projectorLogger.Warn.
-                    tracing::warn!(
-                        projector = %self.name,
-                        type_url = %event_any.type_url,
-                        "projector received event with no matching handler"
-                    );
-                    continue;
-                };
-                let ctx = PageContext::of(Some(cover), page);
-                folded(
-                    || thunk(&mut projection, event_any, &ctx),
-                    |err| match err {
-                        HandlerError::Coded(coded) if may_pass(&coded) => coded,
-                        err => page_fold_error(
-                            PageOrigin::Persisted,
-                            page,
-                            &self.projection_type_url,
-                            handler_cause(err).as_ref(),
-                        ),
-                    },
-                )?;
-            }
+            self.fold(&mut projection, req)?;
         }
-
         let publish = match self.finish.as_ref() {
-            Some(finish) => call_handler(|| finish(&mut projection, events))?,
+            Some(finish) => call_handler(|| finish(&mut projection, req))?,
             None => Vec::new(),
         };
         Ok(cpb::ProjectResponse {
+            sequence: Some(req.event.sequence.unwrap_or_default()),
             publish,
             serialization: None,
         })
+    }
+
+    /// `req`'s event through the thunk of its type, if there is one.
+    fn fold(&self, projection: &mut P, req: &cpb::EventCall) -> Result<(), CodedError> {
+        let page = &req.event;
+        let Some(event_any) = crate::page_event(page) else {
+            return Ok(());
+        };
+        let Some(thunk) = self
+            .handlers
+            .get(crate::type_name_from_url(&event_any.type_url))
+        else {
+            if let Some(unwritten) = crate::unwritten(event_any) {
+                return Err(unwritten);
+            }
+            // Parity with the Go engine's projectorLogger.Warn.
+            tracing::warn!(
+                projector = %self.name,
+                type_url = %event_any.type_url,
+                "projector received event with no matching handler"
+            );
+            return Ok(());
+        };
+        let ctx = PageContext::of(Some(&req.cover), page);
+        folded(
+            || thunk(projection, event_any, &ctx),
+            |err| match err {
+                HandlerError::Coded(coded) if may_pass(&coded) => coded,
+                err => page_fold_error(
+                    PageOrigin::Persisted,
+                    page,
+                    &self.projection_type_url,
+                    handler_cause(err).as_ref(),
+                ),
+            },
+        )
     }
 }
 

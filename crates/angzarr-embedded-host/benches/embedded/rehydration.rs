@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     catch_up_request::Scope, CatchUpBehind,
 };
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
-use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
@@ -148,12 +148,11 @@ struct Counting(Arc<AtomicU64>);
 impl ProjectorService for Counting {
     fn project<'a>(
         &'a self,
-        request: &'a ProjectRequest,
+        _: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.as_ref().map_or(0, |book| book.pages.len());
-            self.0.fetch_add(pages as u64, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(ProjectResponse::default())
         })
     }

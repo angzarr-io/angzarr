@@ -2,6 +2,7 @@
 //! query, in all its selections, and the platform's own load. Nothing that a
 //! reader does changes what is read, and no handler hears of it.
 
+use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{EventPage, Sequence, Snapshot};
 use angzarr_proto_status::from_status;
@@ -9,9 +10,10 @@ use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
 use angzarr_proto_transport_distributed::v1::{query, SequenceRange};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::deletes::deletes;
 use crate::tests::policy::{bare, locked};
 use crate::tests::projecting::run_inline;
-use crate::tests::queries::{aggregate_snapshot, app_of, as_of, books, pages, query_of, runtime};
+use crate::tests::queries::{aggregate_snapshot, app_of, as_of, pages, query_of, runtime};
 use crate::tests::upcasting::Keying;
 use crate::tests::world::Coordinator;
 
@@ -96,7 +98,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^it is given (?:the events at sequences (\d+) to (\d+)|no event)(?:, with next sequence (\d+))?, of that stream only, in order, each as it was recorded$",
+        r"^it is given (?:the events at sequences (\d+) to (\d+)|no event), of that stream only, in order, each as it was recorded$",
         |w, c| {
             let given = pages(w);
             let expected = match c.text(0) {
@@ -104,10 +106,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 _ => w.pages(&w.order())[c.arg(0)..=c.arg(1)].to_vec(),
             };
             assert_eq!(given, expected);
-            if !c.text(2).is_empty() {
-                let last = books(w).last().expect("an answer");
-                assert_eq!(last.next_sequence, Some(Sequence::at(c.arg(2))));
-            }
             done()
         },
     ),
@@ -115,6 +113,48 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the stream, its snapshots and the positions of its handlers are as they were, and no handler is given anything$",
         |w, _| {
             unchanged(w);
+            done()
+        },
+    ),
+    // C-0402
+    then(
+        r"^it is given the events at sequences 0 to (\d+), and no snapshot$",
+        |w, c| {
+            assert!(w.stored_snapshot(&w.order()).is_some());
+            assert_eq!(pages(w), w.pages(&w.order())[..=c.arg(0)]);
+            done()
+        },
+    ),
+    // C-2570
+    given(
+        r"^the aggregate's stream(?:, since deleted, its delete kept at sequence (\d+))?$",
+        |w, c| {
+            let order = w.order();
+            Box::pin(async move {
+                if c.text(0).is_empty() {
+                    return;
+                }
+                deletes(w, &order).await;
+                assert_eq!(w.pages(&order)[0].plain_sequence(), c.arg::<u64>(0));
+            })
+        },
+    ),
+    when(r"^a client reads that stream, (.+)$", |w, c| {
+        let stream = w.order();
+        query_of(w, stream, selection(c.text(0)));
+        done()
+    }),
+    then(r"^it is given no event$", |w, _| {
+        assert_eq!(pages(w), []);
+        done()
+    }),
+    then(
+        r"^it is given its delete, at sequence (\d+), alone$",
+        |w, c| {
+            let given = pages(w);
+            assert!(tombstone::is(&given[0]), "{given:?}");
+            assert_eq!(given[0].plain_sequence(), c.arg::<u64>(0));
+            assert_eq!(given.len(), 1);
             done()
         },
     ),

@@ -496,7 +496,7 @@ struct Named(&'static str);
 impl angzarr_router::cpb::ProjectorService for Named {
     fn project<'a>(
         &'a self,
-        _: &'a angzarr_router::cpb::ProjectRequest,
+        _: &'a angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -835,7 +835,7 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     impl cpb::PolicyService for ReactsAlone {
         fn react<'a>(
             &'a self,
-            _: &'a cpb::ReactRequest,
+            _: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
             Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
@@ -845,7 +845,7 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     impl cpb::PolicyService for Fails {
         fn react<'a>(
             &'a self,
-            _: &'a cpb::ReactRequest,
+            _: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
             Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
@@ -905,7 +905,7 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
     impl cpb::PolicyService for Python {
         fn react<'a>(
             &'a self,
-            _: &'a cpb::ReactRequest,
+            _: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
             Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
@@ -980,6 +980,7 @@ fn refuses(
         stream: &stream,
         sequence: 0,
         told: None,
+        delivery: Default::default(),
         step: &calls.step((policy.name(), &stream), false),
         acting: None,
         has_waited: false,

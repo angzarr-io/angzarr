@@ -61,7 +61,6 @@ impl Kernel {
         let book = |pages| EventBook {
             cover: Some(source.clone()),
             pages,
-            ..EventBook::default()
         };
         (self.registry().catalog())
             .upcast_event(&source.aggregate, page.clone(), step)

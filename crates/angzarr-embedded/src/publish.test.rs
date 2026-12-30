@@ -448,7 +448,7 @@ fn no_component_can_have_the_publishers_name() {
     impl cpb::ProjectorService for Taken {
         fn project<'a>(
             &'a self,
-            request: &'a cpb::ProjectRequest,
+            request: &'a cpb::EventCall,
             within: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
             self.0.project(request, within)

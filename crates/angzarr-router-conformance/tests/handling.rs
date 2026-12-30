@@ -610,9 +610,7 @@ async fn policy_to_aggregate(w: &mut HandlingWorld) {
         .build()
         .expect("the order aggregate");
     let outcome = router
-        .dispatch_react(&cpb::ReactRequest {
-            events: Some(conf::order_placed_book(&[0])),
-        })
+        .dispatch_react(&conf::order_placed(0))
         .await
         .map(|_| ());
     condition(w, outcome);

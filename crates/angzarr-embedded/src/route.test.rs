@@ -15,7 +15,7 @@ fn decided_on(event: Any) -> angzarr_router::error::CodedError {
     let registry = registry();
     let stream = cover("account", 1);
     let request = HandleCall {
-        history: crate::v1::EventBook {
+        history: angzarr_router::cpb::History {
             cover: Some(stream.clone()),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
@@ -24,7 +24,6 @@ fn decided_on(event: Any) -> angzarr_router::error::CodedError {
                 serialization: None,
             }],
             snapshot: None,
-            next_sequence: Some(crate::v1::Sequence::at(1)),
         },
         command: command(stream, crate::pack(&account::cmd::Deposit { cents: 1 })),
         ..HandleCall::default()

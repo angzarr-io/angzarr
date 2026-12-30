@@ -410,11 +410,11 @@ struct Counting(std::sync::Mutex<Vec<String>>);
 impl ProjectorService for &'static Counting {
     fn project<'a>(
         &'a self,
-        req: &'a cpb::ProjectRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let aggregate = (req.events.as_ref())
+            let aggregate = (Some(&crate::toys::handed(req)))
                 .and_then(|book| book.cover.as_ref())
                 .map(|cover| cover.aggregate.clone())
                 .unwrap_or_default();

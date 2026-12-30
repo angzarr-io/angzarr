@@ -23,7 +23,7 @@ use super::{
 };
 use crate::toys::domain::Refusal;
 use crate::toys::{correlation, instant, AccountEvent, NegativeTotal, Refused, ToyRefusal};
-use crate::v1::{event_page, EventBook, EventPage};
+use crate::v1::{event_page, EventPage};
 use crate::Payload as _;
 
 /// A projector whose handler waits until its gate is open, counting what
@@ -71,18 +71,16 @@ fn gated() -> (Projected<Gated>, Arc<AtomicBool>, Arc<AtomicUsize>) {
 }
 
 /// One account event, as a dispatch hands it.
-fn request() -> crate::angzarr_router::cpb::ProjectRequest {
-    crate::angzarr_router::cpb::ProjectRequest {
-        events: Some(EventBook {
-            cover: Some(crate::toys::cover("account", 1)),
-            pages: vec![EventPage {
-                sequence: Some(crate::v1::Sequence::at(0)),
-                body: Some(event_page::Body::Event(AccountEvent::Opened.into_any())),
-                meta: None,
-                serialization: None,
-            }],
-            ..EventBook::default()
-        }),
+fn request() -> crate::angzarr_router::cpb::EventCall {
+    crate::angzarr_router::cpb::EventCall {
+        cover: crate::toys::cover("account", 1),
+        event: EventPage {
+            sequence: Some(crate::v1::Sequence::at(0)),
+            body: Some(event_page::Body::Event(AccountEvent::Opened.into_any())),
+            meta: None,
+            serialization: None,
+        },
+        ..Default::default()
     }
 }
 
@@ -270,8 +268,7 @@ fn a_projector_is_handed_each_events_whole_metadata() {
     let seen = Arc::default();
     let witness = Projected::new(Witness(Arc::clone(&seen)));
     let mut request = request();
-    let book = request.events.as_mut().unwrap();
-    book.pages[0].meta = Some(full_meta());
+    request.event.meta = Some(full_meta());
     crate::testing::block_on_ready(witness.project(&request, Deadline::NONE)).unwrap();
     assert_eq!(*seen.lock().unwrap(), [full_meta()]);
 }

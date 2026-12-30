@@ -53,11 +53,11 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_app::file_system angzarr_app::run angzarr_app::runtime_socket_dir angzarr_app::TokioSpawn angzarr_app::TokioTime
+// not-at-the-pins:
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "ff0db8f49eefe1b35c05ca07f7c07211919f364e";
+pub const ANGZARR_EMBEDDED_REV: &str = "c1c46c9ef4c4198bf659e616da00d73f771602d9";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -68,7 +68,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "ff0db8f49eefe1b35c05ca07f7c07211919f364e";
+pub const ANGZARR_BUILD_REV: &str = "c1c46c9ef4c4198bf659e616da00d73f771602d9";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`); not exposed is the default and is not
@@ -912,19 +912,14 @@ fn driver(name: &str) -> String {
          //! and yours: send commands with `app.handle(book).await`, read\n\
          //! a stream with `app.events(&cover).await`.\n\
          \n\
-         use angzarr_app::App;\n\
+         use angzarr_app::{{App, AppError}};\n\
          \n\
-         pub async fn drive(app: &App) -> Result<(), Box<dyn std::error::Error>> {{\n    \
+         pub async fn drive(app: &App) -> Result<(), AppError> {{\n    \
              let _ = app;\n    \
              todo!(\"send the application's commands\")\n\
          }}\n"
     )
 }
-
-/// The socket directory the generated `main.rs` gives the host when the
-/// runtime directory will not do: short, as a Unix socket's path must be
-/// (at most 103 bytes), whatever `$TMPDIR` is.
-pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
 
 /// The user's main, written once: the application's generated code, included by
 /// `angzarr_embedded::include_generated!()`, a module per in-process component's
@@ -950,26 +945,23 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
         none if none.is_empty() => none,
         given => format!("\n{given}        "),
     };
-    match config {
-        Some(_) => configured_main(&seed.name, &modules, &given),
-        None => main_alone(seed, &modules, &given, &served),
-    }
-}
-
-/// The main of an application in Rust alone, which `angzarr_app` starts: its `modules`
-/// declared, and its components `given`, which are `served`.
-fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component]) -> String {
-    let file = format!("{}.db", package_name(&seed.name));
-    let (on, whereabouts) = match seed.in_memory {
-        true => ("angzarr_app::in_memory()".to_string(), "memory".to_string()),
-        false => (format!("angzarr_app::on_file({file:?})"), file),
+    let on = match seed.in_memory && config.is_none() {
+        true => "angzarr_app::in_memory()",
+        false => "angzarr_app::on_file(\"angzarr.yaml\")",
     };
-    let client = (served.iter())
-        .find(|c| c.kind == ComponentKind::Aggregate)
-        .map(|c| format!(" Its commands: `{}Client::new(app)`.", c.name))
-        .unwrap_or_default();
+    let what = match config {
+        Some(_) => {
+            "the Rust components in this process, every other one\n\
+             //! that angzarr.yaml lists in a child process of its own"
+        }
+        None => "one program in Rust",
+    };
+    let (does, call, work) = match config {
+        Some(_) => ("[`driver`]", "driver::drive(&app)", String::new()),
+        None => ("[`work`]", "work(&app)", work(&served)),
+    };
     format!(
-        "//! {name} on angzarr-embedded, one program in Rust. Written once by `angzarr\n\
+        "//! {name} on angzarr-embedded, {what}. Written once by `angzarr\n\
          //! scaffold app` and yours from then on: add your modules here. The generated\n\
          //! layer (the wire types, the domain layer, the adapters and `Components`, a\n\
          //! value for each component) is one file that build.rs writes every build.\n\
@@ -978,92 +970,39 @@ fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component])
          \n\
          {modules}\
          \n\
-         /// Starts the application, its events in {whereabouts}, does its [`work`], and stops it,\n\
-         /// however that ended. What else can be said of a start is in angzarr_app's documentation.\n\
+         /// Starts the application, does its {does}, and stops it, however that ended. Each\n\
+         /// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or\n\
+         /// what angzarr.yaml says, if there is one, or the default. What else can be said of\n\
+         /// a start is in angzarr_app's documentation.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
              let app = {on}\n        \
+                 .env(std::env::vars_os())\n        \
                  .with(Components {{{given}}})\n        \
                  .start()\n        \
                  .await?;\n    \
-             let done = work(&app).await;\n    \
+             let done = {call}.await;\n    \
              app.stop().await?;\n    \
              done\n\
          }}\n\
-         \n\
-         /// What the application does.{client}\n\
-         async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
-             let _ = app;\n    \
-             Ok(())\n\
-         }}\n",
+         {work}",
         name = seed.name
     )
 }
 
-/// The main of an application that `angzarr_app` starts from its host config.
-fn configured_main(name: &str, modules: &str, given: &str) -> String {
+/// What an application without a driver does, a stub: a function of its main. Its
+/// components are `served`.
+fn work(served: &[&Component]) -> String {
+    let client = (served.iter())
+        .find(|c| c.kind == ComponentKind::Aggregate)
+        .map(|c| format!(" Its commands: `{}Client::new(app)`.", c.name))
+        .unwrap_or_default();
     format!(
-        "//! {name} on angzarr-embedded: the Rust components in process, every\n\
-         //! component angzarr.yaml serves from a child process launched by the host,\n\
-         //! the in-process ones built in `main`,\n\
-         //! then the driver (`src/driver.rs`). Written once by `angzarr scaffold app`\n\
-         //! and yours from then on: add your modules here, or start the application\n\
-         //! your own way. The generated layer (the wire types, the domain layer, the\n\
-         //! adapters and `Components`, a value for each component) is one file that\n\
-         //! build.rs writes every build; a host with a main of its own includes it as\n\
-         //! here and gives its components to `angzarr_app::run_with`, or to the\n\
-         //! registry of an `App::builder` (`Registry::with`).\n\
-         \n\
-         angzarr_embedded::include_generated!();\n\
-         \n\
-         {modules}\
-         \n\
-         /// Where the host puts its children's sockets when angzarr.yaml names no\n\
-         /// `supervision.socket_dir`: the runtime directory (`$XDG_RUNTIME_DIR`)\n\
-         /// when it is absolute and short enough for a socket's path, else\n\
-         /// `{SOCKET_FALLBACK}`, short whatever `$TMPDIR` is. The host's choice, not\n\
-         /// the library's, which reads no environment.\n\
-         fn socket_dir() -> std::path::PathBuf {{\n    \
-             let runtime = std::env::var_os(\"XDG_RUNTIME_DIR\").map(std::path::PathBuf::from);\n    \
-             angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
-         }}\n\
-         \n\
-         /// The filesystem the application's files are on: the operating system's, a\n\
-         /// relative path the working directory's.\n\
-         fn files() -> std::sync::Arc<dyn angzarr_app::file_system::Fs> {{\n    \
-             use angzarr_app::{{file_system::Os, os}};\n    \
-             let cwd = std::env::current_dir().expect(\"a working directory\");\n    \
-             std::sync::Arc::new(Os::new(os::host(), &cwd).expect(\"an absolute working directory\"))\n\
-         }}\n\
-         \n\
-         /// How long the stop waits for work in hand before it is cut short.\n\
-         const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);\n\
-         \n\
-         /// Runs the application, then its driver, on tokio's runtime (the App is\n\
-         /// async, on the caller's). That runtime is the host's executor: angzarr\n\
-         /// hands the tasks it starts to its spawner and starts no runtime of its\n\
-         /// own. The files, the spawner and the time are the host's too, each given\n\
-         /// here, and so is each component, built with what it depends on.\n\
-         /// Once the driver returns, however it ends, the application is shut down\n\
-         /// and awaited: its bus drained, its children stopped, its store closed\n\
-         /// (its write-ahead log checkpointed). The driver's failure comes first,\n\
-         /// then the store's.\n\
-         #[tokio::main]\n\
-         async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
-             let app = angzarr_app::run(\n        \
-                 \"angzarr.yaml\",\n        \
-                 socket_dir(),\n        \
-                 files(),\n        \
-                 std::sync::Arc::new(angzarr_app::TokioSpawn::current()),\n        \
-                 angzarr_app::TokioTime::new(),\n        \
-                 Components {{{given}}},\n    \
-             )\n    \
-             .await?;\n    \
-             let driven = driver::drive(&app).await;\n    \
-             let stopped = app.shutdown(STOP_WITHIN).await;\n    \
-             driven?;\n    \
-             stopped.stores?;\n    \
+        "\n\
+         /// What the application does.{client}\n\
+         async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
+             let _ = app;\n    \
              Ok(())\n\
-         }}\n",
+         }}\n"
     )
 }

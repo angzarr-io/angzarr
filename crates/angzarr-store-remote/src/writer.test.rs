@@ -64,6 +64,10 @@ struct Held {
     script: VecDeque<(Vec<EventBook>, Then)>,
     withheld: Option<u64>,
     asked: Vec<Asked>,
+    /// The streams that `ListStreams` leaves out.
+    unlisted: Vec<Cover>,
+    /// How many events `GetEvents` answered.
+    sent: usize,
     /// The trace beside every book that a subscriber is sent.
     trace: Option<TraceContext>,
 }
@@ -84,6 +88,16 @@ impl Writer {
     /// is refused as an upcaster's failure is.
     pub fn withholds(&self, sequence: u64) {
         self.held.lock().unwrap().withheld = Some(sequence);
+    }
+
+    /// `stream` is not listed, as a deleted one is not.
+    pub fn lists_not(&self, stream: &Cover) {
+        self.held.lock().unwrap().unlisted.push(stream.clone());
+    }
+
+    /// How many events were read of it so far.
+    pub fn sent(&self) -> usize {
+        self.held.lock().unwrap().sent
     }
 
     /// The next `Subscribe` is opened and answers `books`, then goes on as
@@ -197,7 +211,7 @@ impl EventQueryService for Writer {
         };
         let cover = request.get_ref().cover.clone();
         self.record(&request, Asked::GetEvents(cover.clone(), range));
-        let held = self.held.lock().unwrap();
+        let mut held = self.held.lock().unwrap();
         let Some((stream, pages)) = held.streams.iter().find(|(s, _)| Some(s) == cover.as_ref())
         else {
             return Ok(Response::new(answering(Vec::new(), Then::End)));
@@ -214,15 +228,11 @@ impl EventQueryService for Writer {
             );
             return Err(to_status(&failed));
         }
-        // As the reads engine answers: after the last of them, or the head.
-        let next = selected.last().or(pages.last());
-        let next = next.map_or(0, |last| last.plain_sequence() + 1);
         let book = EventBook {
             cover: Some(stream.clone()),
             pages: selected,
-            next_sequence: Some(Sequence::at(next)),
-            ..EventBook::default()
         };
+        held.sent += book.pages.len();
         Ok(Response::new(answering(vec![book], Then::End)))
     }
 
@@ -234,7 +244,9 @@ impl EventQueryService for Writer {
     ) -> Result<Response<Self::ListStreamsStream>, Status> {
         let aggregate = request.get_ref().aggregate.clone();
         self.record(&request, Asked::ListStreams(aggregate.clone()));
-        let heads = (self.held.lock().unwrap().streams.iter())
+        let held = self.held.lock().unwrap();
+        let heads = (held.streams.iter())
+            .filter(|(cover, _)| !held.unlisted.contains(cover))
             .filter(|(cover, _)| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
             .map(|(cover, pages)| StreamHead {
                 cover: Some(cover.clone()),

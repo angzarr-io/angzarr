@@ -370,9 +370,6 @@ impl Subject {
                 let heads: Result<Vec<_>, Status> = answered.into_inner().collect().await;
                 let book = |head: angzarr_proto_transport_distributed::v1::StreamHead| EventBook {
                     cover: head.cover,
-                    next_sequence: head
-                        .last_sequence
-                        .map(|last| Sequence::at(last.sequence + 1)),
                     ..EventBook::default()
                 };
                 Ok(heads?.into_iter().map(book).collect())

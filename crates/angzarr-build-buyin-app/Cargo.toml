@@ -3,7 +3,7 @@
 # buy-in fixture protos by its build.rs, its components the scaffold with
 # their bodies written. Its test (tests/it/run.rs) runs the app's binary, which
 # angzarr-app starts from angzarr.yaml beside this file, and its second,
-# which angzarr-app starts without one, against this tree's crates.
+# which it starts without one, against this tree's crates.
 [package]
 name = "angzarr-build-buyin-app"
 version = "0.0.0"

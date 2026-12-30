@@ -231,13 +231,13 @@ angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.
 angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
-An application in Rust alone has no `angzarr.yaml`: its `main` starts it with
-[`angzarr-app`](crates/angzarr-app), which keeps the events in one file and makes the
-usual choices, each replaced by one call. A component in another language, one that is
-reached from outside the program (`--expose`) and a retry setting are said in an
-`angzarr.yaml`, and `scaffold app` then writes one, and a `main` that starts the
-application from it. A database's relative path that is given in `main` counts from the
-working directory.
+An application's `main` starts it with [`angzarr-app`](crates/angzarr-app), which keeps
+the events in one file and makes the usual choices, each replaced by one call. Its
+settings are environment variables, then those of `angzarr.yaml`, then the defaults
+([Settings of an application](docs/embedded/configuration.md)). An application in Rust
+alone needs no `angzarr.yaml`. A component in another language needs one, and `scaffold
+app` writes it then, and also for a component that is reached from outside the program
+(`--expose`) and for a retry setting.
 
 A relative path in `angzarr.yaml` counts from the file's own folder, whatever
 directory the application is started from: the database (`store.path`, by default

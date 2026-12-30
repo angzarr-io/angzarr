@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::{Cover, EventBook, EventPage};
+use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::{log, SnapshotPolicy};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -18,7 +18,7 @@ use crate::tests::hosted::until;
 use crate::tests::policies::{of_its_rows_kind, reaction};
 use crate::tests::policy::{bare, locked, Arm, Root};
 use crate::tests::processed::Midway;
-use crate::tests::projecting::{event_names, inline_named, run_inline};
+use crate::tests::projecting::{inline_named, run_inline};
 use crate::tests::streams::text;
 use crate::tests::world::{sref, Coordinator};
 
@@ -450,7 +450,7 @@ fn names(pages: &[EventPage]) -> Vec<String> {
 
 /// The events that business logic decided `delivered` on.
 fn known(delivered: &Delivered) -> Vec<String> {
-    event_names(delivered.history().unwrap_or(&EventBook::default()))
+    delivered.history().map_or(Vec::new(), |h| names(&h.pages))
 }
 
 /// Business logic was handed a fact `times`, each with no event and no
@@ -463,7 +463,7 @@ fn given_an_empty_state(w: &mut Coordinator, times: usize) {
         assert!(fact.is_fact() && fact.cover() == Some(stream.clone()));
         let history = fact.history().cloned().unwrap_or_default();
         assert_eq!(history.pages, []);
-        assert_eq!(history.next_sequence.map(|next| next.sequence), Some(0));
+        assert_eq!(history.snapshot, None);
         let Delivered::Record(request) = &fact else {
             panic!("a fact: {fact:?}");
         };

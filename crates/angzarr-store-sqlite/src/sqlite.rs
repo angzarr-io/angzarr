@@ -1174,6 +1174,10 @@ impl ReadUnit for SqliteRead<'_> {
         self.ex.read(stream, from, to).await
     }
 
+    async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        self.ex.head(stream).await
+    }
+
     async fn read_snapshot(
         &mut self,
         stream: StreamRef<'_>,
@@ -1227,8 +1231,7 @@ impl Watch for SqliteStore {
 }
 
 impl ReadUntilTime for SqliteStore {
-    /// The prefix recorded at or before `until`, and the stream's head, in
-    /// one read transaction.
+    /// The prefix recorded at or before `until`, in one read transaction.
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,

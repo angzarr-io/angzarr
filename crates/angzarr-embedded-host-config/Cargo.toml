@@ -14,11 +14,10 @@ rust-version = "1.96"
 # failure a key path and a code); serde derives the schema.
 [dependencies]
 angzarr-yaml = { path = "../angzarr-yaml" }
-serde = { version = "1", features = ["derive"] }
-
-# The tests read the load errors' codes.
-[dev-dependencies]
+# The report of a decode's failure, which the file's errors carry (angzarr-yaml's
+# `LoadProblem`): already in the graph through it.
 coded-diagnostic = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true

@@ -623,7 +623,6 @@ pub async fn read_is_bounded_by_from_and_to<S: Store>(store: S) {
     append(&store, s, 0, &pages).await.unwrap();
     let mid = store.read(s, 1, Some(3)).await.unwrap();
     assert_eq!(mid.pages, pages[1..3], "from inclusive, to exclusive");
-    assert_eq!(mid.next_sequence, 5, "the stream's end, not the range's");
     assert_eq!(mid.last_recorded_at, Some(at(4)));
     assert_eq!(store.read(s, 3, None).await.unwrap().pages, pages[3..]);
     assert_eq!(store.read(s, 2, Some(2)).await.unwrap().pages, []);
@@ -634,25 +633,23 @@ pub async fn read_is_bounded_by_from_and_to<S: Store>(store: S) {
     );
 }
 
-/// "No such stream" is an empty slice at 0.
-pub async fn a_read_of_no_such_stream_is_empty_at_zero<S: Store>(store: S) {
+/// "No such stream" is an empty slice.
+pub async fn a_read_of_no_such_stream_is_empty<S: Store>(store: S) {
     let slice = store
         .read(main_stream("account", 1), 0, None)
         .await
         .unwrap();
     assert_eq!(slice.pages, []);
-    assert_eq!(slice.next_sequence, 0);
     assert_eq!(slice.last_recorded_at, None);
 }
 
-pub async fn a_read_past_the_end_is_empty_but_knows_the_end<S: Store>(store: S) {
+pub async fn a_read_past_the_end_is_empty_but_for_the_last_events_time<S: Store>(store: S) {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
     let slice = store.read(s, 7, None).await.unwrap();
     assert_eq!(slice.pages, []);
-    assert_eq!(slice.next_sequence, 2);
     assert_eq!(slice.last_recorded_at, Some(at(1)));
 }
 
@@ -670,7 +667,7 @@ pub async fn head_is_the_next_sequence_and_the_last_recorded_at<S: Store>(store:
     );
     assert_eq!(
         head,
-        store.read(s, 0, None).await.unwrap().head(),
+        crate::Head::of(&store.read(s, 0, None).await.unwrap()),
         "an overridden head agrees with a read"
     );
 }
@@ -1578,8 +1575,8 @@ where
     }
     let read = store.read(held, 0, None).await.unwrap();
     assert_eq!(
-        (read.next_sequence, read.pages),
-        (2, vec![page(0, 1), page(1, 2)]),
+        read.pages,
+        [page(0, 1), page(1, 2)],
         "its events, and no tombstone"
     );
     assert_eq!(
@@ -1593,11 +1590,7 @@ where
         "its command ids"
     );
     let unwritten = store.read(never, 0, None).await.unwrap();
-    assert_eq!(
-        (unwritten.next_sequence, unwritten.pages),
-        (0, vec![]),
-        "no stream made"
-    );
+    assert_eq!(unwritten.pages, [], "no stream made");
 }
 
 #[cfg(feature = "delete")]
@@ -1608,8 +1601,8 @@ where
 async fn assert_closed<S: Store>(store: &S, stream: StreamRef<'_>, at: u64, what: &str) {
     let slice = store.read(stream, 0, None).await.unwrap();
     assert_eq!(
-        (slice.next_sequence, slice.pages),
-        (at + 1, vec![tombstone::page(at, deleting())]),
+        slice.pages,
+        [tombstone::page(at, deleting())],
         "{what}: read"
     );
     assert_eq!(
@@ -1724,8 +1717,8 @@ where
     assert_eq!(store.delete(s, 0, &deleting(), &[]).await, Ok(0));
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     assert_eq!(
-        store.read(s, 0, None).await.unwrap().next_sequence,
-        0,
+        store.read(s, 0, None).await.unwrap().pages,
+        [],
         "no event removed, no tombstone"
     );
 }
@@ -1756,7 +1749,6 @@ where
     );
     let slice = store.read(s, 0, None).await.unwrap();
     assert_eq!(slice.pages, [tombstone::page(2, deleting()), page(3, 3)]);
-    assert_eq!(slice.next_sequence, 4);
     assert_eq!(slice.last_recorded_at, Some(at(3)));
     assert_eq!(
         store.read(s, 2, None).await.unwrap().pages,
@@ -1797,14 +1789,11 @@ where
     );
     let slice = store.read(s, 0, None).await.unwrap();
     assert_eq!(
-        (slice.next_sequence, slice.pages),
-        (
-            6,
-            vec![
-                tombstone::page(2, deleting()),
-                tombstone::page(5, deleting())
-            ]
-        ),
+        slice.pages,
+        [
+            tombstone::page(2, deleting()),
+            tombstone::page(5, deleting())
+        ],
         "both tombstones, nothing between"
     );
     assert_eq!(
@@ -1826,11 +1815,7 @@ where
 /// `s` whole as `delete_fixture` wrote it: nothing a refused delete touched.
 async fn assert_undeleted<S: Store>(store: &S, s: StreamRef<'_>, what: &str) {
     let slice = store.read(s, 0, None).await.unwrap();
-    assert_eq!(
-        (slice.next_sequence, slice.pages),
-        (2, vec![page(0, 1), page(1, 2)]),
-        "{what}: its events"
-    );
+    assert_eq!(slice.pages, [page(0, 1), page(1, 2)], "{what}: its events");
     assert_eq!(
         store.read_snapshot(s).await,
         Ok(Some(snapshot(1, "v1"))),
@@ -1869,7 +1854,7 @@ where
 {
     let s = main_stream("account", 1);
     delete_fixture(&store, s).await;
-    let read = store.read(s, 0, None).await.unwrap().next_sequence;
+    let read = store.head(s).await.unwrap().next_sequence;
     assert_eq!(
         store.delete(s, read, &deleting(), &[]).await,
         Ok(2),
@@ -1913,7 +1898,7 @@ where
     );
     assert_undeleted(&store, s, "after a delete at 0").await;
 
-    let read = store.read(s, 0, None).await.unwrap().next_sequence;
+    let read = store.head(s).await.unwrap().next_sequence;
     append(&store, s, 2, &[page(2, 3)]).await.unwrap();
     assert_eq!(
         store.delete(s, read, &deleting(), &[]).await,
@@ -1950,8 +1935,8 @@ where
 
     let s = main_stream("account", 1);
     delete_fixture(&store, s).await;
-    let first = store.read(s, 0, None).await.unwrap().next_sequence;
-    let second = store.read(s, 0, None).await.unwrap().next_sequence;
+    let first = store.head(s).await.unwrap().next_sequence;
+    let second = store.head(s).await.unwrap().next_sequence;
     assert_eq!(
         store.delete(s, first, &deleting(), &[]).await,
         Ok(2),
@@ -2076,17 +2061,16 @@ where
     append(writer, early, 2, &[page(2, 3)]).await.unwrap();
     let slice = reads.read(early, 0, None).await.unwrap();
     assert_eq!(slice.pages, [page(0, 1)], "pages as the unit began");
-    assert_eq!(slice.next_sequence, 1);
     assert_eq!(slice.last_recorded_at, Some(at(0)));
     assert_eq!(
-        reads.read(late, 0, None).await.unwrap().next_sequence,
-        0,
+        reads.read(late, 0, None).await.unwrap().pages,
+        [],
         "begun after"
     );
     drop(reads);
     let mut later = reader.begin_read().await.unwrap();
     assert_eq!(later.covers("account").await, Ok(covers(&[early, late])));
-    assert_eq!(later.read(early, 0, None).await.unwrap().next_sequence, 3);
+    assert_eq!(later.read(early, 0, None).await.unwrap().pages.len(), 3);
 }
 
 pub async fn a_read_unit_sees_the_store_as_it_began<S>((reader, writer): (S, S))
@@ -2660,7 +2644,6 @@ where
     append(&store, s, 0, &pages).await.unwrap();
     let then = store.read_until_time(s, at(2)).await.unwrap();
     assert_eq!(then.pages, pages[..3], "recorded at or before: inclusive");
-    assert_eq!(then.next_sequence, 5, "the stream's end, as read");
     assert_eq!(store.read_until_time(s, at(9)).await.unwrap().pages, pages);
     let before = Timestamp::constant(-1, 0);
     assert_eq!(store.read_until_time(s, before).await.unwrap().pages, []);
@@ -2669,8 +2652,8 @@ where
             .read_until_time(main_stream("account", 2), at(9))
             .await
             .unwrap()
-            .next_sequence,
-        0
+            .pages,
+        []
     );
 }
 
@@ -4865,8 +4848,8 @@ macro_rules! store_contract {
             an_empty_append_checks_and_creates_nothing,
             a_probe_lands_and_leaves_the_store_as_it_was,
             read_is_bounded_by_from_and_to,
-            a_read_of_no_such_stream_is_empty_at_zero,
-            a_read_past_the_end_is_empty_but_knows_the_end,
+            a_read_of_no_such_stream_is_empty,
+            a_read_past_the_end_is_empty_but_for_the_last_events_time,
             head_is_the_next_sequence_and_the_last_recorded_at,
             a_stream_is_aggregate_edition_and_root,
             covers_orders_main_first_then_by_edition_and_root,

@@ -78,14 +78,17 @@ fn a_pages_size_counts_its_metadata_and_its_event_whole() {
     assert_eq!(size(0, object(9000)), size(0, bytes(9000)));
 }
 
-/// A book's head and a snapshot's place are counted in plain sequences
-/// (as positions and expected sequences are): an unset one is
-/// 0, as an unset `uint64` was, so a fresh stream's head is 0.
+/// Nothing sends a stream's next sequence: whoever is given events counts, from the
+/// last of them, and one of 0 where there is none. A snapshot's place is counted in
+/// plain sequences too, 0 for an unset one.
 #[test]
-fn a_book_answers_its_plain_head_and_a_snapshot_its_plain_place() {
+fn a_book_counts_where_its_stream_goes_on_and_a_snapshot_has_its_plain_place() {
     let at = |sequence| Some(v1::Sequence::at(sequence));
     let book = v1::EventBook {
-        next_sequence: at(9),
+        pages: vec![v1::EventPage {
+            sequence: at(8),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     assert_eq!(book.head(), 9);

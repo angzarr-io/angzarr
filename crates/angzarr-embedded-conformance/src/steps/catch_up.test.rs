@@ -341,7 +341,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed every event of both, one in each call, each stream's in sequence order$"#,
+        r#"^"(\w+)" is handed every event of both, one at a time, each stream's in sequence order$"#,
         |w, c| {
             every_event_of_both(w, c.arg(0));
             done()
@@ -954,7 +954,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
 }
 
 /// Each event of the order's and the payment's streams handed to `name`
-/// once, one in each call, each stream's in sequence order.
+/// once, one at a time, each stream's in sequence order.
 fn every_event_of_both(w: &mut Coordinator, name: String) {
     let books = books(w, &name);
     assert!(books.iter().all(|book| book.pages.len() == 1), "{books:?}");

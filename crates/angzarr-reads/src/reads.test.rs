@@ -42,9 +42,7 @@ fn invalid(error: ReadError) -> Invalid {
 // ----------------------------------------------------------- events: stream
 
 /// A read from a sequence answers the pages from it, in order, cut into
-/// books of the limit's size; every book carries the stream's cover and the
-/// sequence after the last event of the whole answer (not of the book: a
-/// client's resume point is its own last sequence plus one).
+/// books of the limit's size; every book carries the stream's cover.
 #[test]
 fn events_from_a_sequence_return_pages_in_order_and_chunk_by_size() {
     let handle = player(5);
@@ -60,12 +58,6 @@ fn events_from_a_sequence_return_pages_in_order_and_chunk_by_size() {
     );
     for book in &books {
         assert_eq!(book.cover, Some(cover("player", 1)));
-        assert_eq!(
-            book.next_sequence,
-            Some(Sequence::at(5)),
-            "after the last event of the answer"
-        );
-        assert!(book.snapshot.is_none(), "no snapshots");
     }
 }
 
@@ -87,10 +79,10 @@ fn books_are_cut_by_encoded_size_as_well() {
     );
 }
 
-/// A read from the head or past it is ONE empty book that knows the head,
-/// not no book and not an error.
+/// A read from the head or past it is ONE empty book, not no book
+/// and not an error.
 #[test]
-fn reading_past_the_head_is_one_empty_book_at_the_head() {
+fn reading_past_the_head_is_one_empty_book() {
     let handle = player(5);
     let reads = reads_over(&handle);
     for from in [5, 9] {
@@ -102,17 +94,15 @@ fn reading_past_the_head_is_one_empty_book_at_the_head() {
             [EventBook {
                 cover: Some(cover("player", 1)),
                 pages: Vec::new(),
-                next_sequence: Some(Sequence::at(5)),
-                ..EventBook::default()
             }],
             "from {from}"
         );
     }
 }
 
-/// A stream that was never written is not an error: one empty book at 0.
+/// A stream that was never written is not an error: one empty book.
 #[test]
-fn an_absent_stream_reads_as_empty_at_zero() {
+fn an_absent_stream_reads_as_empty() {
     let handle = player(2);
     let books =
         block_on(reads_over(&handle).events(&query(cover("player", 9), Select::All))).unwrap();
@@ -121,41 +111,34 @@ fn an_absent_stream_reads_as_empty_at_zero() {
         [EventBook {
             cover: Some(cover("player", 9)),
             pages: Vec::new(),
-            next_sequence: Some(Sequence::at(0)),
-            ..EventBook::default()
         }]
     );
 }
 
 /// Each selection answers its own pages: a range, a set, as of a sequence,
-/// all; and its next sequence is the one after the last of them, whatever more
-/// the stream has (C-2121). A selection that keeps nothing of a stream that has
-/// pages is the empty book at the head.
+/// all. A selection that keeps nothing of a stream that has pages is the empty
+/// book.
 #[test]
 fn each_selection_answers_its_pages_of_a_stream() {
     let handle = player(6);
     let reads = reads_over(&handle);
-    let read = |select, next| {
+    let read = |select| {
         let books = block_on(reads.events(&query(cover("player", 1), select))).unwrap();
         assert_eq!(books.len(), 1);
-        assert_eq!(books[0].next_sequence, Some(Sequence::at(next)));
         sequences(&books[0])
     };
-    assert_eq!(read(Select::All, 6), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(read(Select::All), [0, 1, 2, 3, 4, 5]);
     assert_eq!(
-        read(
-            Select::Range {
-                from: 1,
-                to: Some(3)
-            },
-            3
-        ),
+        read(Select::Range {
+            from: 1,
+            to: Some(3)
+        }),
         [1, 2]
     );
-    assert_eq!(read(Select::Sequences([4, 1, 77].into()), 5), [1, 4]);
-    assert_eq!(read(Select::AsOfSequence(2), 3), [0, 1, 2]);
-    assert_eq!(read(Select::AsOfSequence(u64::MAX), 6), [0, 1, 2, 3, 4, 5]);
-    assert_eq!(read(Select::Sequences([77].into()), 6), Vec::<u64>::new());
+    assert_eq!(read(Select::Sequences([4, 1, 77].into())), [1, 4]);
+    assert_eq!(read(Select::AsOfSequence(2)), [0, 1, 2]);
+    assert_eq!(read(Select::AsOfSequence(u64::MAX)), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(read(Select::Sequences([77].into())), Vec::<u64>::new());
 }
 
 /// As of a time reads the stream and cuts it at the time, or, with a time
@@ -167,7 +150,6 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     let books =
         block_on(reads_over(&handle).events(&query(cover("player", 1), at.clone()))).unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, Some(Sequence::at(3)));
     assert_eq!(handle.calls(), 1);
 
     let clock = Arc::new(Clock {
@@ -182,7 +164,6 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     )
     .unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, Some(Sequence::at(3)));
     assert_eq!(clock.asked.load(Ordering::SeqCst), 1);
     assert_eq!(handle.calls(), before, "the port answered, no stream read");
 }
@@ -208,9 +189,6 @@ fn a_write_during_the_read_does_not_tear_the_books() {
         books.iter().map(sequences).collect::<Vec<_>>(),
         [vec![0, 1], vec![2]]
     );
-    assert!(books
-        .iter()
-        .all(|book| book.next_sequence == Some(Sequence::at(3))));
     assert_eq!(handle.calls(), 1, "one store read for the request");
 
     let books = block_on(reads.events(&query(cover("player", 1), Select::All))).unwrap();
@@ -295,7 +273,7 @@ fn events_at_hand_are_answered_as_a_read_answers_them() {
     let read = block_on(upcast(&handle).events(&all)).unwrap();
     let empty = Handle::new();
     let (reads, stream) = (upcast(&empty), cover("player", 1));
-    let written = reads.written(&stream, stored, 5);
+    let written = reads.written(&stream, stored);
     assert_eq!(block_on(written).unwrap(), read);
 }
 
@@ -383,7 +361,6 @@ fn get_event_book_past_the_limit_is_resource_exhausted() {
     let fits = reads_over(&handle).with_limits(pages_per_book(5));
     let book = block_on(fits.event_book(&q)).unwrap();
     assert_eq!(sequences(&book), [0, 1, 2, 3, 4]);
-    assert_eq!(book.next_sequence, Some(Sequence::at(5)));
 
     let over = reads_over(&handle).with_limits(Limits {
         max_pages: 4,
@@ -411,7 +388,6 @@ fn get_event_book_of_an_absent_stream_is_the_empty_book() {
         block_on(reads_over(&handle).event_book(&query(cover("player", 9), Select::All))).unwrap();
     assert_eq!(book.cover, Some(cover("player", 9)));
     assert!(book.pages.is_empty());
-    assert_eq!(book.next_sequence, Some(Sequence::at(0)));
 }
 
 // ----------------------------------------------------------- read-only

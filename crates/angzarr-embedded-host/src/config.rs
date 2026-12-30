@@ -30,8 +30,16 @@
 //! and kind; an in-process upcaster's `upcasts` is an aggregate registered
 //! here.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::{Catalog, OnRetryable, SignedDuration, SnapshotPolicy, Spawn, TimeLimit};
+use angzarr_embedded_host_config::angzarr_yaml::variables::{Taken, VariableError};
+pub use angzarr_embedded_host_config::variables::InProgram;
+use angzarr_embedded_host_config::variables::{strange, Unread};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
     HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
@@ -39,10 +47,9 @@ pub use angzarr_embedded_host_config::{
 };
 use coded_diagnostic::Report;
 use file_system::Fs;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use crate::error::HostError;
+pub use crate::origins::Origins;
 
 /// `text`, a config's YAML, read strictly through the [`loader`]: one that
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
@@ -52,16 +59,19 @@ use crate::error::HostError;
 /// places it
 /// ([`HostConfig::in_folder`]). A config in a file is [`read`], which does.
 pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
-    let invalid = |cause: Report| HostError::ConfigInvalid {
-        path: path.to_string(),
-        cause,
-    };
-    let config = HostConfig::from_yaml(text, path).map_err(|error| invalid(Report::of(&error)))?;
-    let factor = config.store.wedged_write_factor;
-    if factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
-        return Err(invalid(Report::of(&WedgedWriteFactorTooSmall { factor })));
-    }
+    let config =
+        HostConfig::from_yaml(text, path).map_err(|error| invalid(path, Report::of(&error)))?;
+    wedge_bound(&config).map_err(|error| invalid(path, Report::of(&error)))?;
     Ok(config)
+}
+
+/// Whether `config`'s `store.wedged_write_factor` is large enough.
+fn wedge_bound(config: &HostConfig) -> Result<(), WedgedWriteFactorTooSmall> {
+    let factor = config.store.wedged_write_factor;
+    match factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
+        true => Err(WedgedWriteFactorTooSmall { factor }),
+        false => Ok(()),
+    }
 }
 
 /// A config's `store.wedged_write_factor` below 2 (decision 14.164;
@@ -110,18 +120,148 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
 /// cannot be read. Its relative paths are taken from its folder
 /// ([`HostConfig::in_folder`]).
 pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError> {
-    let unreadable = |e: std::io::Error| HostError::ConfigUnreadable {
-        path: path.display().to_string(),
-        kind: format!("{:?}", e.kind()),
-        ext_err_txt: e.to_string(),
-    };
-    let text = fs.read_to_string(path).map_err(unreadable)?;
+    let text = fs.read_to_string(path).map_err(|e| unreadable(path, &e))?;
     let config = parse(&text, &path.display().to_string())?;
-    // A path with no parent names no file, and was not read.
+    let (folder, on_disk) = folder_of(fs, path)?;
+    Ok(config.in_folder(&folder, &on_disk))
+}
+
+/// A config, and the environment variables that it was read from.
+pub struct WithVariables {
+    /// The config, its relative paths taken from the file's folder.
+    pub config: HostConfig,
+    /// Which settings of it variables gave: for the errors that come later
+    /// ([`Origins::told`]), and for the children, which inherit none of those variables
+    /// ([`crate::Launcher::read_from`]).
+    pub origins: Origins,
+    /// The variables that begin as angzarr's do and do nothing: a slip, or a platform's
+    /// own ([`strange`]).
+    pub strange: Vec<String>,
+}
+
+/// The file of an application's settings, or none.
+pub struct File {
+    path: PathBuf,
+    text: String,
+}
+
+impl File {
+    /// The file at `path`, which need not be there: the variables and the defaults are the
+    /// config then. Without a `path` its store is in memory, unless a variable says
+    /// otherwise.
+    pub fn at(fs: &dyn Fs, path: Option<&std::path::Path>) -> Result<File, HostError> {
+        Ok(File {
+            text: match path {
+                Some(path) => read_if_there(fs, path)?,
+                None => IN_MEMORY.to_string(),
+            },
+            path: path.unwrap_or(std::path::Path::new("")).to_path_buf(),
+        })
+    }
+
+    /// Whether it lists the application's components. Where it does not, they are those
+    /// of the program, all of them in it.
+    pub fn lists_components(&self) -> bool {
+        HostConfig::lists_components(&self.text)
+    }
+
+    /// The config that it says, with `variables`, the environment's, before it, for a
+    /// program that holds the components that are `here`
+    /// ([`HostConfig::from_yaml_and`]). Whether or not there is a file, a relative path
+    /// counts from the folder that its path names: a variable's as the file's own. A
+    /// variable that its setting does not take is [`HostError::ConfigInvalid`], its
+    /// `path` the variable.
+    pub fn read(
+        &self,
+        fs: &dyn Fs,
+        variables: &BTreeMap<OsString, OsString>,
+        here: &InProgram,
+        languages: &Languages,
+    ) -> Result<WithVariables, HostError> {
+        let source = self.path.display().to_string();
+        let read = HostConfig::from_yaml_and(&self.text, &source, variables, here);
+        let (config, taken) = read.map_err(|unread| match unread {
+            Unread::File(error) => invalid(&source, Report::of(&error)),
+            Unread::Variable(refused) => by_variable(refused),
+        })?;
+        if let Err(small) = wedge_bound(&config) {
+            let least = format!(
+                "integer-from-{}",
+                angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR
+            );
+            return Err(
+                match taken.refused_at("store.wedged_write_factor", &least) {
+                    Some(refused) => by_variable(refused),
+                    None => invalid(&source, Report::of(&small)),
+                },
+            );
+        }
+        if let Some(refused) = language_by_variable(&config, &taken, languages) {
+            return Err(by_variable(refused));
+        }
+        let (folder, on_disk) = folder_of(fs, &self.path)?;
+        let config = config.in_folder(&folder, &on_disk);
+        Ok(WithVariables {
+            origins: Origins::of(&taken, &config, here, fs),
+            config,
+            strange: strange(&taken, here),
+        })
+    }
+}
+
+fn invalid(path: &str, cause: Report) -> HostError {
+    HostError::ConfigInvalid {
+        path: path.to_string(),
+        cause,
+    }
+}
+
+fn by_variable(refused: VariableError) -> HostError {
+    invalid(&refused.variable, Report::of(&refused))
+}
+
+/// The variable that gave a component of `config` a language that is not loaded. One that
+/// the file gave is the host's to refuse ([`HostError::UnknownLanguage`]).
+fn language_by_variable(
+    config: &HostConfig,
+    taken: &Taken,
+    languages: &Languages,
+) -> Option<VariableError> {
+    let loaded = languages.names().collect::<Vec<_>>().join(",");
+    let components = config.components.iter();
+    components
+        .filter(|component| languages.get(&component.language).is_none())
+        .find_map(|component| {
+            let key = format!("component.{}.language", component.name);
+            taken.refused_at(&key, &loaded)
+        })
+}
+
+/// The config of an application whose store is in memory.
+const IN_MEMORY: &str = "store:\n  in_memory: true\n";
+
+/// The text of the config at `path`, empty where there is no file.
+fn read_if_there(fs: &dyn Fs, path: &std::path::Path) -> Result<String, HostError> {
+    match fs.read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|error| unreadable(path, &error)),
+    }
+}
+
+/// The folder of the config at `path`, and where it is on disk: a child is started by the
+/// system, which places a path itself. A path with no parent names no file.
+fn folder_of(fs: &dyn Fs, path: &std::path::Path) -> Result<(PathBuf, PathBuf), HostError> {
     let folder = path.parent().unwrap_or(path);
-    // A child is started by the system, which places a path itself.
-    let on_disk = fs.real_path(folder).map_err(unreadable)?;
-    Ok(config.in_folder(folder, &on_disk))
+    let on_disk = fs.real_path(folder).map_err(|e| unreadable(path, &e))?;
+    Ok((folder.to_path_buf(), on_disk))
+}
+
+fn unreadable(path: &std::path::Path, error: &std::io::Error) -> HostError {
+    HostError::ConfigUnreadable {
+        path: path.display().to_string(),
+        kind: format!("{:?}", error.kind()),
+        ext_err_txt: error.to_string(),
+    }
 }
 
 /// [`read`], which blocks, on a task handed to `spawn`, the host's spawner, whose
@@ -171,7 +311,7 @@ pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
             initial: signed(retry.initial_backoff_ms),
             multiplier: retry.multiplier,
             max: signed(retry.max_backoff_ms),
-            jitter: retry.jitter,
+            jitter: retry.jitter.get(),
         },
     }
 }

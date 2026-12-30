@@ -12,7 +12,7 @@ use angzarr_bus::event_hub::{Answer, AnyFeed, Brought, Feed, Feeds, Notice, Stre
 use angzarr_bus::Scope;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{BoxFuture, StoreError, Time};
-use angzarr_proto::v1::EventBook;
+use angzarr_proto::v1::{EventBook, EventPage};
 use angzarr_proto_transport_distributed::v1::{subscribe_response, SubscribeResponse};
 use tokio::sync::Mutex;
 use tonic::service::Interceptor;
@@ -150,18 +150,18 @@ impl Feed for SubscribeFeed {
     }
 }
 
-/// `book` as the hub is told of it: its stream, up to its last event, with its
-/// events. One with no event has its stream's head.
+/// `book` as the hub is told of it: its stream, up to its last event, with those
+/// events that came with their payload. One without could not be upcast there: the
+/// handler's own read of it says why.
 fn told(book: EventBook) -> Result<Notice<Infallible>, StoreError> {
-    let head = match book.pages.last() {
-        Some(last) => last.plain_sequence().saturating_add(1),
-        None => book.next_sequence.map_or(0, |at| at.sequence),
-    };
+    let last = book.pages.last().map(EventPage::plain_sequence);
     let stream = StreamKey::try_from(&book.cover.unwrap_or_default())?;
+    let mut pages = book.pages;
+    pages.retain(|page| page.body.is_some());
     Ok(Notice {
         stream,
-        head,
-        pages: book.pages,
+        head: last.map_or(0, |last| last.saturating_add(1)),
+        pages,
         trace: None,
         ticket: None,
     })

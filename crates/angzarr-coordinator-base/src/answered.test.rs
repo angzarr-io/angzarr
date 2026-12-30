@@ -1,4 +1,4 @@
-use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Sequence, Serialization};
+use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Serialization};
 
 use angzarr_proto::Any;
 
@@ -10,7 +10,6 @@ fn book() -> EventBook {
             aggregate: "player".to_string(),
             ..Cover::default()
         }),
-        next_sequence: Some(Sequence::at(3)),
         ..EventBook::default()
     }
 }

@@ -29,17 +29,6 @@
 
 pub(crate) use angzarr_scenario_tags::{key, stale, values, Ended, Ending, Tag, Tier};
 
-/// A query is never answered with a snapshot. angzarr-embedded-serve
-/// serves GetEvents and Subscribe through angzarr-reads' engine, whose
-/// every book starts at sequence 0 or at the query's lower bound: it
-/// offers no snapshot, so it never judges one by the snapshot rule
-/// (rules version, state type) or by a temporal query's point. The rows
-/// whose answer holds no snapshot are bound (`steps/queries.test.rs`).
-const NO_QUERY_SNAPSHOT: Tag = Tag {
-    name: "unsupported_query_snapshot",
-    why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
-};
-
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
 const NO_CLOUDEVENTS: Tag = Tag {
     name: "unsupported_cloudevents",
@@ -345,6 +334,17 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2360#4", PARKED),
     ("C-2361#5", PARKED),
     ("C-2361#6", PARKED),
+    ("C-2571#3", PARKED),
+    ("C-2571#4", PARKED),
+    ("C-2571#5", PARKED),
+    ("C-2572#3", PARKED),
+    ("C-2572#4", PARKED),
+    ("C-2572#5", PARKED),
+    ("C-2573#3", PARKED),
+    ("C-2573#4", PARKED),
+    ("C-2574#2", PARKED),
+    ("C-2574#3", PARKED),
+    ("C-2574#4", PARKED),
     ("C-2362#4", PARKED),
     ("C-2362#5", PARKED),
     ("C-2362#6", PARKED),
@@ -615,9 +615,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
     ("C-2121#6", PENDING_FROM_TIME),
-    ("C-0402", NO_QUERY_SNAPSHOT),
-    ("C-0404", NO_QUERY_SNAPSHOT),
-    ("C-0405", NO_QUERY_SNAPSHOT),
     // tracing.feature
     ("C-2400#2", UNBOUND_TRACE_OF_TWO),
     ("C-2400#3", UNBOUND_TRACE_OF_TWO),

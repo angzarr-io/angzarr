@@ -12,10 +12,10 @@ use angzarr_proto::v1::{
     fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
     ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
     ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeadLetterFailure, DeliveryOutcome,
-    Diagnostic, DiagnosticList, EventDescriptor, EventMeta, EventPage, EventRef, FactCause,
-    FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
-    Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor,
-    StreamDeleted, StreamEnded, Uuid,
+    Diagnostic, DiagnosticList, EventBook, EventDescriptor, EventMeta, EventPage, EventRef,
+    FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent,
+    PolicyDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
+    StateDescriptor, StreamDeleted, StreamEnded, Uuid,
 };
 use prost::{Message, Name};
 
@@ -597,4 +597,38 @@ fn a_command_and_a_fact_are_declared_by_their_own_options() {
     assert_eq!(commutative.encode_to_vec(), [1 << 3, 2]);
     assert!(CommandOptions::default().encode_to_vec().is_empty());
     assert!(FactOptions {}.encode_to_vec().is_empty());
+}
+
+/// Why (ruling 779): a book that was written with a snapshot (2) and a next sequence (4)
+/// is read by a program that knows neither, its cover and its events whole: those of a
+/// dead letter that another version sent, or of an export.
+#[test]
+fn a_book_with_the_reserved_fields_filled_is_still_read() {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Filled {
+        #[prost(message, optional, tag = "1")]
+        cover: Option<Cover>,
+        #[prost(message, optional, tag = "2")]
+        snapshot: Option<Snapshot>,
+        #[prost(message, repeated, tag = "3")]
+        pages: Vec<EventPage>,
+        #[prost(message, optional, tag = "4")]
+        next_sequence: Option<Sequence>,
+    }
+    let filled = Filled {
+        cover: trigger().stream,
+        snapshot: Some(Snapshot {
+            state: Some(any("/orders.v1.OrderState", b"state")),
+            ..Default::default()
+        }),
+        pages: vec![EventPage {
+            sequence: Some(Sequence::at(5)),
+            body: Some(event_page::Body::Event(any("/orders.v1.Placed", b"it"))),
+            ..Default::default()
+        }],
+        next_sequence: Some(Sequence::at(6)),
+    };
+    let read = EventBook::decode(filled.encode_to_vec().as_slice()).expect("read");
+    let (cover, pages) = (filled.cover, filled.pages);
+    assert_eq!(read, EventBook { cover, pages });
 }

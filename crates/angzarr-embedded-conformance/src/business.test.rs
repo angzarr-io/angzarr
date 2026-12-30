@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
+use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_embedded::angzarr_router::cpb::{
     handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
 };
@@ -52,11 +52,19 @@ pub(crate) enum Race {
 /// meanwhile.
 pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
     let at = StreamRef::try_from(stream).expect("a stream");
-    let read = store.read(at, 0, None).await.expect("read");
+    let head = store.head(at).await.expect("read").next_sequence;
     let meta = EventMeta::default();
-    let deleted = store.delete(at, read.next_sequence, &meta, &[]);
+    let deleted = store.delete(at, head, &meta, &[]);
     deleted.await.expect("deleted");
     all_have_a_turn().await;
+}
+
+/// What `call` hands, as a book of the one event.
+pub(crate) fn handed(call: &cpb::EventCall) -> EventBook {
+    EventBook {
+        cover: Some(call.cover.clone()),
+        pages: vec![call.event.clone()],
+    }
 }
 
 /// Each task that has something to do has had a turn.
@@ -116,7 +124,7 @@ impl From<Input> for Delivered {
 
 impl Delivered {
     /// The stream's history handed with it.
-    pub(crate) fn history(&self) -> Option<&EventBook> {
+    pub(crate) fn history(&self) -> Option<&cpb::History> {
         match self {
             Delivered::Handle(request) => Some(&request.history),
             Delivered::Record(request) => Some(&request.history),
@@ -639,12 +647,7 @@ impl Business {
             },
         };
         let at = StreamRef::try_from(&stream).expect("a stream");
-        let head = self
-            .store
-            .read(at, 0, None)
-            .await
-            .expect("read")
-            .next_sequence;
+        let head = self.store.head(at).await.expect("read").next_sequence;
         let page = EventPage {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {

@@ -19,8 +19,8 @@ use crate::toys::{
     BrokerDown,
 };
 use crate::v1::{
-    component_descriptor::Kind, event_page::Body, ComponentDescriptor, Cover, EventBook,
-    EventDescriptor, EventPage, Sequence, UpcasterDescriptor,
+    component_descriptor::Kind, event_page::Body, ComponentDescriptor, Cover, EventDescriptor,
+    EventPage, Sequence, UpcasterDescriptor,
 };
 use crate::{pack, Any, Registry, Upcaster};
 use prost::Message as _;
@@ -241,19 +241,18 @@ fn described() -> ComponentDescriptor {
 struct Given(Seen<EventPage>);
 
 impl Given {
-    fn sees(&self, events: Option<&EventBook>) {
-        self.0
-            .sees(events.into_iter().flat_map(|book| book.pages.clone()));
+    fn sees(&self, handed: &cpb::EventCall) {
+        self.0.sees([handed.event.clone()]);
     }
 }
 
 impl cpb::ProjectorService for Given {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        self.sees(request.events.as_ref());
+        self.sees(request);
         Box::pin(std::future::ready(Ok(cpb::ProjectResponse::default())))
     }
 }
@@ -261,10 +260,10 @@ impl cpb::ProjectorService for Given {
 impl cpb::PolicyService for Given {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        self.sees(request.events.as_ref());
+        self.sees(request);
         Box::pin(std::future::ready(Ok(cpb::ReactResponse::default())))
     }
 

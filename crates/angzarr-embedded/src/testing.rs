@@ -216,7 +216,7 @@ impl<D: Aggregate> Harness<D> {
     pub fn given(&mut self, events: impl IntoIterator<Item = D::Event>) -> &mut Harness<D> {
         let (now, id) = self.samples.next_sample();
         let stream = StreamRef::try_from(&self.cover).expect("a well-formed cover");
-        let head = self.store.inner().read(stream, 0, None).ready();
+        let head = self.store.inner().head(stream).ready();
         let head = head.expect("the in-memory store reads").next_sequence;
         let meta = EventMeta {
             causation: Some(Causation::Command(CommandCause {

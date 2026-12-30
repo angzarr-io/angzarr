@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
+use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
@@ -117,11 +117,11 @@ impl OwnDatabase {
 impl ProjectorService for OwnDatabase {
     fn project<'a>(
         &'a self,
-        request: &'a ProjectRequest,
+        request: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let book = request.events.clone().unwrap_or_default();
+            let book = crate::tests::business::handed(request);
             self.projects(&book).await?;
             Ok(ProjectResponse::default())
         })

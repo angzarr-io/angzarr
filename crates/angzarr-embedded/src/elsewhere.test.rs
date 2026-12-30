@@ -105,7 +105,6 @@ impl FakeCoordinator {
                     events: Some(EventBook {
                         cover: cover.cloned(),
                         pages: payloads.into_iter().enumerate().map(page).collect(),
-                        ..EventBook::default()
                     }),
                     ..Accepted::default()
                 };

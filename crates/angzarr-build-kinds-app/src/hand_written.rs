@@ -13,23 +13,18 @@ use angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_router::send::BoxFuture;
 use prost::Name as _;
 
-/// Counts the ledger's events, a committed book at a time. Its name is its
+/// Counts the ledger's events, one at a time. Its name is its
 /// descriptor's once registered.
 pub struct Tally;
 
 impl ProjectorService for Tally {
     fn project<'a>(
         &'a self,
-        req: &'a cpb::ProjectRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let events = req.events.clone().unwrap_or_default();
-            let aggregate = events
-                .cover
-                .as_ref()
-                .map_or("", |cover| cover.aggregate.as_str());
-            println!("tally: {} events from {aggregate}", events.pages.len());
+            println!("tally: an event from {}", req.cover.aggregate);
             Ok(cpb::ProjectResponse::default())
         })
     }

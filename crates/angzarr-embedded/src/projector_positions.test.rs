@@ -89,11 +89,11 @@ impl Sequences {
 impl crate::angzarr_router::cpb::ProjectorService for Sequences {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.clone().unwrap_or_default().pages;
+            let pages = [request.event.clone()];
             let sequences: Vec<u64> = pages.iter().map(EventPage::plain_sequence).collect();
             self.books.lock().unwrap().push(sequences.clone());
             match (self.fails(&sequences), self.retryable) {
@@ -655,7 +655,7 @@ const DOWN: &str = "projector-account-down";
 impl crate::angzarr_router::cpb::ProjectorService for Down {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { Err(CodedError::bug("toy-view-down", [])) })

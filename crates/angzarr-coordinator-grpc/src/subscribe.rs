@@ -48,14 +48,12 @@ pub trait Follows: Queries {
     /// commits of this process are told of.
     fn follow(&self) -> Follower;
 
-    /// The books of `pages`, events that a commit wrote to `stream`, whose head
-    /// is then `head`: as [`Queries::events`] answers them, with no read of the
+    /// The books of `pages`, events that a commit wrote to `stream`: as [`Queries::events`] answers them, with no read of the
     /// store.
     fn written<'a>(
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
 }
 
@@ -71,9 +69,8 @@ where
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        Box::pin(self.reads().written(stream, pages, head))
+        Box::pin(self.reads().written(stream, pages))
     }
 }
 
@@ -223,14 +220,16 @@ fn read_of(stream: &Cover, span: Range<u64>) -> Query {
     }
 }
 
-/// What a subscriber is told of `stream`, up to `head`, when an event of it
-/// cannot be upcast: that it is there, with no page. Its own read of the stream
+/// What a subscriber is told of `stream`'s event at `sequence`, which cannot be
+/// upcast: that it is there, with no body. Its own read of the stream
 /// then fails, and holds that stream alone.
-fn unreadable(stream: &Cover, head: u64) -> EventBook {
+fn unreadable(stream: &Cover, sequence: u64) -> EventBook {
     EventBook {
         cover: Some(stream.clone()),
-        next_sequence: Some(Sequence::at(head)),
-        ..EventBook::default()
+        pages: vec![EventPage {
+            sequence: Some(Sequence::at(sequence)),
+            ..EventPage::default()
+        }],
     }
 }
 
@@ -367,12 +366,15 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     async fn deliver(&self, target: &Target, told: Touched) -> Result<(), Ending> {
         let stream = &told.stream;
         let mut from = told.from;
+        let mut most = WINDOW;
         while from < told.head && self.may_have(target, stream)? {
-            let (to, books) = match self.next(&told, from).await {
-                Err(ReadError::Upcast(_)) => {
-                    let untold = (unreadable(stream, told.head), told.causes.of(from).cloned());
-                    return self.send(target, stream, untold).await.map(drop);
+            let (to, books) = match self.next(&told, from, most).await {
+                // One by one, to find which of them it is.
+                Err(ReadError::Upcast(_)) if most > 1 => {
+                    most = 1;
+                    continue;
                 }
+                Err(ReadError::Upcast(_)) => (from + 1, vec![unreadable(stream, from)]),
                 read => read.map_err(|failure| Ending::told(&failure))?,
             };
             for book in books.into_iter().filter(|book| !book.pages.is_empty()) {
@@ -387,15 +389,20 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     }
 
     /// The books of the events `told` of that come next, from `from` on, at most
-    /// a [`WINDOW`] and of one trace, and where they end: those it carries, or the ones missing
+    /// `most` and of one trace, and where they end: those it carries, or the ones missing
     /// before the next that it carries, read.
-    async fn next(&self, told: &Touched, from: u64) -> Result<(u64, Vec<EventBook>), ReadError> {
-        let (stream, limit) = (&told.stream, from.saturating_add(WINDOW).min(told.head));
+    async fn next(
+        &self,
+        told: &Touched,
+        from: u64,
+        most: u64,
+    ) -> Result<(u64, Vec<EventBook>), ReadError> {
+        let (stream, limit) = (&told.stream, from.saturating_add(most).min(told.head));
         let limit = told.causes.end_of(from).map_or(limit, |end| end.min(limit));
         let pages = carried(told, from, limit);
         if !pages.is_empty() {
             let to = from + pages.len() as u64;
-            let books = self.reads.written(stream, pages, told.head).await?;
+            let books = self.reads.written(stream, pages).await?;
             return Ok((to, books));
         }
         let mut sequences = told.pages.iter().map(|page| page.plain_sequence());

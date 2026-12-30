@@ -3,6 +3,7 @@
 
 mod choices;
 mod run;
+mod settings;
 mod start;
 
 use angzarr_app::Starting;

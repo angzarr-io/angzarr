@@ -238,7 +238,7 @@ mod reads {
     use std::slice::from_ref;
 
     use angzarr_coordinator_base::{CodedError, Refusal};
-    use angzarr_proto::v1::{Cover, EventBook, Sequence};
+    use angzarr_proto::v1::{Cover, EventBook};
     use angzarr_reads::Query;
 
     use super::Session;
@@ -247,7 +247,7 @@ mod reads {
     impl<C, R: Queries, G: Gate> Session<'_, C, R, G> {
         /// The books of `query`, through the gate: a stream the caller may
         /// not read is PERMISSION_DENIED, one beyond the arrival's reach is
-        /// answered as one with no events, empty at 0.
+        /// answered as one with no events.
         pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, CodedError> {
             self.ensure_valid().await?;
             if self.may_read(ReadOp::Events, from_ref(&query.cover))? {
@@ -256,8 +256,7 @@ mod reads {
             }
             Ok(vec![EventBook {
                 cover: Some(query.cover.clone()),
-                next_sequence: Some(Sequence::at(0)),
-                ..EventBook::default()
+                pages: Vec::new(),
             }])
         }
 

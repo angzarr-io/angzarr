@@ -94,6 +94,8 @@ pub(crate) mod catch_up;
 mod command_buses;
 #[path = "steps/compensated.test.rs"]
 pub(crate) mod compensated;
+#[path = "steps/configuration.test.rs"]
+pub(crate) mod configuration;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letter_queue.test.rs"]
@@ -267,6 +269,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         stops::STEPS,
         catch_up::STEPS,
         command_buses::STEPS,
+        configuration::STEPS,
         conflict::STEPS,
         dead_letter_queue::STEPS,
         dead_letters::STEPS,

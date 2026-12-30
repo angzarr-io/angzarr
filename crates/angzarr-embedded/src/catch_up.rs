@@ -213,8 +213,8 @@ fn key(cover: &Cover) -> Key {
 impl Kernel {
     /// The streams of `component`'s sources (only `aggregate`'s, when named)
     /// whose head is past its position, in the store's order: a deleted one
-    /// too, for the handler is owed the mark that the delete left. Reads each
-    /// stream's head and the handler's positions once; no event is read.
+    /// too, for the handler is owed the mark that the delete left. Reads the handler's
+    /// positions once, and of each stream no more than says so.
     async fn behind<S: EventRead + Processed>(
         &self,
         store: &S,
@@ -235,10 +235,8 @@ impl Kernel {
                 .map_err(unavailable)?
             {
                 let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
-                let head = EventRead::head(&events, stream)
-                    .await
-                    .map_err(unavailable)?;
-                if head.next_sequence > at(&cover) {
+                let goes_past = events.goes_past(stream, at(&cover)).await;
+                if goes_past.map_err(unavailable)? {
                     behind.push(cover);
                 }
             }
@@ -429,8 +427,7 @@ where
         let from = port.position(name, &cover).await.map_err(unavailable)?;
         let events = Sources::new(&*self.store, &self.kernel);
         let head = StreamRef::try_from(&cover).map_err(unavailable)?;
-        let head = EventRead::head(&events, head).await;
-        let head = head.map_err(unavailable)?.next_sequence;
+        let head = events.end(head, from).await.map_err(unavailable)?;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
             // The registry has it, or the call was refused.
             return Err(CatchUpError::Away(stopped(name)));

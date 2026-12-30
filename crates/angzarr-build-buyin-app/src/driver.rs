@@ -1,7 +1,7 @@
 //! What the buy-in app does once it is up: commands to the wallet and the
 //! table, and what happened printed, one line per fact the test checks.
 
-use angzarr_app::App;
+use angzarr_app::{App, AppError};
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_buy_in::DefaultBuyIn;
 use angzarr_build_buyin_app::default_table::DefaultTable;
@@ -39,7 +39,7 @@ async fn send<D: Aggregate, C: DomainMessage>(app: &App, n: u8, root: Uuid, comm
     app.quiet().await;
 }
 
-pub async fn drive(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn drive(app: &App) -> Result<(), AppError> {
     // One command.
     send::<adapters::Wallet, _>(app, 1, root(1), Deposit { cents: 100 }).await;
     let wallet = DefaultWallet::fold(&app.read_stream(&WalletRoot::of(root(1))).await?);

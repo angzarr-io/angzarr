@@ -254,7 +254,7 @@ fn the_retry_settings_are_the_kernels() {
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,
-            jitter: 0.5,
+            jitter: Fraction::new(0.5).unwrap(),
             ..RetryConfig::default()
         }),
         OnRetryable {
@@ -431,4 +431,119 @@ fn a_config_that_does_not_load_carries_the_readers_error_beside_it() {
     let related = refused.related();
     assert_eq!(related.len(), 1, "{refused}");
     assert!(related[0].to_string().contains("bogus"), "{}", related[0]);
+}
+
+/// A config read with variables before it.
+mod with_variables {
+    use super::*;
+    use coded_diagnostic::Diagnostic as _;
+
+    const CHILD: &str = "component:\n  - {name: a, kind: aggregate, language: python}\n";
+
+    /// `file`, if there is one, at /shop/angzarr.yaml, and `variables` before it.
+    fn read(
+        fs: &file_system::Rooted,
+        file: Option<&str>,
+        variables: &[(&str, &str)],
+    ) -> Result<WithVariables, HostError> {
+        let path = Path::new("/shop/angzarr.yaml");
+        fs.create_dir_all(Path::new("/shop"), os::Mode::DIR)
+            .unwrap();
+        if let Some(body) = file {
+            let perms = file_system::Perms::Exact(os::Mode::FILE);
+            fs.write_atomic(path, body.as_bytes(), perms).unwrap();
+        }
+        over(fs, Some(path), variables)
+    }
+
+    fn over(
+        fs: &dyn Fs,
+        path: Option<&Path>,
+        variables: &[(&str, &str)],
+    ) -> Result<WithVariables, HostError> {
+        let variables = variables
+            .iter()
+            .map(|(name, held)| (name.into(), held.into()));
+        let here = InProgram::default();
+        File::at(fs, path)?.read(fs, &variables.collect(), &here, &Languages::builtin())
+    }
+
+    /// Why: an operator who moves a line from the file to a variable must get the same
+    /// store and the same child, and removing the file must not move the store: an empty
+    /// one would be begun elsewhere.
+    #[test]
+    fn a_variables_relative_path_counts_from_the_files_folder_with_or_without_the_file() {
+        let fs = file_system::Rooted::temp().unwrap();
+        let bare = over(&fs, Some(Path::new("/shop/angzarr.yaml")), &[]).unwrap();
+        assert_eq!(bare.config.store.path, Path::new("/shop/angzarr.db"));
+        let given = [
+            ("ANGZARR_STORE_PATH", "data/a.db"),
+            ("ANGZARR_COMPONENT_A_DIR", "child"),
+        ];
+        let read = read(&fs, Some(CHILD), &given).unwrap();
+        assert_eq!(read.config.store.path, Path::new("/shop/data/a.db"));
+        let on_disk = fs.real_path(Path::new("/shop/child")).unwrap();
+        assert_eq!(read.config.components[0].dir, Some(on_disk));
+        let variables: Vec<_> = read.origins.variables().collect();
+        assert_eq!(variables, ["ANGZARR_COMPONENT_A_DIR", "ANGZARR_STORE_PATH"]);
+        assert_eq!(read.strange, [""; 0]);
+    }
+
+    /// Why: an application in memory names no file; a variable may still put it on disk.
+    #[test]
+    fn without_a_path_the_store_is_in_memory_until_a_variable_says_otherwise() {
+        let dir = test_dir::TestDir::new("angzarr-config-memory");
+        let fs = file_system::Os::new(os::host(), &dir).unwrap();
+        assert!(over(&fs, None, &[]).unwrap().config.store.in_memory);
+        let given = ("ANGZARR_STORE_IN_MEMORY", "false");
+        let store = over(&fs, None, &[given]).unwrap().config.store;
+        assert!(!store.in_memory);
+        assert_eq!(fs.real_path(&store.path).unwrap(), dir.join("angzarr.db"));
+    }
+
+    /// Why: whoever set the variable reads its name, also where the schema takes the value
+    /// and the host does not; and a fault of the file is still the file's.
+    #[test]
+    fn what_is_wrong_is_told_by_the_variable_or_by_the_file() {
+        let fs = file_system::Rooted::temp().unwrap();
+        let small = "store: {wedged_write_factor: 1}\n";
+        let told = |file, given: &[(&str, &str)]| match read(&fs, Some(file), given) {
+            Err(HostError::ConfigInvalid { path, cause }) => (path, cause.code().to_string()),
+            Err(other) => panic!("{other:?}"),
+            Ok(read) => panic!("{:?}", read.config),
+        };
+        for (variable, held) in [
+            ("ANGZARR_RETRY_MAX_RETRIES", "often"),
+            ("ANGZARR_STORE_WEDGED_WRITE_FACTOR", "1"),
+            ("ANGZARR_COMPONENT_A_LANGUAGE", "cobol"),
+        ] {
+            let refused = "angzarr-yaml-variable-refused".to_string();
+            assert_eq!(
+                told(CHILD, &[(variable, held)]),
+                (variable.to_string(), refused)
+            );
+        }
+        let file = "/shop/angzarr.yaml".to_string();
+        let code = "angzarr-embedded-host-wedged-write-factor-too-small".to_string();
+        assert_eq!(told(small, &[]), (file.clone(), code));
+        assert_eq!(told("retries: 1\n", &[]).0, file);
+        let mended = ("ANGZARR_STORE_WEDGED_WRITE_FACTOR", "4");
+        assert!(read(&fs, Some(small), &[mended]).is_ok());
+        let cobol = CHILD.replace("python", "cobol");
+        assert!(read(&fs, Some(&cobol), &[]).is_ok(), "the host's to refuse");
+    }
+
+    /// Why: only an absent file is none. One that is there and cannot be read holds
+    /// settings that somebody relies on.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_for_none() {
+        let fs = file_system::Rooted::temp().unwrap();
+        let path = Path::new("/shop/angzarr.yaml");
+        fs.create_dir_all(path, os::Mode::DIR).unwrap();
+        let refused = over(&fs, Some(path), &[]).err();
+        assert!(
+            matches!(refused, Some(HostError::ConfigUnreadable { .. })),
+            "{refused:?}"
+        );
+    }
 }

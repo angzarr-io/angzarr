@@ -188,7 +188,7 @@ pub(crate) const BROKEN: &str = "projector-seating-broken";
 impl ProjectorService for Broken {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { Err(CodedError::bug("toy-seating-broken", [])) })

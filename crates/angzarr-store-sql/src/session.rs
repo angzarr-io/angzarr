@@ -175,7 +175,7 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The pages `from <= sequence < to`, with the stream's head. A read to
+    /// The pages `from <= sequence < to`, with the last event's instant. A read to
     /// the end is one statement ([`Session::read_to_end`]); a bounded one the
     /// range and then the head, the caller's transaction making them one
     /// moment.
@@ -196,7 +196,7 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The pages that `statement` answers, and then the stream's head.
+    /// The pages that `statement` answers, and then the last event's instant.
     fn headed(
         &mut self,
         stream: StreamRef<'_>,
@@ -206,14 +206,13 @@ pub trait Session: SqlRunner {
             let pages = self.pages(stream, statement).await?;
             let head = self.head(stream).await?;
             Ok(Slice {
-                next_sequence: head.next_sequence,
                 last_recorded_at: head.last_recorded_at,
                 pages,
             })
         }
     }
 
-    /// The pages `from <= sequence` with the stream's head, in ONE
+    /// The pages `from <= sequence` with the last event's instant, in ONE
     /// statement, so they are one moment wherever it runs: the rows from
     /// `from` and the stream's last row, which is the head's. The last row
     /// is a page of the slice only when it is at or after `from`.
@@ -231,14 +230,13 @@ pub trait Session: SqlRunner {
             let head = head_after(rows.last());
             rows.retain(|page| page.plain_sequence() >= from);
             Ok(Slice {
-                next_sequence: head.next_sequence,
                 last_recorded_at: head.last_recorded_at,
                 pages: rows,
             })
         }
     }
 
-    /// The prefix recorded at or before `until`, and the stream's head.
+    /// The prefix recorded at or before `until`, and the last event's instant.
     fn read_until(
         &mut self,
         stream: StreamRef<'_>,

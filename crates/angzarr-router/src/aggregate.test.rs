@@ -54,14 +54,13 @@ fn bumps(applied: Applied) -> AggregateDispatch<TestState> {
 }
 
 /// A history of bumps of `history`, at sequences 0...
-fn bumped(history: &[&str]) -> pb::EventBook {
-    pb::EventBook {
+fn bumped(history: &[&str]) -> cpb::History {
+    cpb::History {
         pages: history
             .iter()
             .zip(0..)
             .map(|(k, seq)| sequenced_event_page(seq, cover_any(k)))
             .collect(),
-        next_sequence: Some(pb::Sequence::at(history.len() as u64)),
         ..Default::default()
     }
 }
@@ -150,17 +149,15 @@ fn a_delivery_with_no_payload_is_an_input_of_no_type() {
 fn an_unknown_input_is_refused_before_the_history_is_folded() {
     let d = bumps(Applied::default());
     let mut req = command_for(typed("test.Unknown", "x"));
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: vec![event_page(corrupt_cover_any())],
-        next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
     };
     let err = d.handle(&req).expect_err("unknown");
     assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
     let mut req = command_for(typed("test.Bump", "x"));
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: vec![event_page(corrupt_cover_any())],
-        next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
     };
     let err = d.handle(&req).expect_err("the history does not fold");
@@ -218,7 +215,7 @@ fn a_step_decides_on_the_state_with_every_earlier_event_folded_in() {
                 captured
                     .lock()
                     .unwrap()
-                    .push((state.applied.clone(), ctx.next_sequence));
+                    .push((state.applied.clone(), ctx.had_prior_events));
                 Ok(Emit::none())
             },
         )
@@ -227,7 +224,7 @@ fn a_step_decides_on_the_state_with_every_earlier_event_folded_in() {
         .expect("decided");
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![(vec!["h".to_string(), "a".to_string()], 1)],
+        vec![(vec!["h".to_string(), "a".to_string()], true)],
         "the step sees the earlier events folded in, and the input's own context"
     );
 }
@@ -560,7 +557,7 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
     // With no history the emitted events fold under the input's cover.
     assert_eq!(*covers.lock().unwrap(), vec![Some(stream("ctx", None, 3))]);
     covers.lock().unwrap().clear();
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         cover: Some(stream("ctx", None, 4)),
         ..Default::default()
     };
@@ -712,7 +709,7 @@ fn a_failing_step_or_fold_fails_the_check() {
 // The helper folds the first run's events at the context's next sequence,
 // as the decision would.
 #[test]
-fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
+fn the_helper_folds_the_first_runs_events_as_a_streams_first() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
     let rebuilder = crate::rebuild::Rebuilder::new(Notes::default).apply_with_context(
@@ -724,10 +721,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
             Ok(())
         },
     );
-    let ctx = crate::context::CommandContext {
-        next_sequence: 7,
-        ..Default::default()
-    };
+    let ctx = crate::context::CommandContext::default();
     let once = |state: &Notes, _ctx: &crate::context::CommandContext| match state.notes.is_empty() {
         true => Ok(Emit::of([cover_any("a"), cover_any("b")])),
         false => Ok(Emit::none()),
@@ -735,7 +729,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
     AggregateDispatch::new("n", "n", rebuilder)
         .check_step_idempotent(&Notes::default(), &ctx, once)
         .expect("idempotent");
-    assert_eq!(*seen.lock().unwrap(), vec![7, 8]);
+    assert_eq!(*seen.lock().unwrap(), vec![0, 1]);
 }
 
 /// Why (C-1334): an aggregate ends its stream with the last event of its answer.

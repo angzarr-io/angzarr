@@ -16,23 +16,6 @@ fn type_name_from_url_strips_prefix() {
     );
 }
 
-#[test]
-fn next_sequence_absent_book_is_zero() {
-    assert_eq!(next_sequence(None), 0);
-    assert_eq!(
-        next_sequence(Some(&pb::EventBook {
-            next_sequence: Some(pb::Sequence::at(9)),
-            ..Default::default()
-        })),
-        9
-    );
-    assert_eq!(
-        next_sequence(Some(&pb::EventBook::default())),
-        0,
-        "a book with no head"
-    );
-}
-
 // A payload decodes as the message asked for; bytes that do not are
 // ANGZARR_REASON_PAYLOAD_UNDECODABLE naming its kind, its type URL and the
 // message (decision 14.160).

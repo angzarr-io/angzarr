@@ -36,6 +36,40 @@ impl<P> Sources<P> {
     }
 }
 
+impl<P> Sources<P>
+where
+    P: Deref + MaybeSend + MaybeSync,
+    P::Target: EventRead + Sized,
+{
+    /// Whether `stream` has an event that a handler which stands at `from` was not
+    /// handed.
+    ///
+    /// Of a stream elsewhere the head is not asked: its process says it only in the
+    /// listing of the whole aggregate, which would be read once for each stream.
+    pub(crate) async fn goes_past(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+    ) -> Result<bool, StoreError> {
+        let Some(there) = self.elsewhere(stream.aggregate) else {
+            return Ok(EventRead::head(&*self.own, stream).await?.next_sequence > from);
+        };
+        let next = all_told(there, stream, from, Some(from.saturating_add(1))).await?;
+        // None yet, or a delete took it: its mark is further on.
+        Ok(!next.pages.is_empty() || self.end(stream, from).await? > from)
+    }
+
+    /// Where `stream` ends, for a handler that stands at `from`: of one elsewhere, by the
+    /// events that it is about to be handed.
+    pub(crate) async fn end(&self, stream: StreamRef<'_>, from: u64) -> Result<u64, StoreError> {
+        let Some(there) = self.elsewhere(stream.aggregate) else {
+            return Ok(EventRead::head(&*self.own, stream).await?.next_sequence);
+        };
+        let rest = all_told(there, stream, from, None).await?;
+        Ok((rest.pages.last()).map_or(from, |last| last.plain_sequence().saturating_add(1)))
+    }
+}
+
 impl<P> EventRead for Sources<P>
 where
     P: Deref + MaybeSend + MaybeSync,
@@ -48,19 +82,7 @@ where
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         match self.elsewhere(stream.aggregate) {
-            // Told of without its content, as a feed tells of it: the handler's
-            // failure at it, and not the stream's.
-            Some(there) => match EventRead::read(there, stream, from, to).await {
-                Err(StoreError::Unreadable { sequence, .. }) if sequence == from => Ok(Slice {
-                    pages: vec![EventPage {
-                        sequence: Some(Sequence::at(sequence)),
-                        ..EventPage::default()
-                    }],
-                    next_sequence: sequence.saturating_add(1),
-                    ..Slice::default()
-                }),
-                read => read,
-            },
+            Some(there) => all_told(there, stream, from, to).await,
             None => EventRead::read(&*self.own, stream, from, to).await,
         }
     }
@@ -77,6 +99,39 @@ where
             Some(there) => EventRead::covers(there, aggregate).await,
             None => EventRead::covers(&*self.own, aggregate).await,
         }
+    }
+}
+
+/// What `there` has of `stream` in `from..to`. An event that it cannot give is told of
+/// without its content, as a feed tells of it: the handler's failure at it, and not the
+/// stream's. Those after it are read all the same, for a read that answers less than was
+/// asked says that the stream ends there ([`Slice`]).
+async fn all_told(
+    there: &dyn DynEventRead,
+    stream: StreamRef<'_>,
+    from: u64,
+    to: Option<u64>,
+) -> Result<Slice, StoreError> {
+    let (mut told, mut at) = (Vec::new(), from);
+    loop {
+        let unread = match EventRead::read(there, stream, at, to).await {
+            Err(StoreError::Unreadable { sequence, .. }) if sequence >= at => sequence,
+            read => {
+                let mut read = read?;
+                told.append(&mut read.pages);
+                read.pages = told;
+                return Ok(read);
+            }
+        };
+        if unread > at {
+            let before = EventRead::read(there, stream, at, Some(unread)).await?;
+            told.extend(before.pages);
+        }
+        told.push(EventPage {
+            sequence: Some(Sequence::at(unread)),
+            ..EventPage::default()
+        });
+        at = unread.saturating_add(1);
     }
 }
 
@@ -107,14 +162,18 @@ pub(crate) async fn any_caused_by(
 ) -> Result<bool, StoreError> {
     loop {
         let to = at.saturating_add(PAGE);
-        let read = EventRead::read(events, stream.at(), at, Some(to)).await?;
+        let mut read = all_told(events, stream.at(), at, Some(to)).await?;
+        if read.pages.is_empty() {
+            // None yet, or a delete took these: its mark is further on.
+            read = all_told(events, stream.at(), at, None).await?;
+        }
         if read.pages.iter().any(|page| is_caused_by(page, ids)) {
             return Ok(true);
         }
-        if read.next_sequence <= to {
-            return Ok(false);
+        match read.pages.last().map(EventPage::plain_sequence) {
+            Some(last) if last.saturating_add(1) >= to => at = last.saturating_add(1),
+            _ => return Ok(false),
         }
-        at = to;
     }
 }
 
@@ -122,3 +181,7 @@ fn is_caused_by(page: &EventPage, ids: &[Uuid]) -> bool {
     let causation = (page.meta.as_ref()).and_then(|meta| meta.causation.as_ref());
     (causation.and_then(Causation::input_id)).is_some_and(|id| ids.contains(id))
 }
+
+#[cfg(test)]
+#[path = "sources.test.rs"]
+mod tests;

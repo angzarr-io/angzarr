@@ -55,22 +55,20 @@ async fn events_from_a_sequence_return_pages_in_order_from_it() {
     let got = events(&channel, WRITER, from_sequence(1, 2)).await.unwrap();
 
     assert_eq!(sequences(&got), vec![2, 3]);
-    assert!(got.iter().all(|b| b.next_sequence == Some(Sequence::at(4))));
     drop(harness);
 }
 
 /// Why: a poll that has caught up is not an error and not silence: it is one
-/// empty book that still says where the stream ends, so the next poll asks
-/// from there.
+/// empty book of the stream.
 #[tokio::test]
-async fn reading_past_the_head_is_one_empty_book_at_the_head() {
+async fn reading_past_the_head_is_one_empty_book() {
     let (_dir, _harness, channel) = seeded("events-head", 3).await;
 
     let got = events(&channel, WRITER, from_sequence(1, 3)).await.unwrap();
 
     assert_eq!(got.len(), 1);
+    assert_eq!(got[0].cover, Some(cover(1)));
     assert!(got[0].pages.is_empty());
-    assert_eq!(got[0].next_sequence, Some(Sequence::at(3)));
 }
 
 /// Why: the other selections of a query reach the engine as the caller
@@ -179,7 +177,6 @@ async fn an_aggregate_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_on
         .unwrap();
     assert_eq!(read.len(), 1);
     assert!(read[0].pages.is_empty());
-    assert_eq!(read[0].next_sequence, Some(Sequence::at(0)));
 
     let from_hidden = commands(&hidden_channel)
         .record(bearing(counted(1, "a"), WRITER))

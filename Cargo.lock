@@ -502,6 +502,7 @@ dependencies = [
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-bus-nats",
  "angzarr-bus-rabbitmq",
  "angzarr-coordinator",
@@ -651,7 +652,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=64a9090d85802f047c55f08599bd9e656457135e#64a9090d85802f047c55f08599bd9e656457135e"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=d176617dee7da4f9c3e78f1dcf85a1d055ba110c#d176617dee7da4f9c3e78f1dcf85a1d055ba110c"
 
 [[package]]
 name = "angzarr-proto"
@@ -696,6 +697,7 @@ dependencies = [
  "angzarr-proto",
  "prost",
  "tonic",
+ "tracing",
 ]
 
 [[package]]

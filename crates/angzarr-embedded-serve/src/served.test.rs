@@ -23,7 +23,7 @@ use angzarr_embedded_host::{App, TokioSpawn};
 
 use super::ServedApp;
 
-const AGGREGATE: &str = "table";
+pub(crate) const AGGREGATE: &str = "table";
 pub(crate) const SEAT: &str = "test.table.v1.Seat";
 /// The command the table accepts and records nothing of.
 pub(crate) const WAIT: &str = "test.table.v1.Wait";
@@ -100,7 +100,7 @@ pub(crate) struct Summary;
 impl ProjectorService for Summary {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { Ok(cpb::ProjectResponse::default()) })

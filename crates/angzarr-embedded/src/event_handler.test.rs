@@ -73,7 +73,7 @@ pub(crate) struct View(pub(crate) Scripted);
 impl cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0
@@ -82,7 +82,7 @@ impl cpb::ProjectorService for View {
             .unwrap()
             .given
             .push(deadline.span().map(|span| TimeLimit::from(span).into()));
-        let ran = self.0.ran(request.events.as_ref());
+        let ran = self.0.ran(Some(&crate::toys::handed(request)));
         let answered = ran.map(|_| cpb::ProjectResponse::default());
         let busy = self.0 .0.lock().unwrap().busy.clone();
         Box::pin(async move {
@@ -106,10 +106,10 @@ pub(crate) struct Books(pub(crate) Scripted);
 impl cpb::PolicyService for Books {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        let answered = self.0.ran(request.events.as_ref()).map(|page| {
+        let answered = self.0.ran(Some(&crate::toys::handed(request))).map(|page| {
             let record = crate::pack(&ledger::Record {
                 source_sequence: page.plain_sequence(),
                 cents: 1,
@@ -117,6 +117,7 @@ impl cpb::PolicyService for Books {
             let outputs = vec![command(Some(ledger_root()), record)];
             cpb::ReactResponse {
                 outputs: caused_by(outputs, page.sequence.unwrap_or_default()),
+                ..Default::default()
             }
         });
         Box::pin(std::future::ready(answered))
@@ -459,8 +460,10 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
     let view = Scripted::default();
     let world = World::projecting(&view);
-    // Before the hub is there to hear of it: only what is asked for is tried.
+    // Before the hub is there to hear of it: only what is asked for is tried. The
+    // later event is there throughout, which shows that the first is lost.
     world.commit(1).await;
+    world.commit(2).await;
     let (store, hub) = observed(&world, Duration::from_secs(60), world.store.follow());
     let asked = async || {
         let called = hub.backfill(&key(), 0).await;

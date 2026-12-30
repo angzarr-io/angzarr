@@ -182,7 +182,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:projector|policy|reactor) "(\w+)" is handed that stream's events at sequences (\d+) to (\d+), each exactly once and in a call of its own, in sequence order, and nothing of any other stream$"#,
+        r#"^the (?:projector|policy|reactor) "(\w+)" is handed that stream's events at sequences (\d+) to (\d+), each exactly once and only when it has handled the one before, in sequence order, and nothing of any other stream$"#,
         |w, c| {
             let calls = handed(w, c.text(0), &w.order());
             let sequences = |book: &EventBook| -> Vec<u64> {
@@ -195,7 +195,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^nothing in a call tells an event that was stored from the one that arrived$",
+        r"^nothing that it is given tells an event that was stored from the one that arrived$",
         |w, _| {
             let stored = w.pages(&w.order());
             let policies = w.policies.iter().map(|def| &def.name);

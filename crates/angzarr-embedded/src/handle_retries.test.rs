@@ -129,7 +129,7 @@ struct FlakyProjector {
 impl angzarr_router::cpb::ProjectorService for FlakyProjector {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
@@ -260,7 +260,7 @@ struct FlakyPolicy {
 impl angzarr_router::cpb::PolicyService for FlakyPolicy {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
@@ -275,8 +275,9 @@ impl angzarr_router::cpb::PolicyService for FlakyPolicy {
             Ok(cpb::ReactResponse {
                 outputs: crate::angzarr_router::policy::caused_by(
                     vec![output],
-                    first_page(request),
+                    request.event.sequence.unwrap_or_default(),
                 ),
+                ..Default::default()
             })
         })
     }
@@ -474,12 +475,11 @@ struct NegativePayment;
 impl angzarr_router::cpb::PolicyService for NegativePayment {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let from_one = request.events.as_ref().and_then(|t| t.cover.as_ref())
-                == Some(&cover("account", 1));
+            let from_one = request.cover == cover("account", 1);
             let outputs = match from_one {
                 true => vec![crate::angzarr_router::policy::fact(
                     cover("account", 2).root,
@@ -488,7 +488,11 @@ impl angzarr_router::cpb::PolicyService for NegativePayment {
                 false => Vec::new(),
             };
             Ok(cpb::ReactResponse {
-                outputs: crate::angzarr_router::policy::caused_by(outputs, first_page(request)),
+                outputs: crate::angzarr_router::policy::caused_by(
+                    outputs,
+                    request.event.sequence.unwrap_or_default(),
+                ),
+                ..Default::default()
             })
         })
     }
@@ -528,7 +532,7 @@ fn a_policys_fact_its_destination_crashes_on_leaves_its_event_unhandled() {
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
-    let trigger = crate::toys::slice(&store, &account).next_sequence;
+    let trigger = crate::toys::head(&store, &account);
     let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
     let handled = served(&registry, &waits, two_retries(), &reports)
         .handle::<Account, _>(&store, deposit(3, 25), at(30))
@@ -555,7 +559,7 @@ struct FactToLedger;
 impl angzarr_router::cpb::PolicyService for FactToLedger {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
@@ -565,7 +569,11 @@ impl angzarr_router::cpb::PolicyService for FactToLedger {
             });
             let fact = crate::outputs::output("ledger", ledger_root(), recorded, true);
             Ok(cpb::ReactResponse {
-                outputs: crate::angzarr_router::policy::caused_by(vec![fact], first_page(request)),
+                outputs: crate::angzarr_router::policy::caused_by(
+                    vec![fact],
+                    request.event.sequence.unwrap_or_default(),
+                ),
+                ..Default::default()
             })
         })
     }
@@ -887,15 +895,6 @@ fn a_refusal_callback_failing_retryably_with_retrying_off_is_called_once() {
     assert_eq!(calls, 1);
     assert!(waited.is_empty());
     assert_eq!(letters.len(), 1, "{letters:?}");
-}
-
-/// The sequence of the first page `request` hands: the cause a one-event
-/// reaction names (decision 14.141).
-fn first_page(request: &cpb::ReactRequest) -> crate::v1::Sequence {
-    (request.events.as_ref())
-        .and_then(|book| book.pages.first())
-        .and_then(|page| page.sequence)
-        .unwrap_or_default()
 }
 
 // ------------------------------------------ a store lost or damaged mid-step

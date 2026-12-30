@@ -1,6 +1,6 @@
 //! Cucumber harness for the handler-contract tier's
 //! `policy_dispatch.feature`: drives it against the Rust router's
-//! PolicyDispatch, through React (one stream's book of events, decision
+//! PolicyDispatch, through React (one event of a stream, decision
 //! 14.118).
 //! Every router binds the same feature; only this step-definition layer
 //! differs.
@@ -26,7 +26,7 @@ struct PolicyWorld {
 impl PolicyWorld {
     /// Reacts through the kernel-facing [`PolicyService`], awaiting its
     /// answer.
-    async fn react(&mut self, req: cpb::ReactRequest) {
+    async fn react(&mut self, req: cpb::EventCall) {
         let policy = conf::order_policy(self.seen.clone());
         self.result = Some(PolicyService::react(&policy, &req, Deadline::NONE).await);
     }

@@ -40,8 +40,8 @@
 //!     alone under their stream's cover, upcast and cut as GetEvents answers
 //!     them, and reads only those that the store dropped on the way. A commit of another process is not told of: the
 //!     store is served by the process that writes it.
-//!   - An event that cannot be upcast is told of without it: a book of its
-//!     stream's cover and `next_sequence`, with no pages. The subscriber's own
+//!   - An event that cannot be upcast is told of without it: a page of its
+//!     sequence and no body. The subscriber's own
 //!     read of the stream fails, and holds that stream; the subscription goes
 //!     on. A store that cannot be read ends it with why.
 //!   - The gate is asked as for a subscribe read (`ReadOp::Subscribe`). Its

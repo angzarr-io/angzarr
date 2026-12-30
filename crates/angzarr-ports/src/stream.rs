@@ -121,28 +121,31 @@ pub struct Head {
     pub last_recorded_at: Option<Timestamp>,
 }
 
-/// What a read answers: the pages asked for, and the stream's head as read
-/// (whatever range was asked), so a reader knows the end without a second
-/// call. An absent stream is an empty slice at 0.
+impl Head {
+    /// The head of the stream that `whole` is, read from its first event to its end.
+    pub(crate) fn of(whole: &Slice) -> Head {
+        let last = whole.pages.last();
+        Head {
+            next_sequence: last.map_or(0, |page| page.plain_sequence() + 1),
+            last_recorded_at: whole.last_recorded_at,
+        }
+    }
+}
+
+/// What a read answers: the pages asked for. Where the stream ends no read says, for
+/// no writer elsewhere does: a reader counts.
+///
+/// It is done once a read answers less than was asked: one with no upper end, or whose
+/// last page is not the last sequence before that end. A read with an upper end that
+/// answers no page says nothing: there may be nothing yet, or a delete took these events
+/// and left its mark further on. The same read with no upper end tells.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Slice {
-    /// The stream's next sequence when read: the end, not the end of `pages`.
-    pub next_sequence: u64,
-    /// The `recorded_at` of the stream's last event, whatever range was read:
-    /// the floor for the next event's.
+    /// The `recorded_at` of the stream's last event, the floor for the next event's:
+    /// whatever range was read, but a store elsewhere knows it only where `pages` reach it.
     pub last_recorded_at: Option<Timestamp>,
     /// The pages with `from <= sequence < to`, in sequence order.
     pub pages: Vec<EventPage>,
-}
-
-impl Slice {
-    /// The stream's head, as read.
-    pub fn head(&self) -> Head {
-        Head {
-            next_sequence: self.next_sequence,
-            last_recorded_at: self.last_recorded_at,
-        }
-    }
 }
 
 /// A handler's position on one stream: angzarr's

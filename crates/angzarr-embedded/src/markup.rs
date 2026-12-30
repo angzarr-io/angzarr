@@ -79,9 +79,7 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason};
-use angzarr_proto::v1::{
-    Cover, EventBook, EventMeta, EventRef, FactOrigin, Sequence, StreamEnded, Uuid,
-};
+use angzarr_proto::v1::{Cover, EventMeta, EventRef, FactOrigin, Sequence, StreamEnded, Uuid};
 use angzarr_proto::{ids, payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
@@ -136,7 +134,7 @@ pub use angzarr_router::error::{Bug, BugExt};
 /// - [`Context::command`]: angzarr-router's whole
 ///   [`CommandContext`](angzarr_router::aggregate::CommandContext), as the
 ///   router hands it to the handler: `cover` (the stream's aggregate, root and
-///   edition), `next_sequence`, `had_prior_events` (events since the stream's
+///   edition), `had_prior_events` (events since the stream's
 ///   latest tombstone), `arm` (a command's
 ///   expected sequence as sent, or a fact's origin), the input's identity:
 ///   `command_id` (a client's, a policy's derived one, or, for a fact, the one derived from its origin; a
@@ -1042,7 +1040,7 @@ impl<P: AsyncProjector> Projected<P> {
 impl<P: AsyncProjector> cpb::ProjectorService for Projected<P> {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: angzarr_router::Deadline,
     ) -> angzarr_ports::BoxFuture<'a, Result<cpb::ProjectResponse, angzarr_router::error::CodedError>>
     {
@@ -1051,15 +1049,13 @@ impl<P: AsyncProjector> cpb::ProjectorService for Projected<P> {
 }
 
 impl<P: AsyncProjector> Projected<P> {
-    /// `request`'s book through the one instance.
+    /// `request`'s event through the one instance.
     async fn projected(
         &self,
-        request: &cpb::ProjectRequest,
+        request: &cpb::EventCall,
     ) -> Result<cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        let unsent = EventBook::default();
-        let events = request.events.as_ref().unwrap_or(&unsent);
         let mut taken = self.take().await;
-        let ran = project_book(taken.instance(), events).await;
+        let ran = project_event(taken.instance(), request).await;
         drop(taken);
         ran.map_err(|bug| angzarr_router::error::map_handler_error(bug.into()))?;
         Ok(cpb::ProjectResponse::default())
@@ -1127,23 +1123,23 @@ impl<P> Drop for Taken<'_, P> {
     }
 }
 
-/// Every page of `book` through `projector`'s handler for its type, in
-/// order, each with its context; the first failure ends it.
-async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) -> Result<(), Bug> {
-    let cover = book.cover.clone().unwrap_or_default();
-    for page in &book.pages {
-        let meta = page.meta.clone().unwrap_or_default();
-        let ctx = ProjectionContext::of(cover.clone(), page.plain_sequence(), meta);
-        let Some(payload) = angzarr_router::page_event(page) else {
-            continue;
-        };
-        let event = Received::packed(payload);
-        let run = projector.project(&event, &ctx);
-        if let Some(run) = run {
-            run.await?;
-        }
+/// `call`'s event through `projector`'s handler for its type, with its context.
+async fn project_event<P: AsyncProjector>(
+    projector: &mut P,
+    call: &cpb::EventCall,
+) -> Result<(), Bug> {
+    let page = &call.event;
+    let Some(payload) = angzarr_router::page_event(page) else {
+        return Ok(());
+    };
+    let meta = page.meta.clone().unwrap_or_default();
+    let ctx = ProjectionContext::of(call.cover.clone(), page.plain_sequence(), meta);
+    let event = Received::packed(payload);
+    let run = projector.project(&event, &ctx);
+    match run {
+        Some(run) => run.await,
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A projector handler's run: awaited by the kernel after the commit. Its
@@ -1315,7 +1311,7 @@ where
 const UNIT_RULES: &str = "";
 
 /// Fold `event`, the decision's `index`th, into `working`: on the stream
-/// `ctx` is for, at the sequence it will be given, with the metadata the
+/// `ctx` is for, at the sequence it would have in a new one, with the metadata the
 /// kernel will stamp it with ([`CommandContext::event_meta`] of `ctx`),
 /// under no rules version ([`UNIT_RULES`]), so the state decided is the
 /// state replayed.
@@ -1323,7 +1319,7 @@ fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context
     let meta = ctx.command.event_meta(UNIT_RULES);
     let page = PageContext {
         cover: ctx.command.cover.as_ref(),
-        sequence: angzarr_proto::v1::Sequence::at(ctx.command.next_sequence + index as u64),
+        sequence: angzarr_proto::v1::Sequence::at(index as u64),
         meta: Some(&meta),
     };
     A::apply(working, event, &page);

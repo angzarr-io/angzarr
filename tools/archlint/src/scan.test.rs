@@ -763,6 +763,7 @@ fn a_crate_that_names_the_scheduler_is_refused() {
 /// planted in, and what that names.
 const LAYERS_BROKEN: &[(&str, &str, &str)] = &[
     ("embedded-is-a-leaf", "angzarr_scheduler", "angzarr_app::App"),
+    ("the-conformance-tier-is-no-application", "angzarr_embedded_conformance", "angzarr_app::App"),
     ("the-sidecar-is-a-leaf", "angzarr_embedded_host", "angzarr_coordinator_app::run"),
     ("the-core-knows-no-pod", "angzarr_embedded_serve", "angzarr_component_serve::serve"),
     ("the-core-names-no-database", "angzarr_scheduler", "angzarr_store_postgres::PostgresTables"),

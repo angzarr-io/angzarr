@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use angzarr_coordinator::coded_diagnostic::{Arg, Diagnostic as _};
 use angzarr_embedded::angzarr_bus::{self as bus, Failed, Outcome};
-use angzarr_embedded::angzarr_ports::metrics::Recorder;
+use angzarr_embedded::angzarr_ports::metrics::{Measure, Recorder, LOAD};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, CommandHandlerCoordinatorService,
@@ -25,11 +25,12 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::log::HANDLER;
 use angzarr_embedded::testing::{Logged, LoggedEvent};
 use angzarr_embedded::v1::{
-    CommandBook, Cover, EventBook, FactOrigin, ReferenceBook, RuntimeCondition, Uuid,
+    event_page, CommandBook, Cover, EventBook, EventPage, FactOrigin, ReferenceBook,
+    RuntimeCondition, Sequence, Uuid,
 };
 use angzarr_embedded::{
-    Any, Backoff, CommandBookExt as _, DeadLetterStore as _, Letter, OnRetryable, PositionKey,
-    PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Why,
+    Any, Backoff, CommandBookExt as _, DeadLetterStore as _, EventStore as _, Letter, OnRetryable,
+    PositionKey, PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Why, Write,
 };
 use angzarr_embedded_host::angzarr_embedded_host_config::{
     ComponentKindConfig, HostConfig, StoreConfig, Supervision,
@@ -47,6 +48,9 @@ use crate::tests::hosted::{comes_within, runtime, until, SAFETY_NET};
 use crate::tests::policy::locked;
 use crate::tests::world::{sref, Coordinator};
 
+/// What is read to decide the command that records an event: the snapshot and the history
+/// of its order.
+const FOR_THE_COMMAND: usize = 2;
 const UPCASTER: &str = "OrderUpcaster";
 /// How many tries the platform gives a handler.
 const THREE: u32 = 3;
@@ -64,6 +68,10 @@ pub(crate) struct Children {
     suspended: Told<String>,
     /// What the application logs.
     logged: Logged,
+    /// What it measures.
+    metrics: Arc<Recorder>,
+    /// How often a stream had been read when the last When began.
+    read: usize,
     /// How much each child had been given when the last When began.
     since: Vec<usize>,
     /// The message that a client sent, to be sent again.
@@ -131,6 +139,8 @@ impl Children {
             failed,
             suspended,
             logged,
+            metrics: metrics.clone(),
+            read: 0,
             sent: None,
             answered: None,
             at_once: Vec::new(),
@@ -170,6 +180,28 @@ impl Children {
         self.since = (self.children.iter())
             .map(|child| child.given().len())
             .collect();
+        self.read = self.reads();
+    }
+
+    /// How often a stream's events or snapshot were read from the store.
+    fn reads(&self) -> usize {
+        let read = |one: &&Measure| matches!(one, Measure::StoreTook { operation, .. } if operation == LOAD);
+        self.metrics.measures().iter().filter(read).count()
+    }
+
+    /// `stream`'s next `count` events are recorded by somebody else, so nothing here is
+    /// told of them.
+    fn misses(&self, stream: &Cover, count: u64) {
+        let (at, head) = (sref(stream), self.events(stream) as u64);
+        let page = |sequence| EventPage {
+            sequence: Some(Sequence::at(sequence)),
+            body: Some(event_page::Body::Event(any("OrderPlaced", Vec::new()))),
+            ..EventPage::default()
+        };
+        let pages: Vec<EventPage> = (head..head + count).map(page).collect();
+        let write = Write::append(at.aggregate, at, head, &pages);
+        self.block_on(self.app.store().write(write))
+            .expect("recorded");
     }
 
     fn command(&mut self, stream: &Cover, name: &str, payload: Vec<u8>) -> Message {
@@ -263,6 +295,11 @@ impl Children {
     fn letters(&self) -> Vec<Letter> {
         let letters = self.app.store().letters(None, None, None, usize::MAX);
         self.block_on(letters).expect("the store answers")
+    }
+
+    /// The sequence of each event that the handler was given since the last When began.
+    fn sequences_given(&self) -> Vec<u64> {
+        sequences(&self.given(self.handler()))
     }
 
     /// The one whose process the scenario ends: its upcaster, or its handler.
@@ -708,6 +745,39 @@ fn handler(w: &mut Coordinator, kind: &str, name: &str) {
     runs(w, &[(*kind, name)], THREE);
 }
 
+/// The `kind` `name`, its logic in a child, has handled order "order-1" up to sequence 4.
+fn has_handled_to_4(w: &mut Coordinator, kind: &str, name: &str) {
+    handler(w, kind, name);
+    holds(w, "order-1", 4, ("PlaceOrder", 0));
+    let stream = order_1(w);
+    let children = children(w);
+    until("it has handled them", || {
+        children.position(name, &stream) == 5
+    });
+}
+
+/// The event at sequence 7 comes, those at 5 and 6 missed; the one at `held` is not
+/// answered yet, and is there.
+fn comes_at_7(w: &mut Coordinator, held: u64) {
+    let stream = order_1(w);
+    let children = children(w);
+    children.misses(&stream, 2);
+    children.begins();
+    children.ends().holds(held);
+    children.records(&stream, "PlaceOrder", Vec::new());
+    until("the event is there", || {
+        children.sequences_given().last() == Some(&held)
+    });
+    // The one before it is handled.
+    assert_eq!(children.position(children.handler(), &stream), held);
+}
+
+/// Whether all of `given` came in one call.
+fn in_one_call(given: &[Given]) -> bool {
+    let calls = given.iter().map(|one| (one.by, one.call));
+    calls.collect::<BTreeSet<_>>().len() == 1
+}
+
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-0681
     given(
@@ -849,7 +919,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2360
     given(
-        r#"^the aggregate "order", running <logic runs>$"#,
+        r#"^the aggregate "order",(?: its business logic)? running <logic runs>$"#,
         |w, _| {
             runs(w, &[], 1);
             done()
@@ -910,7 +980,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let moment = match c.text(1) {
                 "after it was given the events at sequences 0 to 2" => When::Given(3),
                 "after it was given everything, before it answered" => When::Everything,
-                "after its answer had begun to arrive, before the call ended" => When::Answered(1),
+                "after its answer had begun to arrive, before it was whole" => When::Begun,
                 other => panic!("no moment of a call: {other}"),
             };
             breaks_off(w, c.text(0), (ORDER, moment));
@@ -952,6 +1022,30 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         let sequence = recorded.iter().map(|page| page.plain_sequence());
         assert_eq!(sequence.collect::<Vec<_>>(), [children.held as u64]);
         assert_eq!(children.events(&stream), children.held + 1);
+        done()
+    }),
+    // C-2574
+    when(
+        r#"^order "order-1" is sent an AddItem command, and the call breaks off once the whole answer is there$"#,
+        |w, _| {
+            breaks_off(w, "AddItem", (ORDER, When::Answered(1)));
+            done()
+        },
+    ),
+    then(
+        r"^the command is accepted, and its events recorded once$",
+        |w, _| {
+            is_accepted(w);
+            let stream = order_1(w);
+            let children = children(w);
+            assert_eq!(children.events(&stream), children.held + 1);
+            done()
+        },
+    ),
+    then(r"^its logic is not given it again$", |w, _| {
+        let given = children(w).given(ORDER);
+        let messages = given.iter().filter(|part| part.sequence.is_none());
+        assert_eq!(messages.count(), 1, "{given:?}");
         done()
     }),
     // C-2362
@@ -1471,6 +1565,171 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^it ends while old events of orders "order-1" to "order-5" are open there$"#,
         |w, _| {
             end_together(w, five(), "PlaceOrderOfOld");
+            done()
+        },
+    ),
+    // C-2571
+    given(
+        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>, has handled order "order-1" up to sequence 4$"#,
+        |w, c| {
+            has_handled_to_4(w, c.text(0), c.text(1));
+            done()
+        },
+    ),
+    when(
+        r#"^the event at sequence 7 of order "order-1" comes$"#,
+        |w, _| {
+            comes_at_7(w, 6);
+            done()
+        },
+    ),
+    then(
+        r"^its logic is given the events at sequences 5, 6 and 7 in one call, each only when the one before it is handled$",
+        |w, _| {
+            let stream = order_1(w);
+            let children = children(w);
+            assert_eq!(children.sequences_given(), [5, 6]);
+            children.ends().holds_no_more();
+            let handler = children.handler();
+            until("all are handled", || {
+                children.position(handler, &stream) == 8
+            });
+            assert_eq!(children.sequences_given(), [5, 6, 7]);
+            assert!(in_one_call(&children.given(handler)));
+            assert!(children.reads() - children.read > FOR_THE_COMMAND);
+            done()
+        },
+    ),
+    when(
+        r#"^the event at sequence 8 of order "order-1" comes next$"#,
+        |w, _| {
+            let stream = order_1(w);
+            let children = children(w);
+            children.begins();
+            children.records(&stream, "PlaceOrder", Vec::new());
+            let handler = children.handler();
+            until("it is handled", || children.position(handler, &stream) == 9);
+            done()
+        },
+    ),
+    then(
+        r"^its logic is given that event alone in a call, and no event is read from the store$",
+        |w, _| {
+            let children = children(w);
+            assert_eq!(children.sequences_given(), [8]);
+            let all = children.ends().given();
+            let [.., before, last] = &all[..] else {
+                panic!("it was given several: {all:?}");
+            };
+            assert_ne!(before.call, last.call);
+            assert_eq!(children.reads() - children.read, FOR_THE_COMMAND);
+            done()
+        },
+    ),
+    // C-2572
+    given(
+        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>, is given the events of order "order-1" at sequences 5, 6 and 7 in one call(?:, and nothing else is open there)?$"#,
+        |w, c| {
+            has_handled_to_4(w, c.text(0), c.text(1));
+            comes_at_7(w, 5);
+            done()
+        },
+    ),
+    when(
+        r"^the call breaks off after 5 was handled, before 6 was answered$",
+        |w, _| {
+            let child = children(w).ends();
+            child.breaks(&Breaks::once(When::Everything));
+            child.stays_away();
+            child.holds_no_more();
+            done()
+        },
+    ),
+    then(
+        r"^that is one failed try of the event at sequence 6, and the event at sequence 5 is not given again$",
+        |w, _| {
+            let stream = order_1(w);
+            let children = children(w);
+            until("a try counts", || children.tries(&stream) == 1);
+            let tried: Vec<_> = locked(&children.failed)
+                .iter()
+                .filter(|failed| failed.outcome == Outcome::Tried)
+                .map(|failed| failed.sequence)
+                .collect();
+            assert_eq!(tried, [Some(6)]);
+            assert_eq!(children.position(children.handler(), &stream), 6);
+            assert_eq!(children.sequences_given(), [5, 6]);
+            done()
+        },
+    ),
+    then(
+        r"^once the logic can be reached it is given the events at sequences 6 and 7, in one call$",
+        |w, _| {
+            let stream = order_1(w);
+            let children = children(w);
+            children.ends().can_be_reached();
+            let handler = children.handler();
+            until("all are handled", || {
+                children.position(handler, &stream) == 8
+            });
+            assert_eq!(children.sequences_given(), [5, 6, 6, 7]);
+            let given = children.given(handler);
+            assert!(in_one_call(&given[..2]) && in_one_call(&given[2..]));
+            assert_eq!(children.tries(&stream), 1);
+            done()
+        },
+    ),
+    // C-2573
+    when(
+        r"^its logic handles the event at sequence 5, and fails permanently on the one at sequence 6$",
+        |w, _| {
+            let child = children(w).ends();
+            child.fails(6);
+            child.holds_no_more();
+            done()
+        },
+    ),
+    then(
+        r"^one dead letter holds the event at sequence 6, and names no other$",
+        |w, _| {
+            let stream = order_1(w);
+            let children = children(w);
+            until("its dead letter", || !children.letters().is_empty());
+            let letter = letter(children);
+            assert_eq!(letter.stream, stream);
+            assert_eq!(letter.event.plain_sequence(), 6);
+            done()
+        },
+    ),
+    then(
+        r#"^the position of the (?:projector|policy) "(\w+)" is past sequence 5, and it is not given the event at sequence 7$"#,
+        |w, c| {
+            let stream = order_1(w);
+            let children = children(w);
+            children.block_on(children.app.quiet());
+            assert_eq!(children.position(c.text(0), &stream), 6);
+            assert_eq!(children.sequences_given(), [5, 6]);
+            done()
+        },
+    ),
+    when(r#"^order "order-1" records its next event$"#, |w, _| {
+        let stream = order_1(w);
+        let children = children(w);
+        children.begins();
+        children.ends().fails_no_more();
+        children.records(&stream, "PlaceOrder", Vec::new());
+        done()
+    }),
+    then(
+        r#"^the (?:projector|policy) "(\w+)" is given the event at sequence 6 first$"#,
+        |w, c| {
+            let stream = order_1(w);
+            let children = children(w);
+            until("all are handled", || {
+                children.position(c.text(0), &stream) == 9
+            });
+            assert_eq!(children.sequences_given(), [6, 7, 8]);
+            assert_eq!(children.letters(), []);
             done()
         },
     ),

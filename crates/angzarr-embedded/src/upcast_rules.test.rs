@@ -748,7 +748,7 @@ fn followed_by_a_projector() -> (Registry, crate::UpcasterDescription) {
     impl cpb::ProjectorService for Summary {
         fn project<'a>(
             &'a self,
-            _: &'a cpb::ProjectRequest,
+            _: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ProjectResponse, crate::angzarr_router::error::CodedError>>
         {

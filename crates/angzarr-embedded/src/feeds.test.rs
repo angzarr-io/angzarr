@@ -16,7 +16,7 @@ use angzarr_bus::Scope;
 use angzarr_ports::faulty::{At, Fault};
 
 use angzarr_ports::{
-    BoxFuture, Cause, EventRead, RuntimeStore as _, Slice, Store as _, StoreError, StreamRef,
+    BoxFuture, Cause, EventRead, Head, RuntimeStore as _, Slice, Store as _, StoreError, StreamRef,
     Suspended, Suspension,
 };
 use angzarr_proto_transport_distributed::v1 as wire;
@@ -590,6 +590,10 @@ impl EventRead for Withholding {
         self.store.read(stream, from, to).await
     }
 
+    async fn head(&self, _: StreamRef<'_>) -> Result<Head, StoreError> {
+        unreachable!("a listing of its whole aggregate, for each stream")
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.covers(aggregate).await
     }
@@ -966,10 +970,10 @@ impl Given {
 impl cpb::PolicyService for Given {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        self.takes(request.events.as_ref());
+        self.takes(Some(&crate::toys::handed(request)));
         Box::pin(std::future::ready(Ok(Default::default())))
     }
 }
@@ -977,10 +981,10 @@ impl cpb::PolicyService for Given {
 impl cpb::ProjectorService for Given {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        self.takes(request.events.as_ref());
+        self.takes(Some(&crate::toys::handed(request)));
         Box::pin(std::future::ready(Ok(Default::default())))
     }
 }

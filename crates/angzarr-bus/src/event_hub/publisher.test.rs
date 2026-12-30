@@ -798,15 +798,15 @@ fn a_save_that_lands_after_its_answer_was_lost_is_sent_at_once() {
 #[test]
 fn an_event_that_the_store_lost_is_told_of() {
     let world = World::new();
-    world.left(1, 1);
+    world.left(1, 2);
     world.store.hollow(true);
     let mut copy = world.copy();
     copy.run();
     assert_eq!(copy.held(), [(Some(0), 1)]);
-    assert_eq!(world.broker.attempts(), 0);
+    assert_eq!(world.broker.taken_of(1), [1]);
     world.store.hollow(false);
     world.pass(SECOND, [&mut copy]);
-    assert_eq!(world.broker.taken_of(1), [0]);
+    assert_eq!(world.broker.taken_of(1), [1, 0]);
 }
 
 /// Why (MANAGE-TRACE-001): a handler in another program stands in the trace of the command, so
@@ -935,8 +935,8 @@ fn an_outage_is_over_with_the_last_stream_that_met_it() {
     let mut copy = world.copy();
     copy.run();
     world.store.hollow(true);
-    world.left(2, 1);
-    copy.publisher.told(Touched::at(ledger(2), 1));
+    world.left(2, 2);
+    copy.publisher.told(Touched::at(ledger(2), 2));
     world.broker.away(true);
     world.commit(&copy, 1, 1);
     copy.run();
@@ -952,7 +952,7 @@ fn an_outage_is_over_with_the_last_stream_that_met_it() {
     // Another copy has sent it.
     gone(1);
     world.pass(SECOND, [&mut copy]);
-    world.left(3, 2);
+    world.left(3, 3);
     gone(3);
     for _ in 0..2 {
         world.pass(LOOK, [&mut copy]);

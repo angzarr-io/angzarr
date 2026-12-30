@@ -28,7 +28,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any ([conflict detection](../../prior-art.md#conflict-detection)) | its coordinator can then stack commands |
 | **An ingester** | the facts it may hand in; no command, no delete and no event | its coordinator refuses to take in others |
-| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
+| **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; one that names a delete starts in a delete build alone; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
 Marks, and the two names that are saved, a component's and an aggregate's, are standard [Protobuf](../../prior-art.md#protobuf) options. **Another type is
@@ -315,7 +315,7 @@ or the start, says is missing.
 | Part | Heading, rule | For |
 |---|---|---|
 | Aggregates | From arrival to answer, AGG-DECIDE-002, -003; Repeats and conflicts, AGG-SEQ-001, AGG-REPEAT-001; State, snapshots and old events, AGG-STATE-002; Failures, AGG-FAIL-001; A cover as text; What is kept about each message, AGG-RECORD-001 | Checking an answer; ids; the version; upcasters |
-| Handlers | What each kind is asked, and answers, HANDLER-FOLLOW-001, -SEND-002, -REFUSED-001, -ACT-001; Reading a projector, HANDLER-READ-001; Deletes, ends and shreds, HANDLER-DELETE-001, -002, -END-001, -SHRED-001 | The functions of each kind |
+| Handlers | What each kind is asked, and answers, HANDLER-FOLLOW-001, -SEND-002, -REFUSED-001, -ACT-001; Reading a projector, HANDLER-READ-001; Deletes, ends and shreds, HANDLER-DELETE-001 to -003, -END-001, -SHRED-001 | The functions of each kind |
 | Bus | How it works, BUS-ORDER-001, -002, BUS-CALL-001 | One event in each call; order; waiting |
 | Sealing | Marking; What the logic is given, SEAL-VALUE-001, SEAL-ERASED-001; The shred, SEAL-SHRED-001 | What may be marked; `Sealed` |
 | Scheduler | How it works | A fact that any aggregate may take |

@@ -9,7 +9,7 @@
 //! report SERVING on the socket the host chose, within the start limit (there
 //! is no handshake line: decision 14.80); describe it, its descriptor of the
 //! kind its entry says and valid; hand it one input ([`Input`]: a command for
-//! an aggregate, a book of events for a policy or a projector), which it must
+//! an aggregate, an event for a policy or a projector), which it must
 //! answer, not refuse; and stop it, after which it must have exited by itself,
 //! with status 0, on its stdin's end. A step that fails ends the probe: the
 //! child is stopped, and every step after it is not run. An upcaster sidecar is
@@ -72,12 +72,11 @@ pub enum Outcome {
 }
 
 /// What the probe hands the child to handle: a command for an aggregate,
-/// as its `HandleCall`; a book of events for a policy (its first page, the
-/// trigger) or a projector.
+/// as its `HandleCall`; an event for a policy or a projector.
 #[derive(Clone, Debug)]
 pub enum Input {
     Command(Box<cpb::HandleCall>),
-    Events(Box<pb::EventBook>),
+    Event(Box<cpb::EventCall>),
 }
 
 /// The root of the stream a probe's [`Input::command`] and
@@ -102,9 +101,9 @@ impl Input {
                     ..pb::CommandPage::default()
                 }),
             },
-            history: pb::EventBook {
+            history: cpb::History {
                 cover: Some(probe_cover(aggregate)),
-                ..pb::EventBook::default()
+                ..cpb::History::default()
             },
             ..cpb::HandleCall::default()
         }))
@@ -113,15 +112,14 @@ impl Input {
     /// One event of `aggregate`, on [`PROBE_ROOT`], at sequence 0: its payload
     /// of `type_url`, `payload` its encoded message.
     pub fn event(aggregate: &str, type_url: &str, payload: Vec<u8>) -> Input {
-        Input::Events(Box::new(pb::EventBook {
-            cover: Some(probe_cover(aggregate)),
-            pages: vec![pb::EventPage {
+        Input::Event(Box::new(cpb::EventCall {
+            cover: probe_cover(aggregate),
+            event: pb::EventPage {
                 sequence: Some(pb::Sequence::at(0)),
                 body: Some(pb::event_page::Body::Event(packed(type_url, payload))),
                 ..pb::EventPage::default()
-            }],
-            next_sequence: Some(pb::Sequence::at(1)),
-            snapshot: None,
+            },
+            ..cpb::EventCall::default()
         }))
     }
 }
@@ -362,6 +360,7 @@ fn supervisor(
         time,
         observer: unobserved(),
         metrics: None,
+        origins: Default::default(),
     })
 }
 
@@ -400,25 +399,15 @@ async fn handle(
             }
             answer.map(drop)
         }
-        (ComponentKindConfig::Policy, Input::Events(book)) => {
+        (ComponentKindConfig::Policy, Input::Event(event)) => {
             RemotePolicyHandler::new(name, descriptor, link, timed)
-                .react(
-                    &cpb::ReactRequest {
-                        events: Some(*book),
-                    },
-                    Deadline::NONE,
-                )
+                .react(&event, Deadline::NONE)
                 .await
                 .map(drop)
         }
-        (ComponentKindConfig::Projector, Input::Events(book)) => {
+        (ComponentKindConfig::Projector, Input::Event(event)) => {
             RemoteProjectorHandler::new(name, descriptor, link, timed)
-                .project(
-                    &cpb::ProjectRequest {
-                        events: Some(*book),
-                    },
-                    Deadline::NONE,
-                )
+                .project(&event, Deadline::NONE)
                 .await
                 .map(drop)
         }

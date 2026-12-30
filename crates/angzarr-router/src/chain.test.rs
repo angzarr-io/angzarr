@@ -125,24 +125,24 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
         .clone();
 
     // 2. The runtime commits BuyInStarted at sequence 0; the policy reacts
-    //    to the book of it.
+    //    to it.
+    let event = sequenced_event_page(0, started[0].clone());
     let trigger = pb::EventBook {
         cover: Some(instance.clone()),
-        pages: vec![
-            sequenced_event_page(0, any_of(&BuyInStarted { amount: 1 })),
-            sequenced_event_page(1, started[0].clone()),
-        ],
-        ..Default::default()
+        pages: vec![event.clone()],
     };
-    let outputs = policy
-        .react(&cpb::ReactRequest {
-            events: Some(trigger.clone()),
+    let answer = policy
+        .react(&cpb::EventCall {
+            cover: instance.clone(),
+            event,
+            ..Default::default()
         })
-        .expect("reacted")
-        .outputs;
-    assert_eq!(outputs.len(), 2, "one per started event");
-    assert_eq!(outputs[1].cause, Some(pb::Sequence::at(1)));
-    let delivery = sent(&outputs[1], &instance);
+        .expect("reacted");
+    assert_eq!(answer.sequence, Some(pb::Sequence::at(0)), "the event's");
+    let outputs = answer.outputs;
+    assert_eq!(outputs.len(), 1, "one for the started event");
+    assert_eq!(outputs[0].cause, Some(pb::Sequence::at(0)));
+    let delivery = sent(&outputs[0], &instance);
 
     // 3. The wallet refuses: an OK
     //    answer in its refused arm.
@@ -188,10 +188,9 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
                 serialization: None,
             }),
         },
-        history: pb::EventBook {
+        history: cpb::History {
             cover: Some(instance),
             pages: vec![sequenced_event_page(0, started[0].clone())],
-            next_sequence: Some(pb::Sequence::at(1)),
             ..Default::default()
         },
         ..Default::default()

@@ -4,7 +4,6 @@
 
 mod common;
 
-use angzarr_router::cpb;
 use angzarr_router::cpb::{CommandHandlerService, PolicyService, ProjectorService};
 use angzarr_router::pb;
 use angzarr_router::Deadline;
@@ -71,13 +70,12 @@ async fn ledger_command_over(w: &mut ContextWorld, label: String, first: u64, se
 )]
 async fn projected(w: &mut ContextWorld, label: String, first: u64, second: u64) {
     let projector = conf::metadata_projector(w.pages.clone());
-    ProjectorService::project(
-        &projector,
-        &conf::tracked_book(&label, &[first, second]),
-        Deadline::NONE,
-    )
-    .await
-    .expect("dispatch");
+    for sequence in [first, second] {
+        let event = conf::tracked_event(&label, sequence);
+        ProjectorService::project(&projector, &event, Deadline::NONE)
+            .await
+            .expect("dispatch");
+    }
 }
 
 /// The metadata a step names, `recorded by command "c" in correlation "r"
@@ -100,9 +98,7 @@ fn metadata(text: &str) -> pb::EventMeta {
 )]
 async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
     let policy = conf::metadata_policy(w.read.clone());
-    let trigger = cpb::ReactRequest {
-        events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
-    };
+    let trigger = conf::metadata_event(&label, sequence, metadata(&meta));
     PolicyService::react(&policy, &trigger, Deadline::NONE)
         .await
         .expect("dispatch");
@@ -113,10 +109,8 @@ async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, met
 )]
 async fn projector_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
     let projector = conf::metadata_projector(w.read.clone());
-    let run = cpb::ProjectRequest {
-        events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
-    };
-    ProjectorService::project(&projector, &run, Deadline::NONE)
+    let event = conf::metadata_event(&label, sequence, metadata(&meta));
+    ProjectorService::project(&projector, &event, Deadline::NONE)
         .await
         .expect("dispatch");
 }

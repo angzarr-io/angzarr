@@ -137,11 +137,10 @@ impl Process {
 impl cpb::ProjectorService for Process {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        let book = request.events.as_ref().expect("events");
-        Box::pin(self.called(number(book.cover.as_ref().expect("of a stream"))))
+        Box::pin(self.called(number(&request.cover)))
     }
 }
 

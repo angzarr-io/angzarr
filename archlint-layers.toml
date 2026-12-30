@@ -30,7 +30,20 @@ except = [
     "angzarr_build_kinds_app::**",
     "angzarr_build_reactors_app::**",
     "angzarr_build_wiring_app::**",
+    # The crate's root, where its dependencies are declared, and the one module that
+    # starts a whole application: that stands above the leaf, as an application does.
+    "angzarr_embedded_conformance",
+    "angzarr_embedded_conformance::tests::configuration",
 ]
+deny = ["angzarr_app::**"]
+
+# What product code may depend on, as the rules about databases say it: the exception
+# above is a test's.
+[[rule]]
+name = "the-conformance-tier-is-no-application"
+why = "only its test that starts a whole application stands above angzarr-app"
+from = ["angzarr_embedded_conformance::**"]
+scope = "lib"
 deny = ["angzarr_app::**"]
 
 [[rule]]

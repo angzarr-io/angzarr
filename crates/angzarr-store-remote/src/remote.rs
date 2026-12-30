@@ -1,15 +1,15 @@
 //! [`RemoteStore`]: a subscriber's reads of the writer's store, and its
 //! subscriptions.
 
-use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
+use angzarr_ports::{Arg, Cause, EventRead, Head, ListStreams, Slice, StoreError, StreamRef};
 use angzarr_proto::time::StoredInstant;
-use angzarr_proto::v1::{reason_args, Cover, Sequence};
+use angzarr_proto::v1::{reason_args, Cover, EventPage, Sequence};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, subscribe_response, AggregateFrom, ListStreamsRequest, Query,
-    SequenceRange, SubscribeRequest, SubscribeResponse,
+    SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse,
 };
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
@@ -130,15 +130,7 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
     /// Every stream of `aggregate` (every aggregate when `None`) the caller
     /// may see, every timeline's, in the store's order.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let request = Request::new(ListStreamsRequest {
-            aggregate: aggregate.map(str::to_string),
-        });
-        let mut heads = self
-            .queries()
-            .list_streams(request)
-            .await
-            .map_err(|status| unavailable(&status))?
-            .into_inner();
+        let mut heads = self.heads(aggregate).await?;
         let mut listed = Vec::new();
         while let Some(head) = heads
             .message()
@@ -153,15 +145,38 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
 }
 
 impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
-    /// What the writer answers of `stream`'s events from `from` on, before `to`:
-    /// its next sequence is the one after the last of them, and with none, the
-    /// stream's end.
+    /// The writer's listing of `aggregate`'s streams, or of all, as it comes.
+    async fn heads(&self, aggregate: Option<&str>) -> Result<Streaming<StreamHead>, StoreError> {
+        let request = Request::new(ListStreamsRequest {
+            aggregate: aggregate.map(str::to_string),
+        });
+        let heads = self.queries().list_streams(request).await;
+        Ok(heads.map_err(|status| unavailable(&status))?.into_inner())
+    }
+
+    /// The sequence of `stream`'s last event, if the writer lists the stream.
+    async fn listed(&self, stream: StreamRef<'_>) -> Result<Option<u64>, StoreError> {
+        let mut heads = self.heads(Some(stream.aggregate)).await?;
+        while let Some(head) = heads
+            .message()
+            .await
+            .map_err(|status| unavailable(&status))?
+        {
+            let cover = head.cover.unwrap_or_default();
+            if StreamRef::try_from(&cover) == Ok(stream) {
+                return Ok(head.last_sequence.map(|at| at.sequence));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What the writer answers of `stream`'s events from `from` on, before `to`.
     async fn part(
         &self,
         stream: StreamRef<'_>,
         from: u64,
         to: Option<u64>,
-    ) -> Result<Slice, StoreError> {
+    ) -> Result<Vec<EventPage>, StoreError> {
         let request = Request::new(Query {
             cover: Some(stream.to_cover()),
             selection: Some(query::Selection::Range(SequenceRange {
@@ -175,49 +190,61 @@ impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
             .await
             .map_err(|status| unread(stream, &status))?
             .into_inner();
-        let mut part = Slice::default();
+        let mut pages = Vec::new();
         while let Some(book) = books
             .message()
             .await
             .map_err(|status| unread(stream, &status))?
         {
-            part.next_sequence = book.next_sequence.map_or(0, |next| next.sequence);
-            part.pages.extend(book.pages);
+            pages.extend(book.pages);
         }
-        Ok(part)
+        Ok(pages)
     }
 }
 
 impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
-    /// The writer answers a read whole or not at all, so where it cannot give one of
-    /// the events, those before that are asked for alone.
+    /// The writer answers a read whole or not at all: where it cannot give one of the
+    /// events, this is [`StoreError::Unreadable`], which names it, and the reader asks
+    /// for those before and after it. Answered short, a read would say that the stream
+    /// ends there.
     async fn read(
         &self,
         stream: StreamRef<'_>,
         from: u64,
-        mut to: Option<u64>,
+        to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let mut read = self.part(stream, from, to).await;
-        if let Err(StoreError::Unreadable { sequence, .. }) = read {
-            if sequence > from {
-                to = Some(sequence);
-                read = self.part(stream, from, to).await;
+        let pages = self.part(stream, from, to).await?;
+        // Filled up to where it was to stop, it does not say what comes after.
+        let met_the_end = |page: &&EventPage| to.is_none_or(|to| page.plain_sequence() + 1 < to);
+        let last = pages.last().filter(met_the_end);
+        let recorded = last.and_then(|page| page.meta.as_ref()?.recorded_at.as_ref());
+        Ok(Slice {
+            last_recorded_at: recorded.map(|at| at.nearest()),
+            pages,
+        })
+    }
+
+    /// The writer has no call for one stream's head, so its last event's sequence is
+    /// looked up in the listing of its aggregate, read no further than to it, and that
+    /// event is read, which says when it was recorded. A stream that is not listed, a
+    /// deleted one or none (C-1220), has at most the mark of its delete to be read.
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        let last = self.listed(stream).await?.unwrap_or(0);
+        // With no upper end: a delete since then took that event, and left a mark after it.
+        let read = match self.read(stream, last, None).await {
+            // It is there, though the writer cannot give it.
+            Err(StoreError::Unreadable { sequence, .. }) => {
+                return Ok(Head {
+                    next_sequence: sequence.saturating_add(1),
+                    last_recorded_at: None,
+                })
             }
-        }
-        let mut slice = read?;
-        if let Some(to) = to.filter(|to| !slice.pages.is_empty() && slice.next_sequence == *to) {
-            // Filled up to where it was to stop: a read of nothing from there
-            // says where the stream ends.
-            slice.next_sequence = self.part(stream, to, Some(to)).await?.next_sequence;
-        }
-        // The last event's time is known only when the read reached it.
-        slice.last_recorded_at = slice
-            .pages
-            .last()
-            .filter(|page| page.plain_sequence() + 1 == slice.next_sequence)
-            .and_then(|page| page.meta.as_ref()?.recorded_at)
-            .map(|at| at.nearest());
-        Ok(slice)
+            read => read?,
+        };
+        Ok(Head {
+            next_sequence: (read.pages.last()).map_or(0, |page| page.plain_sequence() + 1),
+            last_recorded_at: read.last_recorded_at,
+        })
     }
 
     /// Every stream of `aggregate` that the listing names: no deleted one

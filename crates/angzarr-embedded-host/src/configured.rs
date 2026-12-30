@@ -11,7 +11,9 @@ use angzarr_embedded::{
 use coded_diagnostic::Report;
 
 use crate::app::{App, AppBuilder};
-use crate::config::{exposure, on_retryable, snapshot_policy, HostConfig, Languages};
+use crate::config::{
+    exposure, on_retryable, snapshot_policy, HostConfig, InProgram, Languages, SnapshotsConfig,
+};
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
@@ -73,6 +75,23 @@ impl Configured {
             .wedged_write_factor(self.wedged_write_factor)
     }
 
+    /// Its aggregates, by name: those that a setting of one may be of
+    /// ([`InProgram::aggregates`]).
+    pub fn aggregates(&self) -> Vec<String> {
+        self.registry
+            .catalog()
+            .aggregates()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Its snapshots stored as `snapshots` says, in place of what its config did: for a
+    /// caller that read the config again, with its aggregates known.
+    pub fn snapshots(mut self, snapshots: &SnapshotsConfig) -> Configured {
+        self.snapshots = snapshot_policy(snapshots);
+        self
+    }
+
     /// Its host's children stopped ([`Host::shutdown`]), for a caller
     /// that cannot go on to start the application (its store would not
     /// open).
@@ -119,6 +138,22 @@ impl Registered {
             projectors: new(self.projectors, &before.projectors),
             reactors: new(self.reactors, &before.reactors),
         }
+    }
+}
+
+/// The components that `catalog` lists, as a config would. A reactor may go unlisted, and
+/// is among them all the same.
+pub fn in_program(catalog: &Catalog) -> InProgram {
+    use crate::config::ComponentKindConfig as Kind;
+    let registered = Registered::of(catalog);
+    let of = |names: BTreeSet<String>, kind: Kind| names.into_iter().map(move |name| (name, kind));
+    InProgram {
+        components: of(registered.aggregates, Kind::Aggregate)
+            .chain(of(registered.policies, Kind::Policy))
+            .chain(of(registered.projectors, Kind::Projector))
+            .chain(of(registered.reactors, Kind::Reactor))
+            .collect(),
+        aggregates: Some(catalog.aggregates().map(str::to_string).collect()),
     }
 }
 

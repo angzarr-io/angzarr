@@ -1,15 +1,14 @@
-//! PolicyDispatch — a stateless [policy]: React to one source stream's book
-//! of events, HandleRefusal one refusal of a command it sent (decision 14.118;
+//! PolicyDispatch — a stateless [policy]: React to one source stream's
+//! events, one at a time, HandleRefusal one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
-//! A policy holds NO state and rebuilds nothing. React is handed ONE
-//! stream's EventBook of one or more pages (decision 14.118): each page of a
-//! declared event type answers its outputs, an undeclared one nothing
+//! A policy holds NO state and rebuilds nothing. React is handed one event
+//! ([`cpb::EventCall`]; handler-contract.md §9.1): one of a
+//! declared type answers its outputs, an undeclared one nothing
 //! (C-0051, C-0710). An output is a Cover naming the destination stream's
 //! root (decision 14.179), the payload in the arm of its kind, a command or a
-//! fact (decision 14.91), and its cause: the router names the handed event that caused it, by its
-//! sequence, so batching keeps derived ids and the refusal path
-//! working. Everything else (its Cover's aggregate and edition, its identity, correlation and
+//! fact (decision 14.91), and its cause: the router names the handed event, by its
+//! sequence. Everything else (its Cover's aggregate and edition, its identity, correlation and
 //! provenance) is the coordinator's, which also checks every output
 //! (decision 14.42). The router passes the outputs through as business code
 //! returned them, in order.
@@ -180,38 +179,34 @@ impl PolicyDispatch {
         self.handlers.keys().cloned().collect()
     }
 
-    /// `PolicyService.React`: the outputs for each event of the handed
-    /// book, in page order, each output naming the event that caused it
+    /// `PolicyService.React`: the outputs for the handed event, each naming it
     /// ([`caused_by`]), as business code returned them, commands and facts
     /// in one index space and in order (decision 14.69); none for an
-    /// undeclared event type or a book with no page. A stream's delete or its
+    /// undeclared event type or a page of none. A stream's delete or its
     /// end that the policy has no thunk for fails UNIMPLEMENTED. The router
     /// guards no envelope (decision 14.42) but a named edition.
-    pub fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        let mut outputs = Vec::new();
-        let Some(book) = req.events.as_ref() else {
-            return Ok(cpb::ReactResponse { outputs });
+    pub fn react(&self, req: &cpb::EventCall) -> Result<cpb::ReactResponse, CodedError> {
+        crate::known_edition([Some(&req.cover)])?;
+        let context = PageContext::of(Some(&req.cover), &req.event);
+        let answer = |outputs| cpb::ReactResponse {
+            sequence: Some(context.sequence),
+            outputs,
         };
-        crate::known_edition([book.cover.as_ref()])?;
-        for page in &book.pages {
-            let Some(event) = crate::page_event(page) else {
-                continue;
+        let Some(event) = crate::page_event(&req.event) else {
+            return Ok(answer(Vec::new()));
+        };
+        // A policy reacts to its declared types only (C-0051).
+        let Some(thunk) = self
+            .handlers
+            .get(crate::type_name_from_url(&event.type_url))
+        else {
+            return match crate::unwritten(event) {
+                Some(unwritten) => Err(unwritten),
+                None => Ok(answer(Vec::new())),
             };
-            // A policy reacts to its declared types only (C-0051).
-            let Some(thunk) = self
-                .handlers
-                .get(crate::type_name_from_url(&event.type_url))
-            else {
-                match crate::unwritten(event) {
-                    Some(unwritten) => return Err(unwritten),
-                    None => continue,
-                }
-            };
-            let context = PageContext::of(book.cover.as_ref(), page);
-            let answered = call_handler(|| thunk(event, &context))?;
-            outputs.extend(caused_by(answered, context.sequence));
-        }
-        Ok(cpb::ReactResponse { outputs })
+        };
+        let answered = call_handler(|| thunk(event, &context))?;
+        Ok(answer(caused_by(answered, context.sequence)))
     }
 
     /// `PolicyService.HandleRefusal`: the policy's one refusal callback run on

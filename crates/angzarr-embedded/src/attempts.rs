@@ -43,6 +43,7 @@ use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_proto_transport_distributed::v1::DistributedReason;
+use angzarr_router::cpb::Delivery;
 use angzarr_router::error::CodedError;
 use tracing::Instrument as _;
 
@@ -197,6 +198,8 @@ pub(crate) struct Attempts<'a> {
     pub(crate) at: &'a AtHandler<'a>,
     /// Whether the event waited before for something that was away.
     pub(crate) has_waited: bool,
+    /// What its logic is given it in.
+    pub(crate) delivery: Delivery,
 }
 
 impl Attempts<'_> {

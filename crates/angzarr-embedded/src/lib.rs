@@ -118,6 +118,7 @@ mod check;
 mod client;
 mod coordinator;
 mod dead_letters;
+mod deliveries;
 mod digest;
 mod disk_waits;
 mod error;

@@ -71,11 +71,11 @@ fn a_missing_event_is_named_with_its_stream() {
     for (cover, text) in [(main, named.clone()), (what_if, format!("{named}@what-if"))] {
         let stream = StreamKey::try_from(&cover).expect("a stream");
         append_to(store.inner(), &cover, 5);
-        let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 4, PAGE, 5)) else {
-            panic!("event 4 is missing");
+        let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 3, PAGE, 5)) else {
+            panic!("event 3 is missing");
         };
         let args = [
-            (reason_args::SEQUENCE, Arg::Uint(4)),
+            (reason_args::SEQUENCE, Arg::Uint(3)),
             (reason_args::STREAM, Arg::Str(text)),
         ];
         assert_eq!(cause, Cause::new(MISSING, args));

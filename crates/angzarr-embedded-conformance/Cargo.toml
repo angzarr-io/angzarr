@@ -36,6 +36,8 @@ os.workspace = true
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The App a scenario runs on, deleting as the kernel here does, and the spawner and clock the edge is given.
 angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["delete"] }
+# What reads an application's settings (src/steps/configuration.test.rs).
+angzarr-app = { path = "../angzarr-app" }
 # What business logic in a child process serves (src/child.test.rs): the
 # services' server stubs.
 angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }

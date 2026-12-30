@@ -495,7 +495,6 @@ fn an_event_that_a_reactor_does_not_name_is_skipped_without_its_author() {
         trigger: Some(angzarr_embedded::v1::EventBook {
             cover: Some(order()),
             pages: pages[1..].to_vec(),
-            ..Default::default()
         }),
         ..Default::default()
     };

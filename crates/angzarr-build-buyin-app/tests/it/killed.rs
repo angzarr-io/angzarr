@@ -97,7 +97,7 @@ fn bare(page: &EventPage) -> String {
 impl cpb::ProjectorService for Journal {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
@@ -106,7 +106,10 @@ impl cpb::ProjectorService for Journal {
                 "ends itself at what it handles" | "again, not mended" => std::process::abort(),
                 _ => {}
             }
-            let handled = line(&request.events.clone().unwrap_or_default());
+            let handled = line(&EventBook {
+                cover: Some(request.cover.clone()),
+                pages: vec![request.event.clone()],
+            });
             note(&self.0.folder, HANDLED, &handled);
             Ok(cpb::ProjectResponse::default())
         })

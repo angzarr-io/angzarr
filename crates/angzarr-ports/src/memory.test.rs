@@ -222,10 +222,10 @@ fn a_write_while_a_read_unit_is_held_copies_no_history() {
     let (mut short_unit, a) = held(&short, s, SHORT);
     let (mut long_unit, b) = held(&long, l, 2 * SHORT);
     assert_flat("a write while a read unit is held", a, b);
-    let unit_head = |unit: &mut MemoryRead, s| now(unit.read(s, u64::MAX, None)).unwrap();
+    let unit_head = |unit: &mut MemoryRead, s| now(unit.head(s)).unwrap();
     assert_eq!(unit_head(&mut short_unit, s).next_sequence, SHORT);
     assert_eq!(unit_head(&mut long_unit, l).next_sequence, 2 * SHORT);
-    assert_eq!(read(&long, l, 0, None).next_sequence, 2 * SHORT + 1);
+    assert_eq!(read(&long, l, 2 * SHORT, None).pages.len(), 1);
 }
 
 // ------------------------------------- behaviour through the long stream
@@ -260,7 +260,6 @@ fn a_read_is_exactly_the_slice_asked_for() {
             let start = from.min(len) as usize;
             let end = to.unwrap_or(len).clamp(from.min(len), len) as usize;
             assert_eq!(slice.pages, whole[start..end], "{s:?} [{from}, {to:?})");
-            assert_eq!(slice.next_sequence, len, "{s:?}: the end as read");
             assert_eq!(
                 slice.last_recorded_at,
                 whole
@@ -353,9 +352,8 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
         Ok(310)
     );
     assert_eq!(before, as_began(&mut unit), "after a delete");
-    assert_eq!(before.0.next_sequence, 300);
-    assert_eq!(before.1.next_sequence, 250);
-    assert_eq!(read(&store, main, 0, None).next_sequence, 311);
+    assert_eq!(before.0.pages.len(), 300);
+    assert_eq!(before.1.pages.len(), 250);
     assert_eq!(
         read(&store, main, 0, None).pages,
         [crate::tombstone::page(310, Default::default())],

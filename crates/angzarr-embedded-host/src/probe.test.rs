@@ -553,13 +553,12 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
         (payload.type_url.as_str(), &payload.value[..]),
         ("/x.SitDown", &[8u8, 1][..])
     );
-    let Input::Events(book) = Input::event("table", "/x.Seated", vec![2]) else {
-        panic!("events");
+    let Input::Event(event) = Input::event("table", "/x.Seated", vec![2]) else {
+        panic!("an event");
     };
-    let cover = book.cover.clone().unwrap();
+    let cover = event.cover;
     assert_eq!((cover.aggregate.as_str(), cover.root), ("table", root));
-    assert_eq!(book.head(), 1);
-    let page = &book.pages[0];
+    let page = &event.event;
     assert_eq!(page.plain_sequence(), 0);
     let payload = angzarr_router::page_event(page).unwrap();
     assert_eq!(

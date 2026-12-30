@@ -122,10 +122,7 @@ async fn a_read_unit_in_memory_holds_the_one_connection_until_it_ends() {
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let pool = store.conn().connections().held().calls.clone();
     let mut unit = store.begin_read().await.unwrap();
-    assert_eq!(
-        unit.read(stream(1), 0, None).await.unwrap().next_sequence,
-        1
-    );
+    assert_eq!(unit.head(stream(1)).await.unwrap().next_sequence, 1);
     assert_eq!((pool.size(), pool.num_idle()), (1, 0), "the unit holds it");
     drop(unit);
     assert_eq!(append(&store, stream(1), 1, &[page(1, 2)]).await, Ok(2));
@@ -143,16 +140,13 @@ async fn each_read_unit_on_one_handle_reads_the_moment_it_began() {
         let mut unit = store.begin_read().await.unwrap();
         assert_eq!(append(&store, stream(1), n, &[page(n, 1)]).await, Ok(n + 1));
         assert_eq!(
-            unit.read(stream(1), 0, None).await.unwrap().next_sequence,
+            unit.head(stream(1)).await.unwrap().next_sequence,
             n,
             "unit {n} sees the store as it began"
         );
     }
     let mut last = store.begin_read().await.unwrap();
-    assert_eq!(
-        last.read(stream(1), 0, None).await.unwrap().next_sequence,
-        20
-    );
+    assert_eq!(last.head(stream(1)).await.unwrap().next_sequence, 20);
     drop(last);
     store.close().await.unwrap();
 }
@@ -188,7 +182,7 @@ async fn a_read_unit_dropped_after_any_poll_leaves_the_next_reading_the_present(
         );
         let mut next = store.begin_read().await.unwrap();
         assert_eq!(
-            next.read(stream(1), 0, None).await.unwrap().next_sequence,
+            next.head(stream(1)).await.unwrap().next_sequence,
             polls + 1,
             "the unit after one dropped at poll {polls}"
         );
@@ -214,15 +208,9 @@ async fn the_handle_writes_and_reads_while_its_units_are_open() {
         units.push(store.begin_read().await.unwrap());
     }
     assert_eq!(append(&store, stream(1), 1, &[page(1, 2)]).await, Ok(2));
-    assert_eq!(
-        store.read(stream(1), 0, None).await.unwrap().next_sequence,
-        2
-    );
+    assert_eq!(store.head(stream(1)).await.unwrap().next_sequence, 2);
     for unit in &mut units {
-        assert_eq!(
-            unit.read(stream(1), 0, None).await.unwrap().next_sequence,
-            1
-        );
+        assert_eq!(unit.head(stream(1)).await.unwrap().next_sequence, 1);
     }
     drop(units);
     store.close().await.unwrap();

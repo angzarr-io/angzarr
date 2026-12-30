@@ -85,7 +85,7 @@ impl Counter {
         let read = EventRead::read(&*self.store, stream, 0, None)
             .await
             .map_err(internal)?;
-        let head = read.next_sequence;
+        let head = (read.pages.last()).map_or(0, |last| last.plain_sequence() + 1);
         let seen = read.pages.iter().any(|page| {
             page.meta
                 .as_ref()
@@ -95,7 +95,6 @@ impl Counter {
         if seen {
             return Ok(Answered::duplicate(EventBook {
                 cover: Some(cover),
-                next_sequence: Some(Sequence::at(head)),
                 ..EventBook::default()
             }));
         }
@@ -118,8 +117,6 @@ impl Counter {
         Ok(Answered::applied(EventBook {
             cover: Some(cover),
             pages: vec![page],
-            next_sequence: Some(Sequence::at(head + 1)),
-            ..EventBook::default()
         }))
     }
 }

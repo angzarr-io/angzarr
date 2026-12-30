@@ -165,39 +165,34 @@ fn a_commands_context_carries_its_window() {
     assert!(command_context(&request(None)).window.is_empty());
 }
 
-// The history's head and whether it holds any (pages or a starting state).
+// Whether the history holds any event (pages or a starting state).
 #[test]
-fn the_context_carries_the_head_and_history() {
+fn the_context_says_whether_there_is_history() {
     let mut req = request(Some(client(None)));
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: vec![pb::EventPage::default()],
-        next_sequence: Some(pb::Sequence::at(6)),
         ..Default::default()
     };
     let ctx = command_context(&req);
-    assert_eq!(ctx.next_sequence, 6);
     assert!(ctx.had_prior_events);
 
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         snapshot: Some(pb::Snapshot::default()),
         ..Default::default()
     };
     assert!(command_context(&req).had_prior_events, "a starting state");
-    req.history = pb::EventBook::default();
+    req.history = cpb::History::default();
     assert!(!command_context(&req).had_prior_events, "an empty history");
-    req.history = pb::EventBook::default();
+    req.history = cpb::History::default();
     let ctx = command_context(&req);
     assert!(!ctx.had_prior_events, "no history");
-    assert_eq!(ctx.next_sequence, 0);
 
     let mut fact = record(None);
-    fact.history = pb::EventBook {
+    fact.history = cpb::History {
         pages: vec![pb::EventPage::default()],
-        next_sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let ctx = fact_context(&fact);
-    assert_eq!(ctx.next_sequence, 2);
     assert!(ctx.had_prior_events);
 }
 
@@ -275,16 +270,14 @@ fn a_facts_cause_names_its_fact_id_and_copies_its_provenance() {
 fn the_context_counts_only_history_after_the_latest_tombstone() {
     use angzarr_ports::tombstone;
     let mut req = request(None);
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: vec![tombstone::page(4, Default::default())],
-        next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     };
     let ctx = command_context(&req);
     assert!(!ctx.had_prior_events, "a tombstone alone");
-    assert_eq!(ctx.next_sequence, 5, "writes resume from its sequence");
 
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: vec![
             tombstone::page(4, Default::default()),
             pb::EventPage {
@@ -292,18 +285,16 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
                 ..Default::default()
             },
         ],
-        next_sequence: Some(pb::Sequence::at(6)),
         ..Default::default()
     };
     assert!(command_context(&req).had_prior_events, "events after it");
 
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(3)),
             ..Default::default()
         }),
         pages: vec![tombstone::page(4, Default::default())],
-        next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     };
     assert!(
@@ -317,13 +308,12 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
 // the default again.
 #[test]
 fn a_snapshot_counts_only_when_newer_than_the_latest_tombstone() {
-    let history = |snapshot_at: u64| pb::EventBook {
+    let history = |snapshot_at: u64| cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(snapshot_at)),
             ..Default::default()
         }),
         pages: vec![angzarr_ports::tombstone::page(4, Default::default())],
-        next_sequence: Some(pb::Sequence::at(6)),
         ..Default::default()
     };
     let mut req = request(None);

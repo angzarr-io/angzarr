@@ -76,17 +76,20 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
+use std::pin::Pin;
 
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use prost::Message;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
+use tokio_stream::{Stream, StreamExt as _};
 use tonic::{Request, Response, Status, Streaming};
 use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use crate::config::{ComponentConfig, HostConfig, Supervision};
 use crate::host::SOCKET_ENV;
+use angzarr_proto_component::calls::EventPart;
 use angzarr_proto_component::v1::command_handler_service_server::{
     CommandHandlerService, CommandHandlerServiceServer,
 };
@@ -984,7 +987,7 @@ impl CommandHandlerService for Fake {
 
 /// [`counted`] of the events of `history`, its snapshot decoded, if it has
 /// one, as the state this aggregate declares, a message.
-fn count(history: &pb::EventBook) -> Result<Any, Status> {
+fn count(history: &cpb::History) -> Result<Any, Status> {
     let snapshot = history.snapshot.as_ref();
     if let Some(state) = snapshot.and_then(|snapshot| snapshot.state.as_ref()) {
         let kind = angzarr_router::error::PayloadKind::Snapshot;
@@ -1017,33 +1020,85 @@ fn packed(type_url: &str, value: Vec<u8>) -> Any {
     }
 }
 
+/// The answers to the events of one stream, each asked for once the last is given.
+type Events<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+/// Each event of `sent` answered by `answer`.
+fn each<P>(
+    sent: Streaming<P>,
+    answer: fn(cpb::EventCall) -> Result<P::Answer, Status>,
+) -> Response<Events<P::Answer>>
+where
+    P: EventPart + Send + 'static,
+    P::Answer: Send + 'static,
+{
+    let mut cover = None;
+    let answers = sent.filter_map(move |part| match part {
+        Ok(part) => part.taken(&mut cover).expect("in its place").map(answer),
+        Err(over) => Some(Err(over)),
+    });
+    Response::new(Box::pin(answers))
+}
+
+/// What the policy answers to `event`.
+fn reacted(event: cpb::EventCall) -> Result<cpb::ReactResponse, Status> {
+    let type_url = angzarr_router::page_event(&event.event).map_or("", |a| a.type_url.as_str());
+    log(&format!("handle {type_url}"));
+    let command = match type_url.rsplit('.').next() {
+        Some("SeatedBig") => Some(HOLD_TOO_MUCH),
+        Some("Seated") => Some(HOLD),
+        _ => None,
+    };
+    let root = event.cover.root.clone();
+    let outputs = command
+        .map(|command| angzarr_router::policy::command(root, packed(command, Vec::new())))
+        .into_iter()
+        .collect();
+    // Each caused by the event it answers (decision 14.141).
+    let sequence = event.event.sequence.unwrap_or_default();
+    Ok(cpb::ReactResponse {
+        sequence: Some(sequence),
+        outputs: angzarr_router::policy::caused_by(outputs, sequence),
+    })
+}
+
+/// What the projector answers to `event`.
+fn projected(event: cpb::EventCall) -> Result<cpb::ProjectResponse, Status> {
+    let type_url = angzarr_router::page_event(&event.event).map_or("", |a| a.type_url.as_str());
+    let line = format!("handle {type_url}");
+    let first = logged(&line) == 0;
+    log(&line);
+    let fail = |code, reason: &str| status(code, reason, reason, ("type_url", type_url), None);
+    if type_url.ends_with("Break") {
+        return Err(fail(tonic::Code::Internal, "PROJECTOR_BROKE"));
+    }
+    if type_url.ends_with("Refuse") {
+        return Err(fail(tonic::Code::FailedPrecondition, "VIEW_REFUSED"));
+    }
+    if type_url.ends_with("Down") {
+        return Err(fail(tonic::Code::Unavailable, "VIEW_DB_DOWN"));
+    }
+    if first && type_url.ends_with("Flaky") {
+        return Err(fail(tonic::Code::Unavailable, "VIEW_DB_DOWN"));
+    }
+    if first && type_url.ends_with("Stale") {
+        return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
+    }
+    Ok(cpb::ProjectResponse {
+        sequence: event.event.sequence,
+        ..Default::default()
+    })
+}
+
 #[tonic::async_trait]
 impl PolicyService for Fake {
+    type ReactStream = Events<cpb::ReactResponse>;
+
     async fn react(
         &self,
         request: Request<Streaming<cpb::ReactRequest>>,
-    ) -> Result<Response<cpb::ReactResponse>, Status> {
-        let book = one(request.into_inner()).await?.events.unwrap_or_default();
-        let root = book.cover.as_ref().and_then(|c| c.root.clone());
-        let mut outputs = Vec::new();
-        for page in &book.pages {
-            let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
-            log(&format!("handle {type_url}"));
-            let command = if type_url.ends_with("SeatedBig") {
-                HOLD_TOO_MUCH
-            } else if type_url.ends_with("Seated") {
-                HOLD
-            } else {
-                continue;
-            };
-            // Each caused by the event it answers (decision 14.141).
-            let output = angzarr_router::policy::command(root.clone(), packed(command, Vec::new()));
-            outputs.extend(angzarr_router::policy::caused_by(
-                vec![output],
-                page.sequence.unwrap_or_default(),
-            ));
-        }
-        Ok(Response::new(cpb::ReactResponse { outputs }))
+    ) -> Result<Response<Self::ReactStream>, Status> {
+        Ok(each(request.into_inner(), reacted))
     }
 
     async fn handle_refusal(
@@ -1065,35 +1120,13 @@ impl PolicyService for Fake {
 
 #[tonic::async_trait]
 impl ProjectorService for Fake {
+    type ProjectStream = Events<cpb::ProjectResponse>;
+
     async fn project(
         &self,
         request: Request<Streaming<cpb::ProjectRequest>>,
-    ) -> Result<Response<cpb::ProjectResponse>, Status> {
-        let book = one(request.into_inner()).await?.events.unwrap_or_default();
-        for page in &book.pages {
-            let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
-            let line = format!("handle {type_url}");
-            let first = logged(&line) == 0;
-            log(&line);
-            let fail =
-                |code, reason: &str| status(code, reason, reason, ("type_url", type_url), None);
-            if type_url.ends_with("Break") {
-                return Err(fail(tonic::Code::Internal, "PROJECTOR_BROKE"));
-            }
-            if type_url.ends_with("Refuse") {
-                return Err(fail(tonic::Code::FailedPrecondition, "VIEW_REFUSED"));
-            }
-            if type_url.ends_with("Down") {
-                return Err(fail(tonic::Code::Unavailable, "VIEW_DB_DOWN"));
-            }
-            if first && type_url.ends_with("Flaky") {
-                return Err(fail(tonic::Code::Unavailable, "VIEW_DB_DOWN"));
-            }
-            if first && type_url.ends_with("Stale") {
-                return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
-            }
-        }
-        Ok(Response::new(cpb::ProjectResponse::default()))
+    ) -> Result<Response<Self::ProjectStream>, Status> {
+        Ok(each(request.into_inner(), projected))
     }
 }
 

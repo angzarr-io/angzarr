@@ -6,9 +6,7 @@
 //! registry, called in process; or a standalone query server, the store's
 //! reads alone behind the same service, with no application and no command
 //! half (query_server.feature). Bound here: upcasting's queries (C-0585,
-//! C-1004, C-1116), the standalone server (C-0588, C-0589), the snapshot
-//! rule's queries answered with no snapshot (rules_version.feature) and
-//! temporal queries answered with none (temporal_query.feature).
+//! C-1004, C-1116) and the standalone server (C-0588, C-0589).
 
 use std::sync::Arc;
 
@@ -239,13 +237,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     when(
-        r#"^I query the aggregate as of (?:sequence (\d+)|time "([^"]+)")$"#,
-        |w, c| {
-            query_as_of(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    when(
         r#"^a client sends an AddItem command for order "([\w-]+)" to the query server$"#,
         |w, c| {
             sends_to_query_server(w, c.arg(0));
@@ -279,28 +270,10 @@ pub(crate) const STEPS: &[Binding<World>] = &[
             done()
         },
     ),
-    then(r"^the result carries no snapshot$", |w, _| {
-        no_snapshot(w);
-        done()
-    }),
     then(
         r"^the result carries (?:no snapshot and )?events (\d+) to (\d+)$",
         |w, c| {
             carries_events(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^the result contains pages at sequences (\d+) through (\d+)$",
-        |w, c| {
-            contains_pages(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^folding the result yields the same state as replaying sequences 0 through (\d+) without a snapshot$",
-        |w, c| {
-            folds_as_replay(w, c.arg(0));
             done()
         },
     ),
@@ -369,15 +342,6 @@ fn client_queries_as_of(w: &mut World, order: String, at: String) {
     query_of(w, cover, point.and_then(as_of));
 }
 
-fn query_as_of(w: &mut World, at: String, time: String) {
-    let point = match at.parse() {
-        Ok(at) => PointInTime::AsOfSequence(Sequence::at(at)),
-        Err(_) => PointInTime::AsOfTime(time.parse().expect("an RFC 3339 instant")),
-    };
-    let cover = w.order();
-    query_of(w, cover, as_of(point));
-}
-
 fn sends_to_query_server(w: &mut World, order: String) {
     let cover = w.cover("order", &order);
     let type_url = w.type_url("order", "AddItem");
@@ -417,27 +381,8 @@ fn carries_as_stored(w: &mut World, order: String) {
     assert_eq!(pages(w), stored);
 }
 
-fn no_snapshot(w: &mut World) {
-    for book in books(w) {
-        assert_eq!(book.snapshot, None, "{book:?}");
-    }
-}
-
 fn carries_events(w: &mut World, first: u64, last: u64) {
-    no_snapshot(w);
     assert_eq!(sequences(w), (first..=last).collect::<Vec<_>>());
-}
-
-fn contains_pages(w: &mut World, first: u64, last: u64) {
-    assert_eq!(sequences(w), (first..=last).collect::<Vec<_>>());
-}
-
-/// With no snapshot the result is the stream's own pages up to the point:
-/// the very events a full replay folds, so its fold is the replay's.
-fn folds_as_replay(w: &mut World, last: u64) {
-    no_snapshot(w);
-    let stored = w.pages(&w.order());
-    assert_eq!(pages(w), stored[..=last as usize]);
 }
 
 fn command_refused(w: &mut World, reason: String, aggregate: String) {

@@ -78,10 +78,10 @@ impl Seen {
 impl angzarr_router::cpb::ProjectorService for Seen {
     fn project<'a>(
         &'a self,
-        request: &'a angzarr_router::cpb::ProjectRequest,
+        request: &'a angzarr_router::cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<angzarr_router::cpb::ProjectResponse, CodedError>> {
-        self.0.lock().unwrap().extend(request.events.clone());
+        self.0.lock().unwrap().push(crate::toys::handed(request));
         Box::pin(std::future::ready(Ok(Default::default())))
     }
 }
@@ -147,6 +147,7 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
         stream: &account,
         sequence: page.plain_sequence(),
         told: None,
+        delivery: Default::default(),
         step: &step,
         acting: None,
         has_waited: false,
@@ -381,11 +382,11 @@ struct Watching(Arc<Mutex<Vec<EventPage>>>);
 impl angzarr_router::cpb::PolicyService for Watching {
     fn react<'a>(
         &'a self,
-        request: &'a crate::angzarr_router::cpb::ReactRequest,
+        request: &'a crate::angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.clone().unwrap_or_default().pages;
+            let pages = [request.event.clone()];
             self.0.lock().unwrap().extend(pages);
             Ok(Default::default())
         })
@@ -700,11 +701,11 @@ struct BadFact;
 impl angzarr_router::cpb::PolicyService for BadFact {
     fn react<'a>(
         &'a self,
-        request: &'a crate::angzarr_router::cpb::ReactRequest,
+        request: &'a crate::angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let source = request.events.clone().unwrap_or_default();
+            let source = crate::toys::handed(request);
             let outputs = match source.cover == Some(cover("account", 1)) {
                 true => vec![crate::outputs::output(
                     "account",
@@ -717,7 +718,10 @@ impl angzarr_router::cpb::PolicyService for BadFact {
             let first = source.pages.first().and_then(|page| page.sequence);
             let outputs =
                 crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
-            Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
+            Ok(crate::angzarr_router::cpb::ReactResponse {
+                outputs,
+                ..Default::default()
+            })
         })
     }
 

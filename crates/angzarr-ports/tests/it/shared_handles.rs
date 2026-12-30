@@ -101,7 +101,6 @@ async fn dyn_read_until_time_implements_the_base_trait() {
     let t: Arc<dyn DynReadUntilTime> = Arc::new(store);
     let slice = until(&*t, s).await;
     assert_eq!(slice.pages, [correlated(0, 1, 7)]);
-    assert_eq!(slice.next_sequence, 2, "the stream's end, as read");
     assert_eq!(until(&t, s).await, slice);
 }
 
@@ -247,7 +246,7 @@ async fn a_read_only_handle_implements_event_read_without_write() {
     assert_eq!(slice.pages, pages);
     assert_eq!(
         head.next_sequence, 3,
-        "the default head is a read past the end"
+        "the default head is a read of it all"
     );
     assert_eq!(covers, [s.to_cover()]);
 }

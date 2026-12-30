@@ -65,7 +65,7 @@ struct RcPolicy(Rc<str>);
 impl PolicyService for RcPolicy {
     fn react<'a>(
         &'a self,
-        _req: &'a cpb::ReactRequest,
+        _req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
@@ -90,7 +90,7 @@ struct RcProjector(Rc<str>);
 impl ProjectorService for RcProjector {
     fn project<'a>(
         &'a self,
-        _req: &'a cpb::ProjectRequest,
+        _req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
@@ -128,7 +128,7 @@ fn a_router_hosts_components_that_are_not_send() {
         .projector("rc", RcProjector(Rc::from("rc")))
         .build()
         .expect("one projector");
-    let answer = now(router.dispatch_project(&cpb::ProjectRequest::default()));
+    let answer = now(router.dispatch_project(&cpb::EventCall::default()));
     assert_eq!(
         (answer.expect("answered").publish.pop()).map(|p| p.type_url),
         Some("rc".to_string())

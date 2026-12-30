@@ -14,7 +14,7 @@ use crate::support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use angzarr_proto::v1::{CommandPage, DeliveryOutcome, FactPage, ReferenceBook, Sequence};
+use angzarr_proto::v1::{CommandPage, DeliveryOutcome, FactPage, ReferenceBook};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
@@ -60,7 +60,6 @@ async fn a_fact_with_a_valid_bearer_is_applied_and_read_back_by_get_events() {
     assert_eq!(books.len(), 1, "one book");
     assert_eq!(books[0].pages.len(), 1);
     assert_eq!(books[0].pages[0].plain_sequence(), 1);
-    assert_eq!(books[0].next_sequence, Some(Sequence::at(2)));
 
     // The gate was shown the bearer's secret, from a loopback arrival.
     let identified = harness.tokens.identified();
@@ -273,7 +272,6 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
     assert_eq!(second.delivery(), DeliveryOutcome::Duplicate);
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
     assert_eq!(seen[0].pages.len(), 1, "one page for two deliveries");
-    assert_eq!(seen[0].next_sequence, Some(Sequence::at(1)));
 }
 
 /// Why: a read of a stream the gate does not give the principal is

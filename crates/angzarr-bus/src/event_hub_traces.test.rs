@@ -68,7 +68,7 @@ fn an_event_that_is_tried_again_stays_in_its_trace() {
 #[test]
 fn what_an_operator_has_handled_is_in_the_trace_of_his_act() {
     let mut world = World::one_a_call();
-    world.disk.commit_in(1, 3, "missed");
+    world.disk.commit_in(1, 5, "missed");
     let hub = world.start(1);
     let act = || Some(Arc::new(trace("backfill")));
     let went = world.finish(within(act(), || hub.backfill(&key(1), 0)));
@@ -82,8 +82,27 @@ fn what_an_operator_has_handled_is_in_the_trace_of_his_act() {
         in_trace(0, "backfill"),
         in_trace(1, "put back"),
         in_trace(2, "put back"),
-        in_trace(3, "later"),
+        in_trace(3, "put back"),
+        in_trace(4, "put back"),
+        in_trace(5, "later"),
     ];
+    assert_eq!(world.ledger.traces(), want);
+}
+
+/// Why: only the trace of what follows an event put back needs the stream's end. A store
+/// that cannot say it for a moment costs that trace, and neither the operator's answer
+/// nor an event: a failure told here would be of something that nobody lost.
+#[test]
+fn an_event_put_back_goes_on_though_the_store_cannot_say_how_far() {
+    let mut world = World::one_a_call();
+    world.disk.commit_in(1, 3, "missed");
+    let hub = world.start(1);
+    world.disk.hide_heads();
+    let act = || Some(Arc::new(trace("put back")));
+    let went = world.finish(within(act(), || hub.put_back(&key(1), 0)));
+    assert_eq!(went.map(|called| called.turned), Ok(Turned::To { next: 1 }));
+    world.run();
+    let want = [in_trace(0, "put back"), in_trace(1, "put back"), (2, None)];
     assert_eq!(world.ledger.traces(), want);
 }
 

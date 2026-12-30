@@ -31,7 +31,7 @@ struct Seen {
 impl cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
@@ -41,7 +41,7 @@ impl cpb::ProjectorService for View {
                 let away = RetryableStatus::Unavailable;
                 return Err(CodedError::retryable_bug(away, "toy-view-away", []));
             }
-            let pages = request.events.iter().flat_map(|events| &events.pages);
+            let pages = std::iter::once(&request.event);
             seen.applied.extend(pages.map(|page| page.plain_sequence()));
             Ok(cpb::ProjectResponse::default())
         })

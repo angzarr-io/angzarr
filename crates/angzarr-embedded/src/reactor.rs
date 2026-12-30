@@ -324,12 +324,13 @@ impl Reacting {
 impl PolicyService for Reacting {
     fn react<'a>(
         &'a self,
-        req: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
             let outputs = self.reacted(req, (&Untraced, None)).await?.outputs;
-            Ok(cpb::ReactResponse { outputs })
+            let sequence = req.event.sequence;
+            Ok(cpb::ReactResponse { sequence, outputs })
         })
     }
 
@@ -360,15 +361,19 @@ impl Reacting {
     /// `acting` ([`acted`]).
     pub(crate) async fn reacted(
         &self,
-        req: &cpb::ReactRequest,
+        req: &cpb::EventCall,
         (traces, acting): (&dyn Traces, Option<&Acting>),
     ) -> Result<Reaction, CodedError> {
-        angzarr_router::known_edition([req.events.as_ref().and_then(|b| b.cover.as_ref())])?;
-        let trigger = cpb::ReactorTrigger {
-            key: trigger_key(req.events.as_ref(), &self.name),
-            trigger: req.events.clone(),
+        angzarr_router::known_edition([Some(&req.cover)])?;
+        let event = EventBook {
+            cover: Some(req.cover.clone()),
+            pages: vec![req.event.clone()],
         };
-        let of = (&*self.name, req.events.as_ref());
+        let of = (&*self.name, Some(&event));
+        let trigger = cpb::ReactorTrigger {
+            key: trigger_key(Some(&event), &self.name),
+            trigger: Some(event.clone()),
+        };
         let verdict = self.judged(Cause::Trigger(trigger.clone()), traces);
         let skipped = trace_steps::judged(of, verdict).await?;
         let already_done = skipped.is_some();

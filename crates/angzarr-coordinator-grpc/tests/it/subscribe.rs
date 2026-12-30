@@ -110,9 +110,8 @@ impl<R: Follows> Follows for Failing<R> {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.reads.written(stream, pages, head)
+        self.reads.written(stream, pages)
     }
 }
 
@@ -171,9 +170,8 @@ impl<R: Follows> Follows for Recorded<R> {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.reads.written(stream, pages, head)
+        self.reads.written(stream, pages)
     }
 }
 
@@ -214,9 +212,8 @@ impl<R: Follows> Follows for Signalled<R> {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        self.reads.written(stream, pages, head)
+        self.reads.written(stream, pages)
     }
 }
 
@@ -342,10 +339,16 @@ impl Following {
     /// One event appended to stream `stream` by the store's own hand, past
     /// the gate.
     async fn append(&self, stream: u8) {
+        self.append_all(stream, 1).await;
+    }
+
+    /// `count` events appended to it in one commit.
+    async fn append_all(&self, stream: u8, count: u64) {
         let head = self.head(stream).await;
         let stream = stored(stream);
-        let page = angzarr_ports::contract::page(head, 0xB0);
-        angzarr_ports::contract::append(&*self.store, stream, head, &[page])
+        let pages = (head..head + count).map(|at| angzarr_ports::contract::page(at, 0xB0));
+        let pages: Vec<EventPage> = pages.collect();
+        angzarr_ports::contract::append(&*self.store, stream, head, &pages)
             .await
             .expect("appended");
     }
@@ -834,11 +837,10 @@ impl<R: Follows> Follows for Doored<R> {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         Box::pin(async move {
             self.passes().await;
-            self.reads.written(stream, pages, head).await
+            self.reads.written(stream, pages).await
         })
     }
 }
@@ -1279,7 +1281,8 @@ fn untranslated<T: Send + 'static>() -> BoxFuture<'static, Result<T, ReadError>>
     Box::pin(async move { Err(ReadError::Upcast(failure)) })
 }
 
-/// A read half whose upcaster can make nothing of stream 1's events.
+/// A read half whose upcaster can make nothing of stream 1's events, nor of the one
+/// of stream 3 at 1.
 struct Untranslatable<R>(R);
 
 impl<R: Served> Served for Untranslatable<R> {
@@ -1297,7 +1300,9 @@ impl<R: Queries> Queries for Untranslatable<R> {
     }
 
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        if query.cover == cover(1) {
+        let holds_it = query.select.bounds();
+        let holds_it = holds_it.0 <= 1 && holds_it.1.is_none_or(|to| to > 1);
+        if query.cover == cover(1) || query.cover == cover(3) && holds_it {
             return untranslated();
         }
         self.0.events(query)
@@ -1313,19 +1318,30 @@ impl<R: Follows> Follows for Untranslatable<R> {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
-        if *stream == cover(1) {
+        let holds_it = pages.iter().any(|page| page.plain_sequence() == 1);
+        if *stream == cover(1) || *stream == cover(3) && holds_it {
             return untranslated();
         }
-        self.0.written(stream, pages, head)
+        self.0.written(stream, pages)
+    }
+}
+
+/// The event of stream `stream` at `sequence`, told of with no body.
+fn bodyless(stream: u8, sequence: u64) -> EventBook {
+    EventBook {
+        cover: Some(cover(stream)),
+        pages: vec![EventPage {
+            sequence: Some(Sequence::at(sequence)),
+            ..EventPage::default()
+        }],
     }
 }
 
 /// Why (ruling 81): an event the daemon cannot translate fails that event and
 /// holds its stream, not the connection, on which every other stream of the
-/// aggregate waits. The subscriber is told of the stream and where it ends,
-/// with no page, so its own read fails and holds that one stream.
+/// aggregate waits. The subscriber is told of the event's place, with no body, so
+/// its own read fails and holds that one stream.
 #[tokio::test]
 async fn an_event_that_cannot_be_upcast_is_told_of_without_it_and_the_rest_goes_on() {
     let served = serve_wrapped("sub-untranslatable", pushed(), Untranslatable).await;
@@ -1333,19 +1349,37 @@ async fn an_event_that_cannot_be_upcast_is_told_of_without_it_and_the_rest_goes_
     served.append(1).await;
     let next = tokio::time::timeout(PATIENCE, books.message()).await;
     let told = next.expect("in time").expect("no error").expect("open");
-    assert_eq!(
-        (told.cover, told.pages, told.next_sequence),
-        (Some(cover(1)), vec![], Some(Sequence::at(1)))
-    );
+    assert_eq!(told, bodyless(1, 0));
     served.append(1).await;
     let next = tokio::time::timeout(PATIENCE, books.message()).await;
     let told = next.expect("in time").expect("no error").expect("open");
-    assert_eq!(told.next_sequence, Some(Sequence::at(2)));
+    assert_eq!(told, bodyless(1, 1));
     served.append(2).await;
     assert_eq!(
         by_stream(&mut books, 1).await,
         BTreeMap::from([(2, vec![0])])
     );
+}
+
+/// Why: of the events that one commit writes, only the one that cannot be
+/// translated is told of without its body; were they all, the subscriber would
+/// read each of the others from the store.
+#[tokio::test]
+async fn the_events_beside_one_that_cannot_be_upcast_are_sent() {
+    let served = serve_wrapped("sub-untranslatable-one", pushed(), Untranslatable).await;
+    let mut books = served.subscribe(WRITER, every_stream()).await.unwrap();
+    served.append_all(3, 3).await;
+    for sequence in 0..3 {
+        let next = tokio::time::timeout(PATIENCE, books.message()).await;
+        let told = next.expect("in time").expect("no error").expect("open");
+        if sequence == 1 {
+            assert_eq!(told, bodyless(3, 1));
+            continue;
+        }
+        assert_eq!(told.pages.len(), 1);
+        assert_eq!(told.pages[0].plain_sequence(), sequence);
+        assert!(told.pages[0].body.is_some());
+    }
 }
 
 /// Why: that a stream has an event is itself something of it. A caller that has

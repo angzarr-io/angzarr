@@ -392,7 +392,7 @@ struct Other(View);
 impl crate::angzarr_router::cpb::ProjectorService for Other {
     fn project<'a>(
         &'a self,
-        request: &'a crate::angzarr_router::cpb::ProjectRequest,
+        request: &'a crate::angzarr_router::cpb::EventCall,
         deadline: crate::angzarr_router::Deadline,
     ) -> BoxFuture<
         'a,

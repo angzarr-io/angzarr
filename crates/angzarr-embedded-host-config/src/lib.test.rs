@@ -159,7 +159,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,
-            jitter: 0.2,
+            jitter: Fraction::default(),
             suspend_after: NonZeroU32::new(128).unwrap(),
         }
     );
@@ -512,7 +512,7 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,
-            jitter: 0.5,
+            jitter: Fraction::new(0.5).unwrap(),
             suspend_after: NonZeroU32::new(3).unwrap(),
         })
     );
@@ -616,4 +616,20 @@ fn a_components_inherit_env_is_true_unless_set() {
     );
     let (_, path) = refused_at(&format!("{entry}    inherit_env: everything\n"));
     assert!(path.starts_with("component[0].inherit_env"), "{path}");
+}
+
+/// Why: a jitter outside 0 to 1 is a slip (a percentage, say), and one that ran as the
+/// nearest that it could mean would hide it. It is refused at its key, which tells the
+/// range.
+#[test]
+fn a_retry_jitter_outside_its_range_is_refused_and_told_the_range() {
+    for jitter in ["77.5", "-0.1", ".nan"] {
+        let body = format!("retry:\n  jitter: {jitter}\n");
+        let refused = read(&body).expect_err(jitter).to_string();
+        for part in ["retry.jitter", "number-from-0-to-1"] {
+            assert!(refused.contains(part), "{jitter}: {refused}");
+        }
+    }
+    let whole = read("retry:\n  jitter: 1\n").unwrap();
+    assert_eq!(whole.retry.jitter.get(), 1.0);
 }

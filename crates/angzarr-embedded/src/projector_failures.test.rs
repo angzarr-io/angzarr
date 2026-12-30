@@ -67,11 +67,11 @@ impl Fails {
 impl crate::angzarr_router::cpb::ProjectorService for Fails {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let book = request.events.clone().unwrap_or_default();
+            let book = crate::toys::handed(request);
             let stream = book.cover.clone().unwrap_or_default();
             if self.failing.lock().unwrap().contains(&stream) {
                 return match self.how {
@@ -83,7 +83,7 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
                     )),
                     How::Publishes => Ok(cpb::ProjectResponse {
                         publish: vec![AccountEvent::Deposited(1).into_any()],
-                        serialization: None,
+                        ..Default::default()
                     }),
                 };
             }

@@ -155,8 +155,8 @@ impl Spawn for Counted {
     }
 }
 
-/// Why: the owner's ruling: `run` is the generated main's one call, and every task it runs
-/// is the host's. The config's read, which blocks, is handed to the host's spawner,
+/// Why: the owner's ruling: `run` is a host's one call, and every task it runs is the
+/// host's. The config's read, which blocks, is handed to the host's spawner,
 /// counted, never to a blocking pool or a thread of angzarr's; so are the watch of its
 /// store's write lock (the wedge bound, decision 14.164) and the tests of its store's
 /// medium while it refuses writes (decision 14.200). An application without a component

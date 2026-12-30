@@ -27,7 +27,7 @@
 //! ```
 //! use std::sync::atomic::{AtomicUsize, Ordering};
 //!
-//! use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+//! use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse};
 //! use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
 //! use angzarr_embedded::{BoxFuture, CodedError, Deadline, ProjectorService, Registry};
 //!
@@ -39,13 +39,12 @@
 //! impl ProjectorService for Counter {
 //!     fn project<'a>(
 //!         &'a self,
-//!         request: &'a ProjectRequest,
+//!         request: &'a EventCall,
 //!         _deadline: Deadline,
 //!     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
 //!         Box::pin(async move {
-//!             let book = request.events.as_ref();
-//!             let handed = book.map_or(0, |book| book.pages.len());
-//!             self.events.fetch_add(handed, Ordering::Relaxed);
+//!             assert_eq!(request.cover.aggregate, "account");
+//!             self.events.fetch_add(1, Ordering::Relaxed);
 //!             Ok(ProjectResponse::default())
 //!         })
 //!     }
@@ -77,7 +76,7 @@ use angzarr_proto::v1::{
     component_descriptor, ComponentDescriptor, ComponentKind, IngesterDescriptor, PolicyDescriptor,
     ProjectorDescriptor,
 };
-use angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
+use angzarr_router::cpb::{EventCall, ProjectResponse, ProjectorService};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use prost::Message;
@@ -191,7 +190,7 @@ struct Unpublished<P> {
 impl<P: ProjectorService> ProjectorService for Unpublished<P> {
     fn project<'a>(
         &'a self,
-        req: &'a ProjectRequest,
+        req: &'a EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         use angzarr_proto::v1::{reason_args as args, AngzarrReason};

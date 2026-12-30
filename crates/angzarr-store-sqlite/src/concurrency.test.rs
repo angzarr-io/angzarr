@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::EventPage;
-use angzarr_ports::contract::{append, every_letter, fails, main_stream, page, put_failure, Fails};
+use angzarr_ports::contract::{
+    append, at, every_letter, fails, main_stream, page, put_failure, Fails,
+};
 use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspension, Watch};
 
 use super::stall::{Point, Then};
@@ -268,7 +270,8 @@ async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
     assert_eq!(
         read.expect("the read waited on the write")
             .unwrap()
-            .next_sequence,
+            .pages
+            .len(),
         1
     );
     assert_eq!(
@@ -306,7 +309,11 @@ async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
     assert_eq!(grown.expect("the write waited on the read"), Ok(3));
     let slice = read.await.unwrap().unwrap();
     assert_eq!(slice.pages, [page(1, 1)], "the read's own moment");
-    assert_eq!(slice.next_sequence, 2, "its head of the same moment");
+    assert_eq!(
+        slice.last_recorded_at,
+        Some(at(1)),
+        "its last event of the same moment"
+    );
 }
 
 /// Why: writers to different streams take turns only at SQLite's write

@@ -79,14 +79,13 @@ fn typed(fq: &str, key: &str) -> Any {
 }
 
 /// `command` over a history bumping `history` at sequences 0...
-fn history(history: &[&str]) -> pb::EventBook {
-    pb::EventBook {
+fn history(history: &[&str]) -> cpb::History {
+    cpb::History {
         pages: history
             .iter()
             .zip(0..)
             .map(|(k, seq)| sequenced_event_page(seq, cover_any(k)))
             .collect(),
-        next_sequence: Some(pb::Sequence::at(history.len() as u64)),
         ..Default::default()
     }
 }
@@ -170,7 +169,7 @@ fn of_messages_codec_decodes_the_state_it_encodes() {
     let state = Items {
         items: [("a".to_string(), 2)].into_iter().collect(),
     };
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             state: r.encode_state(&state),
             ..Default::default()

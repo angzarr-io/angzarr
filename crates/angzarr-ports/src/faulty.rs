@@ -20,8 +20,8 @@
 //!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
-//! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
-//!   deleted mid-read.
+//! - [`FaultyStore::hollow`] makes every stream read back without its events but the
+//!   last: a stream that lost them.
 //!
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
@@ -361,8 +361,8 @@ impl<S> FaultyStore<S> {
         !self.script().hooks.iter().any(|hook| hook.at == at)
     }
 
-    /// Every stream read back from now with no events (`true`), or as it
-    /// is (`false`): what a stream deleted mid-read can look like.
+    /// Every stream read back from now without its events but the last (`true`), or as
+    /// it is (`false`): the later event is what shows that the others are lost.
     pub fn hollow(&self, hollow: bool) {
         self.script().hollow = hollow;
     }
@@ -494,14 +494,6 @@ impl<S> FaultyStore<S> {
         script.reads += 1;
         script.failing_reads.remove(&made)
     }
-
-    /// `slice`, emptied of its events where the store reads hollow.
-    fn hollowed(&self, mut slice: Slice) -> Slice {
-        if self.script().hollow {
-            slice.pages.clear();
-        }
-        slice
-    }
 }
 
 /// `script`, locked, whoever panicked holding it.
@@ -623,8 +615,12 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         if let Some(error) = self.read_fails() {
             return Err(error);
         }
-        let slice = self.inner.read(stream, from, to).await?;
-        Ok(self.hollowed(slice))
+        let mut slice = self.inner.read(stream, from, to).await?;
+        if self.script().hollow {
+            let next = self.inner.head(stream).await?.next_sequence;
+            slice.pages.retain(|page| page.plain_sequence() + 1 == next);
+        }
+        Ok(slice)
     }
 
     async fn find_command(
@@ -812,7 +808,7 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     }
 }
 
-/// A read unit over a [`FaultyStore`]: as hollow as the store is, its
+/// A read unit over a [`FaultyStore`]: its
 /// pages counted, its reads interleaved ([`At::UnitRead`]).
 pub struct FaultyRead<'s, S: ReadStore + 's> {
     inner: S::Reads<'s>,
@@ -849,7 +845,7 @@ impl<S: ReadStore> ReadUnit for FaultyRead<'_, S> {
         let slice = self.inner.read(stream, from, to).await?;
         let read = u32::try_from(slice.pages.len()).unwrap_or(u32::MAX);
         self.store.script().unit_pages += read;
-        Ok(self.store.hollowed(slice))
+        Ok(slice)
     }
 
     async fn read_snapshot(

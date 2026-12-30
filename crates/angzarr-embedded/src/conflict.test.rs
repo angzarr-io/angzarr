@@ -121,12 +121,7 @@ impl Orders {
     }
 
     async fn land(&self, event: &str) {
-        let head = self
-            .store
-            .read(sref(&order()), 0, None)
-            .await
-            .unwrap()
-            .next_sequence;
+        let head = self.store.head(sref(&order())).await.unwrap().next_sequence;
         let stream = order();
         let pages = [page(head, event)];
         let write = Write::append(&stream.aggregate, sref(&stream), head, &pages);

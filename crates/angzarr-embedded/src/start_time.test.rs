@@ -184,3 +184,29 @@ async fn the_store_is_read_once_and_only_for_what_is_older() {
     assert_eq!(passed, Ok(true), "without a read");
     assert_eq!(later.position(&key).await, Ok(head + 1));
 }
+
+/// Why (ruling 584): the message of an old event comes after a delete took the stream and
+/// left its mark further on than one read goes. Taken for a stream with nothing more, it
+/// would have the policy handed a delete from before its own time.
+#[cfg(feature = "delete")]
+#[tokio::test(start_paused = true)]
+async fn a_delete_from_before_the_start_time_is_found_past_a_page() {
+    use angzarr_ports::Delete as _;
+    let world = World::reacting(&Scripted::default());
+    let (key, mark) = (key(), PAGE + 6);
+    world.records(mark).await;
+    let old = world.event(0);
+    let meta = crate::v1::EventMeta {
+        recorded_at: Some(crate::WireTime::of(at(mark as i64 + 1))),
+        ..Default::default()
+    };
+    let deleted = world.store.delete(key.at(), mark, &meta, &[]).await;
+    deleted.expect("deleted");
+    let kept = positions_of(Arc::clone(&world.store), POLICY);
+    let later = StartTime::new(at(i64::from(u32::MAX)), POLICY, kept);
+    let passed = later
+        .passes((&*world.store, &*world.store), &key, &old)
+        .await;
+    assert_eq!(passed, Ok(true));
+    assert_eq!(later.position(&key).await, Ok(mark + 1));
+}

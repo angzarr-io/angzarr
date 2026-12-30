@@ -309,7 +309,6 @@ fn a_book_decodes_as_its_aggregates_events() {
     let book = crate::v1::EventBook {
         cover: Some(cover("account", 1)),
         pages: pages[1..].to_vec(),
-        ..crate::v1::EventBook::default()
     };
     let events = Stream::<Account>::decode_book(&book, &registry).unwrap();
     let replayed = replay(&pages).unwrap();
@@ -910,7 +909,6 @@ fn an_aggregate_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
     let book = crate::v1::EventBook {
         cover: Some(cover("account", 1)),
         pages: log(),
-        ..crate::v1::EventBook::default()
     };
     assert_eq!(Stream::<Account>::decode_book(&book, &empty).err(), unknown);
     let stream = replay(&log()).unwrap();

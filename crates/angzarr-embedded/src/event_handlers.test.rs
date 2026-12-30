@@ -110,7 +110,7 @@ impl World {
     }
 
     /// How many events the ledger has.
-    fn booked(&self) -> usize {
+    pub(crate) fn booked(&self) -> usize {
         let ledger = Cover {
             aggregate: "ledger".to_string(),
             root: Some(ledger_root()),
@@ -323,7 +323,7 @@ const AUDIT: &str = "scripted-audit";
 impl cpb::ProjectorService for Audit {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         within: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0.project(request, within)

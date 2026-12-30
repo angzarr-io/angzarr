@@ -1,16 +1,17 @@
-//! An application from its config: what the `main.rs` calls that `angzarr scaffold app`
-//! writes for one with an angzarr.yaml.
+//! An application from its config, for a host that has its own files, spawner or
+//! languages: it reads no variable, and whoever has none of those starts by
+//! [`crate::on_file`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use angzarr_embedded::{Register, Spawn, StoreError, Time};
+use angzarr_embedded::{Register, Spawn, Time};
 use angzarr_embedded_host::file_system::Fs;
 use angzarr_embedded_host::{Configured, Host, HostConfig, HostError, Languages, config};
-use angzarr_store_sqlite::connect::{self, Backer, Backup, Settings};
-use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
+use angzarr_store_sqlite::SqliteStore;
+use angzarr_store_sqlite::connect::{Backer, Backup, Settings};
 
-use crate::{App, STOP_WITHIN, unopened};
+use crate::{App, STOP_WITHIN, opened};
 
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`config::parse`]), starts its remote
@@ -114,18 +115,14 @@ pub async fn run_with(
     .start()
     .await?;
     let configured = Configured::of(&config, &languages, host, components).await?;
-    let file = (!config.store.in_memory).then_some(&*config.store.path);
-    let opened = match file {
-        None => connect::in_memory(&Settings::default()).await,
-        Some(path) => open_store(path, fs, Arc::clone(&time)).await,
-    };
-    let store = match opened {
+    let settings = store_settings(&config.store.path, Arc::clone(&fs), Arc::clone(&time));
+    let store = match opened(&config, settings, fs, &time).await {
         // Named in its readiness by the file it is (decision 14.164): the
         // store's own name.
         Ok(opened) => Arc::new(SqliteStore::over(opened)),
-        Err(error) => {
+        Err(refused) => {
             configured.shutdown().await;
-            return Err(unopened(file, error));
+            return Err(refused);
         }
     };
     let app = configured.stores(Arc::clone(&store), time).spawn_on(spawn);
@@ -144,17 +141,6 @@ fn store_settings(path: &Path, fs: Arc<dyn Fs>, time: Arc<dyn Time>) -> Settings
         backer: Some(Backer { time, fs }),
         ..Settings::default()
     }
-}
-
-/// The connections to the SQLite store at `path` on `fs`, the host's
-/// filesystem, which SQLite opens where `fs` places it, on the host's `time`.
-async fn open_store(
-    path: &Path,
-    fs: Arc<dyn Fs>,
-    time: Arc<dyn Time>,
-) -> Result<SqliteConnections, StoreError> {
-    let real = connect::placed(&*fs, path)?;
-    connect::to_write(&real, &store_settings(path, fs, time)).await
 }
 
 #[cfg(test)]

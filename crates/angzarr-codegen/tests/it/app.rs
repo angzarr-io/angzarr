@@ -456,72 +456,55 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     assert_eq!(file(&files, "src/main.rs").owner, Owner::User);
     assert_eq!(file(&files, "build.rs").owner, Owner::Generated);
     let main = &file(&files, "src/main.rs").source;
-    for how in [
-        "angzarr_app::run_with",
-        "`Components`, a value for each component",
-    ] {
-        assert!(main.contains(how), "{how}:\n{main}");
-    }
+    let header: Vec<&str> = main
+        .lines()
+        .map(|line| line.trim_start_matches("//! "))
+        .collect();
+    let header = header.join(" ");
+    assert!(
+        header.contains("`Components`, a value for each component"),
+        "{header}"
+    );
 }
 
-/// The owner's ruling: the library reads no environment and
-/// knows no default socket directory, so the generated main, the host
-/// binary, chooses one and hands it to `run`: the runtime directory when
-/// it fits a socket's path, else `/tmp`. Never `$TMPDIR` or
-/// `std::env::temp_dir()`, which may be too deep for a Unix socket path
-/// (F5's intent, a short socket path, kept where the choice now lives).
+/// Why (ruling 767): the library reads no environment, so an application hears its
+/// variables only where its main hands them over; and by `vars_os`, as `vars` panics on
+/// one that is not in UTF-8.
 #[test]
-fn the_generated_main_gives_the_host_a_short_socket_directory() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
-    let main = &file(&files, "src/main.rs").source;
-    for chosen in [
-        "std::env::var_os(\"XDG_RUNTIME_DIR\")",
-        "angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
-        "\"angzarr.yaml\",\n        socket_dir(),\n",
+fn every_generated_main_hands_the_environment_over() {
+    let rust = || seed("shop");
+    let memory = || AppSeed {
+        in_memory: true,
+        ..rust()
+    };
+    for (protos, seed, on) in [
+        (BLACKJACK, blackjack(), "on_file(\"angzarr.yaml\")"),
+        (SHOP, rust(), "on_file(\"angzarr.yaml\")"),
+        (SHOP, memory(), "in_memory()"),
     ] {
-        assert!(main.contains(chosen), "{chosen}:\n{main}");
-    }
-    for deep in ["TMPDIR\")", "temp_dir()"] {
-        assert!(!main.contains(deep), "{deep}:\n{main}");
-    }
-}
-
-/// The owner's ruling: angzarr is a library and starts no
-/// runtime, thread or task of its own; every task it starts is handed to
-/// the spawner the host gives it. The generated main is the host binary:
-/// its `#[tokio::main]` runtime is the host's executor, and it hands `run`
-/// that runtime's spawner.
-#[test]
-fn the_generated_main_hands_the_host_its_runtimes_spawner() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
-    let main = &file(&files, "src/main.rs").source;
-    for handed in [
-        "#[tokio::main]",
-        "std::sync::Arc::new(angzarr_app::TokioSpawn::current()),",
-        "angzarr_app::TokioTime::new(),",
-        "files(),",
-    ] {
-        assert!(main.contains(handed), "{handed}:\n{main}");
+        let files = app(&descriptors(protos), protos, &seed, None, None).unwrap();
+        let main = &file(&files, "src/main.rs").source;
+        let given = format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n");
+        assert!(main.contains(&given), "{main}");
     }
 }
 
 /// The generated main shuts the application down once its driver
 /// returns, whether the driver succeeded or not, and awaits it: the
-/// store `run` opened is closed then, its write-ahead log checkpointed,
+/// store is closed then, its write-ahead log checkpointed,
 /// and the children stopped in order. A main that only drops the App
 /// leaves the WAL unmerged and the store's close unawaited.
 #[test]
 fn the_generated_main_shuts_the_application_down_after_its_driver() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
-    let driven = main.find("let driven = driver::drive(&app).await;");
-    let stopped = main.find("let stopped = app.shutdown(STOP_WITHIN).await;");
-    let answered = main.find("driven?;");
+    let driven = main.find("let done = driver::drive(&app).await;");
+    let stopped = main.find("app.stop().await?;");
+    let answered = main.find("    done\n}");
     assert!(
         driven.is_some() && driven < stopped && stopped < answered,
         "driven, then shut down, then answered:\n{main}"
     );
-    assert!(main.contains("stopped.stores?;"), "{main}");
 }
 
 /// The generated main's own code, from its first function on, is the
@@ -533,7 +516,7 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
 #[test]
 fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
     let of = |main: &str| {
-        let from = main.find("/// Where the host puts").expect("socket_dir");
+        let from = main.find("/// Starts the application").expect("its main");
         let main = main[from..].lines();
         // `field: default_field::DefaultField,`, and `::default()` where it has a state.
         let component = |line: &&str| line.contains(": default_") && line.ends_with(',');

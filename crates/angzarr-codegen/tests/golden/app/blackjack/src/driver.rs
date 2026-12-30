@@ -3,9 +3,9 @@
 //! and yours: send commands with `app.handle(book).await`, read
 //! a stream with `app.events(&cover).await`.
 
-use angzarr_app::App;
+use angzarr_app::{App, AppError};
 
-pub async fn drive(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn drive(app: &App) -> Result<(), AppError> {
     let _ = app;
     todo!("send the application's commands")
 }

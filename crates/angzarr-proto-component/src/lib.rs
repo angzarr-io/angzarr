@@ -10,7 +10,7 @@
 //!   and answers `HandleResponse`, accepted with its events or refused with
 //!   a typed refusal (decision 14.124); `Record` takes a fact
 //!   ([`calls::RecordCall`]) and answers accepted only (decision 14.121).
-//! - **Policy**: `React` on one stream's events answers `Output`s (a stream,
+//! - **Policy**: `React` on one event ([`calls::EventCall`]) answers `Output`s (a stream,
 //!   a command or fact arm, and the event that caused it); `HandleRefusal`, the
 //!   one refusal callback, answers a fact.
 //! - **Reactor** (decision 14.173): `Verdict` on one trigger or refusal
@@ -24,7 +24,8 @@
 //! `CodedError` out, tonic-free. Each call to business logic is one gRPC
 //! stream for one thing (handler-contract.md section 9), and the trait takes
 //! that thing whole: only the gRPC client and server know of its parts
-//! ([`calls`]). With feature `services`, the tonic stubs and,
+//! ([`calls`]). A policy and a projector have one stream for the events of one
+//! delivery, and the trait is called for each. With feature `services`, the tonic stubs and,
 //! over them, `v1::command_handler_service_grpc::{Client, Server}`: the trait
 //! reached over gRPC, and an implementation of it served. Without it, the
 //! messages and the traits alone, as angzarr-router, the business-side
@@ -70,7 +71,9 @@ pub mod calls;
 )]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/io.angzarr.component.v1.rs"));
-    pub use crate::calls::{HandleCall, Parts, RecordCall, UpcastCall};
+    pub use crate::calls::{
+        Delivery, EventCall, HandleCall, History, Parts, RecordCall, UpcastCall,
+    };
 }
 
 /// The encoded `google.protobuf.FileDescriptorSet` of the component

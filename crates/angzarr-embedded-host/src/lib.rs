@@ -100,7 +100,8 @@ mod elsewhere;
 pub mod error;
 pub mod host;
 mod open;
-pub mod output;
+pub mod origins;
+mod output;
 pub mod probe;
 pub mod remote;
 pub mod report;
@@ -128,7 +129,7 @@ pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
-pub use configured::Configured;
+pub use configured::{in_program, Configured};
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};

@@ -163,7 +163,7 @@ pub enum HostError {
     /// ([`ChildExit::ended`](crate::ChildExit::ended)).
     NotExited { component: String, ended: String },
     /// The probe was given an input a child of `kind` does not handle (a
-    /// command for a policy, a book of events for an aggregate): the spec's
+    /// command for a policy, an event for an aggregate): the spec's
     /// `EMBEDDED_REASON_PROBE_INPUT`.
     ProbeInput { component: String, kind: String },
     /// A probed aggregate answered the probe's command with its typed
@@ -191,6 +191,10 @@ pub enum HostError {
     /// key path where it goes wrong (`component[1].kind`).
     /// `ANGZARR_REASON_CONFIG_INVALID`.
     ConfigInvalid { path: String, cause: Report },
+    /// Any other of these, where environment variables gave settings that it may be about:
+    /// `variables` are their names, joined by a comma, and `cause` is that error, with a
+    /// variable's name for what it held ([`crate::config::Origins::told`]).
+    ByVariable { variables: String, cause: Report },
     /// An in-process component its `component` entry lists (`kind` its
     /// `component_kind`) that the application's `register` did not
     /// register: no aggregate, policy, projector or reactor of that name.
@@ -248,11 +252,13 @@ impl fmt::Debug for HostError {
 }
 
 /// `error` in English, from the catalog that has its code; one that none has, its code
-/// and args.
+/// and args. Then whatever it has beside it that its own sentence does not tell: of a
+/// config that does not load, where and why.
 fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let line = format!("{} =", error.code());
     let catalogs = [
         crate::EN_US.1,
+        crate::angzarr_embedded_host_config::angzarr_yaml::EN_US.1,
         angzarr_embedded::EN_US.1,
         angzarr_embedded::angzarr_ports::EN_US.1,
         angzarr_proto::REASONS_EN_US.1,
@@ -261,7 +267,35 @@ fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     ];
     let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
     let ftl = catalogs.into_iter().find(has).unwrap_or_default();
-    coded_diagnostic::catalog::render(ftl, error, f)
+    coded_diagnostic::catalog::render(ftl, &causes_in_english(error), f)?;
+    error.related().into_iter().try_for_each(|beside| {
+        f.write_str(": ")?;
+        english(beside, f)
+    })
+}
+
+/// An error, displayed in [`english`].
+struct English<'a>(&'a dyn Diagnostic);
+
+impl fmt::Display for English<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        english(self.0, f)
+    }
+}
+
+/// `error`, each cause among its args the sentence that it is in English.
+fn causes_in_english(error: &dyn Diagnostic) -> Report {
+    let args = error.args().into_iter();
+    args.fold(
+        Report::new(error.code().to_string()),
+        |report, (name, arg)| {
+            let arg = match arg {
+                Arg::Nested(cause) => Arg::from(English(&*cause).to_string()),
+                arg => arg,
+            };
+            report.arg(name.to_string(), arg)
+        },
+    )
 }
 
 /// What an application's `main` returns: any error, as `?` hands it on, angzarr's or the
@@ -341,6 +375,7 @@ impl Diagnostic for HostError {
             HostError::DescribeUnreached { .. } => return code!("describe-unreached"),
             HostError::ConfigUnreadable { .. } => return code!("config-unreadable"),
             HostError::Store { .. } => return code!("store"),
+            HostError::ByVariable { .. } => return code!("by-variable"),
             HostError::RuntimeGone => return code!("runtime-gone"),
             HostError::Rerouted { .. } => return code!("rerouted"),
             HostError::NoLaunch { .. } => return E::NoLaunch.as_str_name(),
@@ -384,7 +419,8 @@ impl Diagnostic for HostError {
                 (core_args::REFUSED, d.as_str().into()),
             ],
             HostError::EmptyLaunch { aggregate: d }
-            | HostError::KindMismatch { aggregate: d, .. } => {
+            | HostError::KindMismatch { aggregate: d, .. }
+            | HostError::UpcastsUnregistered { aggregate: d, .. } => {
                 vec![component(d)]
             }
             HostError::DescriptorChanged {
@@ -403,9 +439,6 @@ impl Diagnostic for HostError {
             | HostError::NotExposable { aggregate: d, kind }
             | HostError::NotRegistered { aggregate: d, kind }
             | HostError::NotListed { aggregate: d, kind } => kinded(d, kind),
-            HostError::UpcastsUnregistered { aggregate, .. } => {
-                vec![component(aggregate)]
-            }
             HostError::NoLaunch {
                 aggregate: d,
                 language,
@@ -452,6 +485,10 @@ impl Diagnostic for HostError {
             HostError::ConfigInvalid { path, cause } => vec![
                 (core_args::PATH, path.as_str().into()),
                 (core_args::CAUSE, Arg::nested(cause)),
+            ],
+            HostError::ByVariable { variables, cause } => vec![
+                ("variables", variables.as_str().into()),
+                ("cause", Arg::nested(cause)),
             ],
             HostError::NoRuntime => Vec::new(),
             HostError::ProbeRefused {
@@ -743,6 +780,12 @@ fn host_samples() -> Vec<HostError> {
         HostError::Store {
             store: "store".to_string(),
             cause: Report::new(code!("runtime-gone")),
+        },
+        HostError::ByVariable {
+            variables: "ANGZARR_COMPONENT_PLAYER_LAUNCH".to_string(),
+            cause: Report::of(&HostError::EmptyLaunch {
+                aggregate: "player".to_string(),
+            }),
         },
         HostError::NoRuntime,
         HostError::RuntimeGone,

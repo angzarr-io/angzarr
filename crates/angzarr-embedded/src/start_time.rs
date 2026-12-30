@@ -149,20 +149,22 @@ impl StartTime {
         stream: &StreamKey,
         mut next: u64,
     ) -> Result<u64, StoreError> {
-        let mut at = next;
         loop {
-            let to = at.saturating_add(PAGE);
-            let read = events.read(stream.at(), at, Some(to)).await?;
+            let to = next.saturating_add(PAGE);
+            let mut read = events.read(stream.at(), next, Some(to)).await?;
+            if read.pages.is_empty() {
+                // None yet, or a delete took these: its mark is further on.
+                read = events.read(stream.at(), next, None).await?;
+            }
             for page in &read.pages {
                 if !self.is_older(page) {
                     return Ok(next);
                 }
                 next = page.plain_sequence() + 1;
             }
-            if read.next_sequence <= to {
+            if read.pages.is_empty() || next < to {
                 return Ok(next);
             }
-            at = to;
         }
     }
 

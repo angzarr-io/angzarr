@@ -72,7 +72,7 @@ impl cpb::CommandHandlerService for Held {
 impl cpb::ProjectorService for Held {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async { Ok(cpb::ProjectResponse::default()) })
@@ -204,7 +204,7 @@ async fn each_kind_is_described_unchanged() {
     let host = attached("projector-stock-view", &socket("projector-stock-view")).await;
     let handler = host.projector("projector-stock-view").expect("a projector");
     assert_eq!(handler.descriptor(), projector);
-    let asked = cpb::ProjectRequest::default();
+    let asked = cpb::EventCall::default();
     cpb::ProjectorService::project(&handler, &asked, Deadline::NONE)
         .await
         .expect("projected");

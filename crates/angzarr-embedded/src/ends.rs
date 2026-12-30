@@ -117,7 +117,6 @@ impl Kernel {
                 let book = EventBook {
                     cover: Some(stream.clone()),
                     pages: vec![end],
-                    ..EventBook::default()
                 };
                 let waits = Some(&mut waited);
                 self.wait_for_handlers(store, Some(&book), waits).await;

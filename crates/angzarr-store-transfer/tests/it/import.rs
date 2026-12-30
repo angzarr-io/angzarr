@@ -775,7 +775,6 @@ async fn an_undecodable_payload_in_a_list_or_a_packed_message_crosses_raw() {
     let book = angzarr_ports::angzarr_proto::v1::EventBook {
         cover: Some(stream().to_cover()),
         pages: vec![page(0), page_with(1, garbled())],
-        ..Default::default()
     };
     let listing = Any {
         type_url: "/io.angzarr.v1.EventBook".to_string(),

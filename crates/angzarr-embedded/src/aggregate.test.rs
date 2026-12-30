@@ -133,10 +133,6 @@ mod tx {
         pub correlation_id: Vec<u8>,
         #[prost(uint64, optional, tag = "6")]
         pub causation: Option<u64>,
-        #[prost(uint64, tag = "7")]
-        pub first: u64,
-        #[prost(uint64, tag = "8")]
-        pub next: u64,
         #[prost(uint64, tag = "9")]
         pub emitted: u64,
         #[prost(uint32, tag = "10")]
@@ -270,8 +266,6 @@ mod tx {
                 command_id: ctx.command_id.value.to_vec(),
                 correlation_id: ctx.correlation_id.value.to_vec(),
                 causation: None,
-                first: ctx.head,
-                next: ctx.head + 1,
                 emitted: 1,
                 bumps_seen: state.bumps + 1,
                 bumps_committed: state.bumps,
@@ -352,7 +346,6 @@ mod tx {
         vec![crate::v1::EventBook {
             cover: Some(probe_cover()),
             pages: pages(store, &probe_cover()),
-            ..crate::v1::EventBook::default()
         }]
     }
 
@@ -404,8 +397,6 @@ mod tx {
                 .to_vec(),
                 correlation_id: crate::toys::correlation(6).value.to_vec(),
                 causation: None,
-                first: 0,
-                next: 1,
                 emitted: 1,
                 bumps_seen: 1,
                 bumps_committed: 0,
@@ -423,7 +414,6 @@ mod tx {
             .ready()
             .unwrap();
         let probed = &probes(&probe_book(&store))[1];
-        assert_eq!((probed.first, probed.next), (2, 3));
         assert_eq!((probed.bumps_committed, probed.bumps_seen), (1, 2));
         assert_eq!(
             probed.correlation_id,
@@ -470,7 +460,7 @@ mod tx {
         assert_eq!(seen.correlation_id, correlation(12).value.to_vec());
     }
 
-    /// A handler reads the router's context: the next sequence, whether
+    /// A handler reads the router's context: whether
     /// the stream has history, and the expected sequence its client sent
     /// the command with.
     #[test]
@@ -478,20 +468,20 @@ mod tx {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let probe = |id: u128| command(probe_cover(), Probe {}.into_any()).id(id);
-        let context = |seen: Probed| (seen.first, seen.had_prior_events, seen.expected_sequence);
+        let context = |seen: Probed| (seen.had_prior_events, seen.expected_sequence);
         assert_eq!(
             context(probed(&store, &registry, probe(1), 1)),
-            (0, false, None),
+            (false, None),
             "a new stream"
         );
         assert_eq!(
             context(probed(&store, &registry, probe(2), 2)),
-            (2, true, None),
+            (true, None),
             "a stream with history: the first probe's two events"
         );
         assert_eq!(
             context(probed(&store, &registry, probe(3).expecting(4), 3)),
-            (4, true, Some(4)),
+            (true, Some(4)),
             "sent at the head it read"
         );
     }

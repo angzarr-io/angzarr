@@ -131,8 +131,12 @@ impl cpb::ReactorService for Acting {
         request: &'a cpb::ReactorTrigger,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
-        let events = request.trigger.clone();
-        let answered = self.0.react(&cpb::ReactRequest { events });
+        let trigger = request.trigger.clone().unwrap_or_default();
+        let answered = self.0.react(&cpb::EventCall {
+            cover: trigger.cover.unwrap_or_default(),
+            event: trigger.pages.into_iter().next().unwrap_or_default(),
+            ..Default::default()
+        });
         let answered = answered.map(|answered| cpb::ReactorResponse {
             outputs: answered.outputs,
         });

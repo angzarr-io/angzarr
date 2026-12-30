@@ -9,7 +9,9 @@
 //! scenario has it break a call off by [`BREAKS`] ([`Breaks`]), and keeps it away
 //! by [`AWAY`]: as long as that file is there, it ends as soon as it is started.
 //! By [`GATHERS`] a call that was given everything waits until so many were, and
-//! by [`ONE_ONLY`] the process ends as soon as two were.
+//! by [`ONE_ONLY`] the process ends as soon as two were. It answers no event at the
+//! sequence of [`HOLDS`], and fails for good on one at that of [`FAILS`], as long as
+//! those are there.
 //!
 //! An aggregate answers each command and fact with the one event of its type
 //! ([`TAKES`]), the message's bytes its own; a projector and a policy make
@@ -34,6 +36,7 @@ use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::v1::{self as pb, component_descriptor::Kind, event_page, EventPage};
 use angzarr_embedded::Any;
 use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentConfig, ComponentKindConfig};
+use angzarr_proto_component::calls::EventPart;
 use angzarr_proto_component::v1::command_handler_service_server as commands;
 use angzarr_proto_component::v1::component_service_server as component;
 use angzarr_proto_component::v1::policy_service_server as policy;
@@ -42,7 +45,7 @@ use angzarr_proto_component::v1::reactor_service_server as reactor;
 use angzarr_proto_component::v1::upcaster_service_server as upcaster;
 use angzarr_proto_component::v1::DescribeRequest;
 use tokio::net::{UnixListener, UnixStream};
-use tonic::codegen::tokio_stream::{self, Stream};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt as _};
 use tonic::codegen::{http, Body, Bytes};
 use tonic::{Request, Response, Status, Streaming};
 
@@ -78,6 +81,10 @@ const AWAY: &str = "away";
 const GATHERS: &str = "gathers";
 /// Its file of how it answers of its liveness from the moment that it is up.
 const HEALTH: &str = "health";
+/// Its file of the sequence of the event that it does not answer yet.
+const HOLDS: &str = "holds";
+/// Its file of the sequence of the event that it fails on for good.
+const FAILS: &str = "fails";
 /// Its file that is there if it can do one thing at a time alone.
 const ONE_ONLY: &str = "one-only";
 
@@ -121,6 +128,8 @@ pub(crate) enum When {
     /// without the word that says that it is: nothing here can end the process
     /// between the two and be sure that the answers left it.
     Answered(usize),
+    /// A part of its answer comes, and the call is over so.
+    Begun,
 }
 
 impl Breaks {
@@ -138,6 +147,7 @@ impl Breaks {
             When::Given(parts) => ("given", parts),
             When::Everything => ("everything", 0),
             When::Answered(answers) => ("answered", answers),
+            When::Begun => ("begun", 0),
         };
         let of = self.of.as_deref().unwrap_or("-");
         format!("{when} {count} {of} {}", self.each)
@@ -153,6 +163,7 @@ impl Breaks {
             when: match when {
                 "given" => When::Given(count),
                 "everything" => When::Everything,
+                "begun" => When::Begun,
                 _ => When::Answered(count),
             },
             of: Some(of).filter(|of| *of != "-").map(str::to_string),
@@ -166,7 +177,7 @@ impl Breaks {
 pub(crate) struct Given {
     /// The process that was given it.
     pub(crate) by: u32,
-    /// Which of its calls, from 0.
+    /// Which of its calls, from 0. All that one stream brings is one call.
     pub(crate) call: usize,
     /// The event's sequence; none for a message.
     pub(crate) sequence: Option<u64>,
@@ -265,6 +276,24 @@ impl Child {
     /// Whatever is open is answered.
     pub(crate) fn gathers_no_more(&self) {
         fs().remove_file(&self.file(GATHERS)).expect("removed");
+    }
+
+    /// The event at `sequence` is not answered before it `holds_no_more`.
+    pub(crate) fn holds(&self, sequence: u64) {
+        writes(&self.file(HOLDS), &sequence.to_string());
+    }
+
+    pub(crate) fn holds_no_more(&self) {
+        fs().remove_file(&self.file(HOLDS)).expect("removed");
+    }
+
+    /// It fails for good on the event at `sequence`, until it `fails_no_more`.
+    pub(crate) fn fails(&self, sequence: u64) {
+        writes(&self.file(FAILS), &sequence.to_string());
+    }
+
+    pub(crate) fn fails_no_more(&self) {
+        fs().remove_file(&self.file(FAILS)).expect("removed");
     }
 
     /// Its process ends whenever two calls are open.
@@ -373,13 +402,26 @@ struct Call {
     whole: bool,
 }
 
+/// The number of the next call to it.
+fn next_call() -> usize {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    CALLS.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Whether its file `name` names `sequence`.
+fn names(name: &str, sequence: Option<u64>) -> bool {
+    let named = fs().read_to_string(&shared(name)).ok();
+    sequence.is_some_and(|sequence| named == Some(sequence.to_string()))
+}
+
 impl Call {
-    fn begins() -> Call {
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
+    /// A part of call `number` that is open from here on: all of it, or, of several
+    /// events, one.
+    fn begins(number: usize) -> Call {
         OPEN.fetch_add(1, Ordering::SeqCst);
         let breaks = fs().read_to_string(&shared(BREAKS)).ok();
         Call {
-            number: CALLS.fetch_add(1, Ordering::SeqCst),
+            number,
             breaks: breaks.map(|text| Breaks::read(&text)),
             parts: 0,
             whole: false,
@@ -410,14 +452,18 @@ impl Call {
         if self.breaks_off(When::Everything) {
             std::process::exit(7);
         }
-        let begun = match self.breaks.as_ref().map(|breaks| breaks.when) {
-            Some(When::Answered(begun)) => begun,
+        let when = self.breaks.as_ref().map(|breaks| breaks.when);
+        let unclosed = match when {
+            Some(When::Answered(begun)) => {
+                answer.truncate(begun);
+                Unclosed::Whole
+            }
+            Some(When::Begun) => Unclosed::Begun,
             _ => return Response::new(answer),
         };
-        self.breaks_off(When::Answered(begun));
-        answer.truncate(begun);
+        when.map(|when| self.breaks_off(when));
         let mut response = Response::new(answer);
-        response.extensions_mut().insert(Unclosed);
+        response.extensions_mut().insert(unclosed);
         response
     }
 
@@ -567,17 +613,22 @@ impl Stream for Connections {
 
 /// Marks an answer whose call is over without the status that closes it.
 #[derive(Clone, Copy)]
-struct Unclosed;
+enum Unclosed {
+    /// Its messages are whole.
+    Whole,
+    /// Only a part of the first one comes.
+    Begun,
+}
 
 /// `response`, its closing status withheld where it is marked [`Unclosed`].
 fn unclosed(response: http::Response<tonic::body::Body>) -> http::Response<tonic::body::Body> {
     match response.extensions().get::<Unclosed>() {
-        Some(Unclosed) => response.map(|body| tonic::body::Body::new(Withheld(body))),
+        Some(&how) => response.map(|body| tonic::body::Body::new(Withheld(body, how))),
         None => response,
     }
 }
 
-struct Withheld(tonic::body::Body);
+struct Withheld(tonic::body::Body, Unclosed);
 
 impl Body for Withheld {
     type Data = Bytes;
@@ -589,7 +640,11 @@ impl Body for Withheld {
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, Status>>> {
         let frame = std::task::ready!(Pin::new(&mut self.0).poll_frame(cx));
         let closes = matches!(&frame, Some(Ok(frame)) if frame.is_trailers());
-        Poll::Ready(frame.filter(|_| !closes))
+        let part = |frame: http_body::Frame<Bytes>| match self.1 {
+            Unclosed::Whole => frame,
+            Unclosed::Begun => frame.map_data(|data| data.slice(..data.len() - 1)),
+        };
+        Poll::Ready(frame.filter(|_| !closes).map(|frame| frame.map(part)))
     }
 }
 
@@ -636,7 +691,7 @@ async fn everything<T>(
     mut parts: Streaming<T>,
     mut of: impl FnMut(T) -> (Option<u64>, String, Any),
 ) -> Result<(Call, Vec<(Option<u64>, Any)>), Status> {
-    let mut call = Call::begins();
+    let mut call = Call::begins(next_call());
     let mut given = Vec::new();
     while let Some(part) = parts.message().await? {
         let (sequence, root, payload) = of(part);
@@ -724,36 +779,71 @@ impl commands::CommandHandlerService for Logic {
     }
 }
 
-/// The one event of `book`, a projector's or a policy's.
-fn one_event(book: Option<pb::EventBook>) -> (Option<u64>, String, Any) {
-    let mut book = book.expect("a book");
-    let page = book.pages.pop().expect("an event");
-    let root = hex(book.cover.unwrap_or_default().root.as_ref());
-    let (sequence, event) = event_of(page);
-    (sequence, root, event)
+/// The answers to the events of one stream, each asked for once the last is given.
+type Events<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+/// Each event of `sent`, all of them one call, answered by `answer` with its sequence.
+fn each<P>(
+    sent: Streaming<P>,
+    answer: fn(Option<pb::Sequence>) -> P::Answer,
+) -> Response<Events<P::Answer>>
+where
+    P: EventPart + Send + 'static,
+    P::Answer: Send + 'static,
+{
+    let (number, mut cover) = (next_call(), None);
+    let events = sent.filter_map(move |part| match part {
+        Ok(part) => part.taken(&mut cover).expect("in its place").map(Ok),
+        Err(over) => Some(Err(over)),
+    });
+    let answers = events.then(move |event| async move {
+        let event: cpb::EventCall = event?;
+        let mut call = Call::begins(number);
+        let root = hex(event.cover.root.as_ref());
+        let (sequence, payload) = event_of(event.event.clone());
+        call.given(sequence, &root, &payload);
+        while names(HOLDS, sequence) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        call.gathered().await;
+        if names(FAILS, sequence) {
+            return Err(Status::failed_precondition("it does not take this event"));
+        }
+        drop(call.answers(vec![()]));
+        Ok(answer(event.event.sequence))
+    });
+    Response::new(Box::pin(answers))
 }
 
 #[tonic::async_trait]
 impl projector::ProjectorService for Logic {
+    type ProjectStream = Events<cpb::ProjectResponse>;
+
     async fn project(
         &self,
         request: Request<Streaming<cpb::ProjectRequest>>,
-    ) -> Result<Response<cpb::ProjectResponse>, Status> {
-        let event = |request: cpb::ProjectRequest| one_event(request.events);
-        let (call, _) = everything(request.into_inner(), event).await?;
-        Ok(only(call.answers(vec![cpb::ProjectResponse::default()])))
+    ) -> Result<Response<Self::ProjectStream>, Status> {
+        Ok(each(request.into_inner(), |sequence| {
+            cpb::ProjectResponse {
+                sequence,
+                ..Default::default()
+            }
+        }))
     }
 }
 
 #[tonic::async_trait]
 impl policy::PolicyService for Logic {
+    type ReactStream = Events<cpb::ReactResponse>;
+
     async fn react(
         &self,
         request: Request<Streaming<cpb::ReactRequest>>,
-    ) -> Result<Response<cpb::ReactResponse>, Status> {
-        let event = |request: cpb::ReactRequest| one_event(request.events);
-        let (call, _) = everything(request.into_inner(), event).await?;
-        Ok(only(call.answers(vec![cpb::ReactResponse::default()])))
+    ) -> Result<Response<Self::ReactStream>, Status> {
+        Ok(each(request.into_inner(), |sequence| cpb::ReactResponse {
+            sequence,
+            ..Default::default()
+        }))
     }
 
     async fn handle_refusal(
@@ -762,6 +852,15 @@ impl policy::PolicyService for Logic {
     ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
         Err(Status::internal("it sends nothing that could be refused"))
     }
+}
+
+/// The one event of `book`: its sequence, its stream's root and itself.
+fn one_event(book: Option<pb::EventBook>) -> (Option<u64>, String, Any) {
+    let mut book = book.expect("a book");
+    let page = book.pages.pop().expect("an event");
+    let root = hex(book.cover.unwrap_or_default().root.as_ref());
+    let (sequence, event) = event_of(page);
+    (sequence, root, event)
 }
 
 /// What the event of `trigger` is known by in [`ASKED`] and [`ACTS`].

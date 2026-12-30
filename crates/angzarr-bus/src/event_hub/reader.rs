@@ -376,6 +376,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             pages,
             position,
             next: whole,
+            end: if task.only() { whole } else { end },
             cancellation: task.cancellation.clone(),
             writing,
             deleted,
@@ -533,6 +534,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             pages,
             position: sequence,
             next: asked.head,
+            end: asked.head,
             cancellation: Cancellation::default(),
             writing,
             deleted,
@@ -663,7 +665,15 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             };
             let (ended, answer) = self.through(&stream, &task).await;
             if let (true, Ended::At { end, .. }) = (request.goes_on, &ended) {
-                locked(&self.mail).goes_on(&stream, *end, request.trace.clone());
+                // The end is that of the operator's trace and of nothing else. Where the
+                // store cannot say it, the events that follow are handled all the same,
+                // in traces of their own; and a store that is away fails the read of
+                // them, which is told of.
+                let end = match request.trace {
+                    Some(_) => self.events.goes_to(&stream).await.unwrap_or(*end),
+                    None => *end,
+                };
+                locked(&self.mail).goes_on(&stream, end, request.trace.clone());
             }
             let ended = turn.ended.insert(ended);
             let turned = ended.turned(request.head);

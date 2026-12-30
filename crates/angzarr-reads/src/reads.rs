@@ -6,7 +6,7 @@ use angzarr_coordinator_base::UpcastPages;
 use angzarr_ports::dyn_store::DynReadUntilTime;
 use angzarr_ports::{EventRead, ListStreams, StreamRef};
 use angzarr_proto::uuid::Uuid as StreamUuid;
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_proto::v1::{Cover, EventBook, EventPage};
 
 use crate::{Invalid, Limits, ReadError, Select};
 
@@ -70,26 +70,20 @@ impl<S: ReadPorts> Reads<S> {
         &self.store
     }
 
-    /// GetEvents: the books `query` selects, each within the limits. All carry
-    /// the one next sequence: the one after the last event selected (C-2121),
-    /// whatever more the stream has. There is at least one: when the stream
-    /// holds nothing selected it is empty, and its next sequence is the
-    /// stream's head, 0 for an absent stream.
+    /// GetEvents: the books `query` selects, each within the limits. There is at
+    /// least one: when the stream holds nothing selected it is empty.
     pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(self.stream(query).await?))
     }
 
-    /// The books of `pages`, events that a commit wrote to `stream`, whose head
-    /// is then `head`: as [`events`](Self::events) answers them, with no read of
-    /// the store.
+    /// The books of `pages`, events that a commit wrote to `stream`: as
+    /// [`events`](Self::events) answers them, with no read of the store.
     pub async fn written(
         &self,
         stream: &Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(Stream {
-            next_sequence: next_after(&pages, head),
             pages: self.upcast(&stream.aggregate, pages).await?,
             cover: stream.clone(),
         }))
@@ -146,7 +140,6 @@ impl<S: ReadPorts> Reads<S> {
         let mut pages = slice.pages;
         pages.retain(|page| select.keeps(page));
         Ok(Stream {
-            next_sequence: next_after(&pages, slice.next_sequence),
             pages: self.upcast(stream.aggregate, pages).await?,
             cover,
         })
@@ -168,17 +161,12 @@ impl<S: ReadPorts> Reads<S> {
     /// `stream`'s books: its pages cut within the limits, one empty book
     /// when there is none.
     fn books(&self, stream: Stream) -> Vec<EventBook> {
-        let Stream {
-            cover,
-            pages,
-            next_sequence,
-        } = stream;
+        let Stream { cover, pages } = stream;
         let chunks = self.limits.chunks(pages);
         if chunks.is_empty() {
             return vec![EventBook {
                 cover: Some(cover),
-                next_sequence: Some(Sequence::at(next_sequence)),
-                ..EventBook::default()
+                pages: Vec::new(),
             }];
         }
         chunks
@@ -186,25 +174,15 @@ impl<S: ReadPorts> Reads<S> {
             .map(|pages| EventBook {
                 cover: Some(cover.clone()),
                 pages,
-                next_sequence: Some(Sequence::at(next_sequence)),
-                ..EventBook::default()
             })
             .collect()
     }
 }
 
-/// The next sequence of an answer of `pages`, as stored, of a stream whose head
-/// is `head`: the one after the last of them, or, with none, the head.
-fn next_after(pages: &[EventPage], head: u64) -> u64 {
-    pages.last().map_or(head, |last| last.plain_sequence() + 1)
-}
-
-/// One stream as read, or as written: its pages as selected and upcast, and the
-/// answer's next sequence ([`next_after`]).
+/// One stream as read, or as written: its pages as selected and upcast.
 struct Stream {
     cover: Cover,
     pages: Vec<EventPage>,
-    next_sequence: u64,
 }
 
 #[cfg(test)]
