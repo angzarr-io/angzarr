@@ -49,11 +49,11 @@ const UNBOUND_ROUTER: Tag = Tag {
 /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind, or as rerouted for a
 /// policy or projector of other routing), stopped, and the
 /// component stays registered as the first child described it (C-1128,
-/// angzarr-embedded-host's). A distributed coordinator takes a reconnected
-/// business process's new description instead (decision 14.10).
+/// angzarr-embedded-host's). The coordinator's own program ends at other routing, and
+/// its new start takes the new description (decision 14.10).
 const SHAPE_AT_START: Tag = Tag {
     name: "divergence_shape_at_start",
-    why: "embedded takes a component's shape only at start (decision 14.157)",
+    why: "a component's shape is taken only at start (decision 14.157): one program refuses a child of another routing until it starts anew, and the coordinator's own program ends, for a new start to take it",
 };
 
 /// A message sent to the root that its `(root)` field gives.
