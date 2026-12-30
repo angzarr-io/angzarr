@@ -378,10 +378,14 @@ pub(super) fn shared(fact: &MessageDescriptor, at: &Layer) -> TokenStream {
 }
 
 /// Each fact of `package` that an ingester's call of it is [`shared`] of: that no aggregate
-/// of the package takes, whose call of it would be the same.
+/// of the package takes, whose call of it would be the same. One with a field `send` has no
+/// call, for the call's last step has that name.
 pub(super) fn shared_facts(package: &Package) -> impl Iterator<Item = &MessageDescriptor> {
     let taken = |fact: &MessageDescriptor| package.components.iter().any(|c| c.takes(fact));
-    package.shared_facts.iter().filter(move |fact| !taken(fact))
+    package
+        .shared_facts
+        .iter()
+        .filter(move |fact| !taken(fact) && !outputs::has_a_send(fact))
 }
 
 /// The call `name` of `message`: a step for each field, and the message that they make. It

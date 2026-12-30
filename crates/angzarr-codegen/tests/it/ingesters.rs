@@ -230,6 +230,23 @@ fn a_fact_that_any_aggregate_may_take_is_handed_in_to_the_one_whose_root_is_give
     assert_eq!(layer.matches(started).count(), 2, "{layer}");
 }
 
+/// Why (ruling 534): the last step of a call is `send`, so a call with a step of that name has
+/// two functions `send`, and the layer does not compile. No aggregate here takes the fact and
+/// refuses its field, so the fact is there, without a call, and the client says so.
+#[test]
+fn a_fact_for_any_aggregate_with_a_field_named_send_has_no_call() {
+    let body = "message Sends { RecordNoted record_noted = 1; }";
+    let noted = "message RecordNoted { option (io.angzarr.v1.fact) = {}; string send = 1; }";
+    let source = format!("{}\n{noted}", source(body));
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
+    assert!(!layer.contains("RecordNotedCall"), "{layer}");
+    assert!(!layer.contains("pub fn record_noted("), "{layer}");
+    let said = "`settling.v1.RecordNoted` has no `record_noted` of its own";
+    assert!(layer.contains(said), "{layer}");
+    assert!(layer.contains("pub async fn send_to_any<"), "{layer}");
+}
+
 /// Why: a warning that its author can do nothing about hides the next one.
 #[test]
 fn an_ingester_draws_no_warning() {

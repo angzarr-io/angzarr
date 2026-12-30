@@ -8,7 +8,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use super::{client, ident, layer_item, root};
+use super::{client, ident, layer_item, outputs, root};
 use crate::common::{message_name, root_type_name, snake};
 use crate::error::{CodegenError, ProtoError};
 use crate::model::{Component, refuse_taken};
@@ -18,7 +18,8 @@ use crate::scaffold::Home;
 const OF_THE_CLIENT: &[&str] = &["feed", "new", "within"];
 
 /// The functions of the client, and of a feed's place, that hand in a fact that is there
-/// whole. A fact of such a name has no function of its own: it is handed in by one of these.
+/// whole. A fact of such a name has no function of its own: it is handed in by one of these. Nor has
+/// one that has no call.
 const OF_THE_SENDING: &[&str] = &["send", "send_to", "send_to_any"];
 
 /// A fact that the ingester hands in.
@@ -33,6 +34,8 @@ struct Handed {
     fact: TokenStream,
     /// Whether its type marks the parts of its id.
     is_marked: bool,
+    /// Whether it has a call: one with a field `send` has none.
+    has_call: bool,
     /// The root that the function takes, where no field of the fact names its stream.
     root: Option<TokenStream>,
 }
@@ -223,9 +226,9 @@ fn sending(
 }
 
 impl Handed {
-    /// Whether it has a function of its own name.
+    /// Whether it has a function of its own name, which starts its call.
     fn is_free(&self) -> bool {
-        !OF_THE_SENDING.contains(&self.function.to_string().as_str())
+        self.has_call && !OF_THE_SENDING.contains(&self.function.to_string().as_str())
     }
 
     /// That `client` hands it in, and what it is known by.
@@ -289,6 +292,7 @@ fn handed(
             function: ident(&snake(&name)),
             call: layer_item(fact, &client::fact_call_name(fact), home, paths)?,
             fact: layer_item(fact, &name, home, paths)?,
+            has_call: !outputs::has_a_send(fact),
             is_marked: !crate::model::id_parts(fact).is_empty(),
             doc: format!(" The fact `{name}`."),
             root,

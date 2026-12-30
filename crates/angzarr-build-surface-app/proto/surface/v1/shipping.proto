@@ -157,5 +157,6 @@ message BankFeed {
   };
   message Sends {
     RecordPaid record_paid = 1;
+    surface.alarms.v1.RecordForwarded record_forwarded = 2;
   }
 }

@@ -13,6 +13,14 @@ message RecordAlarm {
   string note = 1;
 }
 
+// That the alarm was sent on. No aggregate of these packages takes it, and its field has the
+// name of a builder's last step: it is sent whole.
+message RecordForwarded {
+  option (io.angzarr.v1.fact) = {};
+
+  string send = 1;
+}
+
 enum Severity {
   SEVERITY_UNSPECIFIED = 0;
   SEVERITY_HIGH = 1;

@@ -248,8 +248,8 @@ directly.
 
 **A name that the generated code has itself** is refused, with an error that names the author's field, message or event:
 nothing is renamed silently. One exception: a message named like a function that sends (`Send`), or, for a handler, like
-another function of its outputs (`Delete`), only has no builder there. Nor has a handler one for a fact that any aggregate
-may take and that has a field `send`. It is sent whole, and the generated text says so.
+another function of its outputs (`Delete`), only has no builder there. Nor has a handler or an ingester one for a fact
+that any aggregate may take and that has a field `send`. It is sent whole, and the generated text says so.
 
 **We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
 same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as

@@ -12,6 +12,7 @@ use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 
 use super::*;
 use crate::bank::Payment;
+use crate::domain::surface::alarms::v1::RecordForwarded;
 use crate::domain::surface::v1::{OrderEvent, RecordPaid};
 
 /// What a payment of `cents` for order `order`, known by `id`, has taken in.
@@ -130,6 +131,23 @@ fn a_whole_fact_is_the_one_that_is_built() {
     assert_eq!(line.unwrap(), DeliveryOutcome::Applied);
     assert_eq!(intake.position("statement"), Some(2_u64));
     assert_eq!(intake.facts(), [paid("t-1", "7", 100), paid("t-2", "7", 5)]);
+}
+
+/// Why (ruling 534): a field `send` leaves such a fact without a builder, whose last step has
+/// that name. It is a fact all the same, so its sender has to have a way to hand it in.
+#[test]
+fn a_fact_with_a_field_named_send_is_handed_in_whole() {
+    let intake = Intake::new();
+    let order = OrderRoot::natural("7").unwrap();
+    let stream = order.clone().stream();
+    let fact = RecordForwarded {
+        send: "on".to_string(),
+    };
+    let bank = feed(&intake);
+    let sent = bank.send_to_any(order, fact.clone(), "f-1").ready();
+    assert_eq!(sent.unwrap(), DeliveryOutcome::Applied);
+    let id = Some("f-1".to_string());
+    assert_eq!(intake.facts(), [TakenIn { id, stream, fact }]);
 }
 
 /// Why (C-2518): a field that nobody gave would be recorded as nothing. Told here, the

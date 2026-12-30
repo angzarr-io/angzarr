@@ -183,8 +183,9 @@ fn no_function(message: &MessageDescriptor) -> String {
     )
 }
 
-/// Whether a field of `fact` is called as the last step of its builder is.
-fn has_a_send(fact: &MessageDescriptor) -> bool {
+/// Whether a field of `fact` is called as the last step of its builder is, so that it can have
+/// none.
+pub(super) fn has_a_send(fact: &MessageDescriptor) -> bool {
     named_in(fact).any(|(_, name)| prost_field(&name) == "send")
 }
 
@@ -198,18 +199,20 @@ fn shared(package: &Package) -> impl Iterator<Item = &MessageDescriptor> {
 /// builder, why. It has a trait to itself, so there is no other place for it.
 pub(super) fn said_of(package: &Package, message: &MessageDescriptor) -> Option<TokenStream> {
     let ty = message_name(message);
-    let why = match package.shared_facts.contains(message) {
+    let (who, why) = match package.shared_facts.contains(message) {
         true if !is_free(message) => {
             let function = function_name(message);
-            format!("`Outputs` has a `{function}` itself")
+            let why = format!("`Outputs` has a `{function}` itself");
+            ("A policy or a reactor", why)
         }
         true if has_a_send(message) => {
-            "the last step of a builder is called `send`, as its field is".to_string()
+            let why = "the last step of a builder is called `send`, as its field is";
+            ("A policy, a reactor or an ingester", why.to_string())
         }
         _ => return None,
     };
     Some(docs(&format!(
-        "A policy or a reactor has no function to build it by, for {why}. It is sent whole: \
+        "{who} has no function to build it by, for {why}. It is sent whole: \
          `send_to_any(root, {ty} {{ .. }})`."
     )))
 }
