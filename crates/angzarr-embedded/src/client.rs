@@ -387,6 +387,28 @@ pub enum ByField {}
 /// `send_to_with` take it, with a root of the client's aggregate.
 pub enum ByRoot {}
 
+/// What a client's `send` and `send_with` ask of a `MessageT`'s [`Takes::Stream`]: that it is
+/// [`ByField`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` marks no stream: name its root, `send_to(root, ..)`",
+    label = "no field of the message is marked as the one that names its stream",
+    note = "with options, `send_to_with(root, ..)`"
+)]
+pub trait NamedByField<MessageT> {}
+
+impl<MessageT> NamedByField<MessageT> for ByField {}
+
+/// What a client's `send_to` and `send_to_with` ask of a `MessageT`'s [`Takes::Stream`]: that
+/// it is [`ByRoot`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` names its stream itself: `send(..)`, with no root",
+    label = "a field of the message names its stream",
+    note = "with options, `send_with(..)`"
+)]
+pub trait NamedByRoot<MessageT> {}
+
+impl<MessageT> NamedByRoot<MessageT> for ByRoot {}
+
 /// A generated `<Aggregate>Client`, and one message that its aggregate takes: how it is sent,
 /// whole or built field by field.
 #[diagnostic::on_unimplemented(
@@ -417,7 +439,7 @@ pub trait Takes<MessageT> {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is no id that this message is sent under",
     label = "not an id of this message",
-    note = "a command's is a UUID; a fact's is its sender's name for it, a `&str`, and `None` \
+    note = "a command's is a UUID; a fact's is its sender's name for it, a text, and `None` \
             only where its type marks the parts of its id"
 )]
 pub trait IdFor<IdT> {
@@ -440,6 +462,18 @@ impl<T: AsRef<str> + ?Sized> IdFor<String> for &T {
 impl<T: AsRef<str> + ?Sized> IdFor<FactName> for &T {
     fn id(self) -> FactName {
         FactName(Some(self.as_ref().to_string()))
+    }
+}
+
+impl IdFor<String> for String {
+    fn id(self) -> String {
+        self
+    }
+}
+
+impl IdFor<FactName> for String {
+    fn id(self) -> FactName {
+        self.into()
     }
 }
 

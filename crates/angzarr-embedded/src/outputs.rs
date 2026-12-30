@@ -50,6 +50,11 @@ pub trait Sendable: DomainMessage {
 
 /// A command or fact type whose `(root)` field names its stream: its
 /// sender names no root.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` marks no stream: name its root, `send_to(root, ..)`",
+    label = "no field of it is marked as the one that names its stream",
+    note = "a fact that any aggregate may take: `send_to_any(root, ..)`"
+)]
 pub trait Rooted: Sendable {
     /// The root its field names: a natural key's
     /// `compute_root(the type's aggregate, the key)`, or a UUID field's value.
@@ -58,6 +63,12 @@ pub trait Rooted: Sendable {
 
 /// A command or fact type marking no root field: its sender names the
 /// stream, by a root of its aggregate ([`Unrooted::Root`]).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` takes no root of its aggregate",
+    label = "not sent by `send_to`",
+    note = "if a field of it names its stream, `send(..)`, with no root",
+    note = "a fact that any aggregate may take: `send_to_any(root, ..)`"
+)]
 pub trait Unrooted: Sendable {
     /// Its aggregate's root type: one per aggregate.
     type Root: AggregateRoot;
@@ -235,6 +246,7 @@ impl IntoBug for RootError {
 /// What a policy's reaction sends, in order, each to the root of its
 /// stream; built by value, so a reaction is a pure function of its event.
 /// `M` is the policy's generated marker ([`Sends`]).
+#[must_use = "nothing is sent of outputs that no reaction answers"]
 pub struct Outputs<M> {
     sent: Vec<Sent>,
     /// The first message that cannot be sent, if any.

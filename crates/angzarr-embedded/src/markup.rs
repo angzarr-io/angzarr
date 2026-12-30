@@ -758,7 +758,8 @@ pub use angzarr_router::cpb::Output;
 /// What a generated client of an aggregate calls with: see
 /// [`client`](super::client).
 pub use super::client::{
-    required, ByField, ByRoot, Call, Client, FactCall, FactName, Filled, IdFor, Refusals, Takes,
+    required, ByField, ByRoot, Call, Client, FactCall, FactName, Filled, IdFor, NamedByField,
+    NamedByRoot, Refusals, Takes,
 };
 
 /// What a generated client of an ingester is made of: see [`ingest`](super::ingest).

@@ -1894,10 +1894,10 @@ impl WalletClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -1914,10 +1914,10 @@ impl WalletClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -1938,10 +1938,10 @@ impl WalletClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -1959,10 +1959,10 @@ impl WalletClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -1973,14 +1973,26 @@ impl WalletClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `Deposit`.
+    /// The command `Deposit`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, Deposit { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn deposit(&self, root: WalletRoot) -> DepositCall {
         DepositCall {
             call: self.0.call().to(root),
             cents: ::std::default::Default::default(),
         }
     }
-    /// The command `Hold`.
+    /// The command `Hold`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, Hold { .. }, id)` names every field, so there the compiler finds
+    /// both.
     pub fn hold(&self, root: WalletRoot) -> HoldCall {
         HoldCall {
             call: self.0.call().to(root),
@@ -1988,7 +2000,13 @@ impl WalletClient {
             buy_in: ::std::default::Default::default(),
         }
     }
-    /// The fact `CaptureHeld`.
+    /// The fact `CaptureHeld`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, CaptureHeld { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn capture_held(&self, root: WalletRoot) -> CaptureHeldCall {
         CaptureHeldCall {
             call: self.0.call().to(root),
@@ -1996,7 +2014,13 @@ impl WalletClient {
             table: ::std::default::Default::default(),
         }
     }
-    /// The fact `RefundCaptured`.
+    /// The fact `RefundCaptured`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, RefundCaptured { .. }, id)` names every field, so there the
+    /// compiler finds both.
     pub fn refund_captured(&self, root: WalletRoot) -> RefundCapturedCall {
         RefundCapturedCall {
             call: self.0.call().to(root),
@@ -2693,10 +2717,10 @@ impl BuyInClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2713,10 +2737,10 @@ impl BuyInClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2737,10 +2761,10 @@ impl BuyInClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2758,10 +2782,10 @@ impl BuyInClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2772,7 +2796,14 @@ impl BuyInClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The fact `RecordSeatRequested`.
+    /// The fact `RecordSeatRequested`, to `root`: a step for each field, then
+    /// `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, RecordSeatRequested { .. }, id)` names every field, so there the
+    /// compiler finds both.
     pub fn record_seat_requested(&self, root: BuyInRoot) -> RecordSeatRequestedCall {
         RecordSeatRequestedCall {
             call: self.0.call().to(root),
@@ -2781,14 +2812,26 @@ impl BuyInClient {
             table: ::std::default::Default::default(),
         }
     }
-    /// The fact `RecordHeld`.
+    /// The fact `RecordHeld`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, RecordHeld { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn record_held(&self, root: BuyInRoot) -> RecordHeldCall {
         RecordHeldCall {
             call: self.0.call().to(root),
             cents: ::std::default::Default::default(),
         }
     }
-    /// The fact `RecordHoldRefused`.
+    /// The fact `RecordHoldRefused`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, RecordHoldRefused { .. }, id)` names every field, so there the
+    /// compiler finds both.
     pub fn record_hold_refused(&self, root: BuyInRoot) -> RecordHoldRefusedCall {
         RecordHoldRefusedCall {
             call: self.0.call().to(root),
@@ -3452,10 +3495,10 @@ impl TableClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3472,10 +3515,10 @@ impl TableClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3496,10 +3539,10 @@ impl TableClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3517,10 +3560,10 @@ impl TableClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3531,7 +3574,13 @@ impl TableClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `JoinTable`.
+    /// The command `JoinTable`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, JoinTable { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn join_table(&self, root: TableRoot) -> JoinTableCall {
         JoinTableCall {
             call: self.0.call().to(root),
@@ -3540,7 +3589,13 @@ impl TableClient {
             buy_in: ::std::default::Default::default(),
         }
     }
-    /// The command `SeatPlayer`.
+    /// The command `SeatPlayer`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, SeatPlayer { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn seat_player(&self, root: TableRoot) -> SeatPlayerCall {
         SeatPlayerCall {
             call: self.0.call().to(root),

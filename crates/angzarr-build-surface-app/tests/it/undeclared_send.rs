@@ -36,17 +36,32 @@ fn a_declared_send_compiles() {
 
 /// A type marking a (root) field is sent with no root (decision 14.150;
 /// C-1100): its root is its field's, so handing it one, even its own
-/// aggregate's, does not compile.
+/// aggregate's, does not compile, and the compiler says which function it is.
 #[test]
 fn a_rooted_send_takes_no_root() {
     let rooted = compile(&reaction(
         "Outputs::new().send_to(wallet.clone(), Hold { cents: 1, wallet: wallet.uuid().clone() })",
     ))
     .expect("a root handed to a rooted send is refused");
-    assert!(
-        rooted.contains("Unrooted") && rooted.contains("Hold"),
-        "{rooted}"
-    );
+    let said =
+        "`angzarr_build_surface_app::domain::surface::v1::Hold` takes no root of its aggregate";
+    for said in [
+        said,
+        "if a field of it names its stream, `send(..)`, with no root",
+    ] {
+        assert!(rooted.contains(said), "{said}: {rooted}");
+    }
+}
+
+/// Why (C-1100): without a root such a message has no stream. An author who forgot it has to
+/// read what to write, not which types have a trait that he never heard of.
+#[test]
+fn a_send_of_a_message_that_marks_no_stream_says_to_name_its_root() {
+    let unrooted = "Outputs::new().send(ReserveStock { booking: booking.to_string() })";
+    let unrooted = compile(&booking(unrooted)).expect("it has no stream");
+    let said = "`angzarr_build_surface_app::domain::surface::v1::ReserveStock` marks no stream: \
+                name its root, `send_to(root, ..)`";
+    assert!(unrooted.contains(said), "{unrooted}");
 }
 
 /// A send the proto does not declare (Payout, a fact of the wallet's the
@@ -112,6 +127,8 @@ fn a_whole_message_and_a_built_one_are_one_chain() {
     assert_eq!(compile(&booking(both)), None);
 }
 
+const ALARM: &str = "angzarr_build_surface_app::domain::surface::alarms::v1::RecordAlarm";
+
 /// Why (C-2146): only the sender knows whom a fact that any aggregate may take is for, and
 /// its root says it.
 #[test]
@@ -128,6 +145,15 @@ fn a_fact_that_any_aggregate_may_take_is_built_with_the_root_of_one() {
     };
     let two = "record_alarm(pot).note(\"a\").send().record_alarm(stock).note(\"b\").send()";
     assert_eq!(alarm(two), None);
+    // Whole, it has a function of its own, which whoever takes another is told of.
+    let whole = "RecordAlarm { note: String::new() }";
+    let imported = |sent: &str| alarm(&sent.replace("RecordAlarm", ALARM));
+    assert_eq!(imported(&format!("send_to_any(pot, {whole})")), None);
+    for sent in [format!("send({whole})"), format!("send_to(pot, {whole})")] {
+        let refused = imported(&sent).expect("neither is for it");
+        let said = "a fact that any aggregate may take: `send_to_any(root, ..)`";
+        assert!(refused.contains(said), "{sent}: {refused}");
+    }
     let nobody = alarm("record_alarm().note(\"a\").send()").expect("it is for nobody");
     assert!(nobody.contains("argument"), "{nobody}");
 }
@@ -179,6 +205,18 @@ fn a_built_message_that_is_not_sent_does_not_compile() {
         first.contains("no method named `record_booking`") && first.contains("ReserveStockCall"),
         "{first}"
     );
+}
+
+/// Why: a chain ends in `send()`, which reads like an act. Outputs that nobody answers with
+/// send nothing, and the message would be lost without a word.
+#[test]
+fn outputs_that_nobody_answers_with_are_told_of() {
+    let dropped = "let first: Outputs<ShipmentBookerSends> = Outputs::new();\n    \
+                   first.reserve_stock(stock).booking(booking).send();\n    \
+                   Outputs::new().record_booking(order).booking(booking).send()";
+    let dropped = format!("#![deny(unused_must_use)]\n{}", booking(dropped));
+    let dropped = compile(&dropped).expect("the first is lost");
+    assert!(dropped.contains("nothing is sent of"), "{dropped}");
 }
 
 /// Why: the difference between the two forms, which the generated text and the page tell the

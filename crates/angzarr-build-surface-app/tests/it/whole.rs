@@ -39,18 +39,25 @@ fn a_whole_message_answers_as_a_built_one() {
 
 /// Why (307, 308): a fact is known by its sender's name for it, and only one whose author
 /// marked the parts of its id goes without; a command's id is a UUID. A wrong one would be
-/// found by the first repeat, which is done twice.
+/// found by the first repeat, which is done twice. A name is a text, borrowed or owned.
 #[test]
 fn a_whole_message_takes_the_id_that_its_type_asks_for() {
     let sale =
         "RecordSale { market: \"m\".to_string(), day: \"d\".to_string(), till: 1, cents: 5 }";
-    for id in ["None", "\"till-7\""] {
+    for id in [
+        "None",
+        "\"till-7\"",
+        "format!(\"till-{}\", 7)",
+        "&format!(\"till-{}\", 7)",
+    ] {
         assert_eq!(
             calling(&format!("market.send({sale}, {id}).await?;")),
             None,
             "{id}"
         );
     }
+    let owned = format!("wallet.send_to(at, {GIFT}, format!(\"gift-{{}}\", 1)).await?;");
+    assert_eq!(calling(&owned), None);
     let none = calling(&format!("wallet.send_to(at, {GIFT}, None).await?;"));
     let none = none.expect("a gift marks none");
     assert!(
@@ -63,19 +70,31 @@ fn a_whole_message_takes_the_id_that_its_type_asks_for() {
 }
 
 /// Why (C-1100): the root is given where the type marks no field for it and nowhere else, as
-/// for a policy's outputs, and it is one of the client's own aggregate.
+/// for a policy's outputs, and it is one of the client's own aggregate. Whoever takes the one
+/// function for the other is told which it is: the types that differ say nothing to him.
 #[test]
 fn a_whole_message_names_its_stream_once() {
-    let twice = calling(&format!("wallet.send_to(at, {HOLD}, id).await?;")).expect("two roots");
-    assert!(
-        twice.contains("ByRoot") && twice.contains("ByField"),
-        "{twice}"
-    );
-    let never = calling(&format!("wallet.send({GIFT}, \"gift-1\").await?;")).expect("no root");
-    assert!(
-        never.contains("ByRoot") && never.contains("ByField"),
-        "{never}"
-    );
+    let of = "angzarr_build_surface_app::domain::surface::v1::";
+    let twice =
+        format!("error[E0277]: `{of}Hold` names its stream itself: `send(..)`, with no root");
+    let never =
+        format!("error[E0277]: `{of}Gift` marks no stream: name its root, `send_to(root, ..)`");
+    for (sent, said) in [
+        (format!("send_to(at, {HOLD}, id)"), &twice),
+        (
+            format!("send_to_with(at, {HOLD}, SendOptions::new(id))"),
+            &twice,
+        ),
+        (format!("send({GIFT}, \"gift-1\")"), &never),
+        (
+            format!("send_with({GIFT}, SendOptions::new(\"gift-1\"))"),
+            &never,
+        ),
+    ] {
+        let refused = calling(&format!("wallet.{sent}.await?;")).expect(&sent);
+        assert!(refused.contains(said), "{sent}: {refused}");
+        assert!(!refused.contains("type mismatch"), "{sent}: {refused}");
+    }
     let other = calling(&format!(
         "wallet.send_to(stock, {GIFT}, \"gift-1\").await?;"
     ));

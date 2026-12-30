@@ -2175,10 +2175,10 @@ impl LedgerClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2195,10 +2195,10 @@ impl LedgerClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2219,10 +2219,10 @@ impl LedgerClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2240,10 +2240,10 @@ impl LedgerClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -2254,55 +2254,55 @@ impl LedgerClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `Post`.
+    /// The command `Post`, to `root`: `send(id)` sends it.
     pub fn post(&self, root: LedgerRoot) -> PostCall {
         PostCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Open`.
+    /// The command `Open`, to `root`: `send(id)` sends it.
     pub fn open(&self, root: LedgerRoot) -> OpenCall {
         OpenCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Four`.
+    /// The command `Four`, to `root`: `send(id)` sends it.
     pub fn four(&self, root: LedgerRoot) -> FourCall {
         FourCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Maybe`.
+    /// The command `Maybe`, to `root`: `send(id)` sends it.
     pub fn maybe(&self, root: LedgerRoot) -> MaybeCall {
         MaybeCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `MaybeBoth`.
+    /// The command `MaybeBoth`, to `root`: `send(id)` sends it.
     pub fn maybe_both(&self, root: LedgerRoot) -> MaybeBothCall {
         MaybeBothCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Batch`.
+    /// The command `Batch`, to `root`: `send(id)` sends it.
     pub fn batch(&self, root: LedgerRoot) -> BatchCall {
         BatchCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Raw`.
+    /// The command `Raw`, to `root`: `send(id)` sends it.
     pub fn raw(&self, root: LedgerRoot) -> RawCall {
         RawCall {
             call: self.0.call().to(root),
         }
     }
-    /// The fact `Arrived`.
+    /// The fact `Arrived`, to `root`: `send(id)` sends it.
     pub fn arrived(&self, root: LedgerRoot) -> ArrivedCall {
         ArrivedCall {
             call: self.0.call().to(root),
         }
     }
-    /// The fact `Swept`.
+    /// The fact `Swept`, to `root`: `send(id)` sends it.
     pub fn swept(&self, root: LedgerRoot) -> SweptCall {
         SweptCall {
             call: self.0.call().to(root),
@@ -3357,10 +3357,10 @@ impl AuditClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3377,10 +3377,10 @@ impl AuditClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3401,10 +3401,10 @@ impl AuditClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3422,10 +3422,10 @@ impl AuditClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -3436,7 +3436,7 @@ impl AuditClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `RunAudit`.
+    /// The command `RunAudit`, to `root`: `send(id)` sends it.
     pub fn run_audit(&self, root: AuditRoot) -> RunAuditCall {
         RunAuditCall {
             call: self.0.call().to(root),

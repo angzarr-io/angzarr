@@ -183,14 +183,35 @@ fn no_function(message: &MessageDescriptor) -> String {
     )
 }
 
+/// Whether a field of `fact` is called as the last step of its builder is.
+fn has_a_send(fact: &MessageDescriptor) -> bool {
+    named_in(fact).any(|(_, name)| prost_field(&name) == "send")
+}
+
 /// Each fact of `package` that any aggregate may take and that has a builder.
 fn shared(package: &Package) -> impl Iterator<Item = &MessageDescriptor> {
-    let sends = |fact: &&MessageDescriptor| {
-        let mut names = named_in(fact);
-        names.any(|(_, name)| prost_field(&name) == "send")
-    };
     let facts = package.shared_facts.iter();
-    facts.filter(move |fact| is_free(fact) && !sends(fact))
+    facts.filter(|fact| is_free(fact) && !has_a_send(fact))
+}
+
+/// What is said at `message` itself: of a fact that any aggregate may take and that has no
+/// builder, why. It has a trait to itself, so there is no other place for it.
+pub(super) fn said_of(package: &Package, message: &MessageDescriptor) -> Option<TokenStream> {
+    let ty = message_name(message);
+    let why = match package.shared_facts.contains(message) {
+        true if !is_free(message) => {
+            let function = function_name(message);
+            format!("`Outputs` has a `{function}` itself")
+        }
+        true if has_a_send(message) => {
+            "the last step of a builder is called `send`, as its field is".to_string()
+        }
+        _ => return None,
+    };
+    Some(docs(&format!(
+        "A policy or a reactor has no function to build it by, for {why}. It is sent whole: \
+         `send_to_any(root, {ty} {{ .. }})`."
+    )))
 }
 
 /// The trait of each fact of `package` that any aggregate may take, after the fact.
@@ -248,7 +269,7 @@ fn builders(whose: &str, doc: &str, sent: &[Sent], at: &Layer) -> TokenStream {
 }
 
 /// `text` as a doc comment, wrapped, a paragraph after each empty line.
-fn docs(text: &str) -> TokenStream {
+pub(super) fn docs(text: &str) -> TokenStream {
     let lines = text.split('\n').flat_map(|paragraph| {
         let wrapped = wrap(paragraph, 80);
         let lines: Vec<String> = wrapped.lines().map(|line| format!(" {line}")).collect();

@@ -636,10 +636,10 @@ impl CatalogClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -656,10 +656,10 @@ impl CatalogClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -680,10 +680,10 @@ impl CatalogClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -701,10 +701,10 @@ impl CatalogClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -715,7 +715,13 @@ impl CatalogClient {
         >>::sent(call, message, options.id_for())
             .await
     }
-    /// The command `ListItem`.
+    /// The command `ListItem`, to `root`: a step for each field, then `send(id)`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is an error that names it, and nothing
+    /// is sent. One that may be left out, a list or a map is found by nobody.
+    /// `send_to(root, ListItem { .. }, id)` names every field, so there the compiler
+    /// finds both.
     pub fn list_item(&self, root: CatalogRoot) -> ListItemCall {
         ListItemCall {
             call: self.0.call().to(root),
