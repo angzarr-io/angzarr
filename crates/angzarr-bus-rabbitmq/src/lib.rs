@@ -59,8 +59,8 @@
 //!   queue](https://www.rabbitmq.com/docs/quorum-queues#delayed-retry), and this is set to
 //!   the longest that the hub asks for ([`Settings::again_after`]). While it waits a message
 //!   is with no copy. So the hub's tries keep their pauses: a stream that stopped is tried
-//!   when its first message is back, once a pause, and one that is held for something that
-//!   is away the hub tries again itself, after its own shorter and rising pauses. What is
+//!   when its first message is back, once a pause by each copy that has one, and one that is
+//!   held for something that is away the hub tries again itself, after its own shorter and rising pauses. What is
 //!   lost: an operator who resumes a stream or mends a handler waits for up to the whole
 //!   delay, and what the hub has handled meanwhile stands in the queue for as long. Servers
 //!   before 4.3 have no such delay; [`RabbitTransport::ensure_queue`] finds out before it makes

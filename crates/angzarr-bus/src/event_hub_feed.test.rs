@@ -107,6 +107,7 @@ impl Feed for Unceasing {
             head: 1,
             pages: Vec::new(),
             trace: None,
+            redelivered: false,
             ticket: Some(()),
         }))
     }

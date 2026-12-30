@@ -20,8 +20,7 @@ checkout of the spec, `cargo local-pins angzarr-project` writes the
 gitignored `[patch]`; there is no other override. Its rev moves only by a
 deliberate spec bump: a patched spec is in the commit hooks' repin set, so
 `cargo local-pins clear` before committing (post-commit patches rust-support
-back). The distributed
-runtime is retired and to be brought back (README, "Retired").
+back).
 
 ## Layout and dependencies
 

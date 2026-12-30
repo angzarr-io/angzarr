@@ -46,6 +46,13 @@ pub struct Notice<T> {
     pub pages: Vec<EventPage>,
     /// The trace that came beside the message; none where none did.
     pub trace: Option<Arc<TraceContext>>,
+    /// Whether the broker brought this message to a copy of the handler before, this one or
+    /// another, whatever became of it there: it was given back, or its copy left or died, and
+    /// may never have looked at it. So it says nothing new of a stream that waits for its
+    /// next try, and starts none; and no copy has to know what another was brought. It is the
+    /// message's: of an event that is put on the broker again it is false. A feed with no
+    /// tickets says false, as does a driver whose broker does not tell it.
+    pub redelivered: bool,
     /// What the message is answered by; none where the feed expects no
     /// answer, as one from the one process that commits the events. A feed with
     /// tickets is a broker's: an event of it may have been handed to another copy
@@ -257,6 +264,7 @@ impl<H: Handler> Taker<H> {
             head,
             pages,
             trace,
+            redelivered,
             ticket,
         } = notice;
         let due = ticket.map(|ticket| -> Box<dyn Reply> {
@@ -275,7 +283,7 @@ impl<H: Handler> Taker<H> {
                 due.give(Answer::Left);
                 return;
             }
-            match mail.pause(&stream, head, self.time.steady()) {
+            match mail.pause(&stream, (head, redelivered), self.time.steady()) {
                 Some(Early { left, held }) => {
                     let left = TimeLimit::from(left).into();
                     // One that was given back before is still the one message.
@@ -288,7 +296,7 @@ impl<H: Handler> Taker<H> {
                     }
                 }
                 None => {
-                    let one_too_many = mail.came(&stream, head, due);
+                    let one_too_many = mail.came(&stream, (head, redelivered), due);
                     drop(mail);
                     if one_too_many {
                         self.handler.skipped(&stream, &[head.saturating_sub(1)]);

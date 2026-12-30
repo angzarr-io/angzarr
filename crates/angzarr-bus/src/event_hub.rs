@@ -92,7 +92,11 @@
 //! remembers, in memory alone, when its stream's next try is due, and a message that
 //! comes sooner and is nothing new is asked for again for the time left, and no turn is
 //! made for it. An event that is new causes a try at once, and so do a backfill, a put
-//! back and a caller. While a stream is held because what the handler needs is away, every
+//! back and a caller. New is one past all that the hub let go of, in a message that the
+//! broker brought to no copy before ([`Notice::redelivered`]). So one whose copy died before
+//! it looked at it waits with its stream, for that delay at most; for about two of them
+//! where the broker has the one delay for every message, as RabbitMQ has: given back
+//! shortly before the next try is due, it comes a whole delay later. While a stream is held because what the handler needs is away, every
 //! message of it is given back so, a new one too: the hub tries again by itself. So a
 //! message keeps a place in the [`Prefetch`] only for as long as its stream has a turn
 //! or is due for one, and a stream that waits takes none from another.
@@ -122,6 +126,11 @@
 //! the newer copies' aggregate away from the consumer until one of them opens its own
 //! again. What is published for that aggregate meanwhile no copy is brought: each such
 //! event waits for its stream's next one, or for a backfill.
+//!
+//! Each copy remembers for itself when the next try of a stream that stopped is due, so an
+//! event that keeps failing is tried once a delay by each copy that is brought a message of
+//! its stream. What only another copy was brought causes none sooner: the broker says that it
+//! was brought before. A copy that knows of no stop yet tries once itself.
 //!
 //! What no broker brings, but a copy's own save told it, no other copy is told of. Where
 //! several use the store each looks for that every ten seconds

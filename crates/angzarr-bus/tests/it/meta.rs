@@ -60,6 +60,11 @@ caught! {
         Traceless: "the trace it was sent with",
         TracelessAgain: "the trace it was sent with",
     }
+    a_message_says_whether_any_copy_was_brought_it_before {
+        SaysFirst: "it was brought before",
+        SaysAgain: "nobody was brought it",
+        SentIsDone: "never came: the message that a copy gave back",
+    }
     only_a_message_that_is_done_is_forgotten {
         SentIsDone: "never came: what had no answer",
         DoneIsKept: "in the order of its stream",

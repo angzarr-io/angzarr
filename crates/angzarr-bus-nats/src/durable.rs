@@ -141,7 +141,10 @@ impl Feed for DurableFeed {
     /// A copy that cannot be read is logged ([`UNREADABLE`](crate::UNREADABLE)),
     /// each time it comes.
     async fn next(&self) -> Result<Brought<Ticket>, NatsError> {
-        let (message, acker) = self.pulled().await?.split();
+        let pulled = self.pulled().await?;
+        // The server counts its deliveries for the consumer, to whichever copy.
+        let redelivered = pulled.info().is_ok_and(|info| info.delivered > 1);
+        let (message, acker) = pulled.split();
         let ticket = self.held.ticket(acker);
         Ok(match read(&self.prefix, &message) {
             Ok((stream, page)) => Brought::Notice(Notice {
@@ -153,6 +156,7 @@ impl Feed for DurableFeed {
                     .into_iter()
                     .collect(),
                 trace: trace::of(&message).map(Arc::new),
+                redelivered,
                 ticket: Some(ticket),
             }),
             Err(event) => {

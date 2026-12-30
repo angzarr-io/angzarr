@@ -33,6 +33,8 @@ struct Owed {
     head: u64,
     /// As of [`Behind::look`].
     look: bool,
+    /// As of [`Behind::unknown`].
+    unknown: bool,
     /// The failure its next attempt follows.
     hold: Option<Hold>,
     /// It does not run before the hold is over.
@@ -47,6 +49,7 @@ impl Owed {
         Owed {
             head,
             look: false,
+            unknown: false,
             hold: None,
             held: false,
             at_once: false,
@@ -59,6 +62,7 @@ impl Owed {
             stream: stream.clone(),
             head: self.head,
             look: self.look,
+            unknown: self.unknown,
             hold: self.hold.clone(),
         }
     }
@@ -71,6 +75,7 @@ fn merged(before: Option<Owed>, since: Option<Owed>) -> Option<Owed> {
         (Some(before), Some(since)) => Some(Owed {
             head: before.head.max(since.head),
             look: before.look || since.look,
+            unknown: before.unknown || since.unknown,
             held: before.held && !since.at_once,
             at_once: before.at_once || since.at_once,
             ..before
@@ -187,6 +192,7 @@ impl<C> Lanes<C> {
         let lane = self.lanes.entry(stream.clone()).or_default();
         let told = Owed {
             look: from == head,
+            unknown: head == 0,
             at_once,
             ..Owed::to(head)
         };
@@ -294,8 +300,9 @@ impl<C> Lanes<C> {
     /// What `stream` was given came to `how`. What it was told of since then
     /// is worth another turn: who told of it may have left something that the
     /// step, near its end, did not see. Only events that a stopped step let go of
-    /// are not ([`Outcome::Stopped`]). What no hold is to keep waiting ([`Lanes::notice`])
-    /// has it run again at once, though it is to be held.
+    /// are not ([`Outcome::Stopped`]), unless one of those who told knew of no event
+    /// ([`Behind::unknown`]). What no hold is to keep waiting ([`Lanes::notice`]) has it
+    /// run again at once, though it is to be held.
     pub(super) fn finished(&mut self, stream: &Cover, how: Outcome) {
         let Some((before, since)) = self.back(stream) else {
             return;
@@ -303,7 +310,9 @@ impl<C> Lanes<C> {
         let owed = match how {
             Outcome::At { next, end } if next < end => merged(Some(Owed::to(end)), since),
             Outcome::At { .. } | Outcome::Parked => since,
-            Outcome::Stopped { let_go, .. } => since.filter(|owed| owed.head > let_go.end),
+            Outcome::Stopped { let_go, .. } => {
+                since.filter(|owed| owed.unknown || owed.head > let_go.end)
+            }
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 let held = !since.as_ref().is_some_and(|owed| owed.at_once);

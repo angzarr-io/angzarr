@@ -88,7 +88,7 @@ impl Diagnostic for Wrong {
                 variable,
                 ("value", self.value.as_str().into()),
                 ("placeholder", crate::addresses::AGGREGATE.into()),
-                ("example", crate::addresses::PATTERN.into()),
+                ("example", crate::addresses::pattern().into()),
             ],
             _ => vec![variable, ("value", self.value.as_str().into())],
         }

@@ -384,6 +384,7 @@ impl Feed for Broker {
             head: sequence + 1,
             pages: events,
             trace: self.trace.clone(),
+            redelivered: false,
             ticket: Some(sequence),
         }))
     }

@@ -30,6 +30,9 @@ pub enum Flaw {
     /// A message loses its trace, or has it no more when it comes again.
     Traceless,
     TracelessAgain,
+    /// A message that comes again says that it is the first time, or one says so of none.
+    SaysFirst,
+    SaysAgain,
     /// A message asks for no answer.
     NoTicket,
     /// What is asked for again comes at once, or never.
@@ -305,6 +308,7 @@ impl Copy {
         let page = message.page.clone();
         let loses = has(Flaw::Traceless) || (has(Flaw::TracelessAgain) && !first);
         let trace = message.trace.clone().filter(|_| !loses);
+        let redelivered = has(Flaw::SaysAgain) || (!first && !has(Flaw::SaysFirst));
         state.turn += 1;
         if has(Flaw::SentIsDone) || dropped {
             state.messages.remove(&number);
@@ -315,6 +319,7 @@ impl Copy {
                 head: sequence + 1,
                 pages,
                 trace: trace.clone(),
+                redelivered,
                 ticket: (!has(Flaw::NoTicket)).then_some(number),
             })
         };

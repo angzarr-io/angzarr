@@ -237,6 +237,7 @@ async fn told<F: Feed>(feed: &Kept<F>) -> (u8, EventPage, F::Ticket) {
         head,
         mut pages,
         trace: _,
+        redelivered: _,
         ticket,
     } = brought;
     let page = pages.pop().expect("a message carries its event");
@@ -324,6 +325,54 @@ pub async fn a_message_brings_the_trace_it_was_sent_with_each_time(broker: impl 
             copy.answer(ticket, answer).await;
         }
     }
+}
+
+/// Why (ruling 634): a stream that waits for its next try is tried at once for an event that
+/// is new, and for nothing else. Which message says something new only the broker can tell:
+/// another copy may have given it back, or have died with it.
+pub async fn a_message_says_whether_any_copy_was_brought_it_before(broker: impl Broker) {
+    let broker = made(broker, SOON).await;
+    let first = copy(&broker, Prefetch::default()).await;
+    for sequence in 0..2 {
+        broker.publish(&ledger(1), &event(sequence)).await;
+    }
+    let mut tickets = Vec::new();
+    for sequence in 0..2 {
+        let (redelivered, at, ticket) = soon(&broker, "each event", said(&first)).await;
+        assert_eq!(
+            (redelivered, at),
+            (false, sequence),
+            "nobody was brought it"
+        );
+        tickets.push(ticket);
+    }
+    let with_the_copy = tickets.pop();
+    for ticket in tickets {
+        first.answer(ticket, Answer::Again(SOON)).await;
+    }
+    let what = "the message that a copy gave back";
+    let (redelivered, at, given_back) = soon(&broker, what, said(&first)).await;
+    assert_eq!((redelivered, at), (true, 0), "it was brought before");
+    drop((given_back, with_the_copy, first));
+
+    let other = copy(&broker, Prefetch::default()).await;
+    for _ in 0..2 {
+        let what = "what a copy had as it ended";
+        let (redelivered, _, ticket) = soon(&broker, what, said(&other)).await;
+        assert!(redelivered, "it was brought before, to another");
+        other.answer(ticket, Answer::Done).await;
+    }
+}
+
+/// What the message that `copy` is brought next says of itself: whether it was brought before,
+/// and which event it is of; and its ticket.
+async fn said<F: Feed>(copy: &Kept<F>) -> (bool, u64, F::Ticket) {
+    let notice = match taken(copy).await {
+        Brought::Notice(notice) => notice,
+        Brought::Unreadable(unreadable) => panic!("it is whole: {:?}", unreadable.event),
+    };
+    let ticket = notice.ticket.expect("a broker expects an answer");
+    (notice.redelivered, notice.head - 1, ticket)
 }
 
 /// Why (BUS-FEED-003, C-2369): the broker forgets what is done, and nothing else.
@@ -637,6 +686,7 @@ macro_rules! bus_contract {
             a_message_brings_its_stream_its_event_and_a_ticket,
             a_message_asked_for_again_comes_with_its_event_and_no_sooner,
             a_message_brings_the_trace_it_was_sent_with_each_time,
+            a_message_says_whether_any_copy_was_brought_it_before,
             only_a_message_that_is_done_is_forgotten,
             what_a_copy_leaves_is_anothers_with_no_delay,
             two_copies_share_the_messages,
