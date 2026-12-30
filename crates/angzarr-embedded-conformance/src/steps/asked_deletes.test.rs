@@ -1,5 +1,5 @@
 //! A person's request that a stream is deleted (`Kernel::delete_stream`): what
-//! it answers and leaves (C-1722, C-2281, C-2575), what its mark carries (C-2280, each an
+//! it answers and leaves (C-1722, C-2281, C-2575, C-2576), what its mark carries (C-2280, each an
 //! end's too), and what a caller who waits for a handler is told of one (C-1550); and that of a handler in another process (C-2313).
 
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use crate::tests::ended_streams::{self, ends};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, depth, locked, Arm, Reaction, Root};
 use crate::tests::processed::Midway;
-use crate::tests::world::{cause_of, root, Coordinator};
+use crate::tests::world::{cause_of, root, Coordinator, Remote};
 
 /// The fact that `OrderClosure` answers a delete with, and its stream.
 const CLOSED: &str = "RecordOrderClosed";
@@ -179,6 +179,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2576
+    given(
+        r#"^the application is a delete build, and its aggregate "(\w+)" has moved to another process, which leaves "\w+" "([\w-]+)" in the store here$"#,
+        |w, c| {
+            w.aggregates.remove(c.text(0)).expect("it had it");
+            w.remotes.insert(c.arg(0), Remote::default());
+            let left = w.cover(c.text(0), c.text(1));
+            assert_eq!(w.pages(&left).len(), 3, "the Background's");
+            done()
+        },
+    ),
+    then(r#"^"table" "([\w-]+)" holds its events$"#, |w, c| {
+        let table = w.cover("table", c.text(0));
+        assert_eq!(w.pages(&table).len(), 3);
+        assert!(!is_gone(w, &table));
+        done()
+    }),
     // C-2280
     given(
         r#"^the application is a delete build, and a policy "(\w+)" follows "order"$"#,

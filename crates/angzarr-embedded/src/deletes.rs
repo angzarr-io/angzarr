@@ -49,7 +49,12 @@ impl Kernel {
     ///
     /// The aggregate may be one that the application has given up, which no component has,
     /// here or elsewhere: its stream is deleted as any other if `store` has it, and a
-    /// projector that still follows it is told. No handler deletes such a stream.
+    /// projector here that still follows it is told. No handler deletes such a stream.
+    ///
+    /// **Ask the newest, full program.** An older copy during a release, or a build without
+    /// the component, cannot tell that its aggregate is not given up. It deletes the stream,
+    /// and a handler that only another program has is not told: it goes on showing what was
+    /// deleted. If such a program was asked, run a catch-up in the full one.
     ///
     /// **Enabled by the `purge` feature, visible in every build.** Without the feature a
     /// stream that holds events keeps them, and the call says so
@@ -60,7 +65,8 @@ impl Kernel {
     ///
     /// Nothing is removed: a request that is wrong (INVALID_ARGUMENT, naming
     /// its field), one that names handlers to wait for (UNIMPLEMENTED), an
-    /// aggregate that nobody has, of which `store` has no such stream,
+    /// aggregate that another process has, or that nobody has and of which `store` has no
+    /// such stream,
     /// `ANGZARR_REASON_PURGE_NOT_ENABLED`, and the store's own failure.
     pub async fn delete_stream<S: Store + Purge>(
         &self,
@@ -95,7 +101,8 @@ impl Kernel {
         let (stream, id) = checked(request)?;
         let unknown = || coded(&unknown_aggregate(&stream.aggregate));
         let is_owned = self.registry().handler(&stream.aggregate).is_some();
-        if !is_owned && request.produced.is_some() {
+        let is_elsewhere = self.registry().elsewhere(&stream.aggregate).is_some();
+        if !is_owned && (is_elsewhere || request.produced.is_some()) {
             return Err(unknown());
         }
         let expected = request.expected_sequence.map(|expected| expected.sequence);

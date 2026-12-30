@@ -174,9 +174,12 @@ A caller who was waiting for a handler of an event may hear *deleted*, though th
 A build that cannot delete answers with an error.
 
 **An aggregate that the application has given up** has no component any more, but its streams may still have to go. An operator
-deletes one by the same call, if the store has it; else the name may be mistyped, and he gets an error. Nobody declares an aggregate as given up.
-No business code is asked first, as there is none. Of its handlers only a projector can still be there, and it is told as usual: a policy or a reactor
+deletes one by the same call, if the store has it; else the name may be mistyped, and he gets an error. He gets one too for an aggregate that
+another process has. Nobody declares an aggregate as given up.
+No business code is asked first, as there is none. Of its handlers only a projector can still be there, and that of the program that is asked is told: a policy or a reactor
 of an aggregate that nobody has keeps the program from starting.
+**Warning: ask the newest, full program.** An older copy during a release, or a build without the component, cannot tell that the aggregate is not given up.
+It deletes the stream, and a projector that only another program has is not told and goes on showing it. If such a program was asked, run a catch-up in the full one.
 
 **Who asked.** A call that ends or deletes a stream brings an id, as a client's command does, and may bring a correlation;
 without one, its id is the correlation. The end or the delete names that id as its cause. A handler's delete has both from its

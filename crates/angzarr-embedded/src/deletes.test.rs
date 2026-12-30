@@ -234,6 +234,26 @@ mod deleted {
         }
     }
 
+    /// Why (C-2576): an aggregate that moved to another process is not given up. A store
+    /// that two share, or that is from before the move, still holds its streams here.
+    #[test]
+    fn a_stream_of_an_aggregate_that_another_process_has_is_not_deleted_here() {
+        let (store, _) = kept(|settings| settings);
+        let mut moved = crate::Registry::new();
+        let there = crate::Remote::new(crate::toys::Elsewhere);
+        moved.remote("account", there).unwrap();
+        let kernel = Kernel::new(Settings::new(Arc::new(moved)));
+        let before = pages(&store, &cover("account", 1));
+        let refused = kernel.delete_stream(&store, &asks(7)).ready();
+        let refused = refused.expect_err("its owner is elsewhere");
+        let unknown = "angzarr-embedded-malformed-unknown-aggregate";
+        assert_eq!(
+            (refused.code, &*refused.key),
+            (Code::InvalidArgument, unknown)
+        );
+        assert_eq!(pages(&store, &cover("account", 1)), before);
+    }
+
     /// Why (C-1903): who looks for a stream that is gone finds in the log that
     /// it was deleted on request, and what every other request came to.
     #[test]

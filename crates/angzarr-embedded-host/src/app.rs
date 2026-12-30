@@ -424,6 +424,9 @@ impl<R: Stores> App<R> {
     /// [`Purge::purge`](angzarr_embedded::Purge::purge) on [`App::stores`]' store, which
     /// knows of none of the App's conditions.
     ///
+    /// **A stream of an aggregate that was given up is to be deleted by the newest, full
+    /// program**, for only its own handlers are told ([`Kernel::delete_stream`]).
+    ///
     /// **Enabled by the `purge` feature, visible in every build**: without it a stream
     /// that holds events keeps them, and the call is refused
     /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`). The feature reaches the SQLite store; a
