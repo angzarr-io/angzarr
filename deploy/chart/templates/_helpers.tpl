@@ -40,7 +40,7 @@ inside: (dict "root" $ "component" name "is" its entry). */}}
   value: {{ .root.Values.stopSeconds }}s
 {{- end }}
 
-{{/* How others find an aggregate, by the name of its component. */}}
+{{/* How others find an aggregate: its entry is named agg- and the name of its streams. */}}
 {{- define "angzarr.service" -}}
 apiVersion: v1
 kind: Service

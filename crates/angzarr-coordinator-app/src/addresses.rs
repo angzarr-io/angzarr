@@ -11,9 +11,17 @@ use crate::settings::name;
 /// What an aggregate's name stands for in the pattern.
 pub const AGGREGATE: &str = "{aggregate}";
 
-/// The pattern, unless it is set: a service for each aggregate, `agg-` before its
-/// name.
-pub const PATTERN: &str = "http://agg-{aggregate}:50051";
+/// The service of the aggregate whose streams are named `aggregate`, by which the others
+/// find its pod, and as which the pod is told of: `agg-` before their name. Its component's
+/// name may be another, which the others do not know.
+pub fn service(aggregate: &str) -> String {
+    format!("agg-{aggregate}")
+}
+
+/// The pattern, unless it is set: each aggregate's own [`service`].
+pub fn pattern() -> String {
+    format!("http://{}:50051", service(AGGREGATE))
+}
 
 /// The pattern, and what stands in its place for single aggregates, by what a
 /// variable's name says of them.
@@ -44,7 +52,7 @@ impl Addresses {
         let set = told.iter().map(|(name, value)| (name, value.trim()));
         let set = set.filter(|(_, value)| !value.is_empty());
         let mut addresses = Addresses {
-            pattern: PATTERN.to_string(),
+            pattern: pattern(),
             own: BTreeMap::new(),
         };
         let mut wrong = Vec::new();

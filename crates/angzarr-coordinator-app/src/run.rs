@@ -21,6 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
+use crate::addresses;
 use crate::bus::{self, Joined};
 use crate::deletes::Deletes;
 use crate::drained;
@@ -452,6 +453,16 @@ impl Has<'_> {
     }
 }
 
+/// The name under which the component of `descriptor` sends what is measured and traced:
+/// an aggregate's is that of the [`service`](addresses::service) by which the others find
+/// it, any other's its own.
+fn sent_as(descriptor: &ComponentDescriptor) -> String {
+    match &descriptor.kind {
+        Some(Kind::Aggregate(owns)) => addresses::service(&owns.aggregate),
+        _ => descriptor.name.clone(),
+    }
+}
+
 /// The application of what is coordinated, started, once the database is there, and the
 /// business process, which says what component it is.
 async fn started(
@@ -470,12 +481,7 @@ async fn started(
     let descriptor = descriptor.ok_or_else(|| report(AppError::NothingInside))?;
     let has = Has::of(&descriptor);
     if let Some(telemetry) = telemetry {
-        // An aggregate's service, by which the others find it too (src/addresses.rs).
-        let name = match has.is_called() {
-            true => format!("agg-{}", descriptor.name),
-            false => descriptor.name.clone(),
-        };
-        opened.sends(telemetry, &name);
+        opened.sends(telemetry, &sent_as(&descriptor));
     }
     if is_inside || !has.is_called() {
         has.finds_others(&mut registry, settings, on)?;
@@ -592,3 +598,7 @@ async fn stopped(
     };
     tokio::join!(store::closed(&opened.pool, left(), time), last);
 }
+
+#[cfg(test)]
+#[path = "run.test.rs"]
+mod tests;

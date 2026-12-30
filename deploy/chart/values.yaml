@@ -1,6 +1,7 @@
 # One entry for each component of the application, and that is all that has to be
 # said. The entry's name is the name of its Deployment, its Service and its pods, and
-# other components find an aggregate by it: agg-<aggregate>, as agg-order.
+# other components find an aggregate by it: agg- and the name of its streams, as agg-order
+# (`aggregate: {aggregate: "order"}` in its declaration, not its component_name).
 #
 # components:
 #   agg-order:
