@@ -65,7 +65,6 @@ fn trigger_book() -> pb::EventBook {
     pb::EventBook {
         cover: Some(stream("buyin", None, 7)),
         pages: vec![buyin_page(2, 6), buyin_page(3, 7)],
-        ..Default::default()
     }
 }
 

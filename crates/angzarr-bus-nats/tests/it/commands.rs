@@ -82,8 +82,6 @@ fn recorded(stream: &Cover, payload: Any) -> Accepted {
                 body: Some(event_page::Body::Event(payload)),
                 serialization: None,
             }],
-            next_sequence: Some(Sequence::at(4)),
-            snapshot: None,
         }),
         delivery: DeliveryOutcome::Applied.into(),
     }

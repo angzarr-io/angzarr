@@ -3,7 +3,7 @@
 
 use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
 use angzarr_proto::time::StoredInstant;
-use angzarr_proto::v1::{Cover, Sequence};
+use angzarr_proto::v1::{Cover, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
@@ -132,15 +132,13 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
 }
 
 impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
-    /// What the writer answers of `stream`'s events from `from` on, before `to`:
-    /// its next sequence is the one after the last of them, and with none, the
-    /// stream's end.
+    /// What the writer answers of `stream`'s events from `from` on, before `to`.
     async fn part(
         &self,
         stream: StreamRef<'_>,
         from: u64,
         to: Option<u64>,
-    ) -> Result<Slice, StoreError> {
+    ) -> Result<Vec<EventPage>, StoreError> {
         let request = Request::new(Query {
             cover: Some(stream.to_cover()),
             selection: Some(query::Selection::Range(SequenceRange {
@@ -154,16 +152,15 @@ impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
             .await
             .map_err(|status| unavailable(&status))?
             .into_inner();
-        let mut part = Slice::default();
+        let mut pages = Vec::new();
         while let Some(book) = books
             .message()
             .await
             .map_err(|status| unavailable(&status))?
         {
-            part.next_sequence = book.next_sequence.map_or(0, |next| next.sequence);
-            part.pages.extend(book.pages);
+            pages.extend(book.pages);
         }
-        Ok(part)
+        Ok(pages)
     }
 }
 
@@ -174,20 +171,15 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let mut slice = self.part(stream, from, to).await?;
-        if let Some(to) = to.filter(|to| !slice.pages.is_empty() && slice.next_sequence == *to) {
-            // Filled up to where it was to stop: a read of nothing from there
-            // says where the stream ends.
-            slice.next_sequence = self.part(stream, to, Some(to)).await?.next_sequence;
-        }
-        // The last event's time is known only when the read reached it.
-        slice.last_recorded_at = slice
-            .pages
-            .last()
-            .filter(|page| page.plain_sequence() + 1 == slice.next_sequence)
-            .and_then(|page| page.meta.as_ref()?.recorded_at)
-            .map(|at| at.nearest());
-        Ok(slice)
+        let pages = self.part(stream, from, to).await?;
+        // Filled up to where it was to stop, it does not say what comes after.
+        let met_the_end = |page: &&EventPage| to.is_none_or(|to| page.plain_sequence() + 1 < to);
+        let last = pages.last().filter(met_the_end);
+        let recorded = last.and_then(|page| page.meta.as_ref()?.recorded_at.as_ref());
+        Ok(Slice {
+            last_recorded_at: recorded.map(|at| at.nearest()),
+            pages,
+        })
     }
 
     /// Every stream of `aggregate` that the listing names: no deleted one

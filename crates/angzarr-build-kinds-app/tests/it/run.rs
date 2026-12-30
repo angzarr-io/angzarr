@@ -82,8 +82,8 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             // the tally handed each of the ledger's events as the bus hands
             // it, one at a time.
             "swapped",
-            "tally: 1 events from ledger",
-            "tally: 1 events from ledger",
+            "tally: an event from ledger",
+            "tally: an event from ledger",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
             "hand-written policy: 842b6f4bb633525aa42505289c41f3e9",

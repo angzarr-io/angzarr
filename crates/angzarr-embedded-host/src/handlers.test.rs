@@ -54,11 +54,11 @@ impl View {
 impl ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.clone().unwrap_or_default().pages;
+            let pages = [request.event.clone()];
             let sequences = pages.iter().map(|page| page.plain_sequence());
             self.sequences.lock().unwrap().extend(sequences);
             let types = pages.iter().filter_map(|page| {

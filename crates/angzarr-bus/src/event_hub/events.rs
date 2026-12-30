@@ -31,7 +31,8 @@ pub struct Events<S> {
 pub(super) enum Read {
     /// Nothing: the position is the stream's end.
     End,
-    /// These events, and how far the stream goes as far as was read.
+    /// These events, and how far the stream goes as far as was read: one past the last
+    /// event that was, one past these if more of it was read.
     Book(Pages, u64),
 }
 
@@ -74,6 +75,12 @@ impl<S> Events<S> {
 }
 
 impl<S: EventRead> Events<S> {
+    /// How far `stream` goes: what an operator's act has handled, and nobody told of,
+    /// is all that there is.
+    pub(super) async fn goes_to(&self, stream: &StreamKey) -> Result<u64, StoreError> {
+        Ok(self.store.head(stream.at()).await?.next_sequence)
+    }
+
     /// `stream`'s next events from the position `from`, at most `most`. `told`
     /// is how far the stream goes as the hub was told: an end before that is no end yet.
     ///
@@ -90,37 +97,31 @@ impl<S: EventRead> Events<S> {
         most: u64,
         told: u64,
     ) -> Result<Read, StoreError> {
-        let mut at = from;
-        let mut span = most;
-        loop {
-            let to = at.saturating_add(span);
-            let read = self.store.read(stream.at(), at, Some(to)).await?;
-            let end = read.next_sequence;
-            if let Some(first) = read.pages.first() {
-                let cut = first.plain_sequence().saturating_add(most);
-                let run = run_from(from, read.pages);
-                let run = run.take_while(|page| page.plain_sequence() < cut);
-                let mut book = Pages::from(from);
-                book.add(run.map(payload::shared));
-                book.read = true;
-                return match book.pages.is_empty() {
-                    true => Err(lost(stream, from)),
-                    false => Ok(Read::Book(book, end)),
-                };
-            }
-            if end <= to {
-                // A purge leaves its tombstone, so an end past `from` with
-                // nothing before it is events lost.
-                if from < end {
-                    return Err(lost(stream, from));
-                }
-                return match from < told {
-                    true => Err(StoreError::transient(missing(stream, from))),
-                    false => Ok(Read::End),
-                };
-            }
-            // No event here and one further on: a purge deleted these.
-            (at, span) = (to, PAGE);
+        // One more than is handed, where nobody told of it: whether the stream goes on
+        // is to be known.
+        let known = from.saturating_add(most) < told;
+        let to = from.saturating_add(most).saturating_add(u64::from(!known));
+        let mut read = self.store.read(stream.at(), from, Some(to)).await?;
+        if read.pages.is_empty() {
+            // Nothing yet, or a purge deleted these: its tombstone is further on.
+            read = self.store.read(stream.at(), from, None).await?;
+        }
+        let (Some(first), Some(last)) = (read.pages.first(), read.pages.last()) else {
+            return match from < told {
+                true => Err(StoreError::transient(missing(stream, from))),
+                false => Ok(Read::End),
+            };
+        };
+        let end = last.plain_sequence().saturating_add(1);
+        let cut = first.plain_sequence().saturating_add(most);
+        let run = run_from(from, read.pages);
+        let run = run.take_while(|page| page.plain_sequence() < cut);
+        let mut book = Pages::from(from);
+        book.add(run.map(payload::shared));
+        book.read = true;
+        match book.pages.is_empty() {
+            true => Err(lost(stream, from)),
+            false => Ok(Read::Book(book, end)),
         }
     }
 }

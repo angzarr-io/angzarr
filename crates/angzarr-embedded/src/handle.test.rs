@@ -149,7 +149,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let before = slice(&store, &cover("account", 1)).next_sequence;
+    let before = crate::toys::head(&store, &cover("account", 1));
 
     kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
@@ -172,7 +172,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
         "the policy's bug"
     );
     assert_eq!(
-        slice(&store, &cover("account", 1)).next_sequence,
+        crate::toys::head(&store, &cover("account", 1)),
         before + 1,
         "the command's deposit committed, and stays"
     );
@@ -593,14 +593,14 @@ impl Deposits {
 impl angzarr_router::cpb::ProjectorService for Deposits {
     fn project<'a>(
         &'a self,
-        request: &'a angzarr_router::cpb::ProjectRequest,
+        request: &'a angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
         Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
     > {
         Box::pin(async move {
-            for page in request.events.iter().flat_map(|events| &events.pages) {
+            for page in std::iter::once(&request.event) {
                 let any = angzarr_router::page_event(page)
                     .cloned()
                     .unwrap_or_default();
@@ -660,7 +660,7 @@ struct Panicking(Arc<std::sync::atomic::AtomicUsize>);
 impl angzarr_router::cpb::ProjectorService for Panicking {
     fn project<'a>(
         &'a self,
-        _: &'a angzarr_router::cpb::ProjectRequest,
+        _: &'a angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -727,30 +727,22 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
 /// A projector that counts the tombstones it is handed.
 #[cfg(feature = "purge")]
 #[derive(Clone, Default)]
-struct Tombstones(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
+struct Tombstones(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
 
 #[cfg(feature = "purge")]
 impl angzarr_router::cpb::ProjectorService for Tombstones {
     fn project<'a>(
         &'a self,
-        request: &'a angzarr_router::cpb::ProjectRequest,
+        request: &'a angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
         Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError>,
     > {
         Box::pin(async move {
-            if let Some(book) = &request.events {
-                for page in book
-                    .pages
-                    .iter()
-                    .filter(|p| angzarr_ports::tombstone::is(p))
-                {
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .push((page.plain_sequence(), book.head()));
-                }
+            if angzarr_ports::tombstone::is(&request.event) {
+                let at = request.event.plain_sequence();
+                self.0.lock().unwrap().push(at);
             }
             Ok(angzarr_router::cpb::ProjectResponse::default())
         })
@@ -797,7 +789,7 @@ fn a_delete_through_the_kernel_hands_its_tombstone_to_the_projectors() {
         deleted.unwrap().outcome,
         Some(Outcome::Deleted(Deleted::default()))
     );
-    assert_eq!(seen.0.lock().unwrap().clone(), [(2, 3)], "announced once");
+    assert_eq!(seen.0.lock().unwrap().clone(), [2], "announced once");
     let stored = pages(&store, &cover("account", 1));
     assert!(angzarr_ports::tombstone::is(stored.last().unwrap()));
 }
@@ -997,7 +989,7 @@ fn a_policys_error_dead_letters_its_event() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let before = slice(&store, &cover("account", 1)).next_sequence;
+    let before = crate::toys::head(&store, &cover("account", 1));
 
     kernel
         .handle::<Account, _>(&store, deposit(3, 13), at(30))
@@ -1020,7 +1012,7 @@ fn a_policys_error_dead_letters_its_event() {
         angzarr_bus::Outcome::DeadLettered { behind: false }
     );
     assert_eq!(
-        slice(&store, &cover("account", 1)).next_sequence,
+        crate::toys::head(&store, &cover("account", 1)),
         before + 1,
         "the command's deposit committed, and stays"
     );
@@ -1785,7 +1777,7 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let before = slice(&store, &cover("account", 1)).next_sequence;
+    let before = crate::toys::head(&store, &cover("account", 1));
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready();
@@ -1801,7 +1793,7 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
         Some(angzarr_proto::google::rpc::Code::Internal)
     );
     assert_eq!(
-        slice(&store, &cover("account", 1)).next_sequence,
+        crate::toys::head(&store, &cover("account", 1)),
         before + 1,
         "the deposit stays, and no refusal fact was recorded"
     );
@@ -2326,13 +2318,14 @@ impl Unchecked {
 impl crate::angzarr_router::cpb::PolicyService for Unchecked {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let trigger = request.events.clone().unwrap_or_default();
+            let trigger = crate::toys::handed(request);
             Ok(cpb::ReactResponse {
                 outputs: caused_by_first(&trigger, (self.answer)(&trigger)),
+                ..Default::default()
             })
         })
     }

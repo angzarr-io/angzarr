@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
 use angzarr_ports::contract::page;
 use angzarr_ports::trace::TraceContext;
-use angzarr_proto::v1::{Cover, EventBook, Sequence, Uuid};
+use angzarr_proto::v1::{Cover, EventBook, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
 
 use super::SubscribeFeed;
@@ -24,7 +24,6 @@ fn book(stream: Cover, sequences: std::ops::Range<u64>) -> EventBook {
     EventBook {
         cover: Some(stream),
         pages: sequences.map(|sequence| page(sequence, 1)).collect(),
-        ..EventBook::default()
     }
 }
 
@@ -94,16 +93,15 @@ async fn several_events_are_one_notice_with_them_all() {
     assert_eq!(sequences.collect::<Vec<_>>(), [4, 5, 6, 7, 8]);
 }
 
-/// Why (ruling 81): a book with no page says that the stream has an event the
-/// writer cannot translate. Passed over, the handler would miss it in silence;
+/// Why (ruling 81): a page with no body is an event that the
+/// writer cannot translate. Passed over, the handler would miss it in silence, and
+/// handed on it would be handled as nothing;
 /// told of the stream and its head, the hub reads it, fails, and holds that
 /// stream alone.
 #[tokio::test]
-async fn a_book_without_pages_is_told_of_as_its_stream_and_head() {
-    let untranslatable = EventBook {
-        next_sequence: Some(Sequence::at(7)),
-        ..book(session(1), 0..0)
-    };
+async fn a_page_without_a_body_is_told_of_as_its_stream_and_head() {
+    let mut untranslatable = book(session(1), 6..7);
+    untranslatable.pages[0].body = None;
     let feed = fed(vec![untranslatable, book(session(2), 0..1)], Then::Hold).await;
     let notice = noticed(&feed).await;
     assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());

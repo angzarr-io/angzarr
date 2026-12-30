@@ -124,7 +124,7 @@ impl View {
 impl angzarr_router::cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
@@ -135,7 +135,7 @@ impl angzarr_router::cpb::ProjectorService for View {
             if let Some(error) = failure {
                 return Err(error);
             }
-            let pages = request.events.iter().flat_map(|book| &book.pages);
+            let pages = std::iter::once(&request.event);
             let sequences: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
             self.seen.lock().unwrap().extend(sequences);
             Ok(cpb::ProjectResponse::default())
@@ -728,7 +728,7 @@ struct Panicking;
 impl angzarr_router::cpb::ProjectorService for Panicking {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { panic!("the view is corrupt") })
@@ -839,7 +839,6 @@ fn a_projector_past_a_deleted_streams_events_has_not_handled_them() {
     let book = EventBook {
         cover: Some(stream.clone()),
         pages: vec![angzarr_ports::contract::page(0, 1)],
-        ..EventBook::default()
     };
     let handled = Outcome::AlreadyHandled(AlreadyHandled {});
     let deleted = Outcome::Failed(reason(&crate::coordinator::purged(&stream)));
@@ -942,7 +941,6 @@ fn a_clock_set_forward_takes_no_time_from_the_next_named_projector() {
     let book = EventBook {
         cover: Some(cover("account", 1)),
         pages: vec![angzarr_ports::contract::page(0, 1)],
-        ..EventBook::default()
     };
     let (time, view) = (SetForward::default(), Arc::new(Past::new(1)));
     let named = listening(&["balances", "audit"]);

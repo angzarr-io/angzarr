@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
-use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
+use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventRef, Uuid};
 use angzarr_embedded::{Registry, Timestamp};
@@ -227,7 +227,7 @@ struct Broken(Arc<AtomicBool>);
 impl ProjectorService for Broken {
     fn project<'a>(
         &'a self,
-        _: &'a ProjectRequest,
+        _: &'a EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         let mended = match self.0.load(SeqCst) {

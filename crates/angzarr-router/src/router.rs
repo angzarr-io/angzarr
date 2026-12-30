@@ -14,9 +14,9 @@
 //!
 //! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
-//! - `React`, one stream's book of events, and `HandleRefusal`, one refusal of
+//! - `React`, one event, and `HandleRefusal`, one refusal of
 //!   a command it sent, to the policy;
-//! - `Project`, one stream's run, to the projector.
+//! - `Project`, one event, to the projector.
 //!
 //! A component is its service's generated trait
 //! ([`cpb::CommandHandlerService`] and so on), which its dispatcher here
@@ -59,7 +59,7 @@ impl<S> cpb::CommandHandlerService for AggregateDispatch<S> {
 impl cpb::PolicyService for PolicyDispatch {
     fn react<'a>(
         &'a self,
-        req: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(ready(PolicyDispatch::react(self, req)))
@@ -79,7 +79,7 @@ impl cpb::PolicyService for PolicyDispatch {
 impl<P> cpb::ProjectorService for ProjectorDispatch<P> {
     fn project<'a>(
         &'a self,
-        req: &'a cpb::ProjectRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(ready(ProjectorDispatch::dispatch(self, req)))
@@ -233,12 +233,12 @@ impl Router {
         }
     }
 
-    /// `PolicyService.React`: the policy's outputs for one stream's book
-    /// of events. The coordinator delivers only the events it names; the
+    /// `PolicyService.React`: the policy's outputs for one event
+    /// of a stream. The coordinator delivers only the events it names; the
     /// router guards no envelope (decision 14.42).
     pub async fn dispatch_react(
         &self,
-        req: &cpb::ReactRequest,
+        req: &cpb::EventCall,
     ) -> Result<cpb::ReactResponse, CodedError> {
         match &self.component.service {
             Service::Policy(policy) => policy.react(req),
@@ -258,10 +258,10 @@ impl Router {
         }
     }
 
-    /// `Project`: the projector over one stream's run.
+    /// `Project`: the projector over one event.
     pub async fn dispatch_project(
         &self,
-        req: &cpb::ProjectRequest,
+        req: &cpb::EventCall,
     ) -> Result<cpb::ProjectResponse, CodedError> {
         match &self.component.service {
             Service::Projector(projector) => projector.project(req, Deadline::NONE).await,

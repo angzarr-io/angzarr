@@ -27,6 +27,12 @@
 //! off with its connection, and says of one that broke off whether anything had
 //! been sent (angzarr-proto-status).
 //!
+//! A call that takes several things in one stream has a method for one of them
+//! ([`EACH`]): its gRPC side keeps the stream from one to the next.
+//!
+//! An answer counts once it is there whole, however its call then ends, so the client
+//! reads the one answer to a stream as a stream's first message ([`Stubs`]).
+//!
 //! A call marked deprecated has no method: a client never makes it, and a
 //! server answers it UNIMPLEMENTED. A service with a stream that stays open
 //! ([`OPEN`]) has its tonic stubs alone.
@@ -61,6 +67,20 @@ const GATHERED: [(&str, &[(&str, &str)]); 2] = [
     ),
 ];
 
+/// The calls that take several things in one stream, each answered before the next is
+/// sent, by service: the trait's method is called once for each (`EventCall` of the
+/// crate's own `calls`).
+const EACH: [(&str, &str); 2] = [
+    ("io.angzarr.component.v1.PolicyService", "React"),
+    ("io.angzarr.component.v1.ProjectorService", "Project"),
+];
+
+/// Whether `method` is one of [`EACH`].
+fn is_each(service: &Service, method: &Method) -> bool {
+    let full = full_name(service);
+    EACH.contains(&(full.as_str(), method.proto_name.as_str()))
+}
+
 /// The packages whose streams stay open: no answer to one thing.
 const OPEN: [&str; 1] = ["io.angzarr.transport.distributed.v1"];
 
@@ -74,12 +94,15 @@ fn gathered(service: &Service, method: &Method) -> Option<&'static str> {
 
 /// What the trait's method takes: the call's message, or its parts gathered.
 fn taken<'a>(service: &Service, method: &'a Method) -> &'a str {
-    gathered(service, method).unwrap_or(&method.input_type)
+    match is_each(service, method) {
+        true => "EventCall",
+        false => gathered(service, method).unwrap_or(&method.input_type),
+    }
 }
 
 /// What the trait's method answers: the call's message, or a list of them.
-fn given(method: &Method, output: &str) -> String {
-    match method.server_streaming {
+fn given(service: &Service, method: &Method, output: &str) -> String {
+    match method.server_streaming && !is_each(service, method) {
         true => format!("::std::vec::Vec<{output}>"),
         false => output.to_string(),
     }
@@ -122,14 +145,41 @@ struct Services {
 /// generated (`build_transport(false)`): the caller picks the transport.
 pub fn write_services(config: &mut Config, stubs: bool) {
     let stubs = stubs.then(|| {
-        tonic_prost_build::configure()
-            .build_transport(false)
-            .service_generator()
+        let only = |client| {
+            tonic_prost_build::configure()
+                .build_transport(false)
+                .build_client(client)
+                .build_server(!client)
+                .service_generator()
+        };
+        let (client, server) = (only(true), only(false));
+        Box::new(Stubs { client, server }) as Box<dyn ServiceGenerator>
     });
     // The generated messages carry what tonic-prost-build's own pass gives
     // them.
     config.type_attribute(".", "#[allow(clippy::all)]");
     config.service_generator(Box::new(Services { stubs }));
+}
+
+/// tonic's client and server of a service, written apart: tonic's client of a call with
+/// one answer to a stream gives that answer only with the call's proper end, so here it
+/// is written as one whose answers are a stream, which is the same on the wire.
+struct Stubs {
+    client: Box<dyn ServiceGenerator>,
+    server: Box<dyn ServiceGenerator>,
+}
+
+impl ServiceGenerator for Stubs {
+    fn generate(&mut self, service: Service, buf: &mut String) {
+        let mut asked = service.clone();
+        if !OPEN.contains(&asked.package.as_str()) {
+            for method in &mut asked.methods {
+                method.server_streaming |= method.client_streaming;
+            }
+        }
+        self.client.generate(asked, buf);
+        self.server.generate(service, buf);
+    }
 }
 
 impl ServiceGenerator for Services {
@@ -182,7 +232,7 @@ fn signature(service: &Service, method: &Method) -> String {
          -> ::angzarr_proto::BoxFuture<'a, Result<{}, ::angzarr_proto::CodedError>>",
         method.name,
         taken(service, method),
-        given(method, &method.output_type)
+        given(service, method, &method.output_type)
     )
 }
 
@@ -351,8 +401,28 @@ pub mod {grpc} {{
 fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String {
     let name = &method.name;
     let path = from_inside(&path_of(service, method));
-    let (takes, gives) = (from_inside(taken(service, method)), given(method, output));
+    let (takes, gives) = (
+        from_inside(taken(service, method)),
+        given(service, method, output),
+    );
     let asked = match (method.client_streaming, gathered(service, method)) {
+        _ if is_each(service, method) => format!(
+            r#"let delivery = request.delivery.clone();
+            let next = call::Next {{
+                opening: crate::calls::EventPart::opening(request),
+                sequence: request.event.plain_sequence(),
+                goes_on: delivery.goes_on(),
+                open: delivery.take(),
+                answers: |answer| {{
+                    let named = <{input} as crate::calls::EventPart>::answers(answer);
+                    named.as_ref().map(|at| at.sequence)
+                }},
+            }};
+            let keep = move |open| delivery.keep(open);
+            call::converse(&*self.time, to, deadline, next, keep, move |request| async move {{
+                client.{name}(request).await
+            }})"#
+        ),
         (false, _) => format!(
             r#"call::ask(&*self.time, to, deadline, request, move |request| async move {{
                 client.{name}(request).await
@@ -364,12 +434,18 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
                 None => "::std::vec![request.clone()]".to_string(),
             };
             let answer = match method.server_streaming {
-                true => "call::every",
-                false => "call::only",
+                true => "call::every(answer, sent)",
+                false => "call::only(answer)",
+            };
+            let sent = match method.server_streaming {
+                true => "let sent = parts.len();\n            ",
+                false => "",
             };
             format!(
-                r#"call::send(&*self.time, to, deadline, {parts}, move |request| async move {{
-                {answer}(client.{name}(request).await).await
+                r#"let parts = {parts};
+            {sent}call::send(&*self.time, to, deadline, parts, move |request| async move {{
+                let answer = client.{name}(request).await;
+                {answer}.await
             }})"#
             )
         }
@@ -388,6 +464,37 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
     )
 }
 
+/// A call answered through the trait, one thing of its stream after the other.
+fn answer_each(method: &Method, input: &str, output: &str) -> String {
+    let (name, call) = (&method.name, &method.proto_name);
+    format!(
+        r#"        type {call}Stream = call::Each<{output}>;
+        async fn {name}(
+            &self,
+            request: tonic::Request<tonic::Streaming<{input}>>,
+        ) -> Result<tonic::Response<Self::{call}Stream>, tonic::Status> {{
+            use crate::calls::EventPart;
+            let deadline = call::deadline_of(&request);
+            let service = ::std::sync::Arc::clone(&self.0);
+            let mut cover = None;
+            let taken = move |part: {input}| part.taken(&mut cover).map_err(|_| ());
+            let serve = move |event: super::EventCall| {{
+                let service = ::std::sync::Arc::clone(&service);
+                async move {{
+                    let mut answer = service.{name}(&event, deadline).await?;
+                    let at = || ::angzarr_proto::v1::Sequence::at(event.event.plain_sequence());
+                    {input}::answers(&mut answer).get_or_insert_with(at);
+                    call::measure(&answer);
+                    Ok(answer)
+                }}
+            }};
+            let answers = call::each(request.into_inner(), taken, serve);
+            Ok(tonic::Response::new(answers))
+        }}
+"#
+    )
+}
+
 /// A call answered through the trait, or a deprecated one refused.
 fn answer(service: &Service, method: &Method, input: &str, output: &str) -> String {
     let name = &method.name;
@@ -395,6 +502,9 @@ fn answer(service: &Service, method: &Method, input: &str, output: &str) -> Stri
         true => format!("tonic::Streaming<{input}>"),
         false => input.to_string(),
     };
+    if is_each(service, method) {
+        return answer_each(method, input, output);
+    }
     let request = match (method.client_streaming, gathered(service, method)) {
         (false, _) => "request.into_inner()".to_string(),
         (true, None) => "call::one(request.into_inner()).await?".to_string(),

@@ -73,7 +73,7 @@ angzarr-embedded-host-config = { path = "crates/angzarr-embedded-host-config" }
 # The spec (proto/ and features/) as a cargo package, by git revision: Cargo.lock
 # is its one pin, and a local checkout overrides it through `[patch]`
 # (`cargo local-pins`), as for any other dependency.
-angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "5126c658dfaf9faacf5dc4811215c8ef3423690a" }
+angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "a9c5b5560f007a731a4522e3afecede4c8fdd4ce" }
 # rust-support (github.com/benjaminabbitt/rust-support), the generic substrate: localizable
 # errors, their rendering at the driving edge and what a command line adds to it, a test's scratch directory, and the
 # platform seams (os, file-system) the SQLite store's opener opens files through. One

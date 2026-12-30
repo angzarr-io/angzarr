@@ -306,8 +306,9 @@ pub(super) async fn last_of<S: Store>(
     let Some(at) = port.head(stream).await?.checked_sub(1) else {
         return Ok((0, None));
     };
-    let mut read = port.read_from(stream, at).await?;
-    Ok((read.next_sequence, read.pages.pop()))
+    let last = port.read_from(stream, at).await?.pages.pop();
+    let head = last.as_ref().map_or(at, EventPage::plain_sequence) + 1;
+    Ok((head, last))
 }
 
 /// [`last_of`], for who asks whether `stream` is deleted: a last event that does not
@@ -356,10 +357,8 @@ pub(super) async fn unless_deleted<S: Store>(
         Some(mark) => vec![mark],
         None => event.pages.clone(),
     };
-    Ok(EventBook {
-        pages,
-        ..event.clone()
-    })
+    let cover = event.cover.clone();
+    Ok(EventBook { cover, pages })
 }
 
 /// When what follows `last` is recorded: now, and never before it.

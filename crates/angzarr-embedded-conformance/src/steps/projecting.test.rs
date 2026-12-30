@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
-use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
@@ -230,12 +230,12 @@ pub(crate) fn event_names(book: &angzarr_embedded::v1::EventBook) -> Vec<String>
 impl ProjectorService for Projecting {
     fn project<'a>(
         &'a self,
-        request: &'a ProjectRequest,
+        request: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move {
             let _in_hand = InHand::taken(&self.in_hand);
-            let book = request.events.clone().unwrap_or_default();
+            let book = crate::tests::business::handed(request);
             let stream = book.cover.clone().unwrap_or_default();
             let events = event_names(&book).into_iter();
             let events: Vec<_> = events.map(|event| (stream.clone(), event)).collect();

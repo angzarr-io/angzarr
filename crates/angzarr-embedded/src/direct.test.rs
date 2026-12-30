@@ -445,13 +445,16 @@ fn event_value(page: &EventPage) -> u64 {
 impl PolicyService for Rule {
     fn react<'a>(
         &'a self,
-        req: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let outputs = self.reacts_to(req.events.as_ref())?;
+            let outputs = self.reacts_to(Some(&crate::toys::handed(req)))?;
             self.worked().await;
-            Ok(cpb::ReactResponse { outputs })
+            Ok(cpb::ReactResponse {
+                outputs,
+                ..Default::default()
+            })
         })
     }
 

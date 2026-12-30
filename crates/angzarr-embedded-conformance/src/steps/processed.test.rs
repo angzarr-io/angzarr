@@ -79,7 +79,7 @@ pub(crate) struct Recording {
 impl ProjectorService for Recording {
     fn project<'a>(
         &'a self,
-        request: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+        request: &'a angzarr_embedded::angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -89,7 +89,7 @@ impl ProjectorService for Recording {
         >,
     > {
         Box::pin(async move {
-            let book = request.events.clone().unwrap_or_default();
+            let book = crate::tests::business::handed(request);
             self.books.lock().unwrap().push(book.clone());
             let pause = self.pauses.lock().unwrap().take();
             if let Some(midway) = pause {

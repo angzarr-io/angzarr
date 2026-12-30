@@ -57,10 +57,10 @@ enum Bug {
     // ---- reads
     /// A read ignores its `to`.
     IgnoresTo,
-    /// A missing stream reads at 1.
-    AbsentAtOne,
-    /// A read past the end gives where it began as the end.
-    ForgetsTheEnd,
+    /// A missing stream reads as one whose last event was recorded.
+    AbsentWasRecorded,
+    /// A read past the end does not know when the last event was recorded.
+    ForgetsTheLast,
     /// Its head's instant is the stream's first event's.
     HeadFirstInstant,
     /// It keys a stream by aggregate and root, so an edition's is main's.
@@ -978,20 +978,21 @@ impl EventStore for Broken {
         let stream = self.keyed(stream);
         let to = if self.is(Bug::IgnoresTo) { None } else { to };
         let mut slice = self.inner.read(stream, from, to).await?;
-        if self.is(Bug::AbsentAtOne) && slice.next_sequence == 0 {
-            slice.next_sequence = 1;
+        let absent = slice.last_recorded_at.is_none();
+        if self.is(Bug::AbsentWasRecorded) && absent {
+            slice.last_recorded_at = Some(Timestamp::UNIX_EPOCH);
         }
-        if self.is(Bug::ForgetsTheEnd) && slice.pages.is_empty() {
-            slice.next_sequence = from;
+        if self.is(Bug::ForgetsTheLast) && slice.pages.is_empty() {
+            slice.last_recorded_at = None;
         }
-        if self.is(Bug::AbsentReadsMain) && slice.next_sequence == 0 {
+        if self.is(Bug::AbsentReadsMain) && absent {
             return self.inner.read(main_of(stream), from, to).await;
         }
         Ok(slice)
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        let mut head = self.read(stream, u64::MAX, None).await?.head();
+        let mut head = self.inner.head(self.keyed(stream)).await?;
         if self.is(Bug::HeadFirstInstant) {
             let all = self.read(stream, 0, None).await?;
             head.last_recorded_at = all
@@ -1314,7 +1315,8 @@ impl ReadUnit for BrokenRead {
         }
         match self.inner.read(stream, from, to).await {
             Ok(slice)
-                if slice.next_sequence == 0 && self.store.is(Bug::ReadUnitAbsentReadsMain) =>
+                if slice.last_recorded_at.is_none()
+                    && self.store.is(Bug::ReadUnitAbsentReadsMain) =>
             {
                 self.inner.read(main_of(stream), from, to).await
             }
@@ -2092,15 +2094,11 @@ fn the_empty_append_check_catches_one_that_skips_the_check_or_creates() {
 #[test]
 fn the_read_checks_catch_a_wrong_range_start_or_end() {
     catches!(read_is_bounded_by_from_and_to, broken, IgnoresTo);
+    catches!(a_read_of_no_such_stream_is_empty, broken, AbsentWasRecorded);
     catches!(
-        a_read_of_no_such_stream_is_empty_at_zero,
+        a_read_past_the_end_is_empty_but_for_the_last_events_time,
         broken,
-        AbsentAtOne
-    );
-    catches!(
-        a_read_past_the_end_is_empty_but_knows_the_end,
-        broken,
-        ForgetsTheEnd
+        ForgetsTheLast
     );
     catches!(
         head_is_the_next_sequence_and_the_last_recorded_at,
@@ -2529,8 +2527,8 @@ fn an_honest_broken_store_passes_every_check() {
         an_empty_append_checks_and_creates_nothing,
         a_probe_lands_and_leaves_the_store_as_it_was,
         read_is_bounded_by_from_and_to,
-        a_read_of_no_such_stream_is_empty_at_zero,
-        a_read_past_the_end_is_empty_but_knows_the_end,
+        a_read_of_no_such_stream_is_empty,
+        a_read_past_the_end_is_empty_but_for_the_last_events_time,
         head_is_the_next_sequence_and_the_last_recorded_at,
         a_stream_is_aggregate_edition_and_root,
         covers_orders_main_first_then_by_edition_and_root,

@@ -125,11 +125,11 @@ impl PolicyEntry {
         &self.sources
     }
 
-    /// Its reaction to `req`'s book, the event of `tries`, held to the
+    /// Its reaction to `req`, the event of `tries`, held to the
     /// policy's limit.
     pub(crate) async fn react(
         &self,
-        req: &Arc<cpb::ReactRequest>,
+        req: &Arc<cpb::EventCall>,
         tries: &Attempts<'_>,
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));

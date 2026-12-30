@@ -6,7 +6,7 @@
 //! or a fact (`Record`; two verbs, decision 14.121) by its type to business
 //! code, folds the starting state and the pages it is given, runs a handler's
 //! [`Emit`] (continuations included, as one decision; decision 14.104), runs a
-//! policy's reaction to one stream's book of events, naming each output's
+//! policy's reaction to one event, naming each output's
 //! cause, and its one refusal callback (decision 14.89), runs a projector and
 //! an upcaster's rules, and turns whatever escapes business code into a key and
 //! its args. A business answer is an OK answer (decision 14.124): a command's
@@ -79,15 +79,6 @@ pub fn type_url(full_name: &str) -> String {
 /// For "type.googleapis.com/examples.CardsDealt", returns "examples.CardsDealt".
 pub fn type_name_from_url(type_url: &str) -> &str {
     error::type_name(type_url)
-}
-
-/// The next sequence of a stream, from its EventBook: the plain sequence
-/// of `next_sequence`, which the framework precomputes on load (snapshots
-/// mean counting pages gives the wrong answer); handlers MUST use this
-/// value. 0 for no book.
-pub fn next_sequence(book: Option<&pb::EventBook>) -> u64 {
-    book.and_then(|b| b.next_sequence)
-        .map_or(0, |at| at.sequence)
 }
 
 /// The event of a page as an event handler is handed it (event-receivers.md

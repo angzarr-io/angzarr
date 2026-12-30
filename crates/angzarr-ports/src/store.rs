@@ -25,7 +25,7 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
-    DiagnosticList, EventBook, EventMeta, EventPage, Sequence, Snapshot,
+    DiagnosticList, EventBook, EventMeta, EventPage, Snapshot,
 };
 use angzarr_proto::Any;
 
@@ -282,8 +282,8 @@ pub trait EventStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Written, StoreError>> + MaybeSend;
 
     /// The pages with `from <= sequence < to` (`to` `None`: to the end), in
-    /// sequence order, with the stream's head as read. An absent stream is
-    /// an empty slice at 0; a range past the end is empty but knows the end.
+    /// sequence order: none of an absent stream, and none past the end. Whether
+    /// that is all there is: [`Slice`].
     fn read(
         &self,
         stream: StreamRef<'_>,
@@ -291,12 +291,13 @@ pub trait EventStore: MaybeSend + MaybeSync {
         to: Option<u64>,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 
-    /// The stream's head: by default a read past the end.
+    /// The stream's head: by default the whole stream read, which a store that can
+    /// answer it for less does not leave so.
     fn head(
         &self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Head, StoreError>> + MaybeSend {
-        async move { Ok(self.read(stream, u64::MAX, None).await?.head()) }
+        async move { Ok(Head::of(&self.read(stream, 0, None).await?)) }
     }
 
     /// The pages of `stream` caused by the command `command_id` (or the
@@ -435,12 +436,12 @@ pub trait EventRead: MaybeSend + MaybeSync {
         to: Option<u64>,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 
-    /// As [`EventStore::head`]: by default a read past the end.
+    /// As [`EventStore::head`].
     fn head(
         &self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Head, StoreError>> + MaybeSend {
-        async move { Ok(EventRead::read(self, stream, u64::MAX, None).await?.head()) }
+        async move { Ok(Head::of(&EventRead::read(self, stream, 0, None).await?)) }
     }
 
     /// As [`EventStore::covers`]; but one that reads through
@@ -612,13 +613,12 @@ pub trait ReadUnit: MaybeSend {
         to: Option<u64>,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 
-    /// The stream's head at the unit's moment: by default a read past the
-    /// end.
+    /// The stream's head at the unit's moment, as [`EventStore::head`].
     fn head(
         &mut self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Head, StoreError>> + MaybeSend {
-        async move { Ok(self.read(stream, u64::MAX, None).await?.head()) }
+        async move { Ok(Head::of(&self.read(stream, 0, None).await?)) }
     }
 
     /// The stream's own snapshot at the unit's moment, never main's.
@@ -793,7 +793,6 @@ impl From<LetterFailure> for DeadLetterFailure {
 /// The dead letter as the wire has it.
 impl From<Letter> for AngzarrDeadLetter {
     fn from(letter: Letter) -> Self {
-        let next_sequence = Some(Sequence::at(letter.event.plain_sequence() + 1));
         AngzarrDeadLetter {
             // A store numbers its dead letters from 1, in an int64.
             id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
@@ -801,9 +800,7 @@ impl From<Letter> for AngzarrDeadLetter {
             handler_kind: letter.handler_kind.into(),
             rejected_events: Some(EventBook {
                 cover: Some(letter.stream),
-                snapshot: None,
                 pages: vec![letter.event],
-                next_sequence,
             }),
             failures: letter.failures,
             first: Some(letter.first.into()),

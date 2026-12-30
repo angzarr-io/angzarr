@@ -29,16 +29,15 @@ fn snapshot(sequence: u64) -> Snapshot {
 }
 
 /// `order`'s stream: a state as of `state`, then the events `from..to`.
-fn stream(state: Option<u64>, events: std::ops::Range<u64>, head: u64) -> EventBook {
-    EventBook {
+fn stream(state: Option<u64>, events: std::ops::Range<u64>) -> History {
+    History {
         cover: cover(),
         snapshot: state.map(snapshot),
         pages: events.map(page).collect(),
-        next_sequence: Some(Sequence::at(head)),
     }
 }
 
-fn handle(history: EventBook) -> HandleCall {
+fn handle(history: History) -> HandleCall {
     HandleCall {
         history,
         window: vec![page(3)],
@@ -50,7 +49,7 @@ fn handle(history: EventBook) -> HandleCall {
     }
 }
 
-fn record(history: EventBook) -> RecordCall {
+fn record(history: History) -> RecordCall {
     RecordCall {
         history,
         fact: ReferenceBook {
@@ -61,19 +60,17 @@ fn record(history: EventBook) -> RecordCall {
     }
 }
 
-/// The histories there are: each with the head that its last event or its
-/// starting state says, which no part carries.
-fn histories() -> [EventBook; 4] {
+/// The histories there are.
+fn histories() -> [History; 4] {
     [
-        stream(None, 0..0, 0),
-        stream(None, 0..5, 5),
-        stream(Some(4), 5..7, 7),
-        stream(Some(4), 5..5, 5),
+        stream(None, 0..0),
+        stream(None, 0..5),
+        stream(Some(4), 5..7),
+        stream(Some(4), 5..5),
     ]
 }
 
-/// The logic at the far end sees the call that was made, the head of its
-/// stream too, and each event was a message of its own.
+/// The logic at the far end sees the call that was made, and each event was a message of its own.
 #[test]
 fn a_call_comes_whole_out_of_its_parts() {
     for history in histories() {
@@ -93,7 +90,7 @@ fn a_call_comes_whole_out_of_its_parts() {
 /// no kind known is no call: history alone would be decided on as whole.
 #[test]
 fn a_stream_that_is_not_whole_is_no_call() {
-    let whole = handle(stream(None, 0..2, 2)).parts();
+    let whole = handle(stream(None, 0..2)).parts();
     let mut cut = whole.clone();
     cut.pop();
     let mut more = whole.clone();
@@ -103,7 +100,7 @@ fn a_stream_that_is_not_whole_is_no_call() {
     for parts in [Vec::new(), cut, more, unknown] {
         assert_eq!(HandleCall::gathered(parts), None);
     }
-    let whole = record(stream(None, 0..2, 2)).parts();
+    let whole = record(stream(None, 0..2)).parts();
     let mut cut = whole.clone();
     cut.pop();
     let mut more = whole.clone();
@@ -120,7 +117,7 @@ fn a_stream_that_is_not_whole_is_no_call() {
 /// answers would be put after an event that is not the last.
 #[test]
 fn parts_out_of_their_order_are_no_call() {
-    let whole = handle(stream(Some(4), 5..7, 7)).parts();
+    let whole = handle(stream(Some(4), 5..7)).parts();
     // The snapshot, two events, the window's page, the command.
     let [state, five, six, window, command] = [0, 1, 2, 3, 4].map(|n| &whole[n]);
     for parts in [
@@ -136,7 +133,7 @@ fn parts_out_of_their_order_are_no_call() {
         let parts = parts.into_iter().cloned().collect();
         assert_eq!(HandleCall::gathered(parts), None);
     }
-    let whole = record(stream(Some(4), 5..7, 7)).parts();
+    let whole = record(stream(Some(4), 5..7)).parts();
     let [state, five, six, fact] = [0, 1, 2, 3].map(|n| &whole[n]);
     for parts in [
         vec![state, state, five, six, fact],
@@ -152,7 +149,7 @@ fn parts_out_of_their_order_are_no_call() {
 /// An event that its snapshot holds already would be applied twice.
 #[test]
 fn an_event_that_the_snapshot_holds_is_no_part_of_a_call() {
-    let call = handle(stream(Some(4), 4..7, 7));
+    let call = handle(stream(Some(4), 4..7));
     assert_eq!(HandleCall::gathered(call.parts()), None);
 }
 

@@ -668,7 +668,7 @@ fn handler(w: &mut Coordinator, kind: &str, name: &str) {
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-2360
     given(
-        r#"^the aggregate "order", running <logic runs>$"#,
+        r#"^the aggregate "order",(?: its business logic)? running <logic runs>$"#,
         |w, _| {
             runs(w, &[], 1);
             done()
@@ -729,7 +729,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let moment = match c.text(1) {
                 "after it was given the events at sequences 0 to 2" => When::Given(3),
                 "after it was given everything, before it answered" => When::Everything,
-                "after its answer had begun to arrive, before the call ended" => When::Answered(1),
+                "after its answer had begun to arrive, before it was whole" => When::Begun,
                 other => panic!("no moment of a call: {other}"),
             };
             breaks_off(w, c.text(0), (ORDER, moment));
@@ -771,6 +771,30 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         let sequence = recorded.iter().map(|page| page.plain_sequence());
         assert_eq!(sequence.collect::<Vec<_>>(), [children.held as u64]);
         assert_eq!(children.events(&stream), children.held + 1);
+        done()
+    }),
+    // C-2574
+    when(
+        r#"^order "order-1" is sent an AddItem command, and the call breaks off once the whole answer is there$"#,
+        |w, _| {
+            breaks_off(w, "AddItem", (ORDER, When::Answered(1)));
+            done()
+        },
+    ),
+    then(
+        r"^the command is accepted, and its events recorded once$",
+        |w, _| {
+            is_accepted(w);
+            let stream = order_1(w);
+            let children = children(w);
+            assert_eq!(children.events(&stream), children.held + 1);
+            done()
+        },
+    ),
+    then(r"^its logic is not given it again$", |w, _| {
+        let given = children(w).given(ORDER);
+        let messages = given.iter().filter(|part| part.sequence.is_none());
+        assert_eq!(messages.count(), 1, "{given:?}");
         done()
     }),
     // C-2362

@@ -55,6 +55,7 @@ use angzarr_ports::{
     tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Letter, Mark, Purge, Time, Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
+use angzarr_router::cpb::Delivery;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
@@ -64,6 +65,7 @@ use tracing::Span;
 
 use super::attempts::{Attempts, Ended, Tried};
 use super::dead_letters;
+use super::deliveries::Deliveries;
 use super::disk_waits::{DiskWaits, Found};
 use super::error::{ended_by, fault_of_kernel, on_write, KernelError};
 use super::handle::{Kernel, Reacted};
@@ -71,7 +73,7 @@ use super::hatch::Projector;
 use super::log;
 use super::observed::damaged;
 use super::open_calls::Step;
-use super::projector::project_request;
+use super::projector::event_call;
 use super::registry::PolicyEntry;
 use super::route;
 use super::start_time::StartTime;
@@ -110,6 +112,7 @@ pub struct EventHandler<S> {
     conditions: Option<RuntimeConditions>,
     /// Its steps that wait for the store to take writes.
     waits: DiskWaits,
+    deliveries: Deliveries,
     /// As of [`Self::unsure`].
     unsure: Mutex<HashMap<Cover, Arc<()>>>,
     told: Option<Telling>,
@@ -159,6 +162,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 sources,
                 conditions: None,
                 waits: DiskWaits::default(),
+                deliveries: Deliveries::default(),
                 unsure: Mutex::default(),
                 told: None,
                 alone: (
@@ -361,11 +365,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             step,
             at,
             has_waited: book.has_waited(),
+            delivery: self.delivery(book, page),
         };
         let stepped = match &self.receives {
-            Receives::Projector(projector) => {
-                self.projected(projector, book, page, &attempts).await
-            }
+            Receives::Projector(projector) => self.projected(projector, page, &attempts).await,
             Receives::Reacts(policy) => match self.reacted(policy, book, page, &attempts).await {
                 Ok(Reacted::Deleted) => return Handled::Moved,
                 Ok(Reacted::Sent) => Ok(Answered::Nothing),
@@ -487,6 +490,15 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 return Handled::Away(error, tries);
             }
             waited = waited.saturating_add(1);
+        }
+    }
+
+    /// What `page`, `book`'s event, is given in: with those after it, but for one that
+    /// was left behind.
+    fn delivery(&self, book: &Book, page: &EventPage) -> Delivery {
+        match book.is_behind() {
+            true => Delivery::default(),
+            false => (self.deliveries).of(book.stream.cover(), (page.plain_sequence(), book.end())),
         }
     }
 
@@ -733,19 +745,18 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     async fn projected(
         &self,
         projector: &Projector,
-        book: &Book,
         stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Answered, Ended> {
         let catalog = self.kernel.registry().catalog();
         let project = || async move {
-            let of = (attempts.stream, attempts.step);
-            let request = project_request(catalog, of, stored.clone(), book.next()).await?;
-            if (request.events.as_ref()).is_none_or(|book| book.pages.is_empty()) {
+            let of = (attempts.stream, attempts);
+            let event = event_call(catalog, of, stored.clone()).await?;
+            let Some(event) = event else {
                 return Ok(Answered::Nothing);
-            }
+            };
             let service = Arc::clone(projector.service());
-            let work = move || async move { service.project(&request, Deadline::NONE).await };
+            let work = move || async move { service.project(&event, Deadline::NONE).await };
             let answered = attempts.asked(work).await;
             (answered.map(|_| Answered::Projected))
                 .map_err(|error| KernelError::Router(route::from_handler(error)))
@@ -801,6 +812,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             self.ended(stream).await?;
             let held = suspension::holds(&*self.store, self.name(), stream.at()).await?;
             if held {
+                self.deliveries.over(stream.cover());
                 self.kernel.measured_by().suspended(self.name(), true);
             }
             Ok(held)
@@ -870,6 +882,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 return self.after_the_suspects(&book, &step).await;
             }
             let handled = self.given_alone((&book, page), (&step, missed)).await;
+            match &handled {
+                _ if book.is_behind() => {}
+                Handled::To { next, .. } => self.deliveries.handled(book.stream.cover(), *next),
+                _ => self.deliveries.over(book.stream.cover()),
+            }
             if !matches!(handled, Handled::Away(..) | Handled::NeedAway(..)) {
                 (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
             }
@@ -878,6 +895,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
     }
 
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
+        self.deliveries.over(stream.cover());
         let Some(told) = &self.told else {
             return;
         };
@@ -902,6 +920,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
 
     // @spec BUS-AWAY-002
     fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        if !waits {
+            self.deliveries.over(stream.cover());
+        }
         let (Some(told), stream) = (&self.told, stream.cover()) else {
             return;
         };

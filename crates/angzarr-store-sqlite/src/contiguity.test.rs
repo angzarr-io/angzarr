@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use angzarr_ports::angzarr_proto::v1::EventPage;
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::{EventStore, StoreError};
 use prost::Message;
@@ -163,7 +164,7 @@ async fn the_stores_own_writes_run_on_under_the_rule() {
         append(&store, s, 2, &[page(2, 4)]).await,
         Err(StoreError::conflict(s, 2, 3))
     );
-    assert_eq!(store.read(s, 0, None).await.unwrap().next_sequence, 3);
+    assert_eq!(store.head(s).await.unwrap().next_sequence, 3);
     store.close().await.unwrap();
 }
 
@@ -183,7 +184,7 @@ async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
         .unwrap();
     assert_eq!(store.purge(s, 3, &Default::default(), &[]).await, Ok(3));
     let after = store.read(s, 0, None).await.unwrap();
-    assert_eq!(after.next_sequence, 4);
+    assert_eq!(after.pages.last().map(EventPage::plain_sequence), Some(3));
     assert!(after.pages.iter().all(tombstone::is), "{after:?}");
     assert_eq!(append(&store, s, 4, &[page(4, 4)]).await, Ok(5));
     assert_eq!(
@@ -191,7 +192,7 @@ async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
         Ok(1),
         "purged again past it"
     );
-    assert_eq!(store.read(s, 0, None).await.unwrap().next_sequence, 6);
+    assert_eq!(store.head(s).await.unwrap().next_sequence, 6);
     store.close().await.unwrap();
 }
 

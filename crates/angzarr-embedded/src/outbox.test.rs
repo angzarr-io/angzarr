@@ -92,10 +92,10 @@ impl Summary {
 impl cpb::ProjectorService for Summary {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        let book = request.events.clone().unwrap_or_default();
+        let book = crate::toys::handed(request);
         let stream = book.cover.unwrap_or_default();
         let hangs = {
             let mut handed = self.0.handed.lock().unwrap();

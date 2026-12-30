@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use angzarr_coordinator_base::CodedError;
-use angzarr_proto::v1::Sequence;
+use angzarr_proto::v1::{EventPage, Sequence};
 use angzarr_reads::Select;
 
 use super::*;
@@ -36,12 +36,14 @@ impl Served for Shelf {
     }
 }
 
-/// `cover`'s stream as the shelf answers it: no pages, at head 4.
+/// `cover`'s stream as the shelf answers it: one event, at 3.
 fn held(cover: Cover) -> EventBook {
     EventBook {
         cover: Some(cover),
-        next_sequence: Some(Sequence::at(4)),
-        ..EventBook::default()
+        pages: vec![EventPage {
+            sequence: Some(Sequence::at(3)),
+            ..EventPage::default()
+        }],
     }
 }
 
@@ -178,7 +180,6 @@ fn a_hidden_stream_is_answered_as_an_absent_one() {
         let hidden = cover(aggregate, 1);
         let absent = EventBook {
             cover: Some(hidden.clone()),
-            next_sequence: Some(Sequence::at(0)),
             ..EventBook::default()
         };
         assert_eq!(

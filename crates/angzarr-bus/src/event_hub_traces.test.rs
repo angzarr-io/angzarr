@@ -68,7 +68,7 @@ fn an_event_that_is_tried_again_stays_in_its_trace() {
 #[test]
 fn what_an_operator_has_handled_is_in_the_trace_of_his_act() {
     let mut world = World::one_a_call();
-    world.disk.commit_in(1, 3, "missed");
+    world.disk.commit_in(1, 5, "missed");
     let hub = world.start(1);
     let act = || Some(Arc::new(trace("backfill")));
     let went = world.finish(within(act(), || hub.backfill(&key(1), 0)));
@@ -82,7 +82,9 @@ fn what_an_operator_has_handled_is_in_the_trace_of_his_act() {
         in_trace(0, "backfill"),
         in_trace(1, "put back"),
         in_trace(2, "put back"),
-        in_trace(3, "later"),
+        in_trace(3, "put back"),
+        in_trace(4, "put back"),
+        in_trace(5, "later"),
     ];
     assert_eq!(world.ledger.traces(), want);
 }

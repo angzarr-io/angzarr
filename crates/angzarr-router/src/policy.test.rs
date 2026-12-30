@@ -1,5 +1,5 @@
-//! PolicyDispatch's React (decision 14.118): one stream's book of events;
-//! each declared event answers its outputs, each a root and a payload in
+//! PolicyDispatch's React (decision 14.118): one event of a stream;
+//! a declared one answers its outputs, each a root and a payload in
 //! the arm of its kind (decision 14.91), passed through as business code
 //! returned them and naming the event that caused it; an undeclared one
 //! answers nothing.
@@ -22,19 +22,13 @@ fn typed(fq: &str) -> Any {
     }
 }
 
-/// React's request: a book of `aggregate` holding `pages`.
-fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ReactRequest {
-    cpb::ReactRequest {
-        events: Some(pb::EventBook {
-            cover: Some(stream(aggregate, None, 1)),
-            pages,
-            ..Default::default()
-        }),
+/// React's call: `event` of a stream of `aggregate`.
+fn trigger(aggregate: &str, event: pb::EventPage) -> cpb::EventCall {
+    cpb::EventCall {
+        cover: stream(aggregate, None, 1),
+        event,
+        ..Default::default()
     }
-}
-
-fn trigger(aggregate: &str, page: pb::EventPage) -> cpb::ReactRequest {
-    book(aggregate, vec![page])
 }
 
 fn reserve(root: u8) -> cpb::Output {
@@ -102,38 +96,11 @@ fn a_declared_event_answers_its_outputs_in_order_naming_their_cause() {
             sequenced_event_page(3, typed("test.order.OrderPlaced")),
         ))
         .expect("reacted");
-    assert_eq!(
-        answer.outputs,
-        vec![caused(reserve(7), 3), caused(hold(8), 3)]
-    );
-}
-
-// Decision 14.118: React is handed one stream's book of one or
-// more events; every declared page is handed to its handler in page order,
-// and each output names the page that caused it, so a
-// batch keeps derived ids and the refusal path working. An undeclared page
-// in the book answers nothing.
-#[test]
-fn a_book_of_events_answers_each_pages_outputs_naming_its_page() {
-    let answer = order_policy()
-        .react(&book(
-            "order",
-            vec![
-                sequenced_event_page(3, typed("test.order.OrderPlaced")),
-                sequenced_event_page(4, typed("test.order.OrderShipped")),
-                sequenced_event_page(5, typed("test.order.OrderPlaced")),
-            ],
-        ))
-        .expect("reacted");
-    assert_eq!(
-        answer.outputs,
-        vec![
-            caused(reserve(7), 3),
-            caused(hold(8), 3),
-            caused(reserve(7), 5),
-            caused(hold(8), 5),
-        ]
-    );
+    let expected = cpb::ReactResponse {
+        sequence: Some(pb::Sequence::at(3)),
+        outputs: vec![caused(reserve(7), 3), caused(hold(8), 3)],
+    };
+    assert_eq!(answer, expected);
 }
 
 // Business code never names a cause: the router names the event it handed
@@ -145,34 +112,25 @@ fn caused_by_names_the_cause_on_every_output() {
 }
 
 #[test]
-fn an_undeclared_event_a_page_with_none_or_no_book_answers_nothing() {
+fn an_undeclared_event_and_a_page_with_none_answer_nothing() {
     let policy = order_policy();
-    let empty = cpb::ReactResponse::default();
+    let nothing = |sequence| cpb::ReactResponse {
+        sequence: Some(pb::Sequence::at(sequence)),
+        ..Default::default()
+    };
     assert_eq!(
         policy.react(&trigger(
             "order",
             sequenced_event_page(1, typed("test.order.OrderShipped"))
         )),
-        Ok(empty.clone()),
+        Ok(nothing(1)),
         "C-0051"
     );
     let fork = pb::EventPage {
         body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent::default())),
         ..Default::default()
     };
-    assert_eq!(policy.react(&trigger("order", fork)), Ok(empty.clone()));
-    assert_eq!(
-        policy.react(&cpb::ReactRequest::default()),
-        Ok(empty.clone()),
-        "no book"
-    );
-    assert_eq!(
-        policy.react(&cpb::ReactRequest {
-            events: Some(pb::EventBook::default()),
-        }),
-        Ok(empty),
-        "a book with no page"
-    );
+    assert_eq!(policy.react(&trigger("order", fork)), Ok(nothing(0)));
 }
 
 // Ruling 421: the delete and the end of a stream reach a policy as any event
@@ -203,28 +161,6 @@ fn an_end_with_no_reaction_written_fails_unimplemented() {
         let written = order_policy().on_event("order", &name, |_, _| Ok(Vec::new()));
         assert!(written.react(&trigger("order", page)).is_ok());
     }
-}
-
-// Every page of the book is handed over, in order, each with its own
-// sequence (C-0711).
-#[test]
-fn react_hands_every_page_of_the_book_in_order() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = seen.clone();
-    let policy =
-        PolicyDispatch::new("p").on_event("order", "test.order.OrderPlaced", move |_event, ctx| {
-            captured.lock().unwrap().push(ctx.sequence.sequence);
-            Ok(vec![])
-        });
-    let req = book(
-        "order",
-        vec![
-            sequenced_event_page(4, typed("test.order.OrderPlaced")),
-            sequenced_event_page(5, typed("test.order.OrderPlaced")),
-        ],
-    );
-    policy.react(&req).expect("reacted");
-    assert_eq!(*seen.lock().unwrap(), vec![4, 5]);
 }
 
 #[test]

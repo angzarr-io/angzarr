@@ -100,7 +100,7 @@ pub(crate) struct Summary;
 impl ProjectorService for Summary {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { Ok(cpb::ProjectResponse::default()) })

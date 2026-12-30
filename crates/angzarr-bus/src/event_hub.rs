@@ -377,6 +377,8 @@ pub struct Book {
     position: u64,
     /// The position once every page is handled.
     next: u64,
+    /// As of [`Book::end`].
+    end: u64,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
     /// Closed as the step's write begins: what is told of from then on is after
@@ -462,6 +464,12 @@ impl Book {
     /// The position once every page is handled.
     pub fn next(&self) -> u64 {
         self.next
+    }
+
+    /// How far this handler goes on in the stream, as far as is known: one past the
+    /// last event that is to come after these, or past these if none is.
+    pub fn end(&self) -> u64 {
+        self.end
     }
 
     /// Whether the hub was told that its events are deleted. A delete leaves the

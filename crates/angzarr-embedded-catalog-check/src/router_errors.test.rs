@@ -40,17 +40,17 @@ fn page(sequence: u64, event: Any) -> pb::EventPage {
     }
 }
 
-/// A book of `TAKEN` events at `sequences`.
-fn taken(sequences: impl IntoIterator<Item = u64>) -> pb::EventBook {
-    pb::EventBook {
+/// A history of `TAKEN` events at `sequences`.
+fn taken(sequences: impl IntoIterator<Item = u64>) -> cpb::History {
+    cpb::History {
         pages: sequences.into_iter().map(|s| page(s, any(TAKEN))).collect(),
         ..Default::default()
     }
 }
 
-/// A book whose only history is a starting state of `state` at sequence 2.
-fn starting(state: Any) -> pb::EventBook {
-    pb::EventBook {
+/// A history whose only part is a starting state of `state` at sequence 2.
+fn starting(state: Any) -> cpb::History {
+    cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(2)),
             state: Some(state),
@@ -248,8 +248,9 @@ fn refusing_projector() -> CodedError {
         .on_event(TAKEN, |_, _, _| {
             Err(Refusal::new(any("toy.v1.NotEnough")).into())
         });
-    let run = cpb::ProjectRequest {
-        events: Some(taken([0])),
+    let run = cpb::EventCall {
+        event: page(0, any(TAKEN)),
+        ..Default::default()
     };
     raised("dispatch", projector.dispatch(&run))
 }
@@ -258,8 +259,9 @@ fn panicking_projector() -> CodedError {
     let projector = ProjectorDispatch::new("toy-projector", || ())
         .with_projection_type("toy.v1.Board")
         .on_event(TAKEN, |_, _, _| panic!("a fold bug"));
-    let run = cpb::ProjectRequest {
-        events: Some(taken([0, 1])),
+    let run = cpb::EventCall {
+        event: page(0, any(TAKEN)),
+        ..Default::default()
     };
     raised("dispatch", projector.dispatch(&run))
 }
@@ -300,8 +302,9 @@ fn refusing_policy() -> CodedError {
     let policy = PolicyDispatch::new("toy-policy").on_event("toy", TAKEN, |_, _| {
         Err(Refusal::new(any("toy.v1.NotEnough")).into())
     });
-    let delivered = cpb::ReactRequest {
-        events: Some(taken([0])),
+    let delivered = cpb::EventCall {
+        event: page(0, any(TAKEN)),
+        ..Default::default()
     };
     raised("react", policy.react(&delivered))
 }
@@ -338,6 +341,6 @@ fn wrong_kind() -> CodedError {
         .aggregate("toy-aggregate", aggregate())
         .build();
     let router = router.unwrap_or_else(|e| panic!("one aggregate: {e}"));
-    let run = cpb::ProjectRequest::default();
+    let run = cpb::EventCall::default();
     raised("dispatch_project", now(router.dispatch_project(&run)))
 }

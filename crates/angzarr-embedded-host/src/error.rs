@@ -158,7 +158,7 @@ pub enum HostError {
     /// ([`ChildExit::ended`](crate::ChildExit::ended)).
     NotExited { component: String, ended: String },
     /// The probe was given an input a child of `kind` does not handle (a
-    /// command for a policy, a book of events for an aggregate): the spec's
+    /// command for a policy, an event for an aggregate): the spec's
     /// `EMBEDDED_REASON_PROBE_INPUT`.
     ProbeInput { component: String, kind: String },
     /// A probed aggregate answered the probe's command with its typed

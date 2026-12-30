@@ -44,7 +44,7 @@ use crate::store::{
     Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
     ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
-use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
+use crate::stream::{cover, key, Head, Key, PositionKey, Slice, StreamRef};
 use crate::time::{StoredInstant as _, Timestamp};
 use crate::tombstone;
 use outbox::Outbox;
@@ -543,9 +543,16 @@ fn slice(log: &Log, from: u64, to: Option<u64>) -> Slice {
     let start = from.min(len) as usize;
     let end = to.unwrap_or(len).clamp(from.min(len), len) as usize;
     Slice {
-        next_sequence: len,
         last_recorded_at: last_recorded_at(log),
         pages: log.range(start, end).cloned().collect(),
+    }
+}
+
+/// The head of the stream whose whole `log` is.
+fn head(log: &Log) -> Head {
+    Head {
+        next_sequence: log.len() as u64,
+        last_recorded_at: last_recorded_at(log),
     }
 }
 
@@ -783,6 +790,10 @@ impl EventStore for MemoryStore {
         Ok(slice(self.lock().data.log(&key(stream)), from, to))
     }
 
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        Ok(head(self.lock().data.log(&key(stream))))
+    }
+
     async fn find_command(
         &self,
         stream: StreamRef<'_>,
@@ -964,6 +975,10 @@ impl ReadUnit for MemoryRead {
         Ok(slice(self.data.log(&key(stream)), from, to))
     }
 
+    async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        Ok(head(self.data.log(&key(stream))))
+    }
+
     async fn read_snapshot(
         &mut self,
         stream: StreamRef<'_>,
@@ -1084,7 +1099,6 @@ impl ReadUntilTime for MemoryStore {
                 .is_some_and(|at| at.nearest() <= until)
         };
         Ok(Slice {
-            next_sequence: log.len() as u64,
             last_recorded_at: last_recorded_at(log),
             pages: log.iter().take_while(|p| by(p)).cloned().collect(),
         })

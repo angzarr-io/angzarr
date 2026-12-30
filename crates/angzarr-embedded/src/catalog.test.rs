@@ -8,7 +8,7 @@ use crate::toys::Declares as _;
 use angzarr_router::policy::PolicyDispatch;
 use coded_diagnostic::Diagnostic;
 
-use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use crate::angzarr_router::cpb::{EventCall, ProjectResponse};
 use crate::toys::registry;
 use crate::v1::ComponentKind;
 use crate::{Misconfigured, Registry, Upcaster};
@@ -19,7 +19,7 @@ struct Named(&'static str);
 impl angzarr_router::cpb::ProjectorService for Named {
     fn project<'a>(
         &'a self,
-        _: &'a ProjectRequest,
+        _: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, angzarr_router::error::CodedError>> {
         Box::pin(async move { Ok(ProjectResponse::default()) })

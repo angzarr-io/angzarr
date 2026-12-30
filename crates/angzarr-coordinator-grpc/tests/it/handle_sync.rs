@@ -10,7 +10,7 @@ use crate::counter;
 use crate::support;
 
 use angzarr_proto::v1::handler_result::Outcome;
-use angzarr_proto::v1::{CommandBook, DeliveryOutcome, HandlerAnswer, Sequence};
+use angzarr_proto::v1::{CommandBook, DeliveryOutcome, HandlerAnswer};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     command_sync_result, AcceptedSync, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
@@ -66,7 +66,6 @@ async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections()
     assert_eq!(book.cover, Some(cover(7)));
     assert_eq!(book.pages.len(), 1);
     assert_eq!(book.pages[0].plain_sequence(), 0);
-    assert_eq!(book.next_sequence, Some(Sequence::at(1)));
 
     let names: Vec<&str> = answer
         .results

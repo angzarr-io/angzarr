@@ -1,4 +1,4 @@
-//! Rebuilder — state reconstruction from an EventBook: the starting state
+//! Rebuilder — state reconstruction from a stream's history: the starting state
 //! the coordinator delivered (decoded with the state's codec, when it has
 //! one), then every event page it is given, in order (decision 14.40). The
 //! coordinator chose the snapshot and dropped the pages it covers; the
@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use angzarr_proto::Any;
 
+use crate::cpb;
 use crate::error::{AngzarrReason, CodedError, FoldAt, PayloadKind};
 use crate::pb;
 use crate::PageContext;
@@ -52,7 +53,7 @@ pub struct RebuildInfo {
     pub applied_count: usize,
 }
 
-/// Reconstructs state of type S from an EventBook.
+/// Reconstructs state of type S from a stream's history.
 ///
 /// Error semantics: a page that fails to fold FAILS the rebuild —
 /// commands must never validate against silently-truncated state. The
@@ -325,7 +326,7 @@ impl<S> Rebuilder<S> {
     /// the codec), else fresh state, then every page in order. An absent
     /// book normalizes to an empty one (fresh state, no prior events) —
     /// callers never need their own guard.
-    pub fn rebuild(&self, book: Option<&pb::EventBook>) -> Result<(S, RebuildInfo), CodedError> {
+    pub fn rebuild(&self, book: Option<&cpb::History>) -> Result<(S, RebuildInfo), CodedError> {
         let mut state = (self.factory)();
         let mut info = RebuildInfo::default();
         let Some(book) = book else {
@@ -513,7 +514,7 @@ pub struct Live<'a> {
 
 impl<'a> Live<'a> {
     /// The live part of `book`.
-    pub fn of(book: &'a pb::EventBook) -> Self {
+    pub fn of(book: &'a cpb::History) -> Self {
         let closed = book.pages.iter().rposition(is_tombstone);
         let Some(at) = closed else {
             return Live {

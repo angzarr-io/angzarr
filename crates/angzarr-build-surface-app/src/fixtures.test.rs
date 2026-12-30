@@ -273,7 +273,7 @@ pub fn letters(store: &Mem) -> Vec<Letter> {
 pub fn pages(store: &Mem, cover: &Cover) -> Option<Vec<EventPage>> {
     let stream = StreamRef::try_from(cover).unwrap();
     let slice = block_on_ready(store.read(stream, 0, None)).unwrap();
-    (slice.next_sequence > 0).then_some(slice.pages)
+    (!slice.pages.is_empty()).then_some(slice.pages)
 }
 
 // ------------------------------------------------------------ retries

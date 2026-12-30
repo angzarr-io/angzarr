@@ -242,7 +242,6 @@ fn accepted(bodies: Vec<event_page::Body>) -> AcceptedSync {
                 ..Cover::default()
             }),
             pages: (4..).zip(bodies).map(page).collect(),
-            ..EventBook::default()
         }),
         delivery: DeliveryOutcome::Applied.into(),
         results: vec![result()],

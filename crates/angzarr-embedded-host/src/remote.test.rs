@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use angzarr_embedded::{class, Class};
 use angzarr_proto::google::rpc;
@@ -486,13 +487,12 @@ struct Toy {
 impl PolicyService for Toy {
     fn react<'a>(
         &'a self,
-        req: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         self.given.lock().unwrap().push(deadline);
         Box::pin(async move {
-            let cover = req.events.as_ref().and_then(|book| book.cover.as_ref());
-            match cover.map_or("", |cover| cover.aggregate.as_str()) {
+            match req.cover.aggregate.as_str() {
                 "stalls" => std::future::pending().await,
                 "panics" => panic!("the toy's own bug"),
                 "fails" => Err(CodedError::new(rpc::Code::Internal, "toy-broke", [])),
@@ -526,7 +526,7 @@ pub(crate) async fn connected(routes: tonic::service::Routes) -> Channel {
 }
 
 /// A call timeout of `timeout`, on the host's time.
-fn timed(timeout: Duration) -> Timed {
+pub(super) fn timed(timeout: Duration) -> Timed {
     (timeout, Arc::new(crate::TokioTime::new()))
 }
 
@@ -543,20 +543,18 @@ async fn remote_toy(timeout: Duration) -> (Arc<Toy>, RemotePolicyHandler) {
     (toy, handler)
 }
 
-fn book_of(aggregate: &str) -> cpb::ReactRequest {
+fn event_of(aggregate: &str) -> cpb::EventCall {
     let cover = pb::Cover {
         aggregate: aggregate.to_string(),
         ..Default::default()
     };
-    cpb::ReactRequest {
-        events: Some(pb::EventBook {
-            cover: Some(cover),
-            ..Default::default()
-        }),
+    cpb::EventCall {
+        cover,
+        ..Default::default()
     }
 }
 
-const LONG: Duration = Duration::from_secs(30);
+pub(super) const LONG: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(100);
 
 /// Why (Q12): the caller's own deadline is no outage of the child's. Read
@@ -566,7 +564,7 @@ const SHORT: Duration = Duration::from_millis(100);
 async fn a_callers_deadline_reaches_the_child_and_is_answered_as_passed() {
     let (toy, handler) = remote_toy(LONG).await;
     let within = Deadline::within(SHORT);
-    let error = (handler.react(&book_of("stalls"), within).await).expect_err("never answered");
+    let error = (handler.react(&event_of("stalls"), within).await).expect_err("never answered");
     assert_eq!(error.key, AngzarrReason::DeadlinePassed.as_str_name());
     assert_eq!(error.code, rpc::Code::DeadlineExceeded);
     assert_eq!(*toy.given.lock().unwrap(), [within]);
@@ -578,7 +576,7 @@ async fn a_callers_deadline_reaches_the_child_and_is_answered_as_passed() {
 async fn a_child_past_the_call_timeout_is_unavailable() {
     let (toy, handler) = remote_toy(SHORT).await;
     for deadline in [Deadline::NONE, Deadline::within(LONG)] {
-        let error = (handler.react(&book_of("stalls"), deadline).await).expect_err("never");
+        let error = (handler.react(&event_of("stalls"), deadline).await).expect_err("never");
         assert_eq!(error, unavailable("player", causes::TIMEOUT));
     }
     let given = [Deadline::NONE, Deadline::within(LONG)];
@@ -596,7 +594,7 @@ async fn a_calls_timeout_passes_on_the_hosts_time() {
     let remote = Arc::get_mut(&mut handler.inner).expect("no call is out");
     (remote.call_timeout, remote.time) = (HOUR, clock.clone());
     let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
-    let book = book_of("stalls");
+    let book = event_of("stalls");
     let call = tokio::time::timeout(LONG, handler.react(&book, Deadline::NONE));
     let error = call
         .await
@@ -612,12 +610,17 @@ async fn a_calls_timeout_passes_on_the_hosts_time() {
 async fn a_child_answers_as_the_service_it_serves() {
     let (toy, handler) = remote_toy(LONG).await;
     for aggregate in ["account", "fails"] {
-        let book = book_of(aggregate);
+        let book = event_of(aggregate);
+        // Its gRPC side says which event it answers.
         let here = toy.react(&book, Deadline::NONE).await;
+        let here = here.map(|answer| cpb::ReactResponse {
+            sequence: Some(pb::Sequence::at(0)),
+            ..answer
+        });
         let there = handler.react(&book, Deadline::NONE).await;
         assert_eq!(there, here, "{aggregate}");
     }
-    let panicked = handler.react(&book_of("panics"), Deadline::NONE).await;
+    let panicked = handler.react(&event_of("panics"), Deadline::NONE).await;
     let panicked = panicked.expect_err("a crash");
     assert_eq!(panicked, CodedError::panicked());
     assert_eq!(panicked.code, rpc::Code::Unavailable, "it is tried again");
@@ -653,11 +656,11 @@ tells!(CommandHandlerService:
     record(cpb::RecordCall) -> cpb::RecordResponse,
 );
 tells!(PolicyService:
-    react(cpb::ReactRequest) -> cpb::ReactResponse,
+    react(cpb::EventCall) -> cpb::ReactResponse,
     handle_refusal(pb::RefusedCommand) -> cpb::HandleRefusalResponse,
 );
 tells!(ProjectorService:
-    project(cpb::ProjectRequest) -> cpb::ProjectResponse,
+    project(cpb::EventCall) -> cpb::ProjectResponse,
 );
 tells!(UpcasterService: upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>);
 
@@ -845,8 +848,48 @@ enum Ends {
     Closed(Code),
     /// Its side is over, and no status came.
     Unclosed,
-    /// The stream is reset, as when its process ends.
+    /// The stream is reset, as when its process ends, once what it sent has come
+    /// ([`Cut`]).
     Cut,
+}
+
+/// What a stream that is to be [`Ends::Cut`] waits for: a server drops what it has
+/// not yet written of a stream that it resets.
+#[derive(Clone, Default)]
+struct Cut {
+    /// Everything was given to the server.
+    given: Arc<tokio::sync::Notify>,
+    /// It has come.
+    came: Arc<tokio::sync::Notify>,
+}
+
+impl Cut {
+    /// `call`, cut once what it was answered has come: whatever its connection was given
+    /// before the answer to another call of `service`, made on it later, came before that.
+    async fn after<T>(&self, call: impl Future<Output = T>, link: &Link, service: &str) -> T {
+        let cuts = async {
+            self.given.notified().await;
+            beside(link, service).await;
+            self.came.notify_one();
+        };
+        tokio::pin!(call);
+        tokio::select! {
+            answered = &mut call => answered,
+            () = cuts => call.await,
+        }
+    }
+}
+
+/// A call of `service` over `link` that [`Raw`] answers and ends at once.
+async fn beside(link: &Link, service: &str) {
+    let channel = link.channel.read().unwrap().clone().expect("connected");
+    let mut client = tonic::client::Grpc::new(channel);
+    client.ready().await.expect("connected");
+    let path = format!("/{service}/Record").parse().expect("a path");
+    let codec = tonic_prost::ProstCodec::<pb::Cover, pb::Cover>::default();
+    let request = tonic::Request::new(pb::Cover::default());
+    // What came of it is nothing to anybody.
+    drop(client.unary(request, path, codec).await);
 }
 
 /// A service that answers any call with `messages` and then ends it so.
@@ -854,12 +897,15 @@ enum Ends {
 struct Raw {
     messages: Vec<Vec<u8>>,
     ends: Ends,
+    cut: Cut,
 }
 
 /// [`Raw`]'s answer on its way.
 struct Answering {
     messages: std::vec::IntoIter<Vec<u8>>,
     ends: Option<Ends>,
+    cut: Cut,
+    waits: Option<BoxFuture<'static, ()>>,
 }
 
 impl tonic::codegen::Body for Answering {
@@ -868,13 +914,21 @@ impl tonic::codegen::Body for Answering {
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         use hyper::body::Frame;
         if let Some(message) = self.messages.next() {
             let length = u32::try_from(message.len()).expect("a small message");
             let framed = [&[0][..], &length.to_be_bytes(), &message].concat();
             return std::task::Poll::Ready(Some(Ok(Frame::data(framed.into()))));
+        }
+        if self.ends == Some(Ends::Cut) {
+            let cut = self.cut.clone();
+            let waits = self.waits.get_or_insert_with(|| {
+                cut.given.notify_one();
+                Box::pin(async move { cut.came.notified().await })
+            });
+            std::task::ready!(waits.as_mut().poll(cx));
         }
         std::task::Poll::Ready(match self.ends.take() {
             Some(Ends::Closed(code)) => {
@@ -906,15 +960,45 @@ impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::Body>> f
         std::task::Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, _: tonic::codegen::http::Request<tonic::body::Body>) -> Self::Future {
+    fn call(&mut self, request: tonic::codegen::http::Request<tonic::body::Body>) -> Self::Future {
+        let beside = request.uri().path().ends_with("/Record");
         let answer = Answering {
             messages: self.messages.clone().into_iter(),
-            ends: Some(self.ends),
+            ends: Some(if beside { Ends::Unclosed } else { self.ends }),
+            cut: self.cut.clone(),
+            waits: None,
         };
         let mut response = Self::Response::new(tonic::body::Body::new(answer));
         let grpc = tonic::codegen::http::HeaderValue::from_static("application/grpc");
         response.headers_mut().insert("content-type", grpc);
         std::future::ready(Ok(response))
+    }
+}
+
+/// [`Raw`] as an aggregate's logic.
+#[derive(Clone)]
+struct RawAggregate(Raw);
+
+impl tonic::server::NamedService for RawAggregate {
+    const NAME: &'static str = "io.angzarr.component.v1.CommandHandlerService";
+}
+
+impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::Body>> for RawAggregate {
+    type Response = <Raw as tonic::codegen::Service<
+        tonic::codegen::http::Request<tonic::body::Body>,
+    >>::Response;
+    type Error = std::convert::Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: tonic::codegen::http::Request<tonic::body::Body>) -> Self::Future {
+        self.0.call(request)
     }
 }
 
@@ -930,56 +1014,108 @@ fn answers(of: u64) -> Vec<cpb::UpcastResponse> {
     (0..of).map(answer).collect()
 }
 
-/// Why (PLATFORM-CALL-002): everything that logic sent back counts for nothing
-/// until it closes the call. A process that ends midway leaves a stream that
-/// looks whole but for that, and what it had translated would be taken for all.
-/// Whether the logic sent the status decides, never its code: its own
-/// UNAVAILABLE is an answer.
+/// How `error` failed: its key and the cause it names.
+fn cause(error: &CodedError) -> (String, String) {
+    let cause = error.args.get(args::CAUSE).cloned();
+    (error.key.clone(), cause.unwrap_or_default())
+}
+
+/// A call that broke off.
+fn broken_off() -> (String, String) {
+    let broken = "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string();
+    (broken, causes::BROKEN_OFF.to_string())
+}
+
+/// Why (PLATFORM-CALL-002, ruling 780): an answer that came whole counts, however its
+/// call then ends: what was asked is decided, and asked again it would be decided a
+/// second time. A process that ends midway leaves less than was asked for, which counts
+/// for nothing. There, whether the logic sent the status decides, never its code: its
+/// own UNAVAILABLE is an answer.
 // @spec PLATFORM-CALL-002
 #[tokio::test]
-async fn an_answer_counts_only_once_the_logic_has_closed_the_call() {
+async fn an_answer_that_came_whole_counts_however_its_call_ends() {
     for (sent, ends) in [
         (3, Ends::Closed(Code::Ok)),
         (3, Ends::Unclosed),
         (3, Ends::Cut),
+        (3, Ends::Closed(Code::Internal)),
+        (2, Ends::Unclosed),
+        (2, Ends::Cut),
         (0, Ends::Unclosed),
         (0, Ends::Cut),
         (0, Ends::Closed(Code::Unavailable)),
-        (3, Ends::Closed(Code::Internal)),
+        (2, Ends::Closed(Code::Internal)),
     ] {
         let raw = Raw {
             messages: answers(sent).iter().map(Message::encode_to_vec).collect(),
             ends,
+            cut: Cut::default(),
         };
+        let cut = raw.cut.clone();
         let link = child(tonic::service::Routes::new(raw)).await;
         let upcaster = RemoteUpcaster::new(
             "player".to_string(),
             "player".to_string(),
-            link,
+            Arc::clone(&link),
             timed(LONG),
         );
         let call = cpb::UpcastCall {
             payloads: vec![Default::default(); 3],
         };
-        let answered = upcaster.upcast(&call, Deadline::NONE).await;
-        let cause = |error: &CodedError| {
-            let cause = error.args.get(args::CAUSE).cloned();
-            (error.key.clone(), cause.unwrap_or_default())
-        };
-        match ends {
-            Ends::Closed(Code::Ok) => assert_eq!(answered, Ok(answers(3))),
-            Ends::Closed(code) => {
+        let answered = upcaster.upcast(&call, Deadline::NONE);
+        let service = <Raw as tonic::server::NamedService>::NAME;
+        let answered = cut.after(answered, &link, service).await;
+        match (sent, ends) {
+            (3, _) => assert_eq!(answered, Ok(answers(3)), "{ends:?}"),
+            (_, Ends::Closed(code)) => {
                 let error = answered.expect_err("a status is no answer");
                 assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
                 assert_eq!(error.code as i32, code as i32);
             }
-            Ends::Unclosed | Ends::Cut => {
-                let error = answered.expect_err("it was never closed");
-                let broken = "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string();
-                let broken = (broken, causes::BROKEN_OFF.to_string());
-                assert_eq!(cause(&error), broken, "{sent} {ends:?}: {error}");
+            (_, Ends::Unclosed | Ends::Cut) => {
+                let error = answered.expect_err("it was not whole");
+                assert_eq!(cause(&error), broken_off(), "{sent} {ends:?}: {error}");
                 assert_eq!(error.code, rpc::Code::Unavailable);
             }
+        }
+    }
+}
+
+/// Why (PLATFORM-CALL-002, ruling 780; C-2574): an aggregate's too. Its process ends
+/// right after it answered: the command is decided, and a client told to send it again
+/// would have it decided twice.
+// @spec PLATFORM-CALL-002
+#[tokio::test]
+async fn an_aggregates_whole_answer_counts_though_its_call_breaks_off_after_it() {
+    let answer = cpb::HandleResponse {
+        rules_version: "7".to_string(),
+        ..Default::default()
+    };
+    for (messages, ends) in [
+        (vec![answer.encode_to_vec()], Ends::Unclosed),
+        (vec![answer.encode_to_vec()], Ends::Cut),
+        (Vec::new(), Ends::Unclosed),
+        (Vec::new(), Ends::Cut),
+    ] {
+        let whole = !messages.is_empty();
+        let cut = Cut::default();
+        let raw = Raw {
+            messages,
+            ends,
+            cut: cut.clone(),
+        };
+        let raw = RawAggregate(raw);
+        let link = child(tonic::service::Routes::new(raw)).await;
+        let name = "player".to_string();
+        let handler = Arc::clone(&link);
+        let aggregate = RemoteCommandHandler::new(name, Default::default(), handler, timed(LONG));
+        let call = cpb::HandleCall::default();
+        let answered = aggregate.handle(&call, Deadline::NONE);
+        let service = <RawAggregate as tonic::server::NamedService>::NAME;
+        let answered = cut.after(answered, &link, service).await;
+        match whole {
+            true => assert_eq!(answered.as_ref(), Ok(&answer), "{ends:?}"),
+            false => assert_eq!(cause(&answered.expect_err("none")), broken_off()),
         }
     }
 }
@@ -997,7 +1133,7 @@ async fn a_call_that_reached_nobody_says_that_nothing_was_sent() {
     *link.channel.write().unwrap() = Ok(lazily(addr));
     let descriptor = Default::default();
     let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
-    let error = policy.react(&book_of("account"), Deadline::NONE).await;
+    let error = policy.react(&event_of("account"), Deadline::NONE).await;
     let error = error.expect_err("nobody is there");
     let cause = error.args.get(args::CAUSE).map(String::as_str);
     assert_eq!(cause, Some(causes::TRANSPORT), "{error}");
@@ -1093,7 +1229,7 @@ async fn a_call_that_the_server_says_it_never_processed_was_not_begun() {
         *link.channel.write().unwrap() = Ok(ends_with(frames.clone()).await);
         let descriptor = Default::default();
         let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
-        let error = policy.react(&book_of("account"), Deadline::NONE).await;
+        let error = policy.react(&event_of("account"), Deadline::NONE).await;
         let error = error.expect_err("it was not answered");
         let said = error.args.get(args::CAUSE).map(String::as_str);
         assert_eq!(said, Some(cause), "{frames:?}: {error}");
@@ -1113,7 +1249,7 @@ async fn logic_that_says_that_somebody_is_away_is_not_away_itself() {
     impl ProjectorService for PassesOn {
         fn project<'a>(
             &'a self,
-            _: &'a cpb::ProjectRequest,
+            _: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
             Box::pin(std::future::ready(Err(self.0.clone())))
@@ -1151,10 +1287,10 @@ async fn an_event_and_an_answer_larger_than_grpcs_own_limit_cross() {
     impl PolicyService for SaysItBack {
         fn react<'a>(
             &'a self,
-            request: &'a cpb::ReactRequest,
+            request: &'a cpb::EventCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-            let page = request.events.as_ref().and_then(|book| book.pages.first());
+            let page = Some(&request.event);
             let body = page.and_then(|page| match &page.body {
                 Some(pb::event_page::Body::Event(event)) => Some(event.clone()),
                 _ => None,
@@ -1165,6 +1301,7 @@ async fn an_event_and_an_answer_larger_than_grpcs_own_limit_cross() {
             };
             let answer = cpb::ReactResponse {
                 outputs: vec![output],
+                ..Default::default()
             };
             Box::pin(std::future::ready(Ok(answer)))
         }
@@ -1179,12 +1316,8 @@ async fn an_event_and_an_answer_larger_than_grpcs_own_limit_cross() {
         type_url: "/test.table.v1.Large".to_string(),
         value: vec![7; 5 << 20].into(),
     };
-    let mut asked = book_of("account");
-    let page = pb::EventPage {
-        body: Some(pb::event_page::Body::Event(large.clone())),
-        ..Default::default()
-    };
-    asked.events.as_mut().expect("a book").pages = vec![page];
+    let mut asked = event_of("account");
+    asked.event.body = Some(pb::event_page::Body::Event(large.clone()));
     let answered = policy
         .react(&asked, Deadline::NONE)
         .await

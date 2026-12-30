@@ -60,9 +60,9 @@ pub fn sequenced_event_page(seq: u64, event: Any) -> pb::EventPage {
     }
 }
 
-/// A book of Cover events, one per aggregate, in order, at sequences 0...
-pub fn book_of_covers(aggregates: &[&str]) -> pb::EventBook {
-    pb::EventBook {
+/// A history of Cover events, one per aggregate, in order, at sequences 0...
+pub fn book_of_covers(aggregates: &[&str]) -> cpb::History {
+    cpb::History {
         pages: aggregates
             .iter()
             .zip(0..)

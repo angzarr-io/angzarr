@@ -314,12 +314,9 @@ pub(crate) async fn deduplicate<S: Store>(
         .find_command(command.cover(), command.command_id())
         .await
         .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-    if let Some(last) = recorded.last() {
-        let next_sequence = Some(Sequence::at(last.plain_sequence() + 1));
+    if !recorded.is_empty() {
         let events = Box::new(EventBook {
             cover: Some(command.cover().clone()),
-            snapshot: None,
-            next_sequence,
             pages: recorded,
         });
         return Ok(Deduplicated::Duplicate { events });
@@ -426,17 +423,24 @@ pub(crate) async fn read_history<S: Store>(
             stored.map(|(at, stored)| (stored, Some(at)))
         }
     };
-    let from = held.as_ref().map_or(0, |(s, _)| s.plain_sequence() + 1);
+    // The snapshot's own event is read with those after it: where it is not there the
+    // snapshot is at or past the head.
+    let from = held.as_ref().map_or(0, |(s, _)| s.plain_sequence());
     let mut slice = port
         .read_from(stream, from)
         .await
         .map_err(KernelError::Store)?;
     let held = match (held, &slice) {
+        // Deleted: what it was is told to nobody.
+        (_, read) if read.pages.last().is_some_and(tombstone::is) => {
+            port.state_deleted(stream);
+            None
+        }
         // At or past the head: it claims events the stream does not hold
         // (a purge left it, or it was written ahead of them), so it is
         // unusable, like one under other rules, and the stream is read
         // from its events.
-        (Some((s, _)), read) if s.plain_sequence() >= read.next_sequence => {
+        (Some(_), read) if read.pages.first().map(EventPage::plain_sequence) != Some(from) => {
             port.forget_state(stream);
             slice = port
                 .read_from(stream, 0)
@@ -444,13 +448,15 @@ pub(crate) async fn read_history<S: Store>(
                 .map_err(KernelError::Store)?;
             None
         }
-        // Deleted: what it was is told to nobody.
-        (_, read) if read.pages.last().is_some_and(tombstone::is) => {
-            port.state_deleted(stream);
-            None
-        }
         (held, _) => held,
     };
+    let head = slice
+        .pages
+        .last()
+        .map_or(0, |last| last.plain_sequence() + 1);
+    if held.is_some() {
+        slice.pages.remove(0);
+    }
     let (snapshot, stored) = held.map_or((None, None), |(s, stored)| (Some(s), stored));
     let history = History {
         snapshot,
@@ -459,7 +465,7 @@ pub(crate) async fn read_history<S: Store>(
         last_recorded_at: slice.last_recorded_at,
         read: Read::Stored,
     };
-    Ok((history, slice.next_sequence))
+    Ok((history, head))
 }
 
 /// Step 4: a client's command whose expected sequence is set is judged by its
@@ -930,16 +936,14 @@ pub(crate) fn handle_request(
     let identified = &command.command;
     // Business code is handed the event arm only: a meta-event
     // is the system layer's, never the router's.
-    // The head still counts it.
     let pages = (upcast.iter())
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
         .cloned()
         .collect();
-    let history = EventBook {
+    let history = cpb::History {
         cover: Some(identified.cover().clone()),
         snapshot: command.snapshot.clone(),
         pages,
-        next_sequence: Some(Sequence::at(command.head)),
     };
     let floor = command.last_recorded_at;
     let recorded_at = Some(WireTime::of(floor.map_or(now, |floor| floor.max(now))));

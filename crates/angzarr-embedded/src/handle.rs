@@ -1160,7 +1160,7 @@ impl<'k> Run<'k> {
             .keep(&cover, contextual.into_history(history, &pages));
         let last = head + pages.len() as u64;
         let recorded = (last > head).then(|| (head, last - 1));
-        self.record(cover, head, pages);
+        self.record(cover, pages);
         Ok(Origin::Wrote(recorded))
     }
 
@@ -1364,10 +1364,12 @@ impl<'k> Run<'k> {
     /// that runs nowhere, is left out ([`Run::tell_untaken`]).
     async fn orders(&mut self, turn: Turn<'_>) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
-        let request = &Arc::new(cpb::ReactRequest {
-            events: Some(event.clone()),
-        });
         let on = turn.tries;
+        let request = &Arc::new(cpb::EventCall {
+            cover: event.cover.clone().unwrap_or_default(),
+            event: event.pages.first().cloned().unwrap_or_default(),
+            delivery: on.delivery.clone(),
+        });
         let run = &*self;
         let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
@@ -1665,15 +1667,12 @@ impl<'k> Run<'k> {
     }
 
     /// A step's write: its events, as the chain's answer.
-    fn record(&mut self, cover: Cover, head: u64, pages: Vec<EventPage>) {
+    fn record(&mut self, cover: Cover, pages: Vec<EventPage>) {
         if pages.is_empty() {
             return;
         }
-        let next_sequence = Some(Sequence::at(head + pages.len() as u64));
         self.recorded.steps.push(EventBook {
             cover: Some(cover.clone()),
-            snapshot: None,
-            next_sequence,
             pages: pages.clone(),
         });
         match self
@@ -1682,14 +1681,9 @@ impl<'k> Run<'k> {
             .iter_mut()
             .find(|book| book.cover.as_ref() == Some(&cover))
         {
-            Some(book) => {
-                book.pages.extend(pages);
-                book.next_sequence = next_sequence;
-            }
+            Some(book) => book.pages.extend(pages),
             None => self.recorded.books.push(EventBook {
                 cover: Some(cover),
-                snapshot: None,
-                next_sequence,
                 pages,
             }),
         }

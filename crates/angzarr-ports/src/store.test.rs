@@ -1,3 +1,5 @@
+use angzarr_proto::v1::Sequence;
+
 use super::*;
 use crate::time::WireTime;
 
@@ -52,9 +54,7 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
         handler_kind: ComponentKind::Reactor.into(),
         rejected_events: Some(EventBook {
             cover: Some(stream),
-            snapshot: None,
             pages: vec![event],
-            next_sequence: Some(Sequence::at(8)),
         }),
         failures: 5,
         first: told(

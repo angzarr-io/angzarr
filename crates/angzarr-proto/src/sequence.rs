@@ -31,11 +31,11 @@ impl v1::EventPage {
 }
 
 impl v1::EventBook {
-    /// The stream's head: the plain sequence its next event will take
-    /// (`next_sequence`), 0 when unset. Heads and expected sequences count
-    /// plain sequences.
+    /// One past the plain sequence of its last event, where its stream goes on: 0 of a
+    /// book of none, which says nothing of its stream.
     pub fn head(&self) -> u64 {
-        self.next_sequence.as_ref().map_or(0, |at| at.sequence)
+        let last = self.pages.last();
+        last.map_or(0, |page| page.plain_sequence().saturating_add(1))
     }
 }
 

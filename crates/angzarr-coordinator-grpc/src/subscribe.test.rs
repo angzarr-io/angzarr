@@ -33,10 +33,6 @@ fn book(sequences: &[u64]) -> EventBook {
                 ..EventPage::default()
             })
             .collect(),
-        next_sequence: Some(Sequence::at(
-            sequences.last().map_or(0, |last| last.saturating_add(1)),
-        )),
-        ..EventBook::default()
     }
 }
 
@@ -335,8 +331,6 @@ impl Queries for Paged {
         let read = EventBook {
             cover: Some(query.cover.clone()),
             pages,
-            next_sequence: Some(Sequence::at(held.len() as u64)),
-            ..EventBook::default()
         };
         Box::pin(async move { Ok(vec![read]) })
     }
@@ -362,13 +356,10 @@ impl Follows for Paged {
         &'a self,
         stream: &'a Cover,
         pages: Vec<EventPage>,
-        head: u64,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         let written = EventBook {
             cover: Some(stream.clone()),
             pages,
-            next_sequence: Some(Sequence::at(head)),
-            ..EventBook::default()
         };
         Box::pin(async move { Ok(vec![written]) })
     }

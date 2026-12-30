@@ -55,11 +55,11 @@ struct View(Handed);
 impl cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         assert_eq!(deadline, Deadline::NONE, "no caller's time is its limit");
-        self.0.event(request.events.as_ref());
+        self.0.event(Some(&crate::toys::handed(request)));
         Box::pin(std::future::ready(Ok(cpb::ProjectResponse::default())))
     }
 }
@@ -76,10 +76,10 @@ struct Books(Handed);
 impl cpb::PolicyService for Books {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        let source_sequence = self.0.event(request.events.as_ref());
+        let source_sequence = self.0.event(Some(&crate::toys::handed(request)));
         let record = crate::pack(&ledger::Record {
             source_sequence,
             cents: 1,
@@ -87,7 +87,10 @@ impl cpb::PolicyService for Books {
         let outputs = vec![command(Some(ledger_root()), record)];
         let sequence = crate::v1::Sequence::at(source_sequence);
         let outputs = caused_by(outputs, sequence);
-        Box::pin(std::future::ready(Ok(cpb::ReactResponse { outputs })))
+        Box::pin(std::future::ready(Ok(cpb::ReactResponse {
+            outputs,
+            ..Default::default()
+        })))
     }
 
     crate::toys::never_called! {

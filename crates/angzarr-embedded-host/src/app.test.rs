@@ -1267,7 +1267,7 @@ mod parts {
     impl angzarr_embedded::angzarr_router::cpb::ProjectorService for Counted {
         fn project<'a>(
             &'a self,
-            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+            _: &'a angzarr_embedded::angzarr_router::cpb::EventCall,
             _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,

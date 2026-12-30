@@ -9,10 +9,10 @@ use angzarr_proto::v1::{
     EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot, Uuid,
 };
 use angzarr_proto_component::v1::{
-    handle_response, output, upcast_request, upcast_response, Accepted, HandleCall,
-    HandleRefusalResponse, HandleRequest, HandleResponse, NoSequence, Output, Parts,
-    ProjectRequest, ProjectResponse, ReactRequest, ReactResponse, RecordCall, RecordResponse,
-    UpcastRequest, UpcastResponse,
+    handle_response, output, project_request, react_request, upcast_request, upcast_response,
+    Accepted, HandleCall, HandleRefusalResponse, HandleRequest, HandleResponse, History,
+    NoSequence, Output, Parts, ProjectRequest, ProjectResponse, ReactRequest, ReactResponse,
+    RecordCall, RecordResponse, UpcastRequest, UpcastResponse,
 };
 use prost::{Message, Name};
 
@@ -62,7 +62,6 @@ fn events() -> EventBook {
     EventBook {
         cover: Some(cover()),
         pages: vec![EventPage::default()],
-        ..EventBook::default()
     }
 }
 
@@ -92,10 +91,10 @@ fn accepted() -> Accepted {
 fn handle_answers_accepted_or_refused_and_carries_the_window() {
     let call = HandleCall {
         command: command(),
-        history: EventBook {
+        history: History {
             snapshot: Some(Snapshot::default()),
             pages: vec![EventPage::default()],
-            ..EventBook::default()
+            ..History::default()
         },
         recorded_at: Some(prost_types::Timestamp::default()),
         window: vec![EventPage::default()],
@@ -138,10 +137,10 @@ fn record_takes_a_reference_book_and_answers_accepted_only() {
                 ..FactPage::default()
             }),
         },
-        history: EventBook {
+        history: History {
             snapshot: Some(Snapshot::default()),
             pages: vec![EventPage::default()],
-            ..EventBook::default()
+            ..History::default()
         },
         recorded_at: Some(prost_types::Timestamp::default()),
     };
@@ -158,14 +157,17 @@ fn record_takes_a_reference_book_and_answers_accepted_only() {
     assert_eq!(tags(&response), [ld(1), ld(2)]);
 }
 
-/// One event-handler interface (decision 14.118): React takes one stream's
-/// book of one or more events, and each output names the event that caused
-/// it, so a batch keeps its derived ids and its refusal callbacks.
+/// One event-handler interface (decision 14.118): React takes a stream and its
+/// events, one after the other, and each answer names its event.
 #[test]
-fn react_takes_one_streams_events_and_each_output_names_its_cause() {
-    round_trip(&ReactRequest {
-        events: Some(events()),
-    });
+fn react_takes_one_streams_events_and_each_answer_names_its_event() {
+    let part = |part| ReactRequest { part: Some(part) };
+    let stream = part(react_request::Part::Cover(cover()));
+    let event = part(react_request::Part::Event(EventPage::default()));
+    round_trip(&stream);
+    round_trip(&event);
+    assert_eq!(tags(&stream), [ld(1)]);
+    assert_eq!(event.encode_to_vec(), [ld(2), 0]);
     let cause = Some(Sequence::at(4));
     let command = Output {
         cover: Some(cover()),
@@ -182,9 +184,12 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     // cover 1, command 2, fact 3, cause 4.
     assert_eq!(tags(&command), [ld(1), ld(2), ld(4)]);
     assert_eq!(tags(&fact), [ld(1), ld(3), ld(4)]);
-    round_trip(&ReactResponse {
+    let answer = ReactResponse {
+        sequence: Some(Sequence::at(4)),
         outputs: vec![command, fact],
-    });
+    };
+    round_trip(&answer);
+    assert_eq!(tags(&answer), [ld(1), ld(2), ld(2)]);
 }
 
 /// Decisions 14.140 and 14.151: HandleRefusal is handed core's
@@ -209,19 +214,22 @@ fn handle_refusal_takes_a_refusal_and_answers_a_compensation() {
 }
 
 /// Ruling 562: a projector is handed the event alone and answers what it
-/// publishes; neither message carries its state.
+/// publishes, naming the event; neither message carries its state.
 #[test]
 fn project_takes_an_event_and_answers_what_it_publishes() {
-    let request = ProjectRequest {
-        events: Some(events()),
-    };
-    round_trip(&request);
-    assert_eq!(tags(&request), [ld(1)]);
+    let part = |part| ProjectRequest { part: Some(part) };
+    let stream = part(project_request::Part::Cover(cover()));
+    let event = part(project_request::Part::Event(EventPage::default()));
+    round_trip(&stream);
+    round_trip(&event);
+    assert_eq!(tags(&stream), [ld(1)]);
+    assert_eq!(event.encode_to_vec(), [ld(2), 0]);
     let published = ProjectResponse {
+        sequence: Some(Sequence::at(4)),
         publish: vec![any("/io.cloudevents.v1.CloudEvent")],
         serialization: None,
     };
-    assert_eq!(tags(&published), [ld(1)]);
+    assert_eq!(tags(&published), [ld(1), ld(2)]);
 }
 
 /// Decisions 14.96 and 14.97: a stream's events are answered by

@@ -43,7 +43,6 @@ use crate::cpb;
 use crate::error::{
     call_command, call_handler, AngzarrReason, Bug, CodedError, HandlerError, Refusal,
 };
-use crate::pb;
 use crate::rebuild::Rebuilder;
 
 pub use crate::context::{command_context, fact_context, CommandContext, InputArm};
@@ -428,7 +427,7 @@ impl<S> AggregateDispatch<S> {
         &self,
         thunk: &HandlerFn<S>,
         any: &Any,
-        history: &pb::EventBook,
+        history: &cpb::History,
         ctx: &CommandContext,
     ) -> Result<(Decided, S), CodedError> {
         let (mut state, _) = self.rebuilder.rebuild(Some(history))?;
@@ -446,7 +445,7 @@ impl<S> AggregateDispatch<S> {
                 Ok(emit) => emit,
                 Err(refusal) => return Ok((Err(refusal), state)),
             };
-            let at = ctx.next_sequence + answered.len() as u64;
+            let at = history.head() + answered.len() as u64;
             self.rebuilder
                 .apply_emitted(&mut state, &emit.events, cover, at, &meta)?;
             answered.extend(emit.events);
@@ -470,8 +469,8 @@ impl<S> AggregateDispatch<S> {
     }
 
     /// The client library's step-idempotence test helper (decision 14.104):
-    /// runs `step` on `state`, folds its own events into a copy, and runs it
-    /// again there. Idempotent when the second run emits nothing and
+    /// runs `step` on `state`, folds its own events into a copy, as a stream's first,
+    /// and runs it again there. Idempotent when the second run emits nothing and
     /// continues nowhere; otherwise the events the second run emitted
     /// ([`NotIdempotent::EmittedAgain`]), or that it continued
     /// ([`NotIdempotent::ContinuedAgain`]), or a run's failure.
@@ -488,13 +487,7 @@ impl<S> AggregateDispatch<S> {
         let mut after = state.clone();
         let meta = ctx.event_meta(&self.rules_version);
         self.rebuilder
-            .apply_emitted(
-                &mut after,
-                &first.events,
-                ctx.cover.as_ref(),
-                ctx.next_sequence,
-                &meta,
-            )
+            .apply_emitted(&mut after, &first.events, ctx.cover.as_ref(), 0, &meta)
             .map_err(NotIdempotent::Failed)?;
         let again = call_handler(|| step(&after, ctx)).map_err(NotIdempotent::Failed)?;
         match (again.events.is_empty(), again.continues()) {

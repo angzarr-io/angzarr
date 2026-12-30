@@ -88,7 +88,7 @@ struct AwaitedPolicy {
 impl PolicyService for AwaitedPolicy {
     fn react<'a>(
         &'a self,
-        _req: &'a cpb::ReactRequest,
+        _req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move { Ok(answer_of(&self.reactions).await) })
@@ -108,7 +108,7 @@ struct AwaitedProjector(Pending<cpb::ProjectResponse>);
 impl ProjectorService for AwaitedProjector {
     fn project<'a>(
         &'a self,
-        _req: &'a cpb::ProjectRequest,
+        _req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move { Ok(answer_of(&self.0).await) })
@@ -135,7 +135,7 @@ fn projected(label: &str) -> cpb::ProjectResponse {
             type_url: angzarr_router::type_url(label),
             value: Default::default(),
         }],
-        serialization: None,
+        ..Default::default()
     }
 }
 
@@ -147,6 +147,7 @@ fn reacted() -> cpb::ReactResponse {
                 item: "apple".to_string(),
             }),
         )],
+        ..Default::default()
     }
 }
 
@@ -157,10 +158,8 @@ fn stock_unreserved() -> angzarr_router::angzarr_proto::Any {
     }
 }
 
-fn trigger() -> cpb::ReactRequest {
-    cpb::ReactRequest {
-        events: Some(conf::order_placed_book(&[1])),
-    }
+fn trigger() -> cpb::EventCall {
+    conf::order_placed(1)
 }
 
 /// A fact for the counter: an Increased, recorded by an aggregate that
@@ -206,7 +205,7 @@ async fn a_router_awaits_a_projector_that_answers_later() {
         .projector("remote-projector", AwaitedProjector(pending))
         .build()
         .expect("one projector");
-    let run = conf::delivery("counter", 1);
+    let run = conf::delivery("counter");
     let mut dispatched = pin!(router.dispatch_project(&run));
     assert!(poll!(dispatched.as_mut()).is_pending());
     answer.send(projected("later")).unwrap();
@@ -271,7 +270,7 @@ async fn boxed_aggregates_and_projectors_dispatch_as_themselves() {
     let projector: Box<dyn ProjectorService> = Box::new(AwaitedProjector(pending));
     answer.send(projected("boxed")).unwrap();
     assert_eq!(
-        ProjectorService::project(&projector, &conf::delivery("counter", 1), Deadline::NONE).await,
+        ProjectorService::project(&projector, &conf::delivery("counter"), Deadline::NONE).await,
         Ok(projected("boxed"))
     );
 }
@@ -349,7 +348,7 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
     );
 
     let projector: ProjectorDispatch<_> = conf::counter_projector(&["counter"]);
-    let run = conf::delivery("counter", 2);
+    let run = conf::delivery("counter");
     assert_eq!(
         first_poll(ProjectorService::project(&projector, &run, Deadline::NONE)).await,
         projector.dispatch(&run)
@@ -391,7 +390,7 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
         .projector("counter-view", conf::counter_projector(&["counter"]))
         .build()
         .expect("one projector");
-    let run = conf::delivery("counter", 1);
+    let run = conf::delivery("counter");
     assert_eq!(
         first_poll(router.dispatch_project(&run)).await,
         conf::counter_projector(&["counter"]).dispatch(&run)

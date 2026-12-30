@@ -5,8 +5,10 @@
 
 use crate::Remote;
 use crate::Settings;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext};
 use angzarr_router::cpb;
 use angzarr_router::cpb::ReactorService;
@@ -14,6 +16,7 @@ use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 
+use crate::event_handlers::tests::reads;
 use crate::toys::prelude::*;
 use crate::toys::Edit as _;
 use crate::toys::RECORD;
@@ -873,10 +876,60 @@ fn a_reactor_reports_back_to_the_stream_that_triggered_it() {
     }
 }
 
+// ------------------------------------------------ what a step reads
+
+/// Why (ruling 442; the owner: no network read for every event delivered): each step
+/// that an event takes has the event that came, and asks the store for it no more: a
+/// projector's, a policy's and its output, a reactor's verdict and its effect, and that
+/// of an event that ends as a dead letter.
+#[tokio::test(start_paused = true)]
+async fn no_step_of_an_event_that_came_reads_it_from_the_store() {
+    use crate::event_handler::tests::{bug, Scripted, World};
+    let (view, policy) = (Scripted::default(), Scripted::default());
+    let failing = Scripted::failing([bug()]);
+    let booker = Booker::delivering();
+    let worlds = [
+        (World::projecting(&view), 0, 0),
+        (World::reacting(&policy), 0, 1),
+        (World::reacting(&failing), 1, 0),
+        (World::new(with(&booker), |settings| settings), 0, 1),
+    ];
+    let loads = {
+        let store = FaultyStore::new(Arc::new(MemoryStore::new()));
+        let read = reads(&store);
+        let record = crate::pack(&ledger::Record::default());
+        let command = crate::toys::command(cover("ledger", 1), record);
+        let kernel = Kernel::new(Settings::new(registry()));
+        let handled = kernel.handle::<crate::toys::Ledger, _>(&store, command, at(30));
+        crate::toys::accepted(handled.await.expect("handled"));
+        read.load(Ordering::SeqCst)
+    };
+    assert_eq!(loads, 1);
+    for (nth, (world, letters, booked)) in worlds.into_iter().enumerate() {
+        let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+        let handlers = world.running_over(&store).await;
+        let read = reads(&store);
+        world.commit(1).await;
+        handlers.quiet().await;
+        let ends = (world.letters().len(), world.booked());
+        assert_eq!(ends, (letters, booked), "{nth}");
+        // What it sends loads its own target, as any message does.
+        assert_eq!(read.load(Ordering::SeqCst), booked * loads, "{nth}");
+    }
+    assert_eq!((view.handed(), policy.handed()), (vec![0], vec![0]));
+    assert_eq!((failing.handed(), booker.booked()), (vec![0], vec![0]));
+    let asked = booker
+        .seen()
+        .iter()
+        .filter(|s| matches!(s, Seen::Asked(..)))
+        .count();
+    assert_eq!(asked, 1, "a verdict");
+}
+
 // ------------------------------------------------------------ alone
 
 /// What a reactor is handed for account 1's deposit at `sequence`.
-fn handed(sequence: u64) -> cpb::ReactRequest {
+fn handed(sequence: u64) -> cpb::EventCall {
     let deposited = crate::v1::EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::Event(
@@ -884,12 +937,10 @@ fn handed(sequence: u64) -> cpb::ReactRequest {
         )),
         ..Default::default()
     };
-    cpb::ReactRequest {
-        events: Some(EventBook {
-            cover: Some(account()),
-            pages: vec![deposited],
-            ..EventBook::default()
-        }),
+    cpb::EventCall {
+        cover: account(),
+        event: deposited,
+        ..Default::default()
     }
 }
 
@@ -906,15 +957,15 @@ fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
     for edition in ["what-if", ""] {
         let trial = crate::toys::cover_in("account", 1, edition);
         let mut event = handed(1);
-        event.events.as_mut().unwrap().cover = Some(trial.clone());
+        event.cover = trial.clone();
         let command = crate::toys::command(trial, AccountCmd::Open.into_any());
         let to_a_trial = crate::v1::RefusedCommand {
-            trigger: handed(1).events,
+            trigger: Some(crate::toys::handed(&handed(1))),
             command: Some(command),
             ..Default::default()
         };
         let for_a_trial = crate::v1::RefusedCommand {
-            trigger: event.events.clone(),
+            trigger: Some(crate::toys::handed(&event)),
             ..Default::default()
         };
         let told = |refused| {
@@ -982,7 +1033,7 @@ fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
 async fn a_stored_event_of_an_edition_runs_no_effect_and_is_dead_lettered() {
     let store = MemoryStore::new();
     let trial = crate::toys::cover_in("account", 1, "what-if");
-    let pages = handed(0).events.unwrap().pages;
+    let pages = [handed(0).event];
     let write = crate::Write::append("account", crate::toys::sref(&trial), 0, &pages);
     store.write(write).await.unwrap();
     let booker = Booker::delivering();
@@ -1054,7 +1105,6 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
             body: Some(crate::v1::event_page::Body::Event(event.clone())),
             serialization: None,
         }],
-        ..Default::default()
     };
     let trigger = cpb::ReactorTrigger {
         trigger: Some(book.clone()),
@@ -1146,7 +1196,6 @@ fn an_event_deleted_meanwhile_is_told_as_deleted() {
                 trigger: Some(EventBook {
                     cover: stream.clone(),
                     pages: vec![page],
-                    ..Default::default()
                 }),
                 ..Default::default()
             }),

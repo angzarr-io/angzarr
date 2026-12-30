@@ -613,7 +613,6 @@ impl CommandHandlerCoordinatorService for BankCoordinator {
                     })),
                     ..EventPage::default()
                 }],
-                ..EventBook::default()
             }),
             ..Accepted::default()
         };

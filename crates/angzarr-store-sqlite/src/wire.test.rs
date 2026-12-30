@@ -183,7 +183,7 @@ async fn a_store_that_notes_an_older_format_reads_as_current() {
 
     let store = open(&db).await.unwrap();
     let slice = store.read(main_stream("tasks", 1), 0, None).await.unwrap();
-    assert_eq!(slice.next_sequence, 2);
+    assert_eq!(slice.pages.len(), 2);
     let page: &EventPage = &slice.pages[1];
     assert_eq!(page.plain_sequence(), 1);
     let Some(angzarr_ports::angzarr_proto::v1::event_page::Body::Event(event)) = &page.body else {

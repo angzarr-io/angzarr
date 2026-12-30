@@ -10,6 +10,7 @@ use std::sync::Arc;
 use angzarr_proto::Any;
 use prost::Message;
 
+use crate::cpb;
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::rebuild::{FoldFailure, PageOrigin, Rebuilder};
@@ -61,7 +62,7 @@ fn absent_book_normalizes_to_fresh_state() {
 #[test]
 fn an_applier_failing_on_a_persisted_event_is_a_handler_bug_naming_it() {
     let r = cover_applier(fresh_rebuilder().with_state_type("test.Ledger"));
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![
             sequenced_event_page(4, cover_any("a")),
             sequenced_event_page(5, corrupt_cover_any()),
@@ -107,7 +108,7 @@ fn an_applier_failing_with_a_coded_error_gives_the_fold_its_cause() {
         )))
     });
     let err = r
-        .rebuild(Some(&pb::EventBook {
+        .rebuild(Some(&cpb::History {
             pages: vec![sequenced_event_page(2, cover_any("a"))],
             ..Default::default()
         }))
@@ -136,7 +137,7 @@ fn an_applier_returning_a_refusal_gives_the_fold_the_refusals_key_as_cause() {
         })))
     });
     let err = r
-        .rebuild(Some(&pb::EventBook {
+        .rebuild(Some(&cpb::History {
             pages: vec![sequenced_event_page(2, cover_any("a"))],
             ..Default::default()
         }))
@@ -153,7 +154,7 @@ fn a_rebuilder_declares_no_state_type_unless_told() {
     assert_eq!(fresh_rebuilder().state_type_url(), "");
     assert_eq!(fresh_rebuilder().with_state_type("").state_type_url(), "");
     let err = cover_applier(fresh_rebuilder())
-        .rebuild(Some(&pb::EventBook {
+        .rebuild(Some(&cpb::History {
             pages: vec![event_page(corrupt_cover_any())],
             ..Default::default()
         }))
@@ -172,7 +173,7 @@ fn of_message_takes_the_state_type_from_the_prost_name() {
 #[test]
 fn a_starting_state_the_codec_cannot_decode_is_an_undecodable_snapshot() {
     let r = fresh_rebuilder().with_state_codec(|_any| Err("bad state".into()), |_| Any::default());
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             state: Some(cover_any("snap")),
             ..Default::default()
@@ -194,7 +195,7 @@ fn a_starting_state_the_codec_cannot_decode_is_an_undecodable_snapshot() {
 #[test]
 fn unknown_event_type_skipped() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![
             // no applier registered — not all events fold into state
             event_page(any_of(&pb::Snapshot::default())),
@@ -227,7 +228,7 @@ fn the_starting_state_is_decoded_before_the_pages_fold() {
         |_| Any::default(),
     ));
 
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(0)),
             state: Some(cover_any("base")),
@@ -248,7 +249,7 @@ fn the_starting_state_is_decoded_before_the_pages_fold() {
 // fold alike.
 #[test]
 fn every_given_page_is_folded_even_at_or_below_the_starting_states_sequence() {
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(2)),
             state: Some(cover_any("start")),
@@ -279,7 +280,7 @@ fn every_given_page_is_folded_even_at_or_below_the_starting_states_sequence() {
 #[test]
 fn empty_book_no_prior_history() {
     let r = fresh_rebuilder();
-    let (_, info) = r.rebuild(Some(&pb::EventBook::default())).expect("rebuild");
+    let (_, info) = r.rebuild(Some(&cpb::History::default())).expect("rebuild");
     assert!(
         !info.had_prior_events,
         "pageless, snapshotless history is fresh state"
@@ -289,7 +290,7 @@ fn empty_book_no_prior_history() {
 #[test]
 fn snapshot_only_is_prior_history() {
     let r = fresh_rebuilder();
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(5)),
             state: Some(cover_any("")),
@@ -317,7 +318,7 @@ fn no_starting_state_in_book_decode_not_invoked() {
 fn snapshot_without_state_decode_not_invoked() {
     let calls = Arc::new(AtomicUsize::new(0));
     let r = counting_decode(calls.clone());
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(3)), // no state payload
             ..Default::default()
@@ -364,7 +365,7 @@ fn a_starting_state_without_a_codec_is_ignored_safely() {
 #[test]
 fn pageless_entries_do_not_end_the_fold() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![
             pb::EventPage::default(), // no payload
             event_page(cover_any("after-gap")),
@@ -384,7 +385,7 @@ fn pageless_entries_do_not_end_the_fold() {
 #[test]
 fn without_a_codec_every_page_folds_onto_fresh_state() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(2)),
             state: Some(cover_any("snap")),
@@ -406,7 +407,7 @@ fn without_a_codec_every_page_folds_onto_fresh_state() {
 #[test]
 fn a_stateless_snapshot_folds_every_page_onto_fresh_state() {
     let r = cover_applier(starting_at(fresh_rebuilder(), "snapshot"));
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(2)),
             ..Default::default()
@@ -436,7 +437,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
         ));
         Ok(())
     });
-    let mut book = pb::EventBook {
+    let mut book = cpb::History {
         cover: Some(pb::Cover {
             aggregate: "ledger".to_string(),
             ..Default::default()
@@ -493,7 +494,7 @@ fn batch_rebuilder(calls: FoldCalls) -> crate::rebuild::Rebuilder<TestState> {
 fn a_batched_fold_sees_every_page_in_one_call() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let r = batch_rebuilder(calls.clone());
-    let book = pb::EventBook {
+    let book = cpb::History {
         cover: Some(pb::Cover {
             aggregate: "ledger".to_string(),
             ..Default::default()
@@ -508,7 +509,6 @@ fn a_batched_fold_sees_every_page_in_one_call() {
             sequenced_event_page(2, cover_any("a")),
             sequenced_event_page(3, angzarr_proto::Any::default()),
         ],
-        ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
     assert_eq!(state.applied, vec!["snap", "fold3"]);
@@ -524,7 +524,7 @@ fn a_batched_fold_is_not_called_without_pages() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let r = batch_rebuilder(calls.clone());
     r.rebuild(None).expect("absent");
-    r.rebuild(Some(&pb::EventBook::default())).expect("empty");
+    r.rebuild(Some(&cpb::History::default())).expect("empty");
     assert!(calls.lock().unwrap().is_empty());
 }
 
@@ -540,7 +540,7 @@ fn failing_fold(failure: FoldFailure, calls: Arc<AtomicUsize>) -> Rebuilder<Test
 }
 
 /// Three Cover pages at sequences 4, 5 and 6.
-fn three_pages() -> pb::EventBook {
+fn three_pages() -> cpb::History {
     let mut book = book_of_covers(&["a", "b", "c"]);
     for (page, seq) in book.pages.iter_mut().zip(4..) {
         page.sequence = Some(pb::Sequence::at(seq));
@@ -769,7 +769,7 @@ fn a_panicking_batched_fold_of_one_page_is_a_crash() {
 fn a_panicking_codec_is_a_crash() {
     let r = cover_applier(fresh_rebuilder().with_state_type("test.State"))
         .with_state_codec(|_any| panic!("index out of bounds"), |_| Any::default());
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(3)),
             state: Some(cover_any("snap")),
@@ -787,9 +787,8 @@ fn a_panicking_codec_is_a_crash() {
 #[test]
 fn a_stream_whose_last_page_is_a_tombstone_has_no_prior_events() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![angzarr_ports::tombstone::page(3, Default::default())],
-        next_sequence: Some(pb::Sequence::at(4)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
@@ -801,13 +800,12 @@ fn a_stream_whose_last_page_is_a_tombstone_has_no_prior_events() {
 #[test]
 fn events_after_a_tombstone_are_prior_events_and_those_before_it_are_not_folded() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![
             sequenced_event_page(0, cover_any("old")),
             angzarr_ports::tombstone::page(1, Default::default()),
             sequenced_event_page(2, cover_any("new")),
         ],
-        next_sequence: Some(pb::Sequence::at(3)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
@@ -819,14 +817,13 @@ fn events_after_a_tombstone_are_prior_events_and_those_before_it_are_not_folded(
 #[test]
 fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
     let r = starting_at(cover_applier(fresh_rebuilder()), "snap");
-    let book = pb::EventBook {
+    let book = cpb::History {
         snapshot: Some(pb::Snapshot {
             sequence: Some(pb::Sequence::at(0)),
             state: Some(Any::default()),
             ..Default::default()
         }),
         pages: vec![angzarr_ports::tombstone::page(1, Default::default())],
-        next_sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
@@ -851,25 +848,23 @@ fn prefixed_tombstone(sequence: u64) -> pb::EventPage {
 #[test]
 fn a_tombstone_under_any_type_url_prefix_resets_the_fold() {
     let r = cover_applier(fresh_rebuilder());
-    let book = pb::EventBook {
+    let book = cpb::History {
         pages: vec![
             sequenced_event_page(0, cover_any("old")),
             prefixed_tombstone(1),
             sequenced_event_page(2, cover_any("new")),
         ],
-        next_sequence: Some(pb::Sequence::at(3)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
     assert_eq!(state.applied, vec!["new"], "nothing before the tombstone");
     assert_eq!(info.applied_count, 1);
 
-    let destroyed = pb::EventBook {
+    let destroyed = cpb::History {
         pages: vec![
             sequenced_event_page(0, cover_any("old")),
             prefixed_tombstone(1),
         ],
-        next_sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&destroyed)).expect("rebuild");

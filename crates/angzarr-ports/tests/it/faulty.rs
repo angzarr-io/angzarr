@@ -46,7 +46,7 @@ async fn append<S: EventStore>(
 
 /// How many events `stream` holds, as the store underneath has it.
 async fn length(store: &MemoryStore, stream: StreamRef<'_>) -> u64 {
-    store.read(stream, 0, None).await.unwrap().next_sequence
+    store.head(stream).await.unwrap().next_sequence
 }
 
 /// A store underneath already holding `n` events on [`stream`].
@@ -350,14 +350,13 @@ async fn an_interleaving_at_one_kind_of_call_waits_out_the_others() {
 }
 
 #[tokio::test]
-async fn a_hollow_store_reads_every_stream_empty_where_it_ends() {
+async fn a_hollow_store_reads_each_streams_last_event_alone() {
     let store = holding(2).await;
     store.hollow(true);
     let slice = store.read(stream(), 0, None).await.unwrap();
-    assert_eq!((slice.pages.len(), slice.next_sequence), (0, 2));
-    let mut unit = store.begin_read().await.unwrap();
-    assert_eq!(unit.read(stream(), 0, None).await.unwrap().pages.len(), 0);
-    drop(unit);
+    assert_eq!(slice.pages, [page(1, 1)]);
+    let slice = store.read(stream(), 0, Some(1)).await.unwrap();
+    assert_eq!(slice.pages, []);
     store.hollow(false);
     assert_eq!(store.read(stream(), 0, None).await.unwrap().pages.len(), 2);
 }

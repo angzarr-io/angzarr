@@ -93,11 +93,6 @@ pub fn event_page(sequence: u64, event: angzarr_router::angzarr_proto::Any) -> p
     }
 }
 
-/// The book head after `n` events: `next_sequence` n.
-pub fn head(n: u64) -> Option<pb::Sequence> {
-    Some(pb::Sequence::at(n))
-}
-
 /// A client's command page carrying `payload`, with no Handling.
 pub fn command_page(payload: angzarr_router::angzarr_proto::Any) -> pb::CommandPage {
     pb::CommandPage {
@@ -172,20 +167,22 @@ pub fn counter_projector(
         .finish(|given, _events| Ok(std::mem::take(given)))
 }
 
-/// A run of `n` Increased events whose cover carries `aggregate` — the
-/// projector's delivery.
-pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
-    cpb::ProjectRequest {
-        events: Some(pb::EventBook {
-            cover: Some(pb::Cover {
-                aggregate: aggregate.to_string(),
-                ..Default::default()
-            }),
-            pages: (0..u64::from(n))
-                .map(|seq| event_page(seq, increased_any()))
-                .collect(),
-            ..Default::default()
-        }),
+/// An Increased event whose cover carries `aggregate`, as the projector is
+/// handed it.
+pub fn delivery(aggregate: &str) -> cpb::EventCall {
+    let cover = pb::Cover {
+        aggregate: aggregate.to_string(),
+        ..Default::default()
+    };
+    event_call(cover, event_page(0, increased_any()))
+}
+
+/// `event` of the stream `cover`, as its handler is called with it.
+pub fn event_call(cover: pb::Cover, event: pb::EventPage) -> cpb::EventCall {
+    cpb::EventCall {
+        cover,
+        event,
+        ..Default::default()
     }
 }
 
@@ -220,25 +217,18 @@ fn reserve_output() -> cpb::Output {
     )
 }
 
-/// React's request: a book holding one event of `event_fq` in the
+/// React's call: one event of `event_fq` in the
 /// "counter" aggregate at sequence `seq`.
-pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::ReactRequest {
-    cpb::ReactRequest {
-        events: Some(pb::EventBook {
-            cover: Some(pb::Cover {
-                aggregate: "counter".to_string(),
-                ..Default::default()
-            }),
-            pages: vec![event_page(
-                seq,
-                angzarr_router::angzarr_proto::Any {
-                    type_url: angzarr_router::type_url(event_fq),
-                    value: Default::default(),
-                },
-            )],
-            ..Default::default()
-        }),
-    }
+pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::EventCall {
+    let cover = pb::Cover {
+        aggregate: "counter".to_string(),
+        ..Default::default()
+    };
+    let event = angzarr_router::angzarr_proto::Any {
+        type_url: angzarr_router::type_url(event_fq),
+        value: Default::default(),
+    };
+    event_call(cover, event_page(seq, event))
 }
 
 // ---------------------------------------------------------------------------
@@ -349,15 +339,12 @@ pub fn full_meta(
 
 /// One Increased event of "counter" root `label` at `sequence`, delivered
 /// with `meta`.
-pub fn metadata_book(label: &str, sequence: u64, meta: pb::EventMeta) -> pb::EventBook {
-    pb::EventBook {
-        cover: Some(cover_of("counter", label)),
-        pages: vec![pb::EventPage {
-            meta: Some(meta),
-            ..increased_page(sequence)
-        }],
-        ..Default::default()
-    }
+pub fn metadata_event(label: &str, sequence: u64, meta: pb::EventMeta) -> cpb::EventCall {
+    let event = pb::EventPage {
+        meta: Some(meta),
+        ..increased_page(sequence)
+    };
+    event_call(cover_of("counter", label), event)
 }
 
 /// What a handler's page context holds, as a [`MetaSink`] keeps it.
@@ -431,23 +418,16 @@ pub fn ledger_command(label: &str) -> cpb::HandleCall {
 /// [`ledger_command`] over prior Increased events at `sequences`.
 pub fn ledger_command_over(label: &str, sequences: &[u64]) -> cpb::HandleCall {
     let mut req = ledger_command(label);
-    req.history = pb::EventBook {
+    req.history = cpb::History {
         pages: sequences.iter().map(|s| increased_page(*s)).collect(),
-        next_sequence: head(sequences.last().map_or(0, |s| s + 1)),
         ..Default::default()
     };
     req
 }
 
-/// A run of Increased events of "counter" root `label` at `sequences`.
-pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
-    cpb::ProjectRequest {
-        events: Some(pb::EventBook {
-            cover: Some(cover_of("counter", label)),
-            pages: sequences.iter().map(|s| increased_page(*s)).collect(),
-            ..Default::default()
-        }),
-    }
+/// The Increased event of "counter" root `label` at `sequence`.
+pub fn tracked_event(label: &str, sequence: u64) -> cpb::EventCall {
+    event_call(cover_of("counter", label), increased_page(sequence))
 }
 
 // ---------------------------------------------------------------------------
@@ -615,8 +595,8 @@ pub fn order_aggregate(
 
 /// The order stream's history of ItemAdded of each of `history`, at
 /// sequences 0..
-pub fn order_history(history: &[String]) -> pb::EventBook {
-    pb::EventBook {
+pub fn order_history(history: &[String]) -> cpb::History {
+    cpb::History {
         cover: Some(cover_of("order", "order-1")),
         snapshot: None,
         pages: history
@@ -629,7 +609,6 @@ pub fn order_history(history: &[String]) -> pb::EventBook {
                 )
             })
             .collect(),
-        next_sequence: head(history.len() as u64),
     }
 }
 
@@ -678,6 +657,12 @@ pub fn order_fact(fact: &str, item: &str, history: &[String]) -> cpb::RecordCall
     }
 }
 
+/// The OrderPlaced event of the order stream "order-1" at `sequence`.
+pub fn order_placed(sequence: u64) -> cpb::EventCall {
+    let event = event_page(sequence, any_of(&orders::v1::OrderPlaced {}));
+    event_call(cover_of("order", "order-1"), event)
+}
+
 /// A book of the order stream "order-1": OrderPlaced events at
 /// `sequences`.
 pub fn order_placed_book(sequences: &[u64]) -> pb::EventBook {
@@ -687,7 +672,6 @@ pub fn order_placed_book(sequences: &[u64]) -> pb::EventBook {
             .iter()
             .map(|sequence| event_page(*sequence, any_of(&orders::v1::OrderPlaced {})))
             .collect(),
-        ..Default::default()
     }
 }
 

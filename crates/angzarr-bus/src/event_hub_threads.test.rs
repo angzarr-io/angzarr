@@ -221,7 +221,7 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
     let runtime = runtime.worker_threads(4).enable_time().build();
     runtime.expect("a runtime").block_on(async {
         let world = World::one_a_call();
-        world.disk.commit(1, 8);
+        world.disk.commit(1, 7);
         world.disk.put(1, 5);
         let (open, gate) = oneshot::channel();
         (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
@@ -240,14 +240,14 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
             retry: super::fixture::RETRY,
         };
         let hub = start(COMPONENT, parts, &Tokio, Arc::new(Tokio));
-        // The turn on 5, read from the store, which says that 7 is there.
+        // The turn on 5, read from the store, which says that 6 is there.
         let ended = tokio::spawn(hub.call(&key(1), 6, Deadline::NONE));
         while world.ledger.books_of(1).is_empty() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         slow.armed.store(true, Ordering::SeqCst);
-        hub.told(Touched::wrote(key(1).cover().clone(), &[event(7)]));
-        is_there.recv_timeout(HANGS).expect("it takes 7 in");
+        hub.told(Touched::wrote(key(1).cover().clone(), &[event(6)]));
+        is_there.recv_timeout(HANGS).expect("it takes 6 in");
         open.send(()).expect("5 is tried");
         let ended = ended.await.expect("it runs").expect("by the handler");
         assert_eq!(ended.turned, Turned::Stopped(failure("bad-event")));

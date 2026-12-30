@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
-    self, HandleCall, HandleResponse, ProjectRequest, ProjectResponse, RecordCall, RecordResponse,
+    self, EventCall, HandleCall, HandleResponse, ProjectResponse, RecordCall, RecordResponse,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
@@ -107,7 +107,6 @@ impl FakeCoordinator {
                     events: Some(EventBook {
                         cover: cover.cloned(),
                         pages: payloads.into_iter().enumerate().map(page).collect(),
-                        ..EventBook::default()
                     }),
                     ..Accepted::default()
                 };
@@ -564,7 +563,7 @@ struct Quiet;
 impl angzarr_router::cpb::ProjectorService for Quiet {
     fn project<'a>(
         &'a self,
-        _: &'a ProjectRequest,
+        _: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move { Ok(ProjectResponse::default()) })

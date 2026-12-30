@@ -102,7 +102,7 @@ impl World {
     }
 
     /// How many events the ledger has.
-    fn booked(&self) -> usize {
+    pub(crate) fn booked(&self) -> usize {
         let ledger = Cover {
             aggregate: "ledger".to_string(),
             root: Some(ledger_root()),
@@ -123,7 +123,7 @@ pub(crate) fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
 
 /// How often the handlers over `store` read a stream from now on, up to ten
 /// times.
-fn reads(store: &FaultyStore<Arc<MemoryStore>>) -> Arc<AtomicUsize> {
+pub(crate) fn reads(store: &FaultyStore<Arc<MemoryStore>>) -> Arc<AtomicUsize> {
     let count = Arc::new(AtomicUsize::new(0));
     for nth in 1..=10 {
         let count = Arc::clone(&count);
@@ -315,7 +315,7 @@ const AUDIT: &str = "scripted-audit";
 impl cpb::ProjectorService for Audit {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         within: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0.project(request, within)

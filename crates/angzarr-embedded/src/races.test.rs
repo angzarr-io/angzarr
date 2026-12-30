@@ -107,11 +107,7 @@ impl Orders {
     /// Another write to the order stream: a note at its head.
     async fn land_another_write(&self) {
         let store = self.store.as_ref().expect("a racing script has the store");
-        let head = store
-            .read(sref(&order()), 0, None)
-            .await
-            .unwrap()
-            .next_sequence;
+        let head = store.head(sref(&order())).await.unwrap().next_sequence;
         store
             .write(Write::append(
                 sref(&order()).aggregate,
@@ -131,7 +127,7 @@ impl CommandHandlerService for &'static Orders {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
-            self.decide(Some(&request.history)).await;
+            self.decide(&request.history).await;
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
                 rules_version: "order-1".to_string(),
@@ -146,7 +142,7 @@ impl CommandHandlerService for &'static Orders {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move {
-            self.decide(Some(&request.history)).await;
+            self.decide(&request.history).await;
             Ok(RecordResponse {
                 accepted: Some(accepted(SHIPMENT_DISPATCHED)),
                 rules_version: "order-1".to_string(),
@@ -159,8 +155,8 @@ impl CommandHandlerService for &'static Orders {
 impl Orders {
     /// One delivery decided on `history`: its head kept, and, while it
     /// still loses races, another write landed.
-    async fn decide(&self, history: Option<&crate::v1::EventBook>) {
-        let head = history.map_or(0, |e| e.head());
+    async fn decide(&self, history: &crate::angzarr_router::cpb::History) {
+        let head = history.head();
         let races = {
             let mut seen = self.seen.lock().unwrap();
             seen.push(head);

@@ -45,9 +45,6 @@ impl Default for InputArm {
 /// input and rebuilt state.
 #[derive(Debug, Clone, Default)]
 pub struct CommandContext {
-    /// The stream's next event sequence: the history's head
-    /// (`EventBook.next_sequence`), computed by the coordinator on load.
-    pub next_sequence: u64,
     /// The "does this stream exist" signal: true when the history carried
     /// any (pages or a starting state). Exposed because state factories
     /// produce non-default zero states, so business code cannot infer
@@ -136,18 +133,17 @@ fn fact_cause(provenance: &pb::fact_page::Provenance) -> pb::fact_cause::Provena
     }
 }
 
-/// The context of a delivery whose stream is `history`: the next sequence
-/// and whether the stream has history (pages or a starting state).
-fn over(history: &pb::EventBook) -> CommandContext {
+/// The context of a delivery whose stream is `history`: whether the stream has
+/// history (pages or a starting state).
+fn over(history: &cpb::History) -> CommandContext {
     CommandContext {
-        next_sequence: crate::next_sequence(Some(history)),
         had_prior_events: crate::rebuild::Live::of(history).had_events(),
         ..CommandContext::default()
     }
 }
 
 /// The context a command handler of `req` is handed, from the
-/// `HandleCall` alone, whole: its stream's head and history evidence,
+/// `HandleCall` alone, whole: its stream's history evidence,
 /// the command's cover, provenance and identity as delivered, when it was
 /// accepted, and its window.
 pub fn command_context(req: &cpb::HandleCall) -> CommandContext {

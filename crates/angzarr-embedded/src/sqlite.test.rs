@@ -623,7 +623,7 @@ struct Quiet;
 impl crate::angzarr_router::cpb::ProjectorService for Quiet {
     fn project<'a>(
         &'a self,
-        _: &'a crate::angzarr_router::cpb::ProjectRequest,
+        _: &'a crate::angzarr_router::cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,

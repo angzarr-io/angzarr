@@ -306,7 +306,7 @@ impl PolicyService for RemotePolicyHandler {
     /// trigger event, which the kernel addresses and checks.
     fn react<'a>(
         &'a self,
-        req: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
@@ -500,7 +500,7 @@ impl std::fmt::Debug for RemoteProjectorHandler {
 impl ProjectorService for RemoteProjectorHandler {
     fn project<'a>(
         &'a self,
-        req: &'a cpb::ProjectRequest,
+        req: &'a cpb::EventCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
@@ -517,3 +517,7 @@ impl ProjectorService for RemoteProjectorHandler {
 #[cfg(test)]
 #[path = "remote.test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "remote_delivery.test.rs"]
+mod delivery_tests;

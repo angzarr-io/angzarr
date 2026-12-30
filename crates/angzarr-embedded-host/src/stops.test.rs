@@ -52,7 +52,7 @@ impl Named for View {
 impl ProjectorService for View {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.gate.pass();
@@ -514,7 +514,7 @@ impl Named for Bomb {
 impl ProjectorService for Bomb {
     fn project<'a>(
         &'a self,
-        _: &'a cpb::ProjectRequest,
+        _: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0.notify_one();

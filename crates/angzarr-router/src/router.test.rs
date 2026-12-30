@@ -168,16 +168,14 @@ fn a_router_dispatches_commands_and_facts_to_its_aggregate() {
     crate::test_support::assert_bug(&err);
 }
 
-fn trigger(aggregate: &str) -> cpb::ReactRequest {
-    cpb::ReactRequest {
-        events: Some(pb::EventBook {
-            cover: Some(pb::Cover {
-                aggregate: aggregate.to_string(),
-                ..Default::default()
-            }),
-            pages: vec![event_page(any_of_type("test.Created"))],
+fn trigger(aggregate: &str) -> cpb::EventCall {
+    cpb::EventCall {
+        cover: pb::Cover {
+            aggregate: aggregate.to_string(),
             ..Default::default()
-        }),
+        },
+        event: event_page(any_of_type("test.Created")),
+        ..Default::default()
     }
 }
 
@@ -211,12 +209,6 @@ fn a_router_runs_its_policy() {
     );
 }
 
-fn run(aggregate: &str) -> cpb::ProjectRequest {
-    cpb::ProjectRequest {
-        events: trigger(aggregate).events,
-    }
-}
-
 #[test]
 fn a_router_answers_what_its_projector_publishes() {
     let router = RouterBuilder::new()
@@ -227,7 +219,7 @@ fn a_router_answers_what_its_projector_publishes() {
         )
         .build()
         .expect("build");
-    let answer = now(router.dispatch_project(&run("order"))).expect("projected");
+    let answer = now(router.dispatch_project(&trigger("order"))).expect("projected");
     assert_eq!(answer.publish, [any_of_type("test.Projected")]);
 }
 
@@ -260,7 +252,7 @@ fn a_router_refuses_dispatch_of_another_kind() {
             ),
             (
                 "projector",
-                now(router.dispatch_project(&run("order"))).err(),
+                now(router.dispatch_project(&trigger("order"))).err(),
             ),
         ];
         for (verb_kind, err) in answers {
@@ -293,7 +285,7 @@ fn boxed_components_build_routers() {
         .projector("p", projector)
         .build()
         .expect("build");
-    let answer = now(router.dispatch_project(&cpb::ProjectRequest::default())).expect("dispatch");
+    let answer = now(router.dispatch_project(&trigger("order"))).expect("dispatch");
     assert_eq!(answer.publish, [any_of_type("boxed")]);
 }
 
@@ -378,7 +370,7 @@ fn a_held_component_answers_as_itself() {
 
     let projector: Box<dyn ProjectorService> =
         Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(vec![any_of_type("p")])));
-    let projected = now(projector.project(&run("order"), none));
+    let projected = now(projector.project(&trigger("order"), none));
     assert_eq!(projected.expect("projected").publish, [any_of_type("p")]);
 }
 
@@ -426,11 +418,12 @@ struct Relay;
 impl PolicyService for Relay {
     fn react<'a>(
         &'a self,
-        _: &'a cpb::ReactRequest,
+        req: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::ReactResponse {
+                sequence: req.event.sequence,
                 outputs: vec![reserve()],
             })
         })
@@ -459,7 +452,10 @@ impl PolicyService for Relay {
 /// A refusal of a `test.Reserve` command, triggered by an `order` event.
 fn reserve_refused() -> crate::pb::RefusedCommand {
     crate::pb::RefusedCommand {
-        trigger: trigger("order").events,
+        trigger: Some(pb::EventBook {
+            cover: Some(trigger("order").cover),
+            pages: vec![trigger("order").event],
+        }),
         command: Some(pb::CommandBook {
             page: Some(command_page(any_of_type("test.Reserve"))),
             ..Default::default()
@@ -561,17 +557,17 @@ fn what_names_an_edition_is_refused_before_any_business_code() {
         let mut told = fact("order", "test.Paid");
         told.fact.cover = Some(trial(edition));
         let mut handed = trigger("order");
-        handed.events.as_mut().unwrap().cover = Some(trial(edition));
+        handed.cover = trial(edition);
         let refused_command = pb::RefusedCommand {
             command: Some(sent.command.clone()),
             ..Default::default()
         };
         let refused_trigger = pb::RefusedCommand {
-            trigger: handed.events.clone(),
+            trigger: Some(pb::EventBook {
+                cover: Some(trial(edition)),
+                pages: vec![handed.event.clone()],
+            }),
             ..Default::default()
-        };
-        let run = cpb::ProjectRequest {
-            events: handed.events.clone(),
         };
         let expected = CodedError::new(
             crate::error::Code::InvalidArgument,
@@ -584,7 +580,7 @@ fn what_names_an_edition_is_refused_before_any_business_code() {
             policy.react(&handed).err(),
             policy.handle_refusal(&refused_command).err(),
             policy.handle_refusal(&refused_trigger).err(),
-            projector.dispatch(&run).err(),
+            projector.dispatch(&handed).err(),
         ];
         for refused in refusals {
             assert_eq!(refused.as_ref(), Some(&expected));

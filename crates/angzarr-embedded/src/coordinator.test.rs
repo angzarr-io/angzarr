@@ -100,7 +100,7 @@ mod dedup {
             handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), at(20)).unwrap(),
         );
         let stream = cover("account", 1);
-        let head = slice(&store, &stream).next_sequence;
+        let head = crate::toys::head(&store, &stream);
         store
             .purge(sref(&stream), head, &Default::default(), &[])
             .ready()
@@ -265,7 +265,6 @@ mod dedup {
             let mut slice = self.store.read(stream, from, to).await?;
             if early {
                 slice.pages.retain(|p| p.plain_sequence() < self.before);
-                slice.next_sequence = self.before;
             }
             Ok(slice)
         }
@@ -1735,7 +1734,7 @@ mod upcasting {
 
     impl History {
         /// Note the type of every stored event in `history`.
-        fn saw(&self, history: &crate::v1::EventBook) {
+        fn saw(&self, history: &crate::angzarr_router::cpb::History) {
             let types = (history.pages.iter())
                 .filter_map(crate::angzarr_router::page_event)
                 .map(|payload| payload.type_url.clone());
@@ -2419,7 +2418,7 @@ mod undecoded_by_the_logic {
             }
         }
 
-        fn decide(&self, history: Option<&pb::EventBook>) -> Result<cpb::Accepted, CodedError> {
+        fn decide(&self, history: Option<&cpb::History>) -> Result<cpb::Accepted, CodedError> {
             let history = history.cloned().unwrap_or_default();
             let snapshot = history.snapshot.as_ref();
             let events = history.pages.iter().map(|p| p.plain_sequence()).collect();

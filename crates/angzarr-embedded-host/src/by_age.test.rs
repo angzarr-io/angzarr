@@ -81,11 +81,11 @@ impl Named for View {
 impl ProjectorService for View {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let cover = request.events.as_ref().and_then(|book| book.cover.as_ref());
+            let cover = Some(&request.cover);
             let root = cover.and_then(|cover| cover.root.as_ref());
             let stream = root.expect("a stream").value[0];
             self.handed.lock().unwrap().push(stream);

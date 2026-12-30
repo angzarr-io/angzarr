@@ -107,12 +107,11 @@ fn first_of_account(stream: &Cover, page: &EventPage) -> bool {
 impl cpb::ProjectorService for Summary {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        let book = request.events.as_ref().expect("a book");
-        let stream = book.cover.clone().expect("of a stream");
-        let page = &book.pages[0];
+        let stream = request.cover.clone();
+        let page = &request.event;
         let (takes, gate) = {
             let mut state = self.0.lock().unwrap();
             state.handed.push((stream.clone(), page.plain_sequence()));
@@ -141,7 +140,7 @@ struct Audit(Summary);
 impl cpb::ProjectorService for Audit {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         within: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         self.0.project(request, within)
@@ -307,7 +306,7 @@ impl World {
     /// Ledger `n` given a record.
     async fn pay(&self, n: u128) {
         let store = &*self.store;
-        let sequence = slice(store, &cover("ledger", n)).next_sequence;
+        let sequence = crate::toys::head(store, &cover("ledger", n));
         let record = ledger::Record {
             source_sequence: 0,
             cents: 1,
@@ -327,7 +326,7 @@ impl World {
         let when = at(1);
         let handled = self.kernel.handle::<A, _>(&*self.store, book, when);
         accepted(handled.await.expect("handled"));
-        let head = slice(&*self.store, &cover(aggregate, n)).next_sequence;
+        let head = crate::toys::head(&*self.store, &cover(aggregate, n));
         assert_eq!(head, sequence + 1, "{aggregate} {n}");
     }
 

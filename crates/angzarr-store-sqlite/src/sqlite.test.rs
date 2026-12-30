@@ -1862,7 +1862,6 @@ async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by
     assert_eq!(pages(&store, s).await, written, "the pages as written");
     let until = store.read_until_time(s, at(0)).await.unwrap();
     assert_eq!(until.pages, written[..1], "by time: the prefix");
-    assert_eq!(until.next_sequence, 2);
     let key = PositionKey {
         handler: "any",
         stream: s,
@@ -2492,7 +2491,7 @@ async fn an_append_racing_a_purge_lands_after_it_on_a_new_stream() {
         "{refused:?}"
     );
     assert_eq!(
-        hasty.read(s, 0, None).await.unwrap().next_sequence,
+        hasty.read(s, 0, None).await.unwrap().pages.len(),
         2,
         "the purge not yet committed"
     );
@@ -2510,19 +2509,9 @@ async fn an_append_racing_a_purge_lands_after_it_on_a_new_stream() {
 
 // ------------------------------------------------------- reading at once
 
-/// `slice`, read from 0, holds together: its pages reach the head it
-/// names (a purged stream's earlier events are gone: its pages run on
-/// from its latest tombstone), and its last `recorded_at` is its last
+/// `slice`, read from 0, holds together: its last `recorded_at` is its last
 /// page's.
 fn holds_together(slice: &Slice) {
-    assert_eq!(
-        slice
-            .pages
-            .last()
-            .map_or(0, |page| page.plain_sequence() + 1),
-        slice.next_sequence,
-        "{slice:?}"
-    );
     assert_eq!(
         slice.last_recorded_at,
         slice
@@ -3016,11 +3005,11 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     assert_eq!(cost(step).await, 6, "a whole step");
 }
 
-/// Why: a read to the end, from any sequence, is the range and the head
-/// of ONE moment, and one statement is one moment without the `BEGIN`,
-/// head and `COMMIT` round trips of a transaction. A
+/// Why: a read to the end, from any sequence, is the range and the last event's
+/// time of ONE moment, and one statement is one moment without the `BEGIN` and
+/// `COMMIT` round trips of a transaction. A
 /// projector's restart reads each stream it owes nothing from its head: that
-/// read is one statement, and answers no pages with the head.
+/// read is one statement, and answers no pages.
 #[tokio::test]
 async fn a_read_to_the_end_is_one_statement_from_anywhere() {
     let store = open_in_memory().await.unwrap();
@@ -3032,7 +3021,6 @@ async fn a_read_to_the_end_is_one_statement_from_anywhere() {
         let slice = store.read(stream(1), from, None).await.unwrap();
         assert_eq!(store.round_trips() - before, 1, "from {from}");
         assert_eq!(slice.pages.len(), expected, "from {from}");
-        assert_eq!(slice.next_sequence, 3, "the head, from {from}");
         assert!(
             slice.pages.iter().all(|p| p.plain_sequence() >= from),
             "only pages from {from}: {slice:?}"
@@ -3040,14 +3028,14 @@ async fn a_read_to_the_end_is_one_statement_from_anywhere() {
     }
 }
 
-/// Why: a stream that holds nothing has head 0 whatever is asked of it.
+/// Why: a stream that holds nothing has no last event whatever is asked of it.
 #[tokio::test]
-async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
+async fn a_read_to_the_end_of_an_empty_stream_knows_no_last_event() {
     let store = open_in_memory().await.unwrap();
     for from in [0, 4] {
         let slice = store.read(stream(1), from, None).await.unwrap();
         assert!(slice.pages.is_empty());
-        assert_eq!(slice.next_sequence, 0);
+        assert_eq!(slice.last_recorded_at, None);
     }
 }
 

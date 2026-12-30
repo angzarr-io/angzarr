@@ -399,7 +399,7 @@ mod full {
                 assert!(unwritable(&probed), "{probed:?}");
             }
             let read = store.read(stream(1), 0, None).await.unwrap();
-            assert_eq!(read.next_sequence, 1, "and reads go on");
+            assert_eq!(read.pages.len(), 1, "and reads go on");
             return;
         }
         let path = database();

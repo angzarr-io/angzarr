@@ -280,7 +280,7 @@ impl Seating {
 impl PolicyService for Seating {
     fn react<'a>(
         &'a self,
-        request: &'a cpb::ReactRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
@@ -337,11 +337,11 @@ impl Seen {
 impl ProjectorService for Seen {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.clone().unwrap_or_default().pages;
+            let pages = [request.event.clone()];
             let sequences = pages.iter().map(EventPage::plain_sequence);
             self.handed.lock().unwrap().extend(sequences);
             self.gate.pass().await;

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::{
-    self, HandleRefusalResponse, ReactRequest, ReactResponse,
+    self, EventCall, HandleRefusalResponse, ReactResponse,
 };
 use angzarr_embedded::angzarr_router::cpb::{PolicyService, ReactorService};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
@@ -372,13 +372,16 @@ impl Policy {
 impl PolicyService for Policy {
     fn react<'a>(
         &'a self,
-        request: &'a ReactRequest,
+        request: &'a EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ReactResponse, CodedError>> {
         Box::pin(async move {
-            let source = request.events.clone().unwrap_or_default();
+            let source = crate::tests::business::handed(request);
             let outputs = self.answers(&source).await?;
-            Ok(ReactResponse { outputs })
+            Ok(ReactResponse {
+                outputs,
+                ..Default::default()
+            })
         })
     }
 

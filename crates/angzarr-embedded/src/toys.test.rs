@@ -302,8 +302,6 @@ pub struct ToyCtx<'a, D: Aggregate> {
     pub recorded_at: Timestamp,
     pub rules_version: &'a str,
     pub aggregate: std::marker::PhantomData<fn() -> D>,
-    /// The stream's next sequence.
-    pub head: u64,
     /// Whether the stream had history.
     pub had_prior_events: bool,
     /// The expected sequence a client's command was sent with.
@@ -557,7 +555,6 @@ fn toy_ctx<'a, D: Declared>(cctx: &CommandContext) -> ToyCtx<'a, D> {
         recorded_at: cctx.recorded_at.unwrap_or_default(),
         rules_version: D::RULES_VERSION,
         aggregate: std::marker::PhantomData,
-        head: cctx.next_sequence,
         had_prior_events: cctx.had_prior_events,
         expected_sequence: match &cctx.arm {
             InputArm::Command {
@@ -1876,7 +1873,20 @@ pub fn sref(stream: &Cover) -> StreamRef<'_> {
     StreamRef::try_from(stream).expect("a well-formed cover")
 }
 
-/// `stream` as stored, with its head: empty at 0 for no such stream.
+/// What `call` hands, as a book of the one event.
+pub fn handed(call: &crate::angzarr_router::cpb::EventCall) -> crate::v1::EventBook {
+    crate::v1::EventBook {
+        cover: Some(call.cover.clone()),
+        pages: vec![call.event.clone()],
+    }
+}
+
+/// The sequence of `stream`'s next event.
+pub fn head(store: &impl EventStore, stream: &Cover) -> u64 {
+    store.head(sref(stream)).ready().unwrap().next_sequence
+}
+
+/// `stream` as stored: empty for no such stream.
 pub fn slice(store: &impl EventStore, stream: &Cover) -> crate::Slice {
     store.read(sref(stream), 0, None).ready().unwrap()
 }
@@ -1967,7 +1977,6 @@ pub fn stored(store: &impl EventStore, stream: &Cover) -> crate::v1::EventBook {
     crate::v1::EventBook {
         cover: Some(stream.clone()),
         pages: pages(store, stream),
-        ..Default::default()
     }
 }
 
@@ -2026,7 +2035,7 @@ pub fn opened_by(kernel: &crate::testing::Attended, store: &impl Fed, n: u128, c
 /// handed it before the step's events. For a test whose history was
 /// written without them ([`opened`] through a registry without them).
 pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
-    let head = slice(store, stream).next_sequence;
+    let head = crate::toys::head(store, stream);
     let projectors = (registry.projectors().iter())
         .filter(|projector| projector.sources.contains(&stream.aggregate))
         .map(|projector| projector.name.as_str());

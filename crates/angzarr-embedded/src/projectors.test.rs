@@ -58,14 +58,14 @@ impl Books {
 impl crate::angzarr_router::cpb::ProjectorService for Books {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
             if self.failing {
                 return Err(CodedError::bug("toy-view-down", []));
             }
-            let events = request.events.clone().unwrap_or_default();
+            let events = crate::toys::handed(request);
             let aggregate = events.cover.unwrap_or_default().aggregate;
             self.seen.lock().unwrap().push(aggregate);
             Ok(cpb::ProjectResponse::default())
@@ -232,11 +232,11 @@ impl Payloads {
 impl crate::angzarr_router::cpb::ProjectorService for Payloads {
     fn project<'a>(
         &'a self,
-        request: &'a cpb::ProjectRequest,
+        request: &'a cpb::EventCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
-            let pages = request.events.iter().flat_map(|book| &book.pages);
+            let pages = std::iter::once(&request.event);
             let payloads = pages.filter_map(crate::angzarr_router::page_event);
             let mut seen = self.seen.lock().unwrap();
             seen.extend(payloads.map(|any| any.value.clone().into()));
