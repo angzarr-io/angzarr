@@ -163,6 +163,32 @@ impl Children {
         lines.map(of).collect()
     }
 
+    /// How many processes of `name`'s the host has seen end.
+    fn ended(&self, name: &str) -> usize {
+        let lines = self.logged.of(angzarr_embedded::log::CHILD).into_iter();
+        let ended = |line: &LoggedEvent| {
+            line.field("component") == Some(name)
+                && line.level.to_string() == "INFO"
+                && line.field(angzarr_embedded::log::REASON).is_some()
+        };
+        lines.filter(ended).count()
+    }
+
+    /// The handler `name`'s process ended with nothing open there, none comes up in its
+    /// place, and the host knows. Before that, an event would still be given to the
+    /// process that ends, and its call would break off, which is a try.
+    fn loses(&self, name: &str) {
+        self.loses_by(name, Child::is_stopped);
+    }
+
+    /// The same, its process ended by `stopped`.
+    fn loses_by(&self, name: &str, stopped: fn(&Child)) {
+        let (child, before) = (self.child(name), self.ended(name));
+        child.stays_away();
+        stopped(child);
+        until("its host knows", || self.ended(name) > before);
+    }
+
     fn child(&self, name: &str) -> &Child {
         let child = self.children.iter().find(|child| child.name == name);
         child.expect("one of its components")
@@ -425,6 +451,13 @@ async fn started(
         .expect("it starts")
 }
 
+/// Waits until `count` comes to `expected`, and holds it to that: one that went past it
+/// between two looks is told of as what it is.
+fn comes_to(what: &str, expected: usize, mut count: impl FnMut() -> usize) {
+    until(what, || count() >= expected);
+    assert_eq!(count(), expected, "{what}");
+}
+
 /// The process of its handler ended, and none comes up in its place: the first event of
 /// `order` is recorded then.
 pub(crate) fn loses_its_handler(w: &mut Coordinator, order: &str) {
@@ -434,8 +467,7 @@ pub(crate) fn loses_its_handler(w: &mut Coordinator, order: &str) {
     children.records(&first, "PlaceOrder", Vec::new());
     let handler = children.handler().to_string();
     until("it is up", || children.position(&handler, &first) == 1);
-    children.ends().stays_away();
-    children.ends().is_stopped();
+    children.loses(&handler);
     children.records(&stream, "PlaceOrder", Vec::new());
 }
 
@@ -625,7 +657,7 @@ fn stopped_from_outside(w: &mut Coordinator, orders: &[String]) {
     all_record(w, orders, "PlaceOrder");
     let children = children(w);
     let child = children.ends();
-    until("all are open", || child.given().len() == orders.len());
+    comes_to("all are open", orders.len(), || child.given().len());
     child.stays_away();
     child.is_stopped();
     until("it is away", || {
@@ -643,9 +675,7 @@ fn comes_back(w: &mut Coordinator, what: &str) {
     let (stream, of) = (order_1(w), root_of(w, "order-1"));
     let children = children(w);
     let handler = children.handler().to_string();
-    until("the others are open", || {
-        children.given(&handler).len() == 2
-    });
+    comes_to("the others are open", 2, || children.given(&handler).len());
     if what.starts_with("order") {
         children.records(&stream, "PlaceOrder", Vec::new());
         waits(children, &of);
@@ -719,10 +749,10 @@ fn given_up(w: &mut Coordinator, reason: &str) {
         }
         Why::Transport(why) => assert!(names(why, reason), "{why:?}"),
     }
-    until("an alert", || {
+    comes_to("an alert", 1, || {
         let failed = locked(&children.failed);
         let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered { behind: false };
-        failed.iter().filter(given_up).count() == 1
+        failed.iter().filter(given_up).count()
     });
 }
 
@@ -873,8 +903,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 // first in its new form.
                 let children = children(w);
                 until("it is up", || children.position(c.text(0), &before) == 2);
-                children.child(c.text(0)).stays_away();
-                children.child(c.text(0)).is_stopped();
+                children.loses(c.text(0));
             }
             holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
             holds(w, "order-1", 0, ("PlaceOrder", 0));
@@ -883,7 +912,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             // logic being away. So the upcaster may end with that call open, and here it
             // does each time.
             loses_its_upcaster_in_a_call(children);
-            until("that was one try", || children.tries(&stream) == 1);
+            comes_to("that was one try", 1, || children.tries(&stream));
             children.child(c.text(0)).can_be_reached();
             done()
         },
@@ -1083,8 +1112,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             child.breaks(&Breaks::once(When::Everything));
             child.stays_away();
             children.records(&stream, "PlaceOrder", Vec::new());
-            until("it is given the event", || {
-                children.given(c.text(0)).len() == 1
+            comes_to("it is given the event", 1, || {
+                children.given(c.text(0)).len()
             });
             done()
         },
@@ -1094,8 +1123,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
-            until("a try counts", || {
-                children.unanswered(causes::BROKEN_OFF) == 1
+            comes_to("a try counts", 1, || {
+                children.unanswered(causes::BROKEN_OFF)
             });
             assert_eq!(children.position(c.text(0), &stream), 0);
             done()
@@ -1124,7 +1153,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let children = children(w);
             let name = children.children[1].name.clone();
-            until("it is given again", || children.given(&name).len() == 2);
+            comes_to("it is given again", 2, || children.given(&name).len());
             assert_eq!(sequences(&children.given(&name)), [0, 0]);
             done()
         },
@@ -1474,8 +1503,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let of = root_of(w, "order-1");
             let children = children(w);
-            until("three more tries", || {
-                children.letters()[0].failures == 2 * THREE
+            comes_to("three more tries", 2 * THREE as usize, || {
+                children.letters()[0].failures as usize
             });
             alone_three_times(&children.given(c.text(0)), |one| one.of == of);
             done()
@@ -1668,7 +1697,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let stream = order_1(w);
             let children = children(w);
-            until("a try counts", || children.tries(&stream) == 1);
+            comes_to("a try counts", 1, || children.tries(&stream));
             let tried: Vec<_> = locked(&children.failed)
                 .iter()
                 .filter(|failed| failed.outcome == Outcome::Tried)
@@ -1758,17 +1787,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 /// restart of an upcaster would leave a dead letter of an event with nothing wrong.
 #[test]
 fn an_upcaster_that_is_stopped_in_a_call_and_stays_away_costs_one_try() {
-    let projector = "OrderSummary";
     let beside = [
-        (ComponentKindConfig::Projector, projector),
+        (ComponentKindConfig::Projector, PROJECTOR),
         (ComponentKindConfig::Upcaster, UPCASTER),
     ];
     let mut children = Children::run(&beside, THREE);
-    let stream = Cover {
-        aggregate: "order".to_string(),
-        root: Some(Uuid::from_bytes([1; 16])),
-        edition: None,
-    };
+    let stream = an_order(1);
     children.ends().gathers(usize::MAX, false);
     children.records(&stream, "PlaceOrderOfOld", Vec::new());
     until("the upcaster has the event", || {
@@ -1787,7 +1811,72 @@ fn an_upcaster_that_is_stopped_in_a_call_and_stays_away_costs_one_try() {
     children.ends().gathers_no_more();
     children.ends().can_be_reached();
     until("the event is handled", || {
-        children.position(projector, &stream) == 1
+        children.position(PROJECTOR, &stream) == 1
     });
     assert_eq!(children.tries(&stream), 1);
+}
+
+/// Order `n`'s stream.
+fn an_order(n: u8) -> Cover {
+    Cover {
+        aggregate: "order".to_string(),
+        root: Some(Uuid::from_bytes([n; 16])),
+        edition: None,
+    }
+}
+
+/// The projector of the tests here.
+const PROJECTOR: &str = "OrderSummary";
+
+/// The projector and the upcaster that it needs, each of them up.
+fn a_projector_and_its_upcaster() -> Children {
+    let beside = [
+        (ComponentKindConfig::Projector, PROJECTOR),
+        (ComponentKindConfig::Upcaster, UPCASTER),
+    ];
+    let mut children = Children::run(&beside, THREE);
+    let before = an_order(2);
+    children.records(&before, "PlaceOrderOfOld", Vec::new());
+    until("it is up", || children.position(PROJECTOR, &before) == 1);
+    children
+}
+
+/// Why (PLATFORM-CALL-002, BUS-AWAY-001): a projector's process that ends with an event's
+/// call open, and then its upcaster's that ends with a call for the same event open, are two
+/// programs that ended, each by what may be the event's doing: two tries, and neither
+/// absence one more. A scenario that means to cost an event the upcaster's try alone has
+/// its projector gone, and known to be, before the event comes ([`Children::loses`]).
+#[test]
+fn a_projector_and_then_its_upcaster_that_end_in_a_call_cost_a_try_each() {
+    let mut children = a_projector_and_its_upcaster();
+    let stream = an_order(1);
+    let projector = children.child(PROJECTOR);
+    projector.stays_away();
+    projector.breaks(&Breaks::once(When::Everything));
+    children.records(&stream, "PlaceOrderOfOld", Vec::new());
+    comes_to("the projector's", 1, || children.tries(&stream));
+    loses_its_upcaster_in_a_call(&mut children);
+    comes_to("the upcaster's", 2, || children.tries(&stream));
+    assert_eq!(children.letters(), []);
+    children.child(PROJECTOR).can_be_reached();
+    children.ends().can_be_reached();
+    until("the event is handled", || {
+        children.position(PROJECTOR, &stream) == 1
+    });
+    assert_eq!(children.tries(&stream), 2, "{}", children.seen());
+}
+
+/// Why: a scenario that has an event wait for a handler counts its tries from none. The
+/// process that was told to end is still given the event unless its end is waited for, and
+/// here it ends half a second later, so that it would be each time.
+#[test]
+fn an_event_that_comes_once_its_projector_is_lost_costs_no_try() {
+    let mut children = a_projector_and_its_upcaster();
+    let stream = an_order(1);
+    children.loses_by(PROJECTOR, Child::is_stopped_slowly);
+    children.records(&stream, "PlaceOrder", Vec::new());
+    until("it is found away", || {
+        children.unanswered(causes::NOT_RUNNING) >= 10
+    });
+    assert_eq!(children.tries(&stream), 0, "{}", children.seen());
 }

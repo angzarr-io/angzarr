@@ -310,6 +310,17 @@ impl Child {
         assert!(killed.expect("it runs").success());
     }
 
+    /// As [`Child::is_stopped`], but the process does nothing from now on and is gone only
+    /// after a while, as one is that ends on a busy machine.
+    pub(crate) fn is_stopped_slowly(&self) {
+        let by = self.given().last().expect("it was given something").by;
+        let slowly = format!("kill -STOP {by} && (sleep 0.5; kill -9 {by}) >/dev/null 2>&1 &");
+        let killed = std::process::Command::new("sh")
+            .args(["-c", &slowly])
+            .status();
+        assert!(killed.expect("it runs").success());
+    }
+
     fn file(&self, name: &str) -> PathBuf {
         self.shared.with_extension(name)
     }
