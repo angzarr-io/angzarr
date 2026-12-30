@@ -252,7 +252,7 @@ fn erasers_refused() -> Result<Vec<String>, String> {
     ];
     let refused = |answer: &Result<(), Misconfigured>| {
         let refusal = answer.as_ref().err().map(ToString::to_string).unwrap_or_default();
-        refusal.contains("ANGZARR_REASON_DELETES_NOT_ENABLED") && refusal.contains(ERASER)
+        refusal.contains("ANGZARR_REASON_HANDLER_DELETES_NOT_ENABLED") && refusal.contains(ERASER)
     };
     let taken = answers.iter().filter(|(_, answer)| !refused(answer));
     let told = taken.map(|(what, answer)| {

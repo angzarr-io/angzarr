@@ -101,8 +101,11 @@ fn a_handler_that_declares_deletes_is_refused_where_the_build_cannot_delete() {
     for kind in [policy(deletes()), reactor(deletes())] {
         let refused = deletes_enabled(&named(kind.clone()), false).expect_err("refused");
         let component = "order".to_string();
-        assert_eq!(refused, Misconfigured::DeletesNotEnabled { component });
-        assert_eq!(refused.code(), "ANGZARR_REASON_DELETES_NOT_ENABLED");
+        assert_eq!(
+            refused,
+            Misconfigured::HandlerDeletesNotEnabled { component }
+        );
+        assert_eq!(refused.code(), "ANGZARR_REASON_HANDLER_DELETES_NOT_ENABLED");
         assert_eq!(deletes_enabled(&named(kind), true), Ok(()));
     }
     for kind in [

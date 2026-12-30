@@ -723,7 +723,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             from_type: "toy.v0.Credited".to_string(),
             to_type: "toy.v9.Bonus".to_string(),
         },
-        Misconfigured::DeletesNotEnabled {
+        Misconfigured::HandlerDeletesNotEnabled {
             component: component(),
         },
         Misconfigured::IngesterSendsCommand {
