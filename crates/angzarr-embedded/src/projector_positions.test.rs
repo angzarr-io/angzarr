@@ -360,8 +360,8 @@ impl angzarr_ports::DeadLetterStore for Faulted {
         self.inner.next_passing(after).await
     }
 
-    async fn discard(&self, id: crate::LetterId) -> Result<bool, StoreError> {
-        self.inner.discard(id).await
+    async fn discard(&self, id: crate::LetterId, forgets: bool) -> Result<bool, StoreError> {
+        self.inner.discard(id, forgets).await
     }
 }
 

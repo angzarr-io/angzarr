@@ -1743,8 +1743,12 @@ mod wedge {
             self.store.next_passing(after).await
         }
 
-        async fn discard(&self, id: angzarr_ports::LetterId) -> Result<bool, StoreError> {
-            self.store.discard(id).await
+        async fn discard(
+            &self,
+            id: angzarr_ports::LetterId,
+            forgets: bool,
+        ) -> Result<bool, StoreError> {
+            self.store.discard(id, forgets).await
         }
     }
 

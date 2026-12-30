@@ -1270,7 +1270,7 @@ impl DeadLetterStore for MemoryStore {
             .min())
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         let mut state = self.lock();
         let mut letters = state.data.dead_letters.iter();
         let found = letters.find(|(_, letter)| letter.id == id);
@@ -1279,7 +1279,7 @@ impl DeadLetterStore for MemoryStore {
             return Ok(false);
         };
         let data = Arc::make_mut(&mut state.data);
-        if let Some(known) = known {
+        if let Some(known) = known.filter(|_| forgets) {
             Arc::make_mut(&mut data.buffered).forget(&at.1, known);
         }
         Arc::make_mut(&mut data.dead_letters).remove(&at);

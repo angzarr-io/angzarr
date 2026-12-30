@@ -462,8 +462,8 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
         self.asked(OTHER, self.store.next_passing(after)).await
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
-        self.asked(OTHER, self.store.discard(id)).await
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
+        self.asked(OTHER, self.store.discard(id, forgets)).await
     }
 }
 

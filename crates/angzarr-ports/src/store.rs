@@ -933,8 +933,14 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend;
 
     /// Remove the dead letter `id`, whatever it holds up, and nothing else: whether
-    /// it was there.
-    fn discard(&self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
+    /// it was there. Of an ingester's, where it `forgets`, the id of its fact goes with it,
+    /// so that the fact may be handed in again: somebody gave it up. One that was recorded
+    /// stays known.
+    fn discard(
+        &self,
+        id: LetterId,
+        forgets: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1290,8 +1296,12 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         (**self).next_passing(after)
     }
 
-    fn discard(&self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
-        (**self).discard(id)
+    fn discard(
+        &self,
+        id: LetterId,
+        forgets: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
+        (**self).discard(id, forgets)
     }
 }
 

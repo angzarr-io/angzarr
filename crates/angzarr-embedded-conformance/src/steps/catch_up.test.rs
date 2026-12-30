@@ -466,9 +466,9 @@ impl DeadLetterStore for Yielding {
         self.store.next_passing(after).await
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         self.is_reached()?;
-        self.store.discard(id).await
+        self.store.discard(id, forgets).await
     }
 }
 

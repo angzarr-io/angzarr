@@ -872,10 +872,10 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         self.inner.next_passing(after).await
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         self.interleave(At::Discard);
         self.medium_takes_writes()?;
-        self.inner.discard(id).await
+        self.inner.discard(id, forgets).await
     }
 }
 

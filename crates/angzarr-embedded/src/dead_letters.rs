@@ -32,7 +32,10 @@
 //! waits there still, and the next turn there starts with that event. Not so an ingester's,
 //! which is the only copy of its fact. While its feed waits at it, it stays. Of a source
 //! without a feed it goes, the ingester goes on past it, and what waits behind it is sent.
-//! With the dead letter the ingester forgets the fact's id.
+//! With the dead letter the ingester forgets the fact's id, and at no other end of it. A
+//! running ingester does so in the stream's turn: a fact that is on its way to its aggregate
+//! once more is waited for, and one that is recorded then is not thrown out. Another
+//! copy's try is not seen.
 //!
 //! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
 //! and no operator's act.
@@ -64,9 +67,9 @@ use crate::{
     CodedError, DeadLetterStore, EventStore, Kernel, Letter, LetterId, Store, StoreError,
     StreamRef, WireTime,
 };
-use angzarr_ports::buffer::{fact_of, Buffer};
+use angzarr_ports::buffer::fact_of;
 use angzarr_ports::trace::Untraced;
-use angzarr_ports::{FailedEvent, Mark, Pending, Touched, Write};
+use angzarr_ports::{FailedEvent, Mark, Pending, Write};
 use tracing::Instrument as _;
 
 /// How many dead letters a page holds unless fewer are asked for, and at most: each
@@ -254,6 +257,24 @@ where
     }
 }
 
+/// `letter` gone from `store`, and what is known of an ingester's fact in it: false where
+/// another act was first.
+pub(crate) async fn given_up<S>(store: &S, letter: &Letter) -> Result<bool, CodedError>
+where
+    S: Store + DeadLetterStore,
+{
+    // First past it and then gone, two writes: cut off between them, the dead letter is there
+    // still, to be thrown out again or put back, and holds nothing.
+    if holds_a_fact(letter) && !gone_past(store, letter).await.map_err(unavailable)? {
+        // Recorded, or thrown out by another; or that one was cut off, and it is there.
+        let left = kept(store, letter.id).await?;
+        if left.is_none_or(|left| holds_a_fact(&left)) {
+            return Ok(false);
+        }
+    }
+    store.discard(letter.id, true).await.map_err(unavailable)
+}
+
 /// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
 pub(crate) async fn on(
     store: &impl DeadLetterStore,
@@ -334,7 +355,7 @@ impl Kernel {
     // @spec INGEST-STUCK-001
     pub async fn discard_dead_letter<S>(&self, store: &S, id: i64) -> Result<(), CodedError>
     where
-        S: Store + DeadLetterStore + Buffer,
+        S: Store + DeadLetterStore,
     {
         let asked = asked_for(Some(&Which::Id(id)));
         let mut act = log::Act::asked(&**self.settings().traced_by(), log::THROW_OUT, asked);
@@ -357,41 +378,42 @@ impl Kernel {
     /// The dead letter `id` of `store` gone, if that has it.
     async fn thrown_out<S>(&self, store: &S, id: LetterId) -> Result<bool, CodedError>
     where
-        S: Store + DeadLetterStore + Buffer,
+        S: Store + DeadLetterStore,
     {
-        let letter = kept(store, id).await?;
-        let Some(letter) = letter.filter(holds_a_fact) else {
-            return store.discard(id).await.map_err(unavailable);
+        let Some(letter) = kept(store, id).await? else {
+            return Ok(false);
         };
-        if fact_of(&letter.event).is_none_or(|fact| !fact.feed.is_empty()) {
+        if holds_a_fact(&letter) && fact_of(&letter.event).is_none_or(|fact| !fact.feed.is_empty())
+        {
             return Err(only_copy(id, letter.handler));
         }
-        // First past it and then gone, two writes: cut off between them, the dead letter
-        // is there still, to be thrown out again, and holds nothing.
-        if !gone_past(store, &letter).await.map_err(unavailable)? {
-            // Recorded, or thrown out by another; or that one was cut off, and it is there.
-            let left = kept(store, id).await?;
-            if left.is_none_or(|left| holds_a_fact(&left)) {
+        let runs = match letter.handler_kind {
+            ComponentKind::Ingester => self.memory().on_tasks(&letter.handler),
+            _ => None,
+        };
+        let Some(runs) = runs else {
+            return given_up(store, &letter).await;
+        };
+        let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
+        let sequence = letter.event.plain_sequence();
+        let asks = self.memory().gives_up(letter);
+        // The handler does it in the stream's turn, so no try of the fact is under way.
+        loop {
+            let Some(asked) = runs.put_back(&stream, sequence) else {
+                return given_up(store, asks.letter()).await;
+            };
+            let called = asked.await;
+            if let Some(done) = asks.done() {
+                return done;
+            }
+            // Its turn was past the fact, or it was answered by the one before.
+            let turned = ended(called?.turned)?;
+            if kept(store, id).await?.is_none() {
                 return Ok(false);
             }
-        }
-        let thrown_out = store.discard(id).await.map_err(unavailable);
-        self.goes_on(store, &letter).await;
-        thrown_out
-    }
-
-    /// The running handler of `letter` told that its stream goes on past it. Untold, it finds
-    /// what waits there at its next look.
-    async fn goes_on<S: Buffer>(&self, store: &S, letter: &Letter) {
-        let Some(runs) = self.memory().on_tasks(&letter.handler) else {
-            return;
-        };
-        let at = letter.event.plain_sequence();
-        let Ok(line) = StreamRef::try_from(&letter.stream) else {
-            return;
-        };
-        if let Ok(line) = store.buffered_facts(line, at, Some(at)).await {
-            runs.told(Touched::at(letter.stream.clone(), line.next_sequence));
+            if matches!(turned, Turned::Unread) {
+                return given_up(store, asks.letter()).await;
+            }
         }
     }
 

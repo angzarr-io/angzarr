@@ -332,8 +332,8 @@ impl DeadLetterStore for Shown {
         self.inner.next_passing(after).await
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
-        self.inner.discard(id).await
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
+        self.inner.discard(id, forgets).await
     }
 }
 

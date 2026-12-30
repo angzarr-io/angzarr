@@ -760,7 +760,7 @@ impl DeadLetterStore for Unread {
         Err(crate::StoreError::transient(cause))
     }
 
-    async fn discard(&self, _: crate::LetterId) -> Result<bool, crate::StoreError> {
+    async fn discard(&self, _: crate::LetterId, _: bool) -> Result<bool, crate::StoreError> {
         let cause = angzarr_ports::Cause::new("toy-away", []);
         Err(crate::StoreError::transient(cause))
     }

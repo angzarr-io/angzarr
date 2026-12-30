@@ -79,7 +79,8 @@ pub(super) enum Does {
     Late,
     /// It never answers.
     Hangs,
-    /// It takes the message once another target has one to take so too.
+    /// Once another target has a message so too, it does with it what the script says
+    /// next.
     Meets,
     /// It fails with this status and key: no refusal its command lists.
     Fails(Code, &'static str),
@@ -131,22 +132,32 @@ impl Desk {
         to.cloned().collect()
     }
 
+    /// The next message at a [`Does::Meets`] goes on, once it is there.
+    pub(super) async fn meets(&self) {
+        self.both.0.wait().await;
+    }
+
+    /// What the script says next of the stream `on`, taken.
+    fn next_on(&self, on: &str) -> Does {
+        let mut script = self.script.lock().unwrap();
+        let next = script.get_mut(on).and_then(VecDeque::pop_front);
+        next.unwrap_or(Does::Takes)
+    }
+
     pub(super) async fn decided(
         &self,
         (stream, value, id): (Option<Cover>, &Any, Option<Uuid>),
     ) -> Result<Decision, CodedError> {
         let stream = stream.expect("a cover");
         let aggregate = stream.aggregate.clone();
-        let does = {
-            let mut script = self.script.lock().unwrap();
-            let next = script.get_mut(&format!("{stream:?}"));
-            next.and_then(VecDeque::pop_front).unwrap_or(Does::Takes)
-        };
+        let on = format!("{stream:?}");
+        let mut does = self.next_on(&on);
         let value = value_of(value);
         let id = id.expect("an id");
         (self.reached.lock().unwrap()).push(Reached { stream, value, id });
         if does == Does::Meets {
-            self.both.0.wait().await;
+            self.meets().await;
+            does = self.next_on(&on);
         }
         match does {
             Does::Takes | Does::Meets => Ok(Decision::Accepted(cpb::Accepted {

@@ -508,7 +508,7 @@ async fn one_that_goes_while_it_is_put_back_stays_gone() {
         |store| {
             use crate::toys::prelude::*;
             let id = crate::toys::one_letter(store).id;
-            assert_eq!(store.discard(id).ready(), Ok(true));
+            assert_eq!(store.discard(id, true).ready(), Ok(true));
         },
         #[cfg(feature = "purge")]
         |store| {
@@ -539,7 +539,7 @@ async fn one_that_goes_while_its_event_fails_again_stays_gone() {
             use crate::toys::prelude::*;
             let id = crate::toys::one_letter(store).id;
             goes.store(id.0, SeqCst);
-            assert_eq!(store.discard(id).ready(), Ok(true));
+            assert_eq!(store.discard(id, true).ready(), Ok(true));
         });
         let told = put_back(&world).await;
         live.quiet().await;

@@ -732,8 +732,12 @@ pub trait Session: SqlRunner {
     }
 
     /// The dead letter `id` removed, if it is there, and an ingester's fact in it known no
-    /// more.
-    fn discard(&mut self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + Send {
+    /// more where it `forgets`.
+    fn discard(
+        &mut self,
+        id: LetterId,
+        forgets: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async move {
             let rows = self.rows(statements::delete_letter(id)).await?;
             let Some(gone) = rows.first() else {
@@ -741,7 +745,9 @@ pub trait Session: SqlRunner {
             };
             let handler = gone.text(0).map_err(Self::Dialect::unavailable)?;
             let event = gone.bytes(1).map_err(Self::Dialect::unavailable)?;
-            buffer::forget(self, &handler, &event).await?;
+            if forgets {
+                buffer::forget(self, &handler, &event).await?;
+            }
             Ok(true)
         }
     }
