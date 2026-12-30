@@ -694,7 +694,9 @@ fn handling(kind: ComponentKind) -> &'static str {
         }
         ComponentKind::Reactor => {
             "Each act on an event takes the event and its context, may read and write \
-             outside, and returns its `Outputs`, which take only what its `sends` lists; or \
+             outside, and returns its `Outputs`, built as a client's calls are \
+             (`Outputs::new().record_booking(root).booking(id).send()`) by the functions of \
+             the target's `<Aggregate>Outputs`, which take only what its `sends` lists; or \
              its `Bug`: dead-lettered at once, or, marked `retryable` (a dependency down for \
              now), run again with capped backoff first. An event may be handed again after \
              its act was done, by a crash say: `ctx.key()` is the same each time, so give it \
@@ -703,18 +705,22 @@ fn handling(kind: ComponentKind) -> &'static str {
              done, or `Skip` with what it would have returned, to be sent in its place. Its \
              one `refused` callback, required when a command it sends can be refused, takes \
              the refused command and its refusal, may act outside too, and answers its \
-             compensation: a fact of the aggregate it follows that its `sends` lists, or \
-             nothing. It names no target: the fact goes to the stream whose event caused the \
+             compensation: a fact of the aggregate it follows that its `sends` lists \
+             (`Ok(Compensation::new().hold_lost().short(1).send()?)`), or `None`. \
+             It names no target: the fact goes to the stream whose event caused the \
              command."
         }
         ComponentKind::Policy => {
             "Each reaction takes the event and its context and returns, as a value, its \
              `Outputs`: what it sends its target, a command or a fact the target declares, \
-             each sent in the arm the target declares and to the root its type allows: \
-             `send` for a type naming its stream by its `(root)` field, `send_to` with a \
-             root of the target's aggregate for one naming none, `send_to_any` with a root \
-             of any aggregate for a fact that any may take, `delete` with the root of a \
-             stream to delete. `Outputs` take only what \
+             built by the function of its name, a step for each field, then `send()`: \
+             `Outputs::new().reserve_stock(root).quantity(2).send()`. The functions are those \
+             of the target's `<Aggregate>Outputs` (of a fact that any aggregate may take, \
+             `<Fact>Outputs`), to be imported where the target is another package's. A type \
+             naming its stream by its `(root)` field takes no root. A message that is there \
+             whole is sent by `send`, `send_to` or `send_to_any`, in which the compiler also \
+             finds a field that is missing or was added; `delete` takes the root of a stream \
+             to delete. `Outputs` take only what \
              its `sends` lists: anything else does not compile. Or its `Bug`: a defect, \
              since a policy reacts to events the application's own aggregates recorded, \
              dead-lettered at once, or, marked `retryable` (a dependency down for now), \
@@ -723,8 +729,9 @@ fn handling(kind: ComponentKind) -> &'static str {
              callback, required when a command it sends can be refused, takes the refused \
              command, a choice of exactly those commands, and its refusal, a choice of \
              exactly those there can be (a missing arm does not compile), and answers its \
-             compensation: a fact of the aggregate it follows that its `sends` lists, or \
-             nothing. It names no target: the fact goes to the stream whose event caused \
+             compensation: a fact of the aggregate it follows that its `sends` lists \
+             (`Ok(Compensation::new().hold_lost().short(1).send()?)`), or `None`. \
+             It names no target: the fact goes to the stream whose event caused \
              the command. Or it answers its `Bug`: it cannot decline."
         }
         ComponentKind::Ingester => unreachable!("an ingester has no interface"),

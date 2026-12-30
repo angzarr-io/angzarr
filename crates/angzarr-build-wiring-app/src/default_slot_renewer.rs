@@ -2,8 +2,10 @@
 //! the slot after it, which is no slot: the scheduler refuses it, and the
 //! refusal is recorded back on the approval.
 
-use angzarr_build_wiring_approvals_app::domain::{FireRecorded, RecordScheduleRefused};
-use angzarr_build_wiring_scheduler_app::domain::{Schedule, SchedulerRoot};
+use angzarr_build_wiring_approvals_app::domain::{
+    ApprovalsCompensations as _, FireRecorded, RecordScheduleRefused,
+};
+use angzarr_build_wiring_scheduler_app::domain::{SchedulerOutputs as _, SchedulerRoot};
 
 use crate::domain::*;
 
@@ -31,7 +33,7 @@ impl SlotRenewer for DefaultSlotRenewer {
     ) -> Result<Outputs<SlotRenewerSends>, Bug> {
         let scheduler = SchedulerRoot::of(ctx.source_root().clone());
         let slot = (event.slot + 1) % (LAST + 1);
-        Ok(Outputs::new().send_to(scheduler, Schedule { slot }))
+        Ok(Outputs::new().schedule(scheduler).slot(slot).send())
     }
 
     async fn refused_verdict(
@@ -50,8 +52,9 @@ impl SlotRenewer for DefaultSlotRenewer {
         _ctx: &ReactorContext,
     ) -> Result<Option<RecordScheduleRefused>, Bug> {
         let SlotRenewerRefusal::ScheduleRefused(refused) = refusal;
-        Ok(Some(RecordScheduleRefused {
-            reason: refused.reason,
-        }))
+        Ok(Compensation::new()
+            .record_schedule_refused()
+            .reason(refused.reason)
+            .send()?)
     }
 }

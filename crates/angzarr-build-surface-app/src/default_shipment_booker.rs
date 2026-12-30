@@ -19,12 +19,19 @@ pub struct DefaultShipmentBooker {
 fn told(ctx: &ReactorContext, booking: String) -> Outputs<ShipmentBookerSends> {
     let order = OrderRoot::of(ctx.source_root().clone());
     let stock = StockRoot::of(Uuid::from_bytes(STOCK));
-    let reserve = ReserveStock {
-        booking: booking.clone(),
-    };
     Outputs::new()
-        .send_to(stock, reserve)
-        .send_to(order, RecordBooking { booking })
+        .reserve_stock(stock)
+        .booking(&booking)
+        .send()
+        .record_booking(order)
+        .booking(booking)
+        .send()
+}
+
+/// The compensation of `booking`, whose stock was refused.
+fn short(booking: String) -> Result<Option<ShipmentBookerCompensation>, Bug> {
+    let short = Compensation::new().record_stock_short().booking(booking);
+    Ok(short.send()?)
 }
 
 impl ShipmentBooker for DefaultShipmentBooker {
@@ -58,7 +65,7 @@ impl ShipmentBooker for DefaultShipmentBooker {
         let ShipmentBookerRefusal::OutOfStock(OutOfStock {}) = refusal;
         Ok(match self.carrier.is_called_off(&booking).await {
             false => Verdict::Deliver,
-            true => Verdict::Skip(Some(RecordStockShort { booking }.into())),
+            true => Verdict::Skip(short(booking)?),
         })
     }
 
@@ -71,7 +78,7 @@ impl ShipmentBooker for DefaultShipmentBooker {
         let ShipmentBookerCommand::ReserveStock(ReserveStock { booking }) = command;
         let ShipmentBookerRefusal::OutOfStock(OutOfStock {}) = refusal;
         self.carrier.call_off(&booking).await;
-        Ok(Some(RecordStockShort { booking }.into()))
+        short(booking)
     }
 }
 

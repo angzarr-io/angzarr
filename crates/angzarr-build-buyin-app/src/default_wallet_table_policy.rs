@@ -18,7 +18,7 @@ impl WalletTablePolicy for DefaultWalletTablePolicy {
         let table = TableRoot::of(Uuid {
             value: event.table.clone().into(),
         });
-        Ok(Outputs::new().send_to(table, SeatPlayer { cents: event.cents }))
+        Ok(Outputs::new().seat_player(table).cents(event.cents).send())
     }
 
     /// A full table refunds the wallet the seat was paid from.
@@ -29,7 +29,7 @@ impl WalletTablePolicy for DefaultWalletTablePolicy {
         _ctx: &Refused,
     ) -> Result<Option<RefundCaptured>, Bug> {
         let WalletTablePolicyCommand::SeatPlayer(SeatPlayer { cents }) = command;
-        Ok(Some(RefundCaptured { cents }))
+        Ok(Compensation::new().refund_captured().cents(cents).send()?)
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {

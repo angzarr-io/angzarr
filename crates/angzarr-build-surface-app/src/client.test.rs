@@ -389,6 +389,64 @@ async fn a_command_is_accepted_once_or_refused_by_type() {
     .await;
 }
 
+/// Why (the owner's "struct there too"): a whole message and a built one are one way of
+/// sending. The same id sent in the other form is a repeat, a refusal is typed alike, and
+/// options hold for both.
+#[tokio::test]
+async fn a_whole_message_is_the_one_that_is_built() {
+    of_both(async |program: Program| {
+        let wallet = program.opened(id(1)).await;
+        let (built, whole) = (DeliveryOutcome::Applied, DeliveryOutcome::Duplicate);
+        let hold = |cents| Hold {
+            wallet: id(1),
+            cents,
+        };
+        let first = wallet.hold().wallet(id(1)).cents(30).send(id(2)).await;
+        let again = wallet.send(hold(30), id(2)).await;
+        for (answer, delivery) in [(first, built), (again, whole)] {
+            let answer = answer.unwrap();
+            let accepted = answer.accepted().expect("it has 100");
+            assert_eq!(accepted.delivery(), delivery);
+        }
+        let refused = wallet.send(hold(80), id(3)).await.unwrap();
+        let short = HoldRefuses::from(InsufficientFunds { short: 10 });
+        assert_eq!(refused.refused(), Some(&short));
+        let stale = SendOptions::new(id(4)).expected_sequence(1);
+        let (key, _) = told(&wallet.send_with(hold(1), stale).await.unwrap_err());
+        assert_eq!(key, "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH");
+
+        let root = || WalletRoot::of(id(1));
+        let first = wallet.gift(root()).cents(5).send("gift-1").await;
+        let options = SendOptions::new("gift-1").wait_for(["projector-balances"]);
+        let again = wallet
+            .send_to_with(root(), Gift { cents: 5 }, options)
+            .await;
+        let other = wallet.send_to(root(), Gift { cents: 5 }, "gift-2").await;
+        for (gifted, delivery) in [(first, built), (again, whole), (other, built)] {
+            assert_eq!(gifted.unwrap().delivery(), delivery);
+        }
+
+        let market = program.market();
+        let sale = || RecordSale {
+            market: "north".to_string(),
+            day: "monday".to_string(),
+            till: 7,
+            cents: 5,
+        };
+        for delivery in [built, whole] {
+            let sold = market.send(sale(), None).await;
+            assert_eq!(sold.unwrap().delivery(), delivery, "known by its parts");
+        }
+        let nowhere = Hold {
+            wallet: Uuid::default(),
+            cents: 1,
+        };
+        let (key, _) = told(&wallet.send(nowhere, id(5)).await.unwrap_err());
+        assert_eq!(key, "ANGZARR_REASON_ROOT_FIELD_EMPTY");
+    })
+    .await;
+}
+
 /// Why (tests 4 and 7): a fact is recorded once by its sender's name for it, or,
 /// where its author marked the parts of its id, by those: whatever it says
 /// besides, a till that reports a day twice sold it once.

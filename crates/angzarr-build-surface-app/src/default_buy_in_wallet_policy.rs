@@ -19,15 +19,16 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         event: &BuyInStarted,
         _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        // Hold names its wallet in its (root) field: sent with no root,
+        // Hold names its wallet in its (root) field: built with no root,
         // it lands on that wallet's stream.
         let wallet = Uuid {
             value: event.wallet.clone().into(),
         };
-        Ok(Outputs::new().send(Hold {
-            cents: event.cents,
-            wallet,
-        }))
+        Ok(Outputs::new()
+            .hold()
+            .cents(event.cents)
+            .wallet(wallet)
+            .send())
     }
 
     /// Insufficient funds is compensated with the buy-in's `HoldLost`, but a short of
@@ -53,7 +54,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
                     .arg("command", id.unwrap_or_default()))
             }
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) => {
-                Ok(Some(HoldLost { short }))
+                Ok(Compensation::new().hold_lost().short(short).send()?)
             }
             // None where the buy-in was deleted meanwhile.
             BuyInWalletPolicyRefusal::WalletClosed(_) => {

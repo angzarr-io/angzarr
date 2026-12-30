@@ -74,6 +74,125 @@ fn an_undeclared_send_does_not_compile() {
     );
 }
 
+/// `body`, sending through the shipment booker's marker, which its proto lets send two
+/// messages that name no stream.
+fn booking(body: &str) -> String {
+    format!(
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
+         pub fn told(\n    \
+             order: OrderRoot, stock: StockRoot, booking: &str,\n\
+         ) -> Outputs<ShipmentBookerSends> {{\n    \
+             {body}\n\
+         }}\n"
+    )
+}
+
+/// Why (rulings 786 and 787): an outbound message is written as a client's call is, a step
+/// for each field and then `send`, here with no id, which angzarr makes. The root comes
+/// first where the type marks none, and several messages are one chain.
+#[test]
+fn a_message_is_built_as_a_clients_call_is() {
+    let rooted = "Outputs::new().hold().cents(1).wallet(wallet.uuid().clone()).send()";
+    assert_eq!(compile(&reaction(rooted)), None);
+    let chain = "Outputs::new()\n        \
+                     .reserve_stock(stock).booking(booking).send()\n        \
+                     .record_booking(order).booking(booking).send()";
+    assert_eq!(compile(&booking(chain)), None);
+}
+
+/// Why (the owner's "allow the struct too"): a policy that has a message whole sends it as
+/// before, and may do so beside one that it builds.
+#[test]
+fn a_whole_message_and_a_built_one_are_one_chain() {
+    let both = "Outputs::new()\n        \
+                    .send_to(stock, ReserveStock { booking: booking.to_string() })\n        \
+                    .record_booking(order).booking(booking).send()\n        \
+                    .send_to(OrderRoot::of(angzarr_build_surface_app::angzarr_embedded::v1::Uuid::default()), \
+                             RecordBooking { booking: booking.to_string() })";
+    assert_eq!(compile(&booking(both)), None);
+}
+
+/// Why (C-2146): only the sender knows whom a fact that any aggregate may take is for, and
+/// its root says it.
+#[test]
+fn a_fact_that_any_aggregate_may_take_is_built_with_the_root_of_one() {
+    let alarm = |names: &str| {
+        compile(&format!(
+            "use angzarr_build_surface_app::domain::surface::alarms::v1::RecordAlarmOutputs as _;\n\
+             use angzarr_build_surface_app::domain::surface::v1::*;\n\
+             pub fn told(pot: PotRoot, stock: StockRoot) -> Outputs<AlarmPolicySends> {{\n    \
+                 let _ = (&pot, &stock);\n    \
+                 Outputs::new().{names}\n\
+             }}\n"
+        ))
+    };
+    let two = "record_alarm(pot).note(\"a\").send().record_alarm(stock).note(\"b\").send()";
+    assert_eq!(alarm(two), None);
+    let nobody = alarm("record_alarm().note(\"a\").send()").expect("it is for nobody");
+    assert!(nobody.contains("argument"), "{nobody}");
+}
+
+/// Why: what the build refuses of a whole message it refuses of a built one, in the same
+/// words: else the usual form would be the one that hides the mistake.
+#[test]
+fn a_built_message_that_the_proto_does_not_declare_does_not_compile() {
+    let undeclared = compile(&reaction("Outputs::new().payout(wallet).cents(1).send()"))
+        .expect("an undeclared message is refused");
+    let of = "angzarr_build_surface_app::domain::surface::v1::";
+    for said in [
+        format!("`{of}BuyInWalletPolicySends` does not list `{of}Payout` in its `sends`"),
+        format!("add `{of}Payout` to its `sends` in its .proto"),
+    ] {
+        assert!(undeclared.contains(&said), "{said}: {undeclared}");
+    }
+}
+
+/// Why (C-1100): a root of another aggregate would put the message on no stream of its own,
+/// and one given beside the field that names it could say another.
+#[test]
+fn a_built_message_takes_the_root_that_its_type_asks_for() {
+    let other = "Outputs::new().reserve_stock(order).booking(booking).send()";
+    let other = compile(&booking(other)).expect("an order's root");
+    assert!(
+        other.contains("expected `StockRoot`, found `OrderRoot`"),
+        "{other}"
+    );
+    let twice = compile(&reaction("Outputs::new().hold(wallet).cents(1).send()"));
+    let twice = twice.expect("Hold names its wallet");
+    assert!(twice.contains("argument"), "{twice}");
+}
+
+/// Why: a chain that is not sent would lose its message without a word.
+#[test]
+fn a_built_message_that_is_not_sent_does_not_compile() {
+    let last = "Outputs::new().reserve_stock(stock).booking(booking)";
+    let last = compile(&booking(last)).expect("nothing is sent");
+    assert!(
+        last.contains("expected `Outputs<ShipmentBookerSends>`")
+            && last.contains("ReserveStockCall"),
+        "{last}"
+    );
+    let first = "Outputs::new().reserve_stock(stock).booking(booking)\n        \
+                     .record_booking(order).booking(booking).send()";
+    let first = compile(&booking(first)).expect("the first is not sent");
+    assert!(
+        first.contains("no method named `record_booking`") && first.contains("ReserveStockCall"),
+        "{first}"
+    );
+}
+
+/// Why: the difference between the two forms, which the generated text and the page tell the
+/// author: the compiler finds a field that a whole message lacks, and not one that nobody
+/// gave to a built one. That one is found as it is sent (`built.test.rs`).
+#[test]
+fn only_a_whole_message_has_its_fields_counted_by_the_compiler() {
+    let whole = compile(&booking("Outputs::new().send_to(stock, ReserveStock {})"));
+    let whole = whole.expect("a field is missing");
+    assert!(whole.contains("missing field `booking`"), "{whole}");
+    let built = "Outputs::new().reserve_stock(stock).send()";
+    assert_eq!(compile(&booking(built)), None);
+}
+
 /// The buy-in's policy, whose Hold can be refused, with `callback` beside its
 /// reaction.
 fn policy(callback: &str) -> String {
@@ -103,6 +222,48 @@ fn a_policy_whose_command_can_be_refused_does_not_compile_without_its_callback()
                     _: BuyInWalletPolicyRefusal, _: &Refused) \
                     -> Result<Option<HoldLost>, Bug> { Ok(None) }";
     assert_eq!(compile(&policy(callback)), None);
+}
+
+/// Why (518 and the owner's "one interface"): a compensation is built as any other message
+/// is, one fact or none, and `refused` keeps its answer, so that a whole one stays valid. A
+/// fact that `sends` does not list fails the build, and so does one that is not sent.
+#[test]
+fn a_compensation_is_built_or_whole() {
+    let refused = |answer: &str| {
+        compile(&policy(&format!(
+            "fn refused(&self, _: BuyInWalletPolicyCommand, _: BuyInWalletPolicyRefusal, \
+             _: &Refused) -> Result<Option<HoldLost>, Bug> {{ {answer} }}"
+        )))
+    };
+    for valid in [
+        "Ok(Compensation::new().hold_lost().short(1).send()?)",
+        "Ok(Some(HoldLost { short: 1 }))",
+    ] {
+        assert_eq!(refused(valid), None, "{valid}");
+    }
+    let other = refused("Ok(Compensation::new().payout().cents(1).send()?)");
+    let other = other.expect("a payout is no compensation of it");
+    assert!(
+        other.contains("HoldLost") && other.contains("Payout"),
+        "{other}"
+    );
+    let unsent = refused("Ok(Compensation::new().hold_lost().short(1))");
+    assert!(unsent.expect("it is not sent").contains("HoldLostCall"));
+}
+
+/// Why: a reactor that may compensate with one of several facts, in its act or in the
+/// verdict before it, builds each of them the same way.
+#[test]
+fn a_reactors_compensation_is_built_in_its_verdict_too() {
+    let verdict = "async fn refused_verdict(&self, _: ShipmentBookerCommand, \
+                   _: ShipmentBookerRefusal, _: &ReactorContext) \
+                   -> Result<Verdict<Option<ShipmentBookerCompensation>>, Bug> \
+                   { Ok(Verdict::Skip(Compensation::new().record_stock_short().booking(\"b\").send()?)) }";
+    let functions = BOOKER.map(|(name, function)| match name {
+        "refused_verdict" => verdict,
+        _ => function,
+    });
+    assert_eq!(compile(&reactor("ShipmentBooker", &functions)), None);
 }
 
 /// A reactor of `interface` with `functions`.

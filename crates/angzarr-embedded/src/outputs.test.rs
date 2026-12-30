@@ -10,10 +10,10 @@ use angzarr_proto::v1::{Cover, Uuid};
 use angzarr_router::cpb::output::Body;
 
 use super::{
-    AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable, Sends, SharedFact, Unrooted,
-    Unsendable,
+    sent, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable, Sends, SharedFact,
+    Unrooted, Unsendable,
 };
-use crate::markup::DomainMessage;
+use crate::markup::{DomainMessage, IntoBug as _};
 use crate::wire::WireError;
 
 mod wire {
@@ -308,4 +308,35 @@ fn outputs_are_equal_when_they_send_the_same_in_the_same_order() {
     assert!(told.contains("ReserveStock { sku: \"a\" }"), "{told}");
     assert!(told.contains("StockCounted"), "{told}");
     assert!(format!("{:?}", new().send(reserve(""))).contains("sku"));
+}
+
+/// Why (787): what is built field by field may lack one that it must have, which the
+/// compiler does not find. Nothing is sent then, as with an empty stream field, and the
+/// first mistake is the one told of: the later ones may only follow from it.
+#[test]
+fn a_message_without_a_field_that_it_must_have_holds_all_back() {
+    let missing = |field| {
+        Err(WireError::Missing {
+            message: "toys.inventory.v1.ReserveStock",
+            field,
+        })
+    };
+    let reserve = || ReserveStock { sku: "a".into() };
+    let whole = sent(Outputs::<Restocking>::new(), Ok(reserve()), Outputs::send);
+    assert_eq!(whole, Outputs::new().send(reserve()));
+    let forgot = sent(
+        whole,
+        missing("sku"),
+        Outputs::<Restocking>::send::<ReserveStock>,
+    );
+    let twice = sent(forgot, missing("other"), Outputs::send::<ReserveStock>);
+    let refused = twice.into_outputs().unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "angzarr-embedded-wire-missing message=toys.inventory.v1.ReserveStock field=sku"
+    );
+    let bug = refused.clone().into_bug();
+    let coded = refused.coded();
+    assert_eq!(coded.key, "angzarr-embedded-wire-missing");
+    assert!(format!("{bug:?}").contains("sku"), "{bug:?}");
 }

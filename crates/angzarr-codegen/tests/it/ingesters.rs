@@ -198,7 +198,10 @@ fn a_fact_that_any_aggregate_may_take_is_handed_in_to_the_one_whose_root_is_give
     let source = format!("{}\n{noted}", source(body));
     let set = descriptors_of(&[(FILE, &source)], &[FILE]);
     let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
-    assert!(layer.contains("pub struct RecordNotedCall<T> {"), "{layer}");
+    assert!(
+        layer.contains("pub struct RecordNotedCall<ToT> {"),
+        "{layer}"
+    );
     let started =
         "root: impl ::angzarr_embedded::markup::AggregateRoot,\n    ) -> RecordNotedCall<";
     assert_eq!(layer.matches(started).count(), 2, "{layer}");

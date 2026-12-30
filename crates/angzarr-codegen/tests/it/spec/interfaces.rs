@@ -73,12 +73,18 @@ fn variants(file: &syn::File, name: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no enum {name}"))
 }
 
+/// Whether the trait `name` has the functions that messages are built by.
+fn is_builders(name: &str) -> bool {
+    name.ends_with("Outputs") || name.ends_with("Compensations")
+}
+
 /// The method `name` of any trait of the domain layer.
 fn handler(file: &syn::File, name: &str) -> syn::TraitItemFn {
     file.items
         .iter()
         .filter_map(|item| match item {
-            syn::Item::Trait(t) => Some(t),
+            // What sends a message is named after it, too.
+            syn::Item::Trait(t) if !is_builders(&t.ident.to_string()) => Some(t),
             _ => None,
         })
         .flat_map(trait_methods)

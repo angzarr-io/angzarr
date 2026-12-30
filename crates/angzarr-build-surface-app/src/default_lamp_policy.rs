@@ -9,7 +9,7 @@ pub struct DefaultLampPolicy;
 impl LampPolicy for DefaultLampPolicy {
     fn aimed(&self, _event: &Aimed, ctx: &PolicyContext) -> Result<Outputs<LampPolicySends>, Bug> {
         let lamp = LampRoot::of(ctx.source_root().clone());
-        Ok(Outputs::new().send_to(lamp, SwitchOn {}))
+        Ok(Outputs::new().switch_on(lamp).send())
     }
 }
 

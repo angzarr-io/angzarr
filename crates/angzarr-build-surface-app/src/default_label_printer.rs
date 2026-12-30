@@ -17,6 +17,6 @@ impl LabelPrinter for DefaultLabelPrinter {
     ) -> Result<Outputs<LabelPrinterSends>, Bug> {
         self.carrier.print(&event.address).await;
         let order = OrderRoot::of(ctx.source_root().clone());
-        Ok(Outputs::new().send_to(order, RecordLabel {}))
+        Ok(Outputs::new().record_label(order).send())
     }
 }

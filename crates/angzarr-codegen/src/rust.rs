@@ -33,6 +33,7 @@ use crate::scaffold::Home;
 
 mod client;
 mod ingest_client;
+mod outputs;
 
 /// The runtime crate the generated code targets, as its Rust identifier:
 /// every path into it and the prose naming it in generated docs are built
@@ -143,8 +144,14 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(refusal_diagnostic(refusal, &at));
     }
     items.extend(package.components.iter().map(choices_of_refusals));
-    items.extend(package.components.iter().map(|c| client::items(c, &at)));
+    items.extend(
+        package
+            .components
+            .iter()
+            .map(|c| client::items(c, &package.shared_facts, &at)),
+    );
     items.extend(client::shared_facts(package).map(|fact| client::shared(fact, &at)));
+    items.extend(outputs::shared_items(package, &at));
     items.extend(wire_settings(&package.messages, &at));
     items.extend(domain_messages(package, &at));
     for component in package
@@ -326,13 +333,17 @@ pub(crate) fn members_apart(package: &Package) -> Result<(), ProtoError> {
 /// `package`'s layer with each item of one name: a component of it, or a message,
 /// that takes the name of another's, or of a runtime type that the layer names,
 /// refused. The names are read from what [`markup_package`] writes. A layer of
-/// types alone has no component to refuse.
+/// types alone has the builders of its facts for any aggregate, and nothing else.
 pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError> {
-    if package.interfaces.is_empty() {
-        return Ok(());
-    }
     let messages = package.names();
-    let mut items: Vec<(String, String)> = Vec::new();
+    let calls = client::shared_facts(package);
+    let mut items: Vec<(String, String)> = calls
+        .map(|fact| (fact.full_name().to_string(), client::fact_call_name(fact)))
+        .chain(outputs::shared_names(package))
+        .collect();
+    if package.interfaces.is_empty() {
+        return no_item_taken(&messages, &items);
+    }
     for (component, source) in &package.interfaces {
         let source = syn::parse_str(source).expect("the emitter writes valid Rust");
         items.extend(declared(source).map(|name| (component.clone(), name)));
@@ -355,8 +366,15 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         of.chain(client::names(c)).map(move |name| (c, name))
     });
     items.extend((payloads.chain(read)).map(|(c, name)| (c.marker.full_name().to_string(), name)));
-    let calls = client::shared_facts(package);
-    items.extend(calls.map(|fact| (fact.full_name().to_string(), client::fact_call_name(fact))));
+    no_item_taken(&messages, &items)
+}
+
+/// Each of `items`, a name and what has it, of a name that none of `messages` and none of
+/// the items before it has.
+fn no_item_taken(
+    messages: &[(String, String)],
+    items: &[(String, String)],
+) -> Result<(), ProtoError> {
     for (at, (component, name)) in items.iter().enumerate() {
         let mut others = messages.iter().chain(&items[..at]);
         if let Some((message, _)) = others.find(|(_, other)| other == name) {
@@ -711,14 +729,19 @@ fn handler_reexports() -> TokenStream {
         /// and its args, never text.
         pub use #root::markup::Report;
 
-        /// What a policy's reaction returns, built by value: `send` for an
-        /// input naming its own stream by its `(root)` field; `send_to` with
-        /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-        /// `natural` from a key) for one naming none; `send_to_any` with a
-        /// root of any aggregate for a fact that any may take; `delete` with
-        /// the root of the stream to delete. Each compiles only for what the
-        /// policy's `sends` lists.
+        /// What a policy's reaction returns, built by value. A message is built by the
+        /// function of its name, which its aggregate's `<Aggregate>Outputs` has, with a
+        /// root of that aggregate (`AggregateRoot`: `of` a UUID, or `natural` from a key)
+        /// where no field of it names its stream: a step for each field, then `send()`.
+        /// A fact that any aggregate may take has its own `<Fact>Outputs`, and the root
+        /// says for whom it is. A message that is there whole goes by `send`, `send_to`
+        /// and `send_to_any`. `delete` takes the root of the stream to delete. Each
+        /// compiles only for what the policy's `sends` lists.
         pub use #root::markup::{AggregateRoot, Outputs};
+
+        /// What `refused` builds its compensation with, as `Outputs` does a message: the
+        /// function of a fact is on the followed aggregate's `<Aggregate>Compensations`.
+        pub use #root::markup::Compensation;
     }
 }
 
@@ -863,6 +886,13 @@ fn handler_context() -> TokenStream {
         impl ::core::convert::From<#root::PayloadError> for Bug {
             fn from(cause: #root::PayloadError) -> Bug {
                 Bug::new("event-unreadable").arg("cause", cause)
+            }
+        }
+
+        /// A compensation without a field that it must have: a bug that names both.
+        impl ::core::convert::From<#root::WireError> for Bug {
+            fn from(cause: #root::WireError) -> Bug {
+                Bug::new("field-missing").arg("cause", cause)
             }
         }
 
