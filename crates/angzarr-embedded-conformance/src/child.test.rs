@@ -9,7 +9,9 @@
 //! scenario has it break a call off by [`BREAKS`] ([`Breaks`]), and keeps it away
 //! by [`AWAY`]: as long as that file is there, it ends as soon as it is started.
 //! By [`GATHERS`] a call that was given everything waits until so many were, and
-//! by [`ONE_ONLY`] the process ends as soon as two were.
+//! by [`ONE_ONLY`] the process ends as soon as two were. It answers no event at the
+//! sequence of [`HOLDS`], and fails for good on one at that of [`FAILS`], as long as
+//! those are there.
 //!
 //! An aggregate answers each command and fact with the one event of its type
 //! ([`TAKES`]), the message's bytes its own; a projector and a policy make
@@ -73,6 +75,10 @@ const AWAY: &str = "away";
 const GATHERS: &str = "gathers";
 /// Its file of how it answers of its liveness from the moment that it is up.
 const HEALTH: &str = "health";
+/// Its file of the sequence of the event that it does not answer yet.
+const HOLDS: &str = "holds";
+/// Its file of the sequence of the event that it fails on for good.
+const FAILS: &str = "fails";
 /// Its file that is there if it can do one thing at a time alone.
 const ONE_ONLY: &str = "one-only";
 
@@ -165,7 +171,7 @@ impl Breaks {
 pub(crate) struct Given {
     /// The process that was given it.
     pub(crate) by: u32,
-    /// Which of its calls, from 0.
+    /// Which of its calls, from 0. All that one stream brings is one call.
     pub(crate) call: usize,
     /// The event's sequence; none for a message.
     pub(crate) sequence: Option<u64>,
@@ -266,6 +272,24 @@ impl Child {
         fs().remove_file(&self.file(GATHERS)).expect("removed");
     }
 
+    /// The event at `sequence` is not answered before it `holds_no_more`.
+    pub(crate) fn holds(&self, sequence: u64) {
+        writes(&self.file(HOLDS), &sequence.to_string());
+    }
+
+    pub(crate) fn holds_no_more(&self) {
+        fs().remove_file(&self.file(HOLDS)).expect("removed");
+    }
+
+    /// It fails for good on the event at `sequence`, until it `fails_no_more`.
+    pub(crate) fn fails(&self, sequence: u64) {
+        writes(&self.file(FAILS), &sequence.to_string());
+    }
+
+    pub(crate) fn fails_no_more(&self) {
+        fs().remove_file(&self.file(FAILS)).expect("removed");
+    }
+
     /// Its process ends whenever two calls are open.
     pub(crate) fn does_one_only(&self) {
         writes(&self.file(ONE_ONLY), "");
@@ -360,13 +384,26 @@ struct Call {
     whole: bool,
 }
 
+/// The number of the next call to it.
+fn next_call() -> usize {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    CALLS.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Whether its file `name` names `sequence`.
+fn names(name: &str, sequence: Option<u64>) -> bool {
+    let named = fs().read_to_string(&shared(name)).ok();
+    sequence.is_some_and(|sequence| named == Some(sequence.to_string()))
+}
+
 impl Call {
-    fn begins() -> Call {
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
+    /// A part of call `number` that is open from here on: all of it, or, of several
+    /// events, one.
+    fn begins(number: usize) -> Call {
         OPEN.fetch_add(1, Ordering::SeqCst);
         let breaks = fs().read_to_string(&shared(BREAKS)).ok();
         Call {
-            number: CALLS.fetch_add(1, Ordering::SeqCst),
+            number,
             breaks: breaks.map(|text| Breaks::read(&text)),
             parts: 0,
             whole: false,
@@ -634,7 +671,7 @@ async fn everything<T>(
     mut parts: Streaming<T>,
     mut of: impl FnMut(T) -> (Option<u64>, String, Any),
 ) -> Result<(Call, Vec<(Option<u64>, Any)>), Status> {
-    let mut call = Call::begins();
+    let mut call = Call::begins(next_call());
     let mut given = Vec::new();
     while let Some(part) = parts.message().await? {
         let (sequence, root, payload) = of(part);
@@ -725,7 +762,7 @@ impl commands::CommandHandlerService for Logic {
 /// The answers to the events of one stream, each asked for once the last is given.
 type Events<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
-/// Each event of `sent`, a call of its own here, answered by `answer` with its sequence.
+/// Each event of `sent`, all of them one call, answered by `answer` with its sequence.
 fn each<P>(
     sent: Streaming<P>,
     answer: fn(Option<pb::Sequence>) -> P::Answer,
@@ -734,18 +771,24 @@ where
     P: EventPart + Send + 'static,
     P::Answer: Send + 'static,
 {
-    let mut cover = None;
+    let (number, mut cover) = (next_call(), None);
     let events = sent.filter_map(move |part| match part {
         Ok(part) => part.taken(&mut cover).expect("in its place").map(Ok),
         Err(over) => Some(Err(over)),
     });
     let answers = events.then(move |event| async move {
         let event: cpb::EventCall = event?;
-        let mut call = Call::begins();
+        let mut call = Call::begins(number);
         let root = hex(event.cover.root.as_ref());
         let (sequence, payload) = event_of(event.event.clone());
         call.given(sequence, &root, &payload);
+        while names(HOLDS, sequence) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         call.gathered().await;
+        if names(FAILS, sequence) {
+            return Err(Status::failed_precondition("it does not take this event"));
+        }
         drop(call.answers(vec![()]));
         Ok(answer(event.event.sequence))
     });
