@@ -696,16 +696,16 @@ impl<R: Stores> App<R> {
         let stream = StreamRef::try_from(cover)?;
         let open = self.open_in(key).await?;
         let pages = open.store.inner().read(stream, from, None).await?.pages;
-        self.opening
-            .settings
-            .registry()
-            .catalog()
-            .upcast_pages(&cover.aggregate, pages)
-            .await
-            .map_err(|error| KernelError::Upcast {
-                stream: Box::new(cover.clone()),
-                error,
-            })
+        let catalog = self.opening.settings.registry().catalog();
+        off_worker(
+            self.may_block,
+            catalog.upcast_pages(&cover.aggregate, pages),
+        )
+        .await
+        .map_err(|error| KernelError::Upcast {
+            stream: Box::new(cover.clone()),
+            error,
+        })
     }
 
     /// Stops the application in order, within `within`. No call is taken from
@@ -837,8 +837,7 @@ impl<R: Stores> UpcastPages for App<R> {
     ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
         let catalog = self.opening.settings.registry().catalog();
         Box::pin(async move {
-            catalog
-                .upcast_pages(aggregate, pages)
+            off_worker(self.may_block, catalog.upcast_pages(aggregate, pages))
                 .await
                 .map_err(|error| error.coded(aggregate))
         })
