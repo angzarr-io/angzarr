@@ -60,19 +60,19 @@ If this call fails, the whole event is handled again later.
 **That stream is the [saga log](../../prior-art.md#saga-log).** A target records nothing when it refuses, so a command sent again after a crash might be
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
-there, nobody has acted on a refusal, and the command may be decided afresh. On the in-process bus, an event that came with its message looks
-nothing up. For a handler fed by a broker that stream is at another coordinator, so it looks only where a
-compensation may be: when this handler has noted that it compensates the event, or when the event was read at that coordinator, which has just answered. The note is
+there, nobody has acted on a refusal, and the command may be decided afresh. In a program that is alone on its store, an event that came with its message looks
+nothing up. Where other copies use the store, one of them may be at the event too; and for a handler fed by a broker that stream is at another coordinator. So there it looks only where a
+compensation may be: when this handler has noted that it compensates the event, or when the event was read where its stream is. The note is
 [intent and reconciliation](../../prior-art.md#write-ahead-intent): it is written in the handler's own store before the compensation is sent, only if the handler still stands at the event,
 and saving the position clears it. Note and position are read together, just before each try of a command: if the handler no longer stands at the event, another copy has handled it, and
-this one drops the rest of its work. An event that the other coordinator cannot give may be the compensation, so that look fails, and the command is not sent *(proposed)*. So an event that comes for the first time costs its aggregate no call, and its commands go out also while that aggregate is away *(proposed)*.
+this one drops the rest of its work. An event that the other coordinator cannot give may be the compensation, so that look fails, and the command is not sent *(proposed)*. If the look meets a delete of that stream, the compensation may have gone with it, so no command
+of the event is sent any more, one that was never tried included; the event counts as handled, and the handler is told of the delete next *(proposed)*. So an event that comes for the first time costs its aggregate no call, and its commands go out also while that aggregate is away *(proposed)*.
 
 What stays, each time with a target that accepts what it refused before, so that the command and its compensation both stand:
 - **Two copies at one event.** One has looked, and its command is on its way while the other's is refused, noted and compensated: for as long as one try may take, 30 seconds unless the host
   says otherwise. Or the other way round: one is refused, the other's command is then accepted, and the first notes that it compensates before the second is done with the event: for as long as the handler
   takes to answer the refusal.
 - **A compensation that lands late.** The answer to it did not come, the event is handled again, and the look finds nothing yet. The command is sent; then the compensation is recorded. One copy is enough for that.
-- **The stream of the event was deleted** after the compensation, which went with it. The event's message comes before the delete's, and the look finds nothing.
 - **The note is lost**: the handler's store was restored from an older copy, or moved by an export and import, while a compensation was out; or a release that keeps no such note compensated just before the
   upgrade. The event then comes with its message once more.
 - **A handler that compensated with nothing**, or whose aggregate recorded nothing for the fact.
@@ -96,16 +96,16 @@ that nothing was done yet, and both would act. So a copy first records its **sta
 event's sequence and the time. The write holds only if the position still stands before the event and no other start is open. This is the intent of
 [intent and reconciliation](../../prior-art.md#write-ahead-intent), and the verdict the reconciliation. Only then is the verdict asked for, and
 after it the act done. The position's own write closes the start.
-- **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, which counts as no try.
-- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy the broker gives the event to, asks for the verdict as always. Each copy counts only the tries it made itself, so several copies may make more in all than are set `[proposed]`.
+- **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, or, without one, leaves the stream for a pause. That counts as no try.
+- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy comes to the event, asks for the verdict as always. Each copy counts only the tries it made itself, so several copies may make more in all than are set `[proposed]`.
 - **An act that gave no answer**, because its call was given up at the limit or broke off, keeps its start until that is too old, for this copy too. It may
   still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
 - **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again
   only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start each time that a third of it is gone.
   A copy that waits tries again when the start runs out, at the latest. The time is the store server's, so the copies' clocks need not agree `[proposed]`. SQLite goes by the copy's own: one file is on one machine, which has one clock.
 
-A reactor that is declared idempotent records no start, and neither does one in a single program, where there is never a second copy. The cost: one
-small write more before each act, and after a copy's death its event waits until the start is too old. What stays: a copy that was held up in the middle of its act for longer than
+A reactor that is declared idempotent records no start, and neither does one in a program that is alone on its store, as on a SQLite file, where there is never a second copy. The cost: one
+small write more before each act, and after a copy's death its event waits until the start is too old. That holds for a program on a store server too that runs as one copy: it cannot know that. What stays: a copy that was held up in the middle of its act for longer than
 that time and then goes on may still act beside its successor, and so may one whose act has no time limit, if the store is away for longer than what is left of its start, 46 seconds at least; the idempotency key is for that.
 
 **The verdict on a delete or an end may be left out**, and is then *deliver*, since most reactors do nothing outside for one. The cost: an author
@@ -217,8 +217,8 @@ erases its copies. If the events it follows hold sensitive fields and its author
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
 A call that shreds waits for none (Sealing). The stream has no next event, so for the rest:
-- one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start;
-- one that was suspended hears at the first start after its resume, or when an operator has it brought up to date;
+- one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start, or by another copy;
+- one that was suspended hears at the first start after its resume, on a store server by itself soon after it, or when an operator has it brought up to date;
 - one that was not in the program, or is fed by another program with no broker between and was away, hears only when an operator has it brought up to date (Bus).
 
 ## Decisions

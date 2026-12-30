@@ -411,6 +411,10 @@ impl<S: Store + Send + Sync> Store for AtDoor<S> {
     fn runtime_store(&self) -> &impl RuntimeStore {
         self.store.runtime_store()
     }
+
+    fn is_shared(&self) -> bool {
+        self.store.is_shared()
+    }
 }
 
 impl<S: Delete + Send + Sync> Delete for AtDoor<S> {

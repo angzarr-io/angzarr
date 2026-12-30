@@ -301,6 +301,10 @@ impl<S: angzarr_ports::Store> angzarr_ports::Store for Observed<S> {
     fn runtime_store(&self) -> &impl RuntimeStore {
         self
     }
+
+    fn is_shared(&self) -> bool {
+        self.store.is_shared()
+    }
 }
 
 /// The runtime state of the store observed, its calls measured.

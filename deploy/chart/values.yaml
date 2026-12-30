@@ -96,14 +96,10 @@ components: {}
 # a component's. Its image is angzarr-scheduler-pod, from where the coordinator's comes and
 # of the same tag. An application that runs already gets it with `--set migrate=true` too.
 #
-# There is one copy of it, and a release ends it before it starts the next. For those
-# seconds, up to stopSeconds more if a target is away, no alarm goes off and none is set:
-# what came due meanwhile, and the commands that set alarms, go on once the new one is
-# there. Two copies are not safe. An alarm that went off in one that then ends, before its
-# target was told, is told only at the next start of a copy, or with the target's next
-# alarm. Kubernetes itself has two for a moment as a pod is deleted or its node drained:
-# if a target was away then, restart the Deployment afterwards. The WARN line "stopped
-# with events that wait yet" of the pod that ended says that something was left.
+# There is one copy of it, and for a moment two as a release, a deleted pod or a drained
+# node replaces it: alarms go on being set and going off. What the old copy leaves as it
+# ends, such as an alarm whose target was away, the new one tells of by itself, some 20
+# seconds later. Each target records its alarm once, however many copies there were.
 #
 # Nothing here can tell that an application sets alarms and this is false: a component says
 # which messages it sends, and not to whom. Its policy then waits with the first alarm of

@@ -18,7 +18,8 @@
 //! - **[`Kernel::resume`]** ends it, and nothing else does, a restart and a
 //!   corrected release included. It hands the handler nothing: each stream goes
 //!   on from its position with its next event, at the program's next start, or
-//!   when an operator asks for it.
+//!   when an operator asks for it; over a store that other copies use, by itself
+//!   some twenty seconds later.
 //!   [`Kernel::resume_suspension`] is it as an operator's request names it.
 //! - **[`Kernel::component_readiness`]** answers whether it is suspended, and since
 //!   when.

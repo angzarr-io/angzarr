@@ -421,6 +421,84 @@ async fn an_alarm_goes_off_whose_scheduler_was_killed() {
     ));
 }
 
+/// The node drained of `app`'s pods, as before work on its machine: it is closed, and they
+/// are told to end. It is open again at once, as another node would be all the time, so
+/// that the next pod starts while the last still ends.
+async fn drained(app: &str) {
+    let node = kubectl("shop", &["get", "nodes", "-o", "name"]);
+    let node = node.trim().trim_start_matches("node/").to_string();
+    let there = pods("shop", app);
+    let of = format!("--pod-selector=app.kubernetes.io/name={app}");
+    let drains = Command::new("kubectl")
+        .args(["drain", &node, &of, "--ignore-daemonsets"])
+        .spawn();
+    let mut drains = drains.expect("kubectl runs");
+    until(&format!("{app} is told to end"), async || {
+        pods("shop", app).is_disjoint(&there).then_some(())
+    })
+    .await;
+    kubectl("shop", &["uncordon", &node]);
+    let ended = tokio::task::spawn_blocking(move || drains.wait()).await;
+    assert!(
+        ended.expect("ran").expect("waited for").success(),
+        "drained"
+    );
+}
+
+/// Why (788): a node is drained while an aggregate is away whose alarms have gone off. The
+/// scheduler's pod there cannot tell it and ends, and beside it the next one stands
+/// already. These orders record nothing more by themselves, so what the old pod leaves is
+/// told by the pod that stands, or by nobody. Nobody restarts anything here.
+#[tokio::test(flavor = "multi_thread")]
+async fn alarms_whose_target_is_away_as_their_node_is_drained_all_go_off() {
+    const ORDERS: std::ops::Range<u32> = 8100..8120;
+    let cluster = Cluster::with_new(&[SCHEDULER]).await;
+    let time = TokioTime::new();
+    let pay_by = time.now() + Duration::from_secs(30);
+    for n in ORDERS {
+        cluster.callers.is_to_pay_by(n, pay_by).await;
+    }
+    until("the alarms are set", async || {
+        (alarms_set() == ORDERS.len()).then_some(())
+    })
+    .await;
+    scaled("shop", "deployment/agg-order", 0).await;
+    assert!(
+        time.now() < pay_by,
+        "the orders went too late to show anything"
+    );
+    until("the alarms went off", async || {
+        (alarms_set() == 0).then_some(())
+    })
+    .await;
+    drained(SCHEDULER).await;
+    scaled("shop", "deployment/agg-order", 1).await;
+    for n in ORDERS {
+        let lapsed = async || {
+            let events = cluster.callers.events(n).await?;
+            (events.len() > 1).then_some(())
+        };
+        until(&format!("order {n} lapses"), lapsed).await;
+    }
+    // Time for the look of a pod that stands to come round once more.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    for n in ORDERS {
+        let events = async || cluster.callers.events(n).await;
+        let events = until("the order is read", events).await;
+        assert_eq!(
+            events,
+            ["shop.v1.PaymentAwaited", "shop.v1.OrderLapsed"],
+            "order {n}, once"
+        );
+    }
+    cluster.no_dead_letter().await;
+    cluster.shown(&format!(
+        "{} alarms that went off while their orders were away, and the scheduler's node \
+         drained then: each order lapsed once, and nobody restarted anything",
+        ORDERS.len()
+    ));
+}
+
 /// What the printer said so far: how often it began each receipt, by its text; and how
 /// many it was asked about that it had printed, which are those of a copy that died, or
 /// was replaced, before it heard that they were.

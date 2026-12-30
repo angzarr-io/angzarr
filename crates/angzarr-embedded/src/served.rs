@@ -94,6 +94,14 @@ mod first_time_tests;
 #[cfg(test)]
 #[path = "first_time_copies.test.rs"]
 mod first_time_copies_tests;
+
+#[cfg(test)]
+#[path = "refused_copies.test.rs"]
+mod refused_copies_tests;
+
+#[cfg(test)]
+#[path = "leaving.test.rs"]
+mod leaving_tests;
 // What a message to a stream that is over leaves.
 #[cfg(test)]
 #[path = "over.test.rs"]

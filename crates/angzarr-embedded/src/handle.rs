@@ -81,7 +81,7 @@ use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
-use super::sources::any_caused_by;
+use super::sources::any_caused_by_or_deleted;
 use super::state_cache::StateCache;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
@@ -979,8 +979,8 @@ async fn is_any_recorded<S: Store>(
     Ok(false)
 }
 
-/// Whether `events` has one, after `turn`'s, that one of `ids` produced: a process
-/// elsewhere answers its events, and is not asked for an id.
+/// Whether `events` has one, after `turn`'s, that one of `ids` produced, or a delete: a
+/// process elsewhere answers its events, and is not asked for an id.
 async fn caused_elsewhere(
     events: &dyn DynEventRead,
     turn: Turn<'_>,
@@ -988,7 +988,7 @@ async fn caused_elsewhere(
 ) -> Result<bool, StoreError> {
     let after = (turn.event.pages.last()).map_or(0, |page| page.plain_sequence() + 1);
     let stream = StreamKey::try_from(turn.tries.stream)?;
-    any_caused_by(events, (&stream, after), ids).await
+    any_caused_by_or_deleted(events, (&stream, after), ids).await
 }
 
 impl Turn<'_> {
@@ -1343,6 +1343,10 @@ impl<'k> Run<'k> {
     /// refused, and could take it now. Looked for only where one may be
     /// ([`Run::may_be_compensated`]); a fact and a delete are never refused.
     ///
+    /// Where another process has that stream and it was deleted since, the compensation
+    /// would be gone with the event, and nothing could undo the command: so it counts as
+    /// compensated, as if the delete had been met before the event `[proposed]`.
+    ///
     /// [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
     async fn is_compensated<S: Store>(
         &self,
@@ -1370,11 +1374,11 @@ impl<'k> Run<'k> {
     }
 
     /// Whether a command of `turn`'s event may have been refused and compensated before.
-    /// Where this store has the event's stream too, that is wherever the event may have
-    /// been handled before. Where another process has it, a look is a call to that one,
-    /// which may be away: so only where this handler noted that it compensates
-    /// ([`Run::note`]), or where the event was read there, of which a store that was put
-    /// back from a backup knows nothing.
+    /// In a program that has its store to itself, that is wherever the event may have been
+    /// handled before. Otherwise another copy may be at the event too, or a look is a call
+    /// to the process that has the event's stream, which may be away: so only where this
+    /// handler noted that it compensates ([`Run::note`]), or where the event was read, of
+    /// which a store that was put back from a backup knows nothing.
     ///
     /// # Errors
     ///
@@ -1388,10 +1392,10 @@ impl<'k> Run<'k> {
         let Attempts {
             handler, stream, ..
         } = *turn.tries;
-        if !self.is_read_elsewhere(stream) {
+        if !self.is_noted(port, stream) {
             return Ok(turn.known.again);
         }
-        // One that the handler went on from was read there.
+        // One that the handler went on from was read where its stream is.
         let Some(stands) = turn.known.stands else {
             return Ok(true);
         };
@@ -1404,17 +1408,18 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// Whether another process has `stream`, and gives its events.
-    fn is_read_elsewhere(&self, stream: &Cover) -> bool {
+    /// Whether a compensation in `stream` is noted first: another process has that stream,
+    /// or other copies of this program are over its store and may be at the event too.
+    fn is_noted<S: Store>(&self, port: &StorePort<'_, S>, stream: &Cover) -> bool {
         let registry = self.kernel.registry();
-        registry.events_elsewhere(&stream.aggregate).is_some()
+        port.is_shared() || registry.events_elsewhere(&stream.aggregate).is_some()
     }
 
     /// A command of `turn`'s event was refused, and its compensation is about to go to the
-    /// event's stream, which another process has: that is noted first, in this handler's
-    /// own store, so that whoever is given the event again looks for it there
-    /// ([write-ahead intent]). Of an event that the handler went on from none is noted: it
-    /// is always read where its stream is.
+    /// event's stream: where another copy may be at the event ([`Run::is_noted`]), that is
+    /// noted first, in this handler's own store, so that whoever is given the event looks
+    /// for it in that stream ([write-ahead intent]). Of an event that the handler went on
+    /// from none is noted: it is always read where its stream is.
     ///
     /// # Errors
     ///
@@ -1431,8 +1436,8 @@ impl<'k> Run<'k> {
         let Attempts {
             handler, stream, ..
         } = *turn.tries;
-        let elsewhere = self.is_read_elsewhere(stream);
-        let Some(stands) = turn.known.stands.filter(|_| elsewhere) else {
+        let noted = self.is_noted(port, stream);
+        let Some(stands) = turn.known.stands.filter(|_| noted) else {
             return Ok(());
         };
         let mut tries = turn.tries.tries();

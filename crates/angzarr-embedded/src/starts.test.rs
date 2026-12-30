@@ -407,6 +407,9 @@ struct World {
     cut_off: Option<usize>,
     /// The trace that each event is brought in.
     trace: Option<Arc<TraceContext>>,
+    /// Its copies' store says that they share it, and nobody tells one of them of what
+    /// another saved.
+    shared: bool,
 }
 
 impl World {
@@ -421,6 +424,20 @@ impl World {
 
     async fn commits(&self, n: u128) {
         let kernel = Kernel::new(Settings::new(registry()));
+        let handled = kernel.handle::<Account, _>(&self.store, nth(n), at(n as i64));
+        crate::toys::accepted(handled.await.expect("handled"));
+    }
+
+    /// The same, saved by a copy that is gone before the reactor in it had the event.
+    async fn leaves(&self, n: u128) {
+        let mut registry = registry();
+        let booker = Booker {
+            copy: 0,
+            outside: self.outside.clone(),
+            refused: false,
+        };
+        registry.reactor(descriptor(false), booker).unwrap();
+        let kernel = Kernel::new(Settings::new(registry));
         let handled = kernel.handle::<Account, _>(&self.store, nth(n), at(n as i64));
         crate::toys::accepted(handled.await.expect("handled"));
     }
@@ -469,7 +486,11 @@ impl World {
             .spawn_on(Arc::new(program.clone()))
             .traces(Arc::new(OpenTelemetry));
         let kernel = Kernel::new(set(settings));
-        let store = Arc::new(FaultyStore::new(self.store.clone()));
+        let store = FaultyStore::new(self.store.clone());
+        let store = Arc::new(match self.shared {
+            true => store.shared(),
+            false => store,
+        });
         let told = Heard::default();
         let heard = Arc::clone(&told);
         let handler = EventHandler::all(&kernel, &store).remove(0);
@@ -490,6 +511,7 @@ impl World {
         let hub = start(BOOKER, parts, &program, time);
         // Another process's saves tell this copy of none.
         let hub = match brokered {
+            _ if self.shared => Arc::new(hub),
             true => Arc::new(hub),
             false => told_by(hub, self.store.follow()),
         };
@@ -932,8 +954,8 @@ async fn copies_of_an_idempotent_reactor_do_not_wait_for_each_other() {
     assert!(!one.store.ran(At::Start) && !two.store.ran(At::Start));
 }
 
-/// Why (C-2426, and the cost): a single program has one copy. It writes nothing before
-/// it asks, and after a crash its event waits for nothing.
+/// Why (C-2426, and the cost): a store that no other copy uses, a file, has one copy at
+/// work. It writes nothing before it asks, and after a crash its event waits for nothing.
 #[tokio::test(start_paused = true)]
 async fn a_reactor_that_no_broker_feeds_writes_no_start() {
     let world = World::with(0).await;
@@ -952,6 +974,46 @@ async fn a_reactor_that_no_broker_feeds_writes_no_start() {
     assert_eq!(world.outside.asked(), [1, 2, 2]);
     assert_eq!(world.position(), 2);
     drop(again);
+}
+
+/// Why (788): no broker feeds these two, and both find at their looks what a third left. A
+/// reactor that is not idempotent acts for minutes, and the other must not act beside it: a
+/// payment made twice is real harm. Where the first dies, its start is over by the clock,
+/// and the other asks for the verdict and goes on.
+#[tokio::test(start_paused = true)]
+async fn of_two_copies_that_no_broker_feeds_one_acts_on_what_a_third_left() {
+    for dies in [false, true] {
+        let world = World {
+            shared: true,
+            ..World::default()
+        };
+        let (gate, waits) = gate(Act::Waits);
+        world.outside.next_acts([waits]);
+        let copies = [1, 2].map(|copy| world.fed(copy, false, |set| set.logic_without_limit()));
+        settled().await;
+        world.leaves(1).await;
+        tokio::time::sleep(HOLDS * 5).await;
+        let asked = world.outside.asked();
+        let [first] = asked[..] else {
+            panic!("one of them asks: {asked:?}");
+        };
+        let by = match dies {
+            true => {
+                copies[first - 1].dies();
+                tokio::time::sleep(HOLDS * 2).await;
+                3 - first
+            }
+            false => {
+                gate.notify_one();
+                settled().await;
+                first
+            }
+        };
+        assert_eq!(world.outside.bookings(), [(by, 0)], "dies: {dies}");
+        assert_eq!((world.position(), world.recorded()), (1, 1));
+        let told = copies.iter().flat_map(One::told).count();
+        assert_eq!(told, 0, "no failure of anything");
+    }
 }
 
 /// Why (the cost): what one event costs a copy behind a broker beside what it cost

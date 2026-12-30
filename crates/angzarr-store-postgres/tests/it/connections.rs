@@ -287,3 +287,12 @@ async fn a_statement_prepared_before_a_change_of_the_schema_passes() {
     assert_eq!(told(covers().await).0, Unavailability::Transient);
     covers().await.expect("prepared anew");
 }
+
+/// Why (788): the server is there for every copy of a program. A store that kept that to
+/// itself would have what a copy leaves that is gone wait for the next start.
+#[tokio::test]
+async fn a_store_on_a_server_says_that_other_copies_may_use_it() {
+    use angzarr_ports::Store as _;
+    let database = Database::new().await;
+    assert!(over(&database.pool(1).await).await.is_shared());
+}

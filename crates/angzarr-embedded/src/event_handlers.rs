@@ -15,8 +15,9 @@
 //! - [`EventHandlers::quiet`]: everything, and all it leads to.
 //!
 //! **At a start** each handler is handed what was saved for it and it has not had: what a
-//! crash, a stop or a suspension left ([`Hub`]). Nothing is compared, and nothing else is
-//! caught up or tried again: a handler that is new hears of a stream when something is
+//! crash, a stop or a suspension left ([`Hub`]). Over a store that other copies use
+//! ([`Store::is_shared`]) what waits is looked for every ten seconds too, for a copy that is
+//! gone for good starts no more. Nothing is compared, and nothing else is caught up or tried again: a handler that is new hears of a stream when something is
 //! recorded on it, or when a person asks ([`Kernel::catch_up`]), and what is a dead
 //! letter waits likewise. The one exception is a host's to make: angzarr-embedded-host's
 //! `put_back_after` puts dead letters back by their age.
@@ -24,7 +25,7 @@
 //! **At a stop** nothing more is taken of a broker, and what it brought that no step has
 //! begun goes back, for another copy of the handler. What is pending otherwise is handed
 //! out for as long as the host allows ([`EventHandlers::shutdown`]). What is left keeps
-//! its position, and is handed at the next start. Who waits for a handler then is
+//! its position, and is handed at the next start or by another copy. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
 use std::convert::Infallible;
@@ -605,3 +606,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "outbox.test.rs"]
 mod outbox_tests;
+
+#[cfg(test)]
+#[path = "left_by_another.test.rs"]
+mod left_by_another_tests;

@@ -150,7 +150,7 @@ async fn an_event() -> EventPage {
 
 /// `count` further events on `stream`, saved by a program that ended before it told
 /// `hearers` of them.
-async fn left(world: &World, stream: &Cover, count: u64, hearers: &[&str]) {
+pub(super) async fn left(world: &World, stream: &Cover, count: u64, hearers: &[&str]) {
     let at = StreamRef::try_from(stream).expect("a stream");
     let head = world.store.head(at).await.expect("read").next_sequence;
     let event = an_event().await;
@@ -178,7 +178,7 @@ async fn one_more(world: &World, stream: &Cover) {
 }
 
 /// What waits for `name` on `stream`.
-async fn waits_for(world: &World, name: &str, stream: &Cover) -> Vec<u64> {
+pub(super) async fn waits_for(world: &World, name: &str, stream: &Cover) -> Vec<u64> {
     let at = StreamRef::try_from(stream).expect("a stream");
     let left = world.store.waiting(at, name, 0, 1_000).await;
     left.expect("read")

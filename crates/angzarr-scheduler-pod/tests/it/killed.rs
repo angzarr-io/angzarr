@@ -42,7 +42,8 @@ async fn a_crash_between_telling_and_noting_tells_once() {
 }
 
 /// Why (760): a crash after the scheduler has recorded that the alarm went off and before
-/// anyone is told. No clock finds it due any more, so the next start alone can tell of it.
+/// anyone is told. No clock finds it due any more, and no other copy stands: the next start
+/// tells of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_between_firing_and_telling_tells_at_the_next_start() {
     let place = Place::on(&database().await);
@@ -64,11 +65,10 @@ async fn a_crash_between_firing_and_telling_tells_at_the_next_start() {
     assert!(pod.runs());
 }
 
-/// Why: a release in the order that the chart gives it, the old copy ended before the new
-/// one starts. The payment is away all the while, so the old copy leaves alarms that went
-/// off and were not told of. No clock finds those due again: the new copy's start does.
+/// Why: an operator stops the one copy, and starts another later. The payment is away all the
+/// while, so the old copy leaves alarms that went off and were not told of. No clock finds those due again: the next start does.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_release_that_ends_the_old_copy_first_tells_of_every_alarm_once() {
+async fn a_start_after_a_stop_tells_of_every_alarm_once() {
     let database = database().await;
     let [old, new] = [Place::on(&database), Place::on(&database)];
     let shop = Shop::with_alarms_at(old.at).await;

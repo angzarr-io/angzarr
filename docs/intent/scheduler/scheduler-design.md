@@ -91,7 +91,7 @@ the clock for instance, it is recorded once. Without an answer the clock alerts,
 other rows, and tries that one again after the pause. `RecordAlarm` has the id of any handler's message, so the target
 records it once. The correlation goes with the row, through to the target.
 
-**After a crash** the alarm goes on by itself at the next start. Each step on its way, from the event that sets it to the one that says that it fired, is an
+**After a crash** the alarm goes on by itself, at the next start or by a copy that stands. Each step on its way, from the event that sets it to the one that says that it fired, is an
 event with entries in the outbox like any other (Bus, *The outbox*). Nothing here is the scheduler's own.
 
 **A row leaves the list** by the scheduler's own events: `AlarmFired`, a cancel, or the end or delete of its stream. The clock only
@@ -150,16 +150,10 @@ Everything above holds embedded, without a broker, as it does distributed, and t
   Delivery's fact goes to the coordinator of the target's aggregate. The chart adds it, as `agg-scheduler`, with one value,
   `scheduler: true`. Its database is its own, and holds the list too.
 
-**One copy of it runs** `[proposed]`, and a release ends it before it starts the next. For those seconds no alarm fires and none
-is set; what came due fires, and the commands that set alarms arrive, once the new copy is there.
-
-**Two copies are not safe.** Each alarm still fires once, but it may not be told of:
-- A copy that ends, by a stop as well as by a crash, can leave an alarm that has fired and that its target was not told of, or one
-  that was just set and is not on the list yet. The copy that stands looked at what waits when it started, and does not look again.
-- So that alarm waits for the next start of any copy, or for the next alarm of the same target. A single deadline has neither.
-- Kubernetes has two copies for a moment when a pod is deleted by hand or its node is drained, whatever the chart says: the new
-  pod starts while the old one still ends. If a target was away then, restart the scheduler. The pod that ended says in its log
-  that it left something.
+**One copy of it runs** `[proposed]`, since one is enough: while none does, no alarm fires and none is set, and all of it goes on once one is there.
+For a moment there are two, in a release, or when a pod is deleted or its node is drained. That is safe: each alarm fires once, and the target records it once.
+What the copy that ends leaves, an alarm that has fired and that its target was not told of, or one that was just set and is not on the list yet, the copy
+that stands takes up, about 20 seconds later (Bus, *The outbox*). An alarm that was set for sooner than that comes late by as much. The clock of each looks at the whole list, so what is on it needs no such look.
 
 **An application that sets alarms and has no scheduler** is not told so at its start `[proposed]`: a policy declares which
 messages it sends, and not to which aggregates, and no coordinator knows what `ArmAlarm` is, since it knows nothing of the

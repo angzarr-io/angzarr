@@ -75,7 +75,7 @@ whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) and
-Postgres are built. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies. Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
+Postgres are built. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies, so there each copy looks for what another left ([Bus](../bus/bus-design.md#the-outbox)). Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache

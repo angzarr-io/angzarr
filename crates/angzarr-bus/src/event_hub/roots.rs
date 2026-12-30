@@ -59,6 +59,9 @@ struct Pause {
     held: bool,
     /// Another copy is at work on it.
     elsewhere: bool,
+    /// The furthest head that a broker's message told of while the stream waits. None is
+    /// answered done before the handler is past it, so the broker has it, or another copy.
+    brought: u64,
 }
 
 /// How a message is answered that comes while its stream waits for its next try.
@@ -78,7 +81,16 @@ impl Pause {
             return Some(self);
         }
         let due = self.due.min(now);
-        (next < self.head).then_some(Pause { due, ..self })
+        (next < self.head).then_some(Pause { due, ..self }.no_longer_held())
+    }
+
+    /// Nobody tries the stream again by himself when it is due.
+    fn no_longer_held(self) -> Pause {
+        Pause {
+            held: false,
+            elsewhere: false,
+            ..self
+        }
     }
 }
 
@@ -159,7 +171,8 @@ pub(super) struct Roots<T> {
     /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
     /// None is taken of the broker any more ([`Roots::leave`]): the streams whose
-    /// messages went back to it, and those that another copy is at.
+    /// messages went back to it, those that another copy is at, and those held here that the
+    /// broker has all of.
     left: Option<HashSet<StreamKey>>,
 }
 
@@ -344,6 +357,7 @@ impl<T> Roots<T> {
         let is_another = !waits.tickets.is_empty();
         waits.tickets.push(ticket);
         waits.needed |= asked_for;
+        self.brings(stream, head);
         is_another && !asked_for
     }
 
@@ -353,6 +367,23 @@ impl<T> Roots<T> {
         let given_back = self.given_back.entry(stream.clone()).or_default();
         let (messages, last) = given_back.entry(head).or_default();
         (*messages, *last) = (*messages + 1, until);
+        self.brings(stream, head);
+    }
+
+    /// The broker has a message of `stream` that told of `head`, or this copy has.
+    fn brings(&mut self, stream: &StreamKey, head: u64) {
+        if let Some(pause) = self.pauses.get_mut(stream) {
+            pause.brought = pause.brought.max(head);
+        }
+    }
+
+    /// Whether a broker brought what `stream`, which waits, is owed up to `head`, and
+    /// brings it again to whoever is there.
+    pub(super) fn is_brought(&self, stream: &StreamKey, head: u64) -> bool {
+        let paused = self.pauses.get(stream).map_or(0, |pause| pause.brought);
+        let tickets = self.roots.get(stream).map(|root| &root.tickets);
+        let last = tickets.and_then(BTreeMap::last_key_value);
+        head <= last.map_or(0, |(head, _)| *head).max(paused)
     }
 
     /// Whether a message of `stream` that told of `head` was given back, which it is no
@@ -380,29 +411,47 @@ impl<T> Roots<T> {
     }
 
     /// This copy takes no message any more, and begins with none that waits: the
-    /// tickets of those, for another copy. And the streams that wait here for another copy,
-    /// which has them: this one waits no longer.
+    /// tickets of those, for another copy. And the streams that are held here, and that
+    /// another copy has, or the broker: this one waits no longer. How far each is owed is
+    /// the component's to say, as it hands it ([`Roots::is_left`]).
     pub(super) fn leave(&mut self) -> (Vec<T>, Vec<StreamKey>) {
         self.left.get_or_insert_default();
-        let is_elsewhere = |stream: &&StreamKey| self.pauses[*stream].elsewhere;
+        let is_anothers = |stream: &&StreamKey| {
+            let pause = &self.pauses[*stream];
+            pause.elsewhere || (pause.held && pause.brought > 0)
+        };
         let runs = |stream: &StreamKey| self.roots.get(stream).is_some_and(|root| root.running);
-        let elsewhere: Vec<StreamKey> = (self.pauses.keys().filter(is_elsewhere))
+        let held: Vec<StreamKey> = (self.pauses.keys().filter(is_anothers))
             .filter(|stream| !runs(stream))
             .cloned()
             .collect();
-        for stream in &elsewhere {
+        for stream in &held {
             self.leaves_to_another(stream);
         }
         let streams: Vec<StreamKey> = self.roots.keys().cloned().collect();
         let tickets = streams.iter().flat_map(|stream| self.unbegun(stream));
-        (tickets.collect(), elsewhere)
+        (tickets.collect(), held)
     }
 
-    /// Another copy is at work on `stream`: whether it is left to that, as it is once this
-    /// one leaves.
+    /// Another copy is at work on `stream`, or is to be brought it: whether it is left to
+    /// that, as it is once this one leaves.
     pub(super) fn leaves_to_another(&mut self, stream: &StreamKey) -> bool {
         let left = self.left.as_mut();
         left.map(|left| left.insert(stream.clone())).is_some()
+    }
+
+    /// Whether `stream`, owed up to `head`, is not this copy's to hand any more. One that is
+    /// held for a failure, and owed further than the broker brought it, is taken back: nobody
+    /// else is told of the rest.
+    pub(super) fn is_left(&mut self, stream: &StreamKey, head: u64) -> bool {
+        let fails = |pause: &Pause| pause.held && !pause.elsewhere;
+        let fails = self.pauses.get(stream).is_some_and(fails);
+        if fails && !self.is_brought(stream, head) {
+            if let Some(left) = &mut self.left {
+                left.remove(stream);
+            }
+        }
+        self.has_left(stream)
     }
 
     /// Whether this copy leaves its broker ([`Roots::leave`]).
@@ -447,10 +496,12 @@ impl<T> Roots<T> {
     /// stopped. Once the stream goes on nothing is waited for, and what was let go of
     /// it is still nothing new.
     fn rests(&mut self, stream: &StreamKey, how: &Ended, now: Duration, later: Duration) {
-        // One that nobody asked for a whole delay after it was due: another copy has it.
-        (self.pauses).retain(|_, pause| pause.due.saturating_add(pause.delay) > now);
+        // One that nobody asked for a whole delay after it was due: another copy has it. The
+        // hub itself asks for one that is held, once it has room.
+        (self.pauses).retain(|_, pause| pause.held || pause.due.saturating_add(pause.delay) > now);
         let before = self.pauses.remove(stream);
         let head = before.as_ref().map_or(0, |pause| pause.head);
+        let brought = before.as_ref().map_or(0, |pause| pause.brought);
         let elsewhere = matches!(
             how,
             Ended::Away {
@@ -465,6 +516,7 @@ impl<T> Roots<T> {
             delay,
             held,
             elsewhere,
+            brought,
         };
         let pause = match how {
             Ended::Stopped { let_go, .. } => {
@@ -472,7 +524,7 @@ impl<T> Roots<T> {
                 Some(waits(head, Some(let_go.start), later, false))
             }
             Ended::Away { at, .. } => Some(waits(head, *at, how.again_after(later), true)),
-            Ended::Paused { .. } => before,
+            Ended::Paused { .. } => before.map(Pause::no_longer_held),
             Ended::At { next, .. } => before.and_then(|pause| pause.gone_on(*next, now)),
         };
         pause.into_iter().for_each(|pause| {

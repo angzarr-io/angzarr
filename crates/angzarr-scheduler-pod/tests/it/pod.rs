@@ -45,6 +45,66 @@ pub async fn lists(database: &str, many: i64) {
     .await;
 }
 
+/// Waits until the list has saved that it had the first `many` events of the one schedule in
+/// `database`.
+pub async fn list_stands_at(database: &str, many: i64) {
+    let pool = server::pool(database).await;
+    let stands = "SELECT next FROM positions WHERE handler = 'projector-scheduler-list'";
+    until(&format!("the list stands at {many}"), async || {
+        let stands = sqlx::query_scalar::<_, i64>(stands).fetch_optional(&pool);
+        (stands.await.expect("read") == Some(many)).then_some(())
+    })
+    .await;
+}
+
+/// How many events `database` has.
+pub async fn recorded(database: &str) -> i64 {
+    let pool = server::pool(database).await;
+    let count = sqlx::query_scalar("SELECT count(*) FROM events").fetch_one(&pool);
+    count.await.expect("read")
+}
+
+/// A table of a database, that nobody writes while this is there; it can be read.
+pub struct Unwritten {
+    held: sqlx::Transaction<'static, sqlx::Postgres>,
+    asks: sqlx::PgPool,
+}
+
+/// `table` of `database`, held so.
+pub async fn unwritten(database: &str, table: &str) -> Unwritten {
+    let asks = server::pool(database).await;
+    let mut held = asks.begin().await.expect("begun");
+    let lock = format!("LOCK TABLE \"{table}\" IN SHARE MODE");
+    let locked = sqlx::raw_sql(sqlx::AssertSqlSafe(lock)).execute(&mut *held);
+    locked.await.expect("held");
+    Unwritten { held, asks }
+}
+
+impl Unwritten {
+    /// How many wait to write there.
+    pub async fn waiting(&self) -> i64 {
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        let found = sqlx::query_scalar(waiting).fetch_one(&self.asks).await;
+        found.expect("asked")
+    }
+
+    /// Whoever waits there is cut off, as the server finds out of one that is gone, and
+    /// writes nothing. It is written again from here on.
+    pub async fn without_those_who_wait(self) {
+        let gone = "SELECT pg_terminate_backend(pid, 20000) FROM pg_stat_activity \
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        sqlx::query(gone).execute(&self.asks).await.expect("ended");
+        assert_eq!(self.waiting().await, 0);
+        self.written().await;
+    }
+
+    /// It is written again from here on.
+    pub async fn written(self) {
+        self.held.rollback().await.expect("let go");
+    }
+}
+
 /// Where `database` is, and a broker that is nowhere.
 fn on(database: &str) -> BTreeMap<String, String> {
     let port = std::env::var("ANGZARR_TEST_POSTGRES_PORT").expect("`just test-postgres`");
@@ -143,10 +203,14 @@ impl Place {
 
     /// The alarm `name` of the payment, set for `at`, by a client.
     pub async fn sets(&self, name: &str, at: Timestamp) {
+        self.sets_for(stream("payment"), name, at).await;
+    }
+
+    /// The same of `target`.
+    pub async fn sets_for(&self, target: Cover, name: &str, at: Timestamp) {
         let client = CommandHandlerCoordinatorServiceClient::new(channel(self.at));
         let there = RemoteCoordinator::new("scheduler", client, Arc::new(TokioTime::new()));
         let client = SchedulerAggregateClient::new(there);
-        let target = stream("payment");
         let arm = client.arm_alarm(scheduler_of(&target)).target(target);
         let mut id = [0; 16];
         id[..name.len()].copy_from_slice(name.as_bytes());

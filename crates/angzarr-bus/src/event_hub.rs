@@ -123,6 +123,10 @@
 //! again. What is published for that aggregate meanwhile no copy is brought: each such
 //! event waits for its stream's next one, or for a backfill.
 //!
+//! What no broker brings, but a copy's own save told it, no other copy is told of. Where
+//! several use the store each looks for that every ten seconds
+//! ([`Handler::is_looked_after`]), so it is handled though that copy is gone for good.
+//!
 //! # A synchronous call
 //!
 //! A caller that waits for the handler's answer is a call of the component
@@ -145,7 +149,7 @@
 //!
 //! [`Hub::stop`] ends the handler: the steps that run finish, and no other
 //! begins. Nothing is written for what is left. The store still has what it kept, for
-//! the next start. A broker's messages go back to it first
+//! the next start, or for another copy that looks for it ([`Handler::is_looked_after`]). A broker's messages go back to it first
 //! ([`Hub::leave`]), those that no step has begun: they are another copy's at once, if
 //! there is one, and a host that gives the handler time to finish is not brought more.
 //!
@@ -218,8 +222,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
 
     /// Whether something keeps it from `stream` now: a suspension. Read where
     /// that is kept, at every turn. Nothing tells of its end: the stream is
-    /// read again with its next event, at the next start, or when somebody asks
-    /// for it.
+    /// read again with its next event, at the next start, when somebody asks
+    /// for it, or where it is looked for ([`Handler::is_looked_after`]).
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
 
     /// The hub was told that `stream` is deleted, by its event at `at`, and the handler,
@@ -841,16 +845,18 @@ impl<H: Handler> Hub<H> {
     /// ([`Answer::Left`]), and it is not handed here. What a step has begun is answered as
     /// ever, and each attachment ends once all of it is. The hub goes on with everything
     /// else: what the store's commits and callers bring, and a stream that is held. But one
-    /// that is held for another copy at work on it ([`Handled::Elsewhere`]) is that one's: a
-    /// host would wait for as long as the other may take at most.
+    /// that is held for another copy at work on it ([`Handled::Elsewhere`]) is that one's, and
+    /// one that is held for what is away is whoever's the broker brings it to again, if a
+    /// message told of all that it is owed: a host would wait for as long as the other may
+    /// take at most, or for what may not come back.
     ///
     /// For a host that is to stop, before it waits for what is under way: a broker that
     /// always has more would never let it be done.
     pub fn leave(&self) {
         self.brokers.0.fire();
-        let (left, elsewhere) = locked(&self.mail).leave();
+        let (left, held) = locked(&self.mail).leave();
         (left.into_iter()).for_each(|ticket| ticket.give(Answer::Left));
-        for stream in elsewhere {
+        for stream in held {
             // It ends the hold; refused once the hub has stopped, which holds nothing.
             let _ = (self.running.notices()).tell(Touched::at(stream.cover().clone(), 0));
         }

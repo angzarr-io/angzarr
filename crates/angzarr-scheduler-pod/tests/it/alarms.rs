@@ -7,9 +7,9 @@ use angzarr_embedded::Time as _;
 use angzarr_embedded::angzarr_ports::manual_time::ManualTime;
 
 use crate::door::Lets;
-use crate::pod::{Place, database, lists};
-use crate::program::until;
-use crate::shop::Shop;
+use crate::pod::{Place, database, list_stands_at, lists, recorded, unwritten};
+use crate::program::{Lines, until};
+use crate::shop::{Shop, payment};
 
 /// What is left of a wait that a test looks for: no pause of anything else is as long.
 const LAST: Duration = Duration::from_millis(7531);
@@ -122,15 +122,14 @@ async fn two_copies_tell_of_an_alarm_once_and_either_stands_in_for_the_other() {
     shop.is_told(3).await;
 }
 
-/// Why: the limit of two copies, as the scheduler's page states it, and the reason for the
-/// order of the chart's release. An alarm goes off through the one copy, which ends before
-/// the payment is told. The other looked before that at what waited, and looks no more:
-/// it has all of its own work done, minutes pass, and the payment has heard nothing. The
-/// next start tells it.
+/// Why (788): an alarm went off through the one copy, which was killed before the payment was
+/// told. No clock finds that alarm due again, its stream is quiet, and no broker has it. The
+/// other copy has long looked at what waited as it started, and must look again: nobody
+/// starts another.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_a_copy_leaves_waits_for_a_start_though_another_copy_stands() {
+async fn an_alarm_that_went_off_in_a_copy_that_is_gone_is_told_of_by_the_one_that_stands() {
     let database = database().await;
-    let [old, new, next] = [(); 3].map(|()| Place::on(&database));
+    let [old, new] = [(); 2].map(|()| Place::on(&database));
     let shop = Shop::with_alarms_at(new.at).await;
     let time = Arc::new(ManualTime::default());
     let ends = old.on_time(&shop, time.clone()).await;
@@ -143,17 +142,156 @@ async fn what_a_copy_leaves_waits_for_a_start_though_another_copy_stands() {
     .await;
     lists(&database, 0).await;
     ends.killed();
-
-    shop.door.lets(Lets::All);
-    shop.is_to_pay_by(time.now()).await;
-    passes(&time, "the order is cancelled", async || {
-        shop.events("order").await == ["OrderPlaced", "OrderCancelled"]
-    })
-    .await;
-    let minutes = time.now() + Duration::from_secs(10 * 60);
-    passes(&time, "minutes are over", async || time.now() > minutes).await;
     shop.is_told(0).await;
 
-    let _next = next.on_time(&shop, time.clone()).await;
+    shop.door.lets(Lets::All);
+    passes(&time, "the payment is told", async || {
+        !shop.events("payment").await.is_empty()
+    })
+    .await;
+    // Its own events come in order, so by the second alarm all of the first is over.
+    new.sets("two", time.now()).await;
+    shop.is_told(2).await;
+}
+
+/// Why (788): whoever set the alarm was answered, so it is set, whatever becomes of the copy
+/// that answered. Here that one can do nothing more: the list is not written before it is
+/// gone. The alarm must be on the list of the one that stands, and ring at its instant.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alarm_whose_copy_was_killed_as_it_answered_rings_at_its_instant() {
+    let database = database().await;
+    let [old, new] = [(); 2].map(|()| Place::on(&database));
+    let shop = Shop::with_alarms_at(new.at).await;
+    let time = Arc::new(ManualTime::default());
+    let ends = old.on_time(&shop, time.clone()).await;
+    let _stands = new.on_time(&shop, time.clone()).await;
+    let list = unwritten(&database, "projector-scheduler-list").await;
+    let instant = time.now() + Duration::from_secs(120);
+    old.sets("one", instant).await;
+    until("the list is to have it", async || {
+        (list.waiting().await == 1).then_some(())
+    })
+    .await;
+    ends.killed();
+    list.without_those_who_wait().await;
+    lists(&database, 0).await;
+
+    let looked = time.now() + Duration::from_secs(60);
+    passes(&time, "a minute is over", async || time.now() > looked).await;
+    lists(&database, 1).await;
+    shop.is_told(0).await;
+    passes(&time, "the payment is told", async || {
+        !shop.events("payment").await.is_empty()
+    })
+    .await;
+    assert!(time.now() >= instant, "too early");
+    assert_eq!(new.records("payment").await, ["AlarmArmed", "AlarmFired"]);
+}
+
+/// Why (788): an alarm goes off in one copy, and the look of the other finds it before the
+/// first has saved that the payment was told. So both tell the payment, and both come to save
+/// the same: Delivery, and the list that the alarm is taken off. The payment counts one, one
+/// save of each two lands, and neither copy tries again.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_copies_that_come_to_save_one_position_tell_of_the_alarm_once() {
+    let database = database().await;
+    let [old, new] = [(); 2].map(|()| Place::on(&database));
+    let shop = Shop::with_alarms_at(new.at).await;
+    // Each has a clock, so that the first stands still at its save, and does nothing twice.
+    let times = [(); 2].map(|()| Arc::new(ManualTime::default()));
+    let _both = [
+        old.on_time(&shop, times[0].clone()).await,
+        new.on_time(&shop, times[1].clone()).await,
+    ];
+    let minute = Duration::from_secs(60);
+    old.sets("one", times[0].now() + minute).await;
+    list_stands_at(&database, 1).await;
+    let positions = unwritten(&database, "positions").await;
+    let first = "the first comes to save both";
+    passes(&times[0], first, async || positions.waiting().await == 2).await;
     shop.is_told(1).await;
+    let other = "the other comes to save them too";
+    passes(&times[1], other, async || positions.waiting().await == 4).await;
+    positions.written().await;
+
+    list_stands_at(&database, 2).await;
+    new.sets("two", times[0].now()).await;
+    for time in &times {
+        let later = time.now() + 10 * minute;
+        passes(time, "minutes are over", async || time.now() > later).await;
+    }
+    shop.is_told(2).await;
+    lists(&database, 0).await;
+}
+
+/// Why (788): a node stands still for a minute, and its pod with it, in the middle of telling
+/// the payment. That copy is not gone: it goes on as if nothing had been, with what the other
+/// did long ago in its hand. Nothing may be told twice, nor be on the list again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_stood_still_for_a_minute_does_nothing_twice() {
+    let database = database().await;
+    let [old, new] = [(); 2].map(|()| Place::on(&database));
+    let shop = Shop::with_alarms_at(new.at).await;
+    let still = old.program(&shop, &Lines::default()).await;
+    let time = Arc::new(ManualTime::default());
+    let _stands = new.on_time(&shop, time.clone()).await;
+    shop.door.lets(Lets::NoAnswer);
+    old.sets("one", time.now()).await;
+    shop.is_told(1).await;
+    lists(&database, 0).await;
+    still.signalled(libc::SIGSTOP);
+
+    let before = shop.door.came();
+    shop.door.lets(Lets::All);
+    let minute = time.now() + Duration::from_secs(60);
+    passes(&time, "the other tells it as well", async || {
+        time.now() > minute && shop.door.came() > before
+    })
+    .await;
+    new.sets("two", time.now()).await;
+    passes(&time, "the second is told of", async || {
+        shop.events("payment").await.len() > 1
+    })
+    .await;
+    still.signalled(libc::SIGCONT);
+    old.sets("three", time.now()).await;
+    shop.is_told(3).await;
+    lists(&database, 0).await;
+    let each = ["AlarmArmed", "AlarmFired"];
+    assert_eq!(new.records("payment").await, [each; 3].concat());
+    assert!(still.terminated().await.success());
+    shop.is_told(3).await;
+}
+
+/// Why (788): a release that lets the new copy stand before the old one ends. The payments are
+/// away all the while, so the old copy leaves every alarm that went off in it, more than a
+/// look has room for. Of 400 not one may be lost, nor told of twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rolling_release_loses_no_alarm_and_tells_of_none_twice() {
+    const MANY: u16 = 400;
+    let database = database().await;
+    let [old, new] = [(); 2].map(|()| Place::on(&database));
+    let shop = Shop::with_alarms_at(new.at).await;
+    let ends = old.program(&shop, &Lines::default()).await;
+    // Its clock stands still, so each of them goes off in the old one.
+    let time = Arc::new(ManualTime::default());
+    let _stands = new.on_time(&shop, time.clone()).await;
+    shop.door.lets(Lets::Nothing);
+    for n in 0..MANY {
+        old.sets_for(payment(n), "one", time.now()).await;
+    }
+    until("all go off", async || {
+        (recorded(&database).await == 2 * i64::from(MANY)).then_some(())
+    })
+    .await;
+    lists(&database, 0).await;
+    assert!(ends.terminated().await.success());
+
+    shop.door.lets(Lets::All);
+    let told = async || shop.told_each(MANY).await.iter().sum::<usize>();
+    let all = usize::from(MANY);
+    passes(&time, "each payment is told", async || told().await >= all).await;
+    let later = time.now() + Duration::from_secs(10 * 60);
+    passes(&time, "minutes are over", async || time.now() > later).await;
+    assert_eq!(shop.told_each(MANY).await, vec![1; all]);
 }

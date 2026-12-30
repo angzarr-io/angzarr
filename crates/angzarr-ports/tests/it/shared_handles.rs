@@ -263,3 +263,20 @@ async fn an_arc_forwards_the_probe() {
     assert_eq!(EventStore::probe(&store).await, Err(full));
     assert_eq!(store.probes(), 1);
 }
+
+/// Why (788): a host wraps its store, and shares it as an `Arc`. Were what the store says of
+/// other copies lost on the way, what a copy leaves that is gone would wait for a start; and
+/// a store that says nothing must not have every program woken for nobody.
+#[test]
+fn a_store_handed_on_says_whether_other_copies_use_it() {
+    use angzarr_ports::{faulty::FaultyStore, Store};
+    let alone = FaultyStore::new(MemoryStore::new());
+    let shared = FaultyStore::new(MemoryStore::new()).shared();
+    let over = FaultyStore::new(Arc::new(shared.clone()));
+    let said = [
+        Store::is_shared(&Arc::new(alone)),
+        Store::is_shared(&Arc::new(shared)),
+        Store::is_shared(&over),
+    ];
+    assert_eq!(said, [false, true, true]);
+}

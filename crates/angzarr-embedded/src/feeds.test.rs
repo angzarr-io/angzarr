@@ -677,7 +677,7 @@ async fn an_event_that_its_process_cannot_give_is_the_handlers_failure_at_it() {
 }
 
 /// The bank `n` deleted by the process that has it.
-async fn deleted(there: &World, n: u128) {
+pub(super) async fn deleted(there: &World, n: u128) {
     let request = DeleteStreamRequest {
         stream: Some(cover("bank", n)),
         request_id: Some(crate::toys::another_id()),
