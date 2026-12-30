@@ -716,12 +716,17 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
 
     /// The one round of tries is the answer of everybody who asked for an event
     /// that was let go with it, and whoever asked for less has it handled ([`Ended::turned`]).
+    /// But an operator puts a dead letter back to have its event tried after he asked
+    /// ([`Hub::put_back`](super::Hub::put_back)).
     fn stopped(
         &self,
-        &Through { head, .. }: &Through,
+        &Through { head, goes_on, .. }: &Through,
         let_go: &Range<u64>,
         error: &CodedError,
     ) -> Option<Called<H::Answer>> {
+        if goes_on {
+            return None;
+        }
         let turned = match head <= let_go.start {
             true => Turned::To { next: let_go.start },
             false => Turned::Stopped(error.clone()),

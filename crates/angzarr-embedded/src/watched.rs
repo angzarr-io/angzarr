@@ -15,6 +15,11 @@
 //!   same component is not asked about the same stream meanwhile
 //!   ([`Watch::still_runs`]).
 //!
+//! A call that the host's executor drops has not failed: its program ends, and the tasks of
+//! a program end one after another. It is told of as logic that does not run
+//! ([`NOT_RUNNING`]), so no event is given up for it, and what it was at is given again at
+//! the next start.
+//!
 //! The step in a trace that the call is made in is held open by it for as long as it
 //! runs, and that one alone, where traces are handed on: what stands above it is known
 //! to it as text.
@@ -34,6 +39,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Spawn, Time};
+use angzarr_proto::unreachable::NOT_RUNNING;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use futures_channel::oneshot;
@@ -183,7 +189,7 @@ where
     match ended {
         Some(Ok(answered)) => answered,
         // The host's executor dropped the call: it goes on no more.
-        Some(Err(oneshot::Canceled)) => Err(CodedError::panicked()),
+        Some(Err(oneshot::Canceled)) => Err(unanswered(watch.component, stream, NOT_RUNNING)),
         None if crashed => Err(CodedError::panicked()),
         None => Err(late(watch.component, stream)),
     }

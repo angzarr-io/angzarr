@@ -370,3 +370,49 @@ async fn a_caller_who_stops_waiting_does_not_end_the_handlers_work() {
         host.threads.ended();
     }
 }
+
+/// An executor that ends: it runs so many tasks yet, and drops those after them.
+#[derive(Default)]
+struct Drops(Mutex<Option<usize>>);
+
+impl angzarr_ports::Spawn for Drops {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut yet = self.0.lock().unwrap();
+        *yet = match *yet {
+            Some(0) => return,
+            yet => yet.map(|yet| yet - 1),
+        };
+        drop(tokio::spawn(task));
+    }
+}
+
+/// Why (C-2426, C-1715; BUS-RUN-005): a program that ends drops its tasks one after
+/// another, and may drop the logic's, the handler's own or that of its message's target,
+/// while the handler's still runs. The logic has not failed. With a dead letter written in
+/// that moment no start would give the event again: it would stay undone until an operator
+/// came upon it.
+#[tokio::test(start_paused = true)]
+async fn an_event_whose_program_ends_under_its_logic_is_given_again_at_the_next_start() {
+    let moment = || tokio::time::sleep(Duration::from_millis(1));
+    for (name, before) in [(PROJECTOR, 0), (POLICY, 0), (POLICY, 1)] {
+        let (host, tasks) = (Host::default(), Arc::new(Drops::default()));
+        let scripted = super::tests::Scripted::default();
+        let set = |settings| host.within(LIMIT, settings).spawn_on(tasks.clone());
+        let world = match name {
+            PROJECTOR => World::projecting_so(&scripted, set),
+            _ => World::reacting_so(&scripted, set),
+        };
+        world.commit(1).await;
+        *tasks.0.lock().unwrap() = Some(before);
+        let ends = world.hub(name);
+        moment().await;
+        assert_eq!(scripted.handed().len(), before, "{name}: dropped");
+        assert_eq!(world.letters(), [], "{name}: no failure of the event");
+        drop(ends);
+
+        *tasks.0.lock().unwrap() = None;
+        let _starts = world.hub(name);
+        moment().await;
+        assert_eq!(world.position(name), 1, "{name}: given again");
+    }
+}

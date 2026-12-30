@@ -908,6 +908,29 @@ fn an_event_put_back_that_is_not_handled_leaves_nothing_owed() {
     }
 }
 
+/// Why (C-2438, MANAGE-REPLAY-001): the dead letter can be read as soon as it is written,
+/// a moment before the turn that wrote it has ended, and a turn that has it tried again
+/// may be under way for long. Its failure is of a try that began before the operator
+/// asked: told of it, he would take what he has mended for not mended, nothing having been
+/// tried.
+#[test]
+fn an_event_put_back_while_a_turn_gives_it_up_is_tried_once_more() {
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    let (open, gate) = futures_channel::oneshot::channel();
+    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    world.disk.commit(1, 2);
+    tell(&hub, 1, 2);
+    world.run();
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 0));
+    world.run();
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(answer(&asked).turned, Turned::To { next: 1 });
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![0], vec![1]]);
+    assert_eq!(world.disk.letter(1), None);
+}
+
 /// A handler that went on past the second of the three events of a stream, which it
 /// had failed on.
 fn left_behind(world: &mut World) -> Hub<Ledger> {
