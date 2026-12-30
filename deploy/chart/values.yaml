@@ -85,6 +85,10 @@ eventBusSecret: event-bus
 # A policy's or a reactor's database that is restored has forgotten what it was doing
 # since the backup. If a target had refused a command of its, and the compensation was
 # on its way, the command may be sent once more and be accepted: then both stand.
+#
+# The same may happen at an upgrade from a release whose database has no update 5: such
+# a release does not write down that it compensates. Stop the policies and the reactors
+# before you update the databases, or accept that a command may go out once more.
 migrate: false
 
 # The longest that the work under way may take when a pod is to end. One that has

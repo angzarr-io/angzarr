@@ -64,12 +64,21 @@ there, nobody has acted on a refusal, and the command may be decided afresh. On 
 nothing up. For a handler fed by a broker that stream is at another coordinator, so it looks only where a
 compensation may be: when this handler has noted that it compensates the event, or when the event was read at that coordinator, which has just answered. The note is
 [intent and reconciliation](../../prior-art.md#write-ahead-intent): it is written in the handler's own store before the compensation is sent, only if the handler still stands at the event,
-and saving the position clears it; it is read just before each command is sent. So an event that comes for the first time costs its aggregate no call, and its
-commands go out also while that aggregate is away *(proposed)*. What stays: if two copies handle one event, the second may have its command on its way before the first one notes that it compensates;
-if the target then accepts what it refused the first, both stand; if the handler's store lost the note, because it was restored from an older copy or moved by an export and import
-while a compensation was out, and the event comes with its message once more, the command is sent again and may be accepted;
-a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
-a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
+and saving the position clears it. Note and position are read together, just before each try of a command: if the handler no longer stands at the event, another copy has handled it, and
+this one drops the rest of its work. So an event that comes for the first time costs its aggregate no call, and its commands go out also while that aggregate is away *(proposed)*.
+
+What stays, each time with a target that accepts what it refused before, so that the command and its compensation both stand:
+- **Two copies at one event.** One has looked, and its command is on its way while the other's is refused, noted and compensated: for as long as one try may take, 30 seconds unless the host
+  says otherwise. Or the other way round: one is refused, the other's command is then accepted, and the first notes that it compensates before the second is done with the event: for as long as the handler
+  takes to answer the refusal.
+- **A compensation that lands late.** The answer to it did not come, the event is handled again, and the look finds nothing yet. The command is sent; then the compensation is recorded. One copy is enough for that.
+- **The stream of the event was deleted** after the compensation, which went with it. The event's message comes before the delete's, and the look finds nothing.
+- **The note is lost**: the handler's store was restored from an older copy, or moved by an export and import, while a compensation was out; or a release that keeps no such note compensated just before the
+  upgrade. The event then comes with its message once more.
+- **A handler that compensated with nothing**, or whose aggregate recorded nothing for the fact.
+- **A copy of a command that was delayed on its way** is decided when it arrives.
+
+If the event's stream is over by the time of the compensation, that records
 nothing: an end leaves a dead letter as any message to a stream that is over does (Bus), a delete an alert alone, for the event is gone.
 
 The logic is not told that the
