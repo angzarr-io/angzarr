@@ -2957,6 +2957,19 @@ impl SweptCall<::angzarr_embedded::markup::HandIn<'_>> {
         call.fact(message, id).await
     }
 }
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
 /// What a policy or a reactor sends `ledger`: a function for each message that it
 /// takes, on the `Outputs` of one whose `sends` lists it.
 #[allow(
@@ -3488,6 +3501,19 @@ impl RunAuditCall {
             RunAudit,
         >>::sent(call, message?, options.id_into())
             .await
+    }
+}
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for AuditClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
     }
 }
 /// What a policy or a reactor sends `audit`: a function for each message that it

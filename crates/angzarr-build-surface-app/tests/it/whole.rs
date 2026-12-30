@@ -95,6 +95,13 @@ fn a_whole_message_that_the_aggregate_does_not_take_does_not_compile() {
     ));
     let other = other.expect("the market takes no gift");
     let of = "angzarr_build_surface_app::domain::surface::v1::";
+    let only = calling(&format!(
+        "async fn on(tally: TallyClient, at: TallyRoot) {{ \
+         let _ = tally.send_to(at, {GIFT}, \"gift-1\").await; }}"
+    ));
+    let only = only.expect("the tally takes one message, and no gift");
+    let said = format!("the aggregate of `{of}TallyClient` does not take `{of}Gift`");
+    assert!(only.contains(&said), "{only}");
     for said in [
         format!("the aggregate of `{of}MarketClient` does not take `{of}Gift`"),
         format!("add `{of}Gift` to the messages of the aggregate in its .proto"),

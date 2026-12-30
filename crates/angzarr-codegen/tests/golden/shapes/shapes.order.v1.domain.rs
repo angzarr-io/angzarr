@@ -1083,6 +1083,19 @@ impl PlaceOrderCall {
             .await
     }
 }
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for OrderClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
 /// What a policy or a reactor sends `orders`: a function for each message that it
 /// takes, on the `Outputs` of one whose `sends` lists it.
 #[allow(

@@ -2407,6 +2407,19 @@ impl RefundCapturedCall<::angzarr_embedded::markup::HandIn<'_>> {
         call.fact(message, id).await
     }
 }
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for WalletClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
 /// What a policy or a reactor sends `wallet`: a function for each message that it
 /// takes, on the `Outputs` of one whose `sends` lists it.
 #[allow(
@@ -3164,6 +3177,19 @@ impl RecordHoldRefusedCall<::angzarr_embedded::markup::HandIn<'_>> {
         call.fact(message, id).await
     }
 }
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for BuyInClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
 /// What a policy or a reactor sends `buyin`: a function for each message that it
 /// takes, on the `Outputs` of one whose `sends` lists it.
 #[allow(
@@ -3684,6 +3710,19 @@ impl SeatPlayerCall {
             SeatPlayer,
         >>::sent(call, message?, options.id_into())
             .await
+    }
+}
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for TableClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
     }
 }
 /// What a policy or a reactor sends `table`: a function for each message that it
