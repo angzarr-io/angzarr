@@ -177,10 +177,8 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
             - name: ANGZARR_EVENT_BUS_NAME
-              value: "shop"
+              value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -368,10 +366,8 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
             - name: ANGZARR_EVENT_BUS_NAME
-              value: "shop"
+              value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -525,10 +521,8 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
             - name: ANGZARR_EVENT_BUS_NAME
-              value: "shop"
+              value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -716,10 +710,8 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
             - name: ANGZARR_EVENT_BUS_NAME
-              value: "shop"
+              value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -871,10 +863,8 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
             - name: ANGZARR_EVENT_BUS_NAME
-              value: "shop"
+              value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:

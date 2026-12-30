@@ -57,10 +57,9 @@ spec:
                 secretKeyRef:
                   name: {{ $.Values.eventBusSecret }}
                   key: url
-            # Another for each application on one broker. A release's name may have a
-            # dot, which a stream's may not.
-            - name: ANGZARR_EVENT_BUS_NAME
-              value: {{ $.Release.Name | replace "." "-" | quote }}
+            {{- with include "angzarr.eventBusName" $ }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ANGZARR_STOP_WITHIN
               value: {{ $.Values.stopSeconds }}s
             {{- with $is.handleFrom }}

@@ -64,3 +64,17 @@ livenessProbe:
   terminationGracePeriodSeconds: 1
 {{- end }}
 {{- end }}
+
+{{- /* The application's name on its broker, another for each installation, unless
+`coordinator.env` has one. No namespace's and no release's name has a `_`, so no two
+installations are given one name. A release's may have a dot, which a stream's may not. */}}
+{{- define "angzarr.eventBusName" -}}
+{{- $chosen := false }}
+{{- range .Values.coordinator.env }}
+{{- if eq .name "ANGZARR_EVENT_BUS_NAME" }}{{ $chosen = true }}{{ end }}
+{{- end }}
+{{- if not $chosen -}}
+- name: ANGZARR_EVENT_BUS_NAME
+  value: {{ printf "%s_%s" .Release.Namespace (.Release.Name | replace "." "_") | quote }}
+{{- end }}
+{{- end }}

@@ -60,5 +60,18 @@ jobs() { template a.shop deploy/chart --values - "$@" <<< "$one" | grep -c '^kin
 [ "$(jobs)" = 1 ] || fail "a first installation makes no database ready"
 [ "$(jobs --is-upgrade)" = 0 ] || fail "an upgrade updates databases, not being told to"
 [ "$(jobs --is-upgrade --set migrate=true)" = 1 ] || fail "an upgrade that is told to update databases does not"
-template a.shop deploy/chart --values - <<< "$one" | grep -A 1 'name: ANGZARR_EVENT_BUS_NAME' | grep -q '"a-shop"' \
-    || fail "the application's name on the broker is not its release's"
+
+# named <release> <namespace> [argument]...: each name that a coordinator is told for the
+# application on its broker.
+named() {
+    template "$1" deploy/chart --namespace "$2" --values - "${@:3}" <<< "$one" \
+        | sed -n '/name: ANGZARR_EVENT_BUS_NAME$/{n;s/^ *value: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p}'
+}
+# Why (ruling 775): two installations of one name on a broker would take each other's
+# events, and nothing would say so.
+[ "$(named a.shop live)" = live_a_shop ] \
+    || fail "the application's name on the broker is not its namespace's and its release's: $(named a.shop live)"
+[ "$(named b-c a)" != "$(named c a-b)" ] || fail "two installations have one name on the broker: $(named b-c a)"
+# Said once: of two variables of one name, a server-side apply takes neither.
+chosen=$(named shop live --set 'coordinator.env[0].name=ANGZARR_EVENT_BUS_NAME,coordinator.env[0].value=mine')
+[ "$chosen" = mine ] || fail "the name that whoever installs it chose is not the application's alone: $chosen"

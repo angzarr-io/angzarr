@@ -56,15 +56,20 @@
 # half a minute, as one that cannot start is, the program is restarted too, which had no
 # work without it.
 #
-# Not served yet: an ingester, an aggregate with an upcaster, and the scheduler.
+# Not served yet: an ingester and the scheduler.
 components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # A component's database, its own alone: the Secret <component>-store, as
 # postgres://user:password@host:5432/database.
 # The application's one broker, as nats://host:4222 or amqp://user:password@host:5672.
-# On it the application has its release's name, so two releases of one name, in two
-# namespaces, need a broker each, or ANGZARR_EVENT_BUS_NAME in `coordinator.env` below.
+# On it the application is called <namespace>_<release>, so any number of installations
+# share a broker, and none its queues. ANGZARR_EVENT_BUS_NAME in `coordinator.env` below
+# gives it another name.
+#
+# Warning: under another name an application begins with new, empty queues, as after a
+# move to another namespace. What waited in the old ones is handled with its stream's
+# next event, or when an operator has a handler brought up to date.
 eventBusSecret: event-bus
 
 # true: before the pods are replaced, a Job for each component updates its database.
