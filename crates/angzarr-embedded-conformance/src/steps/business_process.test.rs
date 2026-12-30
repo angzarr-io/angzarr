@@ -278,10 +278,7 @@ impl Children {
     /// How many tries of `stream`'s events were told of whose call broke off, an
     /// upcaster's cause being told within its own.
     fn tries(&self, stream: &Cover) -> usize {
-        let broke_off = |failed: &&Failed| {
-            let mut args = failed.cause.args().into_iter();
-            args.any(|(_, arg)| matches!(arg, Arg::Str(text) if text.contains(causes::BROKEN_OFF)))
-        };
+        let broke_off = |failed: &&Failed| failed.cause.to_string().contains(causes::BROKEN_OFF);
         let tried = |failed: &&Failed| failed.outcome == Outcome::Tried;
         let failed = locked(&self.failed);
         let of = failed.iter().filter(|failed| failed.stream == *stream);
@@ -451,11 +448,12 @@ fn breaks_off(w: &mut Coordinator, name: &str, (child, moment): (&str, When)) {
     children.sent = Some(message);
 }
 
-/// The order's upcaster runs in a child, `others` beside it, and was asked once.
-fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)]) {
+/// The order's upcaster runs in a child, `others` beside it, every one tried as often as a
+/// platform that sets `tries` has it, and was asked once.
+fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)], tries: u32) {
     let upcaster = [(ComponentKindConfig::Upcaster, UPCASTER)];
     let beside = [others, &upcaster].concat();
-    w.children = Some(Box::new(Children::run(&beside, 1)));
+    w.children = Some(Box::new(Children::run(&beside, tries)));
     holds(w, "order-of-before", 1, ("PlaceOrderOfOld", 0));
 }
 
@@ -463,6 +461,19 @@ fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)]) 
 fn loses_its_upcaster(children: &mut Children) {
     children.ends().stays_away();
     children.ends().is_stopped();
+    is_known_to_be_away(children);
+}
+
+/// The upcaster's process ends in its next call, the event that it is asked for given to
+/// it, none comes up in its place, and its coordinator knows.
+fn loses_its_upcaster_in_a_call(children: &mut Children) {
+    children.ends().stays_away();
+    children.ends().breaks(&Breaks::once(When::Everything));
+    is_known_to_be_away(children);
+}
+
+/// Its coordinator knows that the upcaster is away, and what a step does begins here.
+fn is_known_to_be_away(children: &mut Children) {
     let unavailable = RuntimeCondition::UpcasterUnavailable;
     until("it is known to be away", || {
         children.app.runtime_conditions().holds(unavailable)
@@ -710,7 +721,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the "order" upcaster cannot be reached, and order "order-2" holds only events of current types$"#,
         |w, _| {
-            has_an_upcaster(w, &[]);
+            has_an_upcaster(w, &[], 1);
             holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
             holds(w, "order-2", 0, ("PlaceOrder", 0));
             loses_its_upcaster(children(w));
@@ -762,7 +773,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r"^a coordinator whose configured upcaster sidecar cannot be reached$",
         |w, _| {
-            has_an_upcaster(w, &[]);
+            has_an_upcaster(w, &[], 1);
             loses_its_upcaster(children(w));
             done()
         },
@@ -773,7 +784,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             // The row of a process that a pod runs beside its coordinator is parked.
             w.holds_for("upcaster runs", "in a child process");
-            has_an_upcaster(w, &[(ComponentKindConfig::Projector, c.text(0))]);
+            // An upcaster that ends while it is asked costs its event a try.
+            let projector = (ComponentKindConfig::Projector, c.text(0));
+            has_an_upcaster(w, &[projector], THREE);
             done()
         },
     ),
@@ -781,6 +794,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" has yet to handle an event of order "order-1" in an old form, and after it one in the current form$"#,
         |w, c| {
             let before = w.cover("order", "order-of-before");
+            let stream = order_1(w);
             {
                 // Both are recorded while the upcaster is there: the second needs the
                 // first in its new form.
@@ -792,7 +806,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
             holds(w, "order-1", 0, ("PlaceOrder", 0));
             let children = children(w);
-            loses_its_upcaster(children);
+            // The projector's coordinator asks it for order "order-1" all the while, its
+            // logic being away. So the upcaster may end with that call open, and here it
+            // does each time.
+            loses_its_upcaster_in_a_call(children);
+            until("that was one try", || children.tries(&stream) == 1);
             children.child(c.text(0)).can_be_reached();
             done()
         },
