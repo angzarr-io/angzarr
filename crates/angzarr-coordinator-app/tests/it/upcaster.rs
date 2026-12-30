@@ -167,7 +167,7 @@ impl CommandHandlerService for OfThen {
 fn of_then(registry: &mut Registry) -> Result<(), Misconfigured> {
     const OLD: &str = "shop.v0.OrderPlaced";
     let mut usual = Registry::new();
-    adapters::Order(DefaultOrder).register(&mut usual)?;
+    adapters::Order(DefaultOrder::default()).register(&mut usual)?;
     let mut descriptor = usual.descriptors()[0].clone();
     let Some(Kind::Aggregate(order)) = &mut descriptor.kind else {
         panic!("an aggregate");

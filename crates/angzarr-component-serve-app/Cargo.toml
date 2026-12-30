@@ -12,6 +12,9 @@ authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"
 publish = false
 rust-version = "1.96"
+# Cargo hands its protos to the build script of the crate that depends on it, of the
+# policy with alarms.
+links = "angzarr_component_serve_app"
 
 [dependencies]
 angzarr-component-serve = { path = "../angzarr-component-serve" }
@@ -20,7 +23,12 @@ angzarr-embedded = { path = "../angzarr-embedded" }
 angzarr-proto = { path = "../angzarr-proto" }
 # The time that the printer takes.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The alarm of an order that is to be paid in time, which the order takes: the scheduler
+# itself is in a program of its own.
+angzarr-scheduler = { path = "../angzarr-scheduler" }
 prost.workspace = true
+# google.protobuf.Timestamp, which the wire types hold as prost's type.
+prost-types.workspace = true
 # Each program's own runtime; the printer's port, and the calls to it.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 

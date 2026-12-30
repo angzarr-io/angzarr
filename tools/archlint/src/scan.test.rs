@@ -751,12 +751,16 @@ fn a_crate_that_names_the_scheduler_is_refused() {
     let rules = include_str!("../../../archlint-scheduler.toml");
     let rules = crate::rules::parse(rules).unwrap();
     let broken = |line: &str| {
-        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "angzarr_scheduler"]);
+        let (model, _) = scan_lib(
+            &[("src/lib.rs", line)],
+            &["std", "angzarr_scheduler", "angzarr_scheduler_pod"],
+        );
         crate::rules::check(&rules, &model).len()
     };
     assert_eq!(broken("use angzarr_scheduler::register;"), 1);
     assert_eq!(broken("fn f() { angzarr_scheduler::scheduler_of(&t); }"), 1);
     assert_eq!(broken("mod angzarr_scheduler {} use std::fmt;"), 0);
+    assert_eq!(broken("use angzarr_scheduler_pod::program;"), 1);
 }
 
 /// A breach for each name that `archlint-layers.toml` denies: the rule, the crate it is

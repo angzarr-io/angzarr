@@ -1,0 +1,31 @@
+# A sixth component of the example shop (angzarr-component-serve-app), a program too: the
+# policy that has an order told once its time to be paid is over. In a crate of its own,
+# as every policy that sends to an aggregate of another crate's: the scheduler.
+[package]
+name = "angzarr-component-serve-deadline-app"
+version = "0.0.0"
+description = "Test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[[bin]]
+name = "policy-order-deadline"
+path = "src/main.rs"
+
+[dependencies]
+angzarr-component-serve = { path = "../angzarr-component-serve" }
+# The order, whose event the policy follows.
+angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+angzarr-embedded = { path = "../angzarr-embedded" }
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+# The program's own runtime.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

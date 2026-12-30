@@ -360,11 +360,25 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-proto",
+ "angzarr-scheduler",
  "libc",
  "prost",
+ "prost-types",
  "test-dir",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "angzarr-component-serve-deadline-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-component-serve",
+ "angzarr-component-serve-app",
+ "angzarr-embedded",
+ "angzarr-scheduler",
+ "tokio",
 ]
 
 [[package]]
@@ -818,6 +832,29 @@ dependencies = [
  "angzarr-store-sqlite",
  "test-dir",
  "tokio",
+]
+
+[[package]]
+name = "angzarr-scheduler-pod"
+version = "0.1.0"
+dependencies = [
+ "angzarr-coordinator",
+ "angzarr-coordinator-app",
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-embedded-serve",
+ "angzarr-scheduler",
+ "angzarr-scheduler-app",
+ "angzarr-scheduler-shop-app",
+ "angzarr-store-postgres",
+ "angzarr-store-remote",
+ "coded-diagnostic",
+ "libc",
+ "tokio",
+ "tonic",
+ "tonic-health",
+ "tracing",
 ]
 
 [[package]]

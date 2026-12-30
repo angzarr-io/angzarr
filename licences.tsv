@@ -10,6 +10,7 @@ sqlite-store-opener	places and opens a project's SQLite event store under a call
 angzarr-embedded	the in-process runtime (kernel)
 angzarr-component-serve	serves one component, or its upcaster, from a business program of its own, to the coordinator beside it
 angzarr-component-serve-app	test-only: the example shop, whose five components, and two upcasters, are a program each
+angzarr-component-serve-deadline-app	test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program
 angzarr-coordinator-app	the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application
 angzarr-app	starts an application written in Rust, with the usual choices made
 angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
@@ -18,6 +19,7 @@ angzarr-embedded-host-config	the schema and loader of angzarr.yaml
 angzarr-scheduler	alarms for an application: the scheduler aggregate, its list, its clock and its delivery
 angzarr-scheduler-app	test-only: an application with alarms, the policy that sets them and the tests that run it
 angzarr-scheduler-shop-app	test-only: the aggregates of that application, which take the scheduler's fact
+angzarr-scheduler-pod	the `angzarr-scheduler-pod` program: the alarms of a distributed application, in a pod of their own
 angzarr-embedded-catalog-check	test-only: error codes against Fluent catalogs
 angzarr-embedded-conformance	test-only: the coordinator-contract tier on the kernel
 angzarr-scenario-tags	test-only: the scenario tags of a spec tier, and the check that each still holds

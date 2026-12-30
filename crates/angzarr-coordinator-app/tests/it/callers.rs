@@ -32,6 +32,7 @@ use angzarr_embedded::{
 #[cfg(feature = "cluster")]
 use {
     angzarr_component_serve_app::domain::shop::v1::StockReserved,
+    angzarr_embedded::Timestamp,
     angzarr_embedded::angzarr_proto_transport_distributed::v1::{
         ListDeadLettersRequest, dead_letter_queue_service_client::DeadLetterQueueServiceClient,
     },
@@ -175,6 +176,19 @@ impl Callers {
     /// The names of order `n`'s events; none while its coordinator is away.
     pub async fn events(&self, n: u32) -> Option<Vec<String>> {
         Some(names(&read(&self.order, &order(n)).await?))
+    }
+
+    /// Order `n` is to be paid by `pay_by`.
+    #[cfg(feature = "cluster")]
+    pub async fn is_to_pay_by(&self, n: u32, pay_by: Timestamp) {
+        let accepted = until("an order awaits its payment", async || {
+            let orders = OrderClient::new(sent_over("order", &self.order));
+            let call = orders.await_payment(OrderRoot::of(id(n))).pay_by(pay_by);
+            // Another id than that of the order's own command.
+            let options = SendOptions::new(id(n + 1_000_000)).within(ANSWERED);
+            call.send_with(options).await.ok()
+        });
+        accepted.await;
     }
 
     /// Order `n` recalls `item`, whose stock is to be deleted for it.

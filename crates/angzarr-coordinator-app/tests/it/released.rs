@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use angzarr_component_serve_app::adapters;
 use angzarr_component_serve_app::domain::shop::v1::{
-    Bug, Context, Failed, ItemRecalled, Order, OrderPlaced, OrderShort, PageContext, PlaceOrder,
-    PlaceOrderEmits, RecallItem, RecallItemEmits, RecordShortage, RecordShortageEmits, Unrefusable,
+    AwaitPayment, AwaitPaymentEmits, Bug, Context, Failed, ItemRecalled, Order, OrderLapsed,
+    OrderPlaced, OrderRecordAlarmEmits, OrderShort, PageContext, PaymentAwaited, PlaceOrder,
+    PlaceOrderEmits, RecallItem, RecallItemEmits, RecordAlarm, RecordShortage, RecordShortageEmits,
+    Unrefusable,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -57,6 +59,22 @@ impl Order for Slow {
     ) -> Result<RecordShortageEmits, Bug> {
         Ok(OrderShort { left: fact.left }.into())
     }
+
+    fn await_payment(
+        &self,
+        cmd: &AwaitPayment,
+        _: &Context,
+    ) -> Result<AwaitPaymentEmits<Self>, Failed<Unrefusable>> {
+        Ok(PaymentAwaited { pay_by: cmd.pay_by }.into())
+    }
+
+    fn record_alarm(&self, _: &RecordAlarm, _: &Context) -> Result<OrderRecordAlarmEmits, Bug> {
+        Ok(OrderRecordAlarmEmits::none())
+    }
+
+    fn apply_payment_awaited(_: &mut Self, _: &PaymentAwaited, _: &PageContext<'_>) {}
+
+    fn apply_order_lapsed(_: &mut Self, _: &OrderLapsed, _: &PageContext<'_>) {}
 
     fn apply_order_placed(_: &mut Self, _: &OrderPlaced, _: &PageContext<'_>) {}
 

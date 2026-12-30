@@ -1,0 +1,119 @@
+//! Alarms on a clock that nothing but the test moves.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_embedded::Time as _;
+use angzarr_embedded::angzarr_ports::manual_time::ManualTime;
+
+use crate::door::Lets;
+use crate::pod::{Place, database, lists};
+use crate::program::until;
+use crate::shop::Shop;
+
+/// What is left of a wait that a test looks for: no pause of anything else is as long.
+const LAST: Duration = Duration::from_millis(7531);
+
+/// Time passes, ten seconds at a time, until `seen` sees that it was enough.
+async fn passes(time: &ManualTime, what: &str, mut seen: impl AsyncFnMut() -> bool) {
+    until(what, async || {
+        if seen().await {
+            return Some(());
+        }
+        time.pass(Duration::from_secs(10));
+        None
+    })
+    .await;
+}
+
+/// Why (760): the whole way round between pods. A policy elsewhere sets the alarm, and
+/// the order elsewhere is told, but not before its instant; the scheduler's own word of
+/// it is kept with what is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_nobody_pays_is_cancelled_at_its_instant() {
+    let place = Place::on(&database().await);
+    let shop = Shop::with_alarms_at(place.at).await;
+    let time = Arc::new(ManualTime::default());
+    let _pod = place.on_time(&shop, time.clone()).await;
+    let quarter = Duration::from_secs(15 * 60);
+    shop.is_to_pay_by(time.now() + quarter).await;
+    until("the alarm is set", async || {
+        (place.records("order").await == ["AlarmArmed"]).then_some(())
+    })
+    .await;
+
+    time.pass(quarter - LAST);
+    until("the clock has looked", async || {
+        time.asked().contains(&LAST).then_some(())
+    })
+    .await;
+    assert_eq!(place.records("order").await, ["AlarmArmed"], "too early");
+    assert_eq!(shop.events("order").await, ["OrderPlaced"]);
+
+    time.pass(LAST);
+    until("the order is cancelled", async || {
+        (shop.events("order").await == ["OrderPlaced", "OrderCancelled"]).then_some(())
+    })
+    .await;
+    assert_eq!(place.records("order").await, ["AlarmArmed", "AlarmFired"]);
+}
+
+/// Why (760): the pod of an aggregate is away for minutes at every release of a node. An
+/// alarm that goes off meanwhile waits for it, is told of once it is back, and once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alarm_waits_for_an_aggregate_that_is_away() {
+    let place = Place::on(&database().await);
+    let shop = Shop::with_alarms_at(place.at).await;
+    let time = Arc::new(ManualTime::default());
+    let _pod = place.on_time(&shop, time.clone()).await;
+    shop.door.lets(Lets::Nothing);
+    place.sets("one", time.now()).await;
+    let minutes = time.now() + Duration::from_secs(10 * 60);
+    passes(&time, "minutes are over", async || time.now() > minutes).await;
+    assert_eq!(place.records("payment").await, ["AlarmArmed", "AlarmFired"]);
+    shop.is_told(0).await;
+
+    shop.door.lets(Lets::All);
+    passes(&time, "the payment is told", async || {
+        !shop.events("payment").await.is_empty()
+    })
+    .await;
+    // Its own events come in order, so by the second alarm all of the first is over.
+    place.sets("two", time.now()).await;
+    shop.is_told(2).await;
+}
+
+/// Why (760): two copies run while a release takes over, or for good. Both find an alarm
+/// due, and the payment is told once; and what was set through a copy that is then killed
+/// is not lost with it, although no broker told the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_copies_tell_of_an_alarm_once_and_either_stands_in_for_the_other() {
+    let database = database().await;
+    let [old, new] = [Place::on(&database), Place::on(&database)];
+    let shop = Shop::with_alarms_at(old.at).await;
+    let time = Arc::new(ManualTime::default());
+    let old_pod = old.on_time(&shop, time.clone()).await;
+    let _stays = new.on_time(&shop, time.clone()).await;
+    let minute = Duration::from_secs(60);
+    old.sets("one", time.now() + 2 * minute).await;
+    passes(&time, "the first is told of", async || {
+        !shop.events("payment").await.is_empty()
+    })
+    .await;
+    lists(&database, 0).await;
+    let both = ["AlarmArmed", "AlarmFired"];
+    assert_eq!(new.records("payment").await, both);
+
+    let instant = time.now() + minute;
+    old.sets("two", instant).await;
+    lists(&database, 1).await;
+    old_pod.killed();
+    passes(&time, "the second is told of", async || {
+        shop.events("payment").await.len() > 1
+    })
+    .await;
+    assert!(time.now() >= instant, "too early");
+    assert_eq!(new.records("payment").await, [both, both].concat());
+    new.sets("three", time.now()).await;
+    shop.is_told(3).await;
+}

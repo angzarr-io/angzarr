@@ -35,9 +35,9 @@ deny = ["angzarr_app::**"]
 
 [[rule]]
 name = "the-sidecar-is-a-leaf"
-why = "angzarr-coordinator-app is a program that an operator runs: nothing is built on it"
+why = "angzarr-coordinator-app is a program that an operator runs: nothing is built on it but the program that has the scheduler inside"
 from = ["**"]
-except = ["angzarr_coordinator_app::**"]
+except = ["angzarr_coordinator_app::**", "angzarr_scheduler_pod::**"]
 deny = ["angzarr_coordinator_app::**"]
 
 # Tests too: what the core promises, it is seen to do without a pod.
@@ -48,6 +48,7 @@ from = ["**"]
 except = [
     "angzarr_component_serve::**",
     "angzarr_component_serve_app::**",
+    "angzarr_component_serve_deadline_app::**",
     "angzarr_coordinator_app::**",
 ]
 deny = ["angzarr_component_serve::**"]
@@ -133,7 +134,11 @@ deny = [
 [[rule]]
 name = "the-sidecar-wires-and-decides-nothing"
 why = "what the core does, the sidecar and a program in a pod ask of the core's `App`: a rule applied here would be a second way"
-from = ["angzarr_component_serve::**", "angzarr_coordinator_app::**"]
+from = [
+    "angzarr_component_serve::**",
+    "angzarr_coordinator_app::**",
+    "angzarr_scheduler_pod::**",
+]
 scope = "lib"
 deny = [
     "angzarr_coordinator_base::**",

@@ -1,9 +1,11 @@
 syntax = "proto3";
 
 // A shop: an order asks for stock, which is reserved, or refused where there is
-// too little, and the order is told so.
+// too little, and the order is told so. One that is not paid in time lapses.
 package shop.v1;
 
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/scheduler/v1/scheduler.proto";
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
 
@@ -16,6 +18,13 @@ message Order {
     PlaceOrder place_order = 1;
     RecordShortage record_shortage = 2;
     RecallItem recall_item = 3;
+    AwaitPayment await_payment = 4;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 5;
+  }
+  message RecordAlarm {
+    message Emits {
+      OrderLapsed order_lapsed = 1;
+    }
   }
 }
 
@@ -61,6 +70,23 @@ message RecallItem {
 message ItemRecalled {
   string item = 1;
 }
+
+// The order is to be paid by an instant.
+message AwaitPayment {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    PaymentAwaited payment_awaited = 1;
+  }
+
+  google.protobuf.Timestamp pay_by = 1;
+}
+
+message PaymentAwaited {
+  google.protobuf.Timestamp pay_by = 1;
+}
+
+// Nobody paid it in time.
+message OrderLapsed {}
 
 // The stock of one item, whose stream is the item's.
 message Stock {
