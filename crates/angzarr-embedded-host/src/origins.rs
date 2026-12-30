@@ -5,16 +5,22 @@
 //!
 //! No text is searched for what a variable held: a value of `1` is in many that it has
 //! nothing to do with. An error's argument that is made of a setting ([`About::made_of`])
-//! is told by the variable, if one gave the setting, and every other stays as it is.
+//! is told by the variable, if one gave the setting.
+//!
+//! A path alone is searched for, as it was resolved: it is absolute then, so no other text
+//! has it by chance. Any argument that has it goes whole, whatever its name and however
+//! deep, so an error that is written later cannot show it either: the name of a copy
+//! beside the file, or what the system says. Every other argument stays as it is.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use angzarr_embedded_host_config::angzarr_yaml::variables::{Given, Taken};
 use angzarr_embedded_host_config::variables::{undecided, InProgram};
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use angzarr_proto_transport_embedded::v1::reason_args;
 use coded_diagnostic::{Arg, Diagnostic, Report};
+use file_system::Fs;
 
 use crate::config::HostConfig;
 use crate::error::HostError;
@@ -29,6 +35,8 @@ pub struct Origins {
     pub(crate) upcasts: BTreeMap<String, String>,
     /// Whether the store has no file.
     pub(crate) in_memory: bool,
+    /// The settings that are paths, by key, each as it was resolved, and so absolute.
+    pub(crate) paths: BTreeMap<String, Vec<String>>,
 }
 
 /// Where a child runs, and how: what may be why it does not come up.
@@ -63,11 +71,26 @@ struct About<'a> {
 
 impl Origins {
     /// Those of `taken`, by which `config` was read, for a program of which its
-    /// aggregates may not be known yet (`undecided`).
-    pub(crate) fn of(taken: &Taken, config: &HostConfig, here: &InProgram) -> Origins {
+    /// aggregates may not be known yet (`undecided`). The paths of `config` are placed, and
+    /// `fs` says where that is.
+    pub(crate) fn of(taken: &Taken, config: &HostConfig, here: &InProgram, fs: &dyn Fs) -> Origins {
         let components = config.components.iter();
+        let resolved = |given: &Given| {
+            let path = placed(config, &given.key)?;
+            let real = fs.real_path(&path).ok();
+            // Without a `.` on the way, too: whoever reads a path may leave it out.
+            let tidy = real.iter().map(|real| real.components().collect());
+            let tidy = tidy.collect::<Vec<PathBuf>>();
+            let all = [path].into_iter().chain(real).chain(tidy);
+            let all = all.map(|path| path.display().to_string());
+            Some((
+                given.key.clone(),
+                all.filter(|path| is_path(path)).collect(),
+            ))
+        };
         Origins {
             given: taken.set().cloned().collect(),
+            paths: taken.set().filter_map(resolved).collect(),
             undecided: undecided(taken, here),
             upcasts: components
                 .filter_map(|one| Some((one.name.clone(), one.upcasts.clone()?)))
@@ -94,7 +117,11 @@ impl Origins {
         }
         let variables: Vec<&str> = given.iter().map(|given| given.variable.as_str()).collect();
         let hides = Hides::of(&about, &given);
-        let paths = hides.paths(&error);
+        let resolved = given.iter().flat_map(|given| {
+            let paths = self.paths.get(&given.key).into_iter().flatten();
+            paths.map(|path| (path.clone(), &*given.variable))
+        });
+        let paths: Vec<_> = resolved.chain(hides.paths(&error)).collect();
         HostError::ByVariable {
             variables: variables.join(", "),
             cause: hides.without(&error, &paths),
@@ -137,6 +164,28 @@ impl Origins {
             _ => About::default(),
         }
     }
+}
+
+/// The path that `config` has at `key`, if that is a setting of one.
+fn placed(config: &HostConfig, key: &str) -> Option<PathBuf> {
+    match key {
+        "store.path" => return Some(config.store.path.clone()),
+        "supervision.socket_dir" => return config.supervision.socket_dir.clone(),
+        _ => {}
+    }
+    config.components.iter().find_map(|component| {
+        let setting = key.strip_prefix("component.")?;
+        let setting = setting.strip_prefix(&component.name)?;
+        match setting {
+            ".dir" => component.dir.clone(),
+            // One that is looked for by its name is no path.
+            ".launch" => {
+                let program = component.launch.as_ref()?.first().map(PathBuf::from);
+                program.filter(|program| program.is_absolute())
+            }
+            _ => None,
+        }
+    })
 }
 
 /// What `error` may be about.
@@ -234,25 +283,25 @@ impl About<'_> {
     }
 }
 
-/// The arguments of an error that are made of settings which variables gave, each with
-/// the name of its variable.
-struct Hides<'a>(Vec<(&'a str, &'a str)>);
+/// The arguments of an error that are made of settings, each with the variable that gave
+/// its setting, or none where the file or a default did.
+struct Hides<'a>(Vec<(&'a str, Option<&'a str>)>);
 
 impl<'a> Hides<'a> {
     fn of(about: &About<'a>, given: &[&'a Given]) -> Hides<'a> {
         let by = |setting: &str| {
             let is = |key: &str| key == setting || about.its(key) == Some(setting);
-            given.iter().find(|given| is(&given.key))
+            let by = given.iter().find(|given| is(&given.key))?;
+            Some(by.variable.as_str())
         };
         let made_of = about.made_of.iter();
-        let hides = made_of.filter_map(|(arg, setting)| Some((*arg, &*by(setting)?.variable)));
-        Hides(hides.collect())
+        Hides(made_of.map(|(arg, setting)| (*arg, by(setting))).collect())
     }
 
-    /// The variable that gave what the argument `name` is made of.
-    fn by(&self, name: &str) -> Option<&'a str> {
-        let mut hides = self.0.iter();
-        hides.find(|(arg, _)| *arg == name).map(|(_, by)| *by)
+    /// Whether the argument `name` is made of a setting, and the variable that gave that.
+    fn by(&self, name: &str) -> Option<Option<&'a str>> {
+        let mut made_of = self.0.iter();
+        made_of.find(|(arg, _)| *arg == name).map(|(_, by)| *by)
     }
 
     /// The absolute paths that it hides, of `error` and all its causes, each with its
@@ -261,7 +310,7 @@ impl<'a> Hides<'a> {
         let of = |(name, arg): (&str, Arg)| match (arg, self.by(name)) {
             (Arg::Nested(cause), _) => self.paths(&*cause),
             (Arg::List(errors), _) => errors.iter().flat_map(|one| self.paths(&**one)).collect(),
-            (Arg::Str(text), Some(by)) if is_path(&text) => vec![(text.to_string(), by)],
+            (Arg::Str(text), Some(Some(by))) if is_path(&text) => vec![(text.to_string(), by)],
             _ => Vec::new(),
         };
         let own = error.args().into_iter().flat_map(of);
@@ -270,23 +319,23 @@ impl<'a> Hides<'a> {
     }
 
     /// `error`, and each cause of it, with a variable's name for each argument that is
-    /// made of what the variable held. A text from outside is told as it is, or, where it
-    /// names one of the `paths`, not at all.
+    /// made of what the variable held, or that has one of the `paths` in it.
     fn without(&self, error: &dyn Diagnostic, paths: &[(String, &str)]) -> Report {
+        let shown_in = |text: &str| {
+            let mut paths = paths.iter();
+            let shown = paths.find(|(path, _)| text.contains(path.as_str()));
+            shown.map(|(_, by)| *by)
+        };
         let hidden = |name: &str, arg: Arg| {
-            let by = match &arg {
-                Arg::Nested(cause) => return Arg::nested(&self.without(&**cause, paths)),
-                Arg::List(errors) => {
+            let by = match (&arg, self.by(name)) {
+                (Arg::Nested(cause), _) => return Arg::nested(&self.without(&**cause, paths)),
+                (Arg::List(errors), _) => {
                     let errors = errors.iter().map(|one| self.without(&**one, paths));
                     return Arg::list(&errors.collect::<Vec<_>>());
                 }
-                Arg::Str(text) if name == core_args::EXT_ERR_TXT => {
-                    let mut named = paths.iter();
-                    named
-                        .find(|(path, _)| text.contains(path.as_str()))
-                        .map(|(_, by)| *by)
-                }
-                _ => self.by(name),
+                (_, Some(by)) => by,
+                (Arg::Str(text), None) => shown_in(text),
+                (Arg::Int(_) | Arg::Uint(_), None) => None,
             };
             by.map_or(arg, |by| Arg::from(format!("${by}")))
         };

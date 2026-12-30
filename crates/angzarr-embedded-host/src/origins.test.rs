@@ -1,5 +1,8 @@
 use super::*;
 
+use angzarr_embedded::angzarr_ports::{store_error_samples, Arg as PortArg, Cause};
+use angzarr_embedded::{KernelError, StoreError};
+
 /// Those of `settings`: of each its key and its variable, and what that held, which
 /// nothing here is told.
 fn given(settings: &[(&str, &str, &str)]) -> Origins {
@@ -223,6 +226,177 @@ fn a_text_from_outside_goes_whole_where_it_names_the_hidden_path_and_stays_whole
         let (_, cause) = told(&origins, &spawn).expect("told");
         assert!(cause.contains("in /etc (os error 13)"), "{cause}");
     }
+}
+
+/// Every text that `error` carries made `text`; none, where it carries none. A variant
+/// that is added must say here what it carries.
+fn saying(error: StoreError, text: &str) -> Option<StoreError> {
+    use StoreError as E;
+    let said = || text.to_string();
+    let cause = || {
+        let args = [
+            ("anything", PortArg::Str(said())),
+            ("errno", PortArg::Uint(5)),
+        ];
+        Cause::new("x", args)
+    };
+    Some(match error {
+        E::TooLarge { .. } => E::TooLarge { cause: cause() },
+        E::Unavailable { class, .. } => E::Unavailable {
+            class,
+            cause: cause(),
+        },
+        E::Damaged { .. } => E::Damaged { cause: cause() },
+        E::Lost { .. } => E::Lost { cause: cause() },
+        E::BackupUncreatable { .. } => E::BackupUncreatable {
+            target: said(),
+            cause: cause(),
+        },
+        E::BackupExists { .. } => E::BackupExists { target: said() },
+        E::Unreadable {
+            stream, sequence, ..
+        } => E::Unreadable {
+            stream,
+            sequence,
+            reason: cause(),
+        },
+        E::DeadLetterUnreadable { stream, .. } => E::DeadLetterUnreadable {
+            stream,
+            reason: cause(),
+        },
+        E::ZeroSetting { .. } => E::ZeroSetting { setting: said() },
+        E::MigrationChanged { version, .. } => E::MigrationChanged {
+            version,
+            name: said(),
+        },
+        E::PositionMoved {
+            stream,
+            expected,
+            actual,
+            ..
+        } => E::PositionMoved {
+            handler: said(),
+            stream,
+            expected,
+            actual,
+        },
+        E::ImportDuplicateRow { stream, .. } => E::ImportDuplicateRow {
+            stream,
+            kind: said(),
+            place: said(),
+        },
+        E::ImportEventMissing {
+            stream, sequence, ..
+        } => E::ImportEventMissing {
+            stream,
+            sequence,
+            hearer: said(),
+        },
+        E::Cascade { errors } => {
+            let errors = errors.into_iter().filter_map(|one| saying(one, text));
+            errors.reduce(StoreError::then)?
+        }
+        E::Conflict { .. }
+        | E::Discontinuous { .. }
+        | E::MalformedStream { .. }
+        | E::FormatChanged
+        | E::MigrationsPending { .. }
+        | E::NewerThanBuild { .. }
+        | E::MigrationFailed { .. }
+        | E::MigrationMissing { .. }
+        | E::MigrationUnknown { .. }
+        | E::MigrationIrreversible { .. }
+        | E::ImportTargetNotEmpty
+        | E::ImportSnapshotPastHead { .. }
+        | E::ImportPastEnd { .. }
+        | E::WireNewerThanBuild { .. }
+        | E::WireUnrecognised
+        | E::WireUnknownVersion { .. }
+        | E::PurgeNotEnabled
+        | E::SuspensionNotFound { .. } => return None,
+        new => panic!("say here what this carries: {new:?}"),
+    })
+}
+
+/// Why: whoever adds an error of the store thinks of its reader, and not of a variable that
+/// may hold a secret. The path must stay out whichever argument has it, as the store's own
+/// name, as that of a copy beside it, or in the midst of a text.
+#[test]
+fn no_error_of_the_store_shows_the_path_whichever_argument_has_it() {
+    let origins = Origins {
+        paths: BTreeMap::from([(
+            "store.path".to_string(),
+            vec![
+                "/srv/s3cret/x.db".to_string(),
+                "/mnt/s3cret/x.db".to_string(),
+            ],
+        )]),
+        ..given(&[("store.path", "V", "x")])
+    };
+    let mut carrying = 0;
+    for sample in store_error_samples() {
+        for text in [
+            "/srv/s3cret/x.db",
+            "/mnt/s3cret/x.db.pre-3-20261031T000000Z",
+            "unable to open: /srv/s3cret/x.db: 14",
+        ] {
+            let Some(error) = saying(sample.clone(), text) else {
+                continue;
+            };
+            let error = HostError::Store {
+                store: "/srv/s3cret/x.db".to_string(),
+                cause: Report::of(&KernelError::Store(error)),
+            };
+            // Not each of them shows all that it carries.
+            carrying += usize::from(error.to_string().matches("s3cret").count() > 1);
+            let shown = format!("{0:?} {0}", origins.told(error));
+            assert!(shown.contains("$V") && !shown.contains("s3cret"), "{shown}");
+        }
+    }
+    assert!(carrying > 30, "{carrying}");
+}
+
+/// Why: a path is found as the store and the system name it, not as the variable has it: a
+/// name in the folder of the file, which itself may be named from the working directory.
+/// Only what is absolute by then is searched for; a program that is looked for by its name
+/// is not.
+#[test]
+fn a_path_is_known_as_it_was_resolved() {
+    let folder = test_dir::TestDir::new("angzarr-origins");
+    let fs = file_system::Os::new(os::host(), &folder).expect("a working directory");
+    let text = "component:\n  - {name: one, kind: aggregate, language: python}\n  \
+                - {name: two, kind: aggregate, language: python}\n";
+    crate::disk::write(folder.join("angzarr.yaml"), text).expect("the file");
+    let given = [
+        ("ANGZARR_STORE_PATH", "./x.db"),
+        ("ANGZARR_SUPERVISION_SOCKET_DIR", "s"),
+        ("ANGZARR_COMPONENT_ONE_DIR", "d"),
+        ("ANGZARR_COMPONENT_ONE_LAUNCH", "[./run, a]"),
+        ("ANGZARR_COMPONENT_TWO_LAUNCH", "[python, a]"),
+        ("ANGZARR_COMPONENT_TWO_EXPOSE", "none"),
+    ];
+    let given = given.map(|(name, held)| (name.into(), held.into()));
+    let file = crate::config::File::at(&fs, Some(Path::new("angzarr.yaml")));
+    let read = file.expect("read").read(
+        &fs,
+        &given.into(),
+        &InProgram::default(),
+        &crate::Languages::builtin(),
+    );
+    let paths = read.expect("a config").origins.paths;
+    let of = |key: &str| paths.get(key).cloned().unwrap_or_default();
+    for (key, path) in [
+        ("store.path", "x.db"),
+        ("supervision.socket_dir", "s"),
+        ("component.one.dir", "d"),
+        ("component.one.launch", "run"),
+    ] {
+        let at = folder.join(path).display().to_string();
+        assert!(of(key).contains(&at), "{key}: {:?}", of(key));
+        assert!(of(key).iter().all(|path| path.starts_with('/')), "{key}");
+    }
+    assert_eq!(of("component.two.launch"), [""; 0]);
+    assert_eq!(of("component.two.expose"), [""; 0]);
 }
 
 /// Why: a store in memory has no path, and its name is no variable's.
