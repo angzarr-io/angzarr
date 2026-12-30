@@ -186,7 +186,7 @@ database; it holds the component up while it runs, and needs room for a second c
 the tables:
 
 ```sql
-VACUUM FULL events, snapshots, dead_letters;
+VACUUM FULL events, snapshots, dead_letters, buffered_facts;
 ```
 
 Then wait until the log, its archive and the backups made before have been replaced. The

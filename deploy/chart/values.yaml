@@ -188,9 +188,10 @@ coordinator:
   # Kubernetes' own probes, from the pod's node, are let through all the same.
   #
   # What was deleted no reader finds, but its bytes stay on Postgres' disk. To be rid of
-  # them run `VACUUM FULL events, snapshots, dead_letters;` on the component's database,
-  # which holds the component up meanwhile, and wait until the write-ahead log, its
-  # archive and the older backups have been replaced. A plain VACUUM may leave some.
+  # them run `VACUUM FULL events, snapshots, dead_letters, buffered_facts;` on the
+  # component's database, which holds the component up meanwhile, and wait until the
+  # write-ahead log, its archive and the older backups have been replaced. A plain VACUUM
+  # may leave some.
   delete: false
   # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one. In the log a
   # line of the program's own is from `angzarr_coordinator_app::...`; the alert that its
