@@ -167,7 +167,7 @@ An author still writes a policy where an event needs translating, another root, 
 **The projector keeps its read model itself**, in tables or files, and answers its own readers. The
 position is saved after its answer, so an event can come twice, but never go missing. The projector saves each event's
 sequence with its rows, in one transaction, and writes only if the sequence saved for the stream is lower than the event's. So an event given twice changes nothing,
-and neither does a slow copy that comes late *(planned)*. A caller who waits for it is told only that it is done.
+and neither does a slow copy that comes late *(planned)*. The sequence must outlive the rows: were it removed with them at a delete, a slow copy could write one again. A caller who waits for it is told only that it is done.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 publisher that the platform supplies. It is best that a projector keeps a model or publishes, not both: a model made anew then never sends out
@@ -186,6 +186,10 @@ Both projectors run in one process, for now.
 
 A handler whose name is new is given the whole history, also if it sends or acts. The platform can give a policy or a reactor, never a projector,
 a start time (Bus).
+
+**Known limit.** The old events of a stream that are read at once go to the aggregate's upcaster in one call, which has 30 seconds unless the
+platform sets another limit. A stream whose old events need longer cannot be read: its aggregate does not load it, and a handler in another
+program is not brought up to date on it.
 
 ## Deletes, ends and shreds
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its

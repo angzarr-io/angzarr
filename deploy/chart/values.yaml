@@ -22,9 +22,11 @@
 #     # pass over without a word. Until that of a handler has once been there, the handler
 #     # is given no event. What it says of itself does not tell two builds of it apart:
 #     # its version may be its types' alone, and stay when a rule's code changes. The
-#     # image's tag tells them apart, so give each build one of its own. Kubernetes takes a pod for ready only while all of its containers run: while
-#     # this one is started anew, the pod gets no calls, though its coordinator could
-#     # answer those that meet no old event. With two replicas the other one does.
+#     # image's tag tells them apart, so give each build one of its own, and never use a
+#     # tag again: rules that change under it leave old events unchanged for a while.
+#     # Kubernetes takes a pod for ready only while all of its containers run: while this
+#     # one is started anew, the pod gets no calls, though its coordinator could answer
+#     # those that meet no old event. With two replicas the other one does.
 #     upcaster: {image: registry.example/shop-agg-stock-upcaster:2.0.0}
 #   reactor-order-receipt:
 #     image: registry.example/shop-reactor-order-receipt:1.4.0
@@ -41,6 +43,11 @@
 # the copy that it reached has recorded, and nothing says that something is missing.
 # Keep one copy of an aggregate that has subscribers, or have them read as well.
 # Policies, projectors and reactors miss nothing: they hear by the broker.
+#
+# WARNING: an upgrade replaces all components at once. A policy, a projector or a reactor
+# that does not know the type of an event passes over it without a word, and is not given
+# it again. So a new type takes two upgrades: first of the handlers that know it, then of
+# the aggregate that records it, or whose upcaster makes it of old events.
 #
 # A program that hangs, or its upcaster, is restarted: its coordinator asks each every 5 s
 # whether it is alive, by gRPC's health service, and gives one that fails three times in a
