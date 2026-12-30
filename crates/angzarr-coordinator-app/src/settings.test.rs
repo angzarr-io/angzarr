@@ -30,6 +30,36 @@ fn process(settings: &Settings) -> &Process {
     }
 }
 
+/// The broker of `settings`.
+fn bus(settings: &Settings) -> &Bus {
+    settings.bus.as_ref().expect("one is given")
+}
+
+/// Why: an ingester's facts go by gRPC, so its pod must not wait for a broker that is not
+/// there. Only its program says that it is one; whoever gives a socket for its facts has
+/// told as much as can be told before.
+#[test]
+fn a_coordinator_that_may_be_an_ingesters_asks_for_no_broker() {
+    let own = [
+        NEEDED[0],
+        NEEDED[1],
+        (name::COORDINATOR_SOCKET, "/run/angzarr/coordinator.sock"),
+    ];
+    let settings = Settings::told(&environment(&own), None).expect("enough");
+    assert!(settings.bus.is_none());
+    let at = settings.taken_in_at.expect("a socket");
+    assert_eq!(at, Path::new("/run/angzarr/coordinator.sock"));
+
+    let also = own
+        .into_iter()
+        .chain([(name::EVENT_BUS_URL, "kafka://bus")]);
+    let wrong = Settings::told(&environment(&also.collect::<Vec<_>>()), None);
+    assert_eq!(
+        variables(&wrong.expect_err("no broker")),
+        [name::EVENT_BUS_URL]
+    );
+}
+
 /// Components that nobody registers.
 #[derive(Debug)]
 struct Nothing;
@@ -73,11 +103,12 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
     assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
     assert_eq!(settings.store.connections, 10);
-    assert!(matches!(settings.bus.at, Broker::Nats(_)));
-    assert_eq!(settings.bus.name, "angzarr");
+    assert!(matches!(bus(&settings).at, Broker::Nats(_)));
+    assert_eq!(bus(&settings).name, "angzarr");
     assert_eq!(settings.logic_within, Duration::from_secs(30));
     assert_eq!(settings.stop_within, Duration::from_secs(20));
     assert_eq!(settings.handle_from, None, "the whole history");
+    assert_eq!(settings.taken_in_at, None);
     assert_eq!(log_level(&environment(&[])), tracing::Level::INFO);
 }
 
@@ -105,8 +136,8 @@ fn everything_can_be_set() {
     );
     let upcaster = process(&settings).upcaster.clone().expect("one");
     assert_eq!(upcaster.to_string(), "/run/angzarr/upcaster.sock");
-    assert!(matches!(settings.bus.at, Broker::RabbitMq(_)));
-    assert_eq!(settings.bus.name, "shop-2");
+    assert!(matches!(bus(&settings).at, Broker::RabbitMq(_)));
+    assert_eq!(bus(&settings).name, "shop-2");
     assert_eq!(settings.store.connections, 3);
     assert_eq!(settings.listen, "[::1]:1".parse().unwrap());
     assert_eq!(settings.management, "127.0.0.1:2".parse().unwrap());
@@ -141,6 +172,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
     let own = "ANGZARR_COORDINATOR_ADDRESS_STOCK";
     let wrong = told(&[
         (name::SOCKET, "component.sock"),
+        (name::COORDINATOR_SOCKET, "coordinator.sock"),
         (name::UPCASTER_SOCKET, "upcaster.sock"),
         (name::STORE_URL, "mysql://db/order"),
         (name::STORE_CONNECTIONS, "0"),
@@ -158,6 +190,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
     let wanted = [
         name::SOCKET,
         name::UPCASTER_SOCKET,
+        name::COORDINATOR_SOCKET,
         name::STORE_URL,
         name::STORE_CONNECTIONS,
         name::EVENT_BUS_URL,

@@ -11,7 +11,7 @@ engine := env("CONTAINER_ENGINE", "podman")
 # deploy/Containerfile; its other targets are `coordinator`, built twice, and
 # `scheduler-pod`. An
 # upcaster's is named after its component's.
-shop := "agg-order agg-order-upcaster agg-stock policy-order-deadline policy-order-stock policy-order-stock-upcaster projector-stock-reservations reactor-order-receipt"
+shop := "agg-order agg-order-upcaster agg-stock ingester-bank-payments policy-order-deadline policy-order-stock policy-order-stock-upcaster projector-stock-reservations reactor-order-receipt"
 
 default:
     @just --list deploy

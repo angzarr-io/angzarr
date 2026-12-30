@@ -69,6 +69,20 @@ async fn refused(command: &mut Command, what: &str) -> String {
     until("it says why", said).await
 }
 
+/// Why: an ingester's coordinator that lacks its socket ends with a sentence that says so,
+/// once the program has said what it is. A program that ends before it is asked never does,
+/// and whoever looks into the log is to find the setting there all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_socket_is_named_though_no_program_is_there() {
+    let lines = Lines::default();
+    let _runs = alone(&lines);
+    let named = |line: &String| line.contains("ANGZARR_COORDINATOR_SOCKET is not set");
+    until("the setting is named", async || {
+        lines.all().iter().any(named).then_some(())
+    })
+    .await;
+}
+
 /// Why: a password that was typed into the wrong place, or beside a mistake, would be
 /// read by everyone who reads the log; and what the program cannot use must end it, not
 /// have it wait for what never comes.
@@ -77,6 +91,7 @@ async fn a_wrong_setting_never_shows_a_password() {
     let url = "postgres://me:marker@db:5432/order";
     let variables = [
         "SOCKET",
+        "COORDINATOR_SOCKET",
         "EVENT_BUS_URL",
         "COORDINATOR_ADDRESS",
         "COORDINATOR_ADDRESS_STOCK",

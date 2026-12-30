@@ -365,6 +365,8 @@ pub(crate) enum Hosted {
     Projector(RemoteProjectorHandler),
     Reactor(RemoteReactorHandler),
     Upcaster(RemoteUpcaster),
+    /// Which angzarr calls nothing of: what it declares.
+    Ingester(Box<pb::ComponentDescriptor>),
 }
 
 /// One remote component under supervision.
@@ -658,7 +660,8 @@ impl Host {
     /// handler as the aggregate that its component owns (the kernel then
     /// dispatches that aggregate's commands, and its policies' steps into it,
     /// through the child: `Kernel::handle_any`); a policy or a reactor beside every
-    /// other of its source; a projector of its sources; and, last, an
+    /// other of its source; a projector of its sources; an ingester by what it
+    /// declares; and, last, an
     /// upcaster sidecar as the port its aggregate's inputs are upcast through
     /// (decision 14.39), which aggregate the caller registers first if it is
     /// in-process, by its last description if it has one (a refused one
@@ -689,6 +692,9 @@ impl Host {
                     registry.described_projector(handler.descriptor(), handler.clone())?;
                 }
                 Hosted::Reactor(handler) => register_reactor(registry, handler)?,
+                Hosted::Ingester(descriptor) => {
+                    registry.described_ingester(pb::ComponentDescriptor::clone(descriptor))?;
+                }
                 Hosted::Upcaster(_) => {}
             }
         }
@@ -702,9 +708,11 @@ impl Host {
         Ok(())
     }
 
-    /// Its remote components' names.
+    /// The names of its remote components that are called: all but an ingester.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        (self.aggregates.iter()).map(|component| component.name.as_str())
+        let called = |one: &&Supervised| !matches!(one.hosted, Hosted::Ingester(_));
+        let called = self.aggregates.iter().filter(called);
+        called.map(|component| component.name.as_str())
     }
 
     /// Stops supervising and stops every child: closes its stdin, waits up
@@ -861,7 +869,7 @@ pub(crate) fn described_well(
         })
 }
 
-/// `component`, of `kind`, registered through `link` by `descriptor`, its
+/// `component` registered through `link` by `descriptor`, its
 /// process's answer to `Describe`: the `first` is the one it is registered by; a
 /// later one replaces it, its registered aggregate's descriptor replaced whole
 /// ([`Description::replace`](angzarr_embedded::Description::replace)), under
@@ -869,17 +877,17 @@ pub(crate) fn described_well(
 /// registration kept, when the registry refuses it ([`HostError::Register`]) or
 /// it describes another component than the first did
 /// ([`HostError::DescriptorChanged`]: another name or kind), or a policy,
-/// projector or reactor declared otherwise ([`HostError::Rerouted`]), which the
-/// kernel runs it by for good.
+/// projector, reactor or ingester declared otherwise ([`HostError::Rerouted`]), which
+/// the kernel runs it by for good.
 pub(crate) fn registered_by(
-    (component, kind): (&str, ComponentKindConfig),
+    component: &str,
     link: &Link,
     descriptor: &pb::ComponentDescriptor,
     first: bool,
 ) -> Result<(), HostError> {
     let mut registered = link.registered();
     if !first {
-        same_component((component, kind), &registered.descriptor, descriptor)?;
+        same_component(component, &registered.descriptor, descriptor)?;
     }
     if let Some(description) = &registered.description {
         let replaced = description.replace(descriptor.clone());
@@ -893,11 +901,10 @@ pub(crate) fn registered_by(
 
 /// Refuses `described`, a restarted process's descriptor, unless it is of the same
 /// component as `registered`, the one that `component` was registered by: the same
-/// name and kind, and for a policy, a projector or a reactor, whose whole declaration
-/// (its inputs, its outputs, whether it is idempotent) is what it is run by, the same
-/// declaration.
+/// name and kind, and for any but an aggregate, whose whole declaration (its inputs, its
+/// outputs, whether it is idempotent) is what it is run by, the same declaration.
 fn same_component(
-    (component, kind): (&str, ComponentKindConfig),
+    component: &str,
     registered: &pb::ComponentDescriptor,
     described: &pb::ComponentDescriptor,
 ) -> Result<(), HostError> {
@@ -909,9 +916,11 @@ fn same_component(
             described: named(described),
         });
     }
-    use ComponentKindConfig::{Policy, Projector, Reactor};
-    let reader = matches!(kind, Policy | Projector | Reactor);
-    match reader && registered.kind != described.kind {
+    let replaced_whole = matches!(
+        described.kind,
+        Some(pb::component_descriptor::Kind::Aggregate(_))
+    );
+    match !replaced_whole && registered.kind != described.kind {
         true => Err(HostError::Rerouted {
             component: component.to_string(),
             kind: named(described),
@@ -1679,8 +1688,7 @@ impl Supervisor {
         if self.kind == ComponentKindConfig::Upcaster {
             return Ok(());
         }
-        let of = (self.aggregate.as_str(), self.kind);
-        registered_by(of, &self.link, descriptor, first)
+        registered_by(&self.aggregate, &self.link, descriptor, first)
     }
 
     /// Publishes `channel`, the running child `serving`, counting it, and

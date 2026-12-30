@@ -62,7 +62,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `sqlite-store-opener` | places and opens a project's SQLite event store under a caller-chosen file name |
 | `angzarr-embedded` | the in-process runtime (kernel) |
 | `angzarr-component-serve` | serves one component, or its upcaster, from a business program of its own, to the coordinator beside it |
-| `angzarr-component-serve-app` | test-only: the example shop, whose five components, and two upcasters, are a program each |
+| `angzarr-component-serve-app` | test-only: the example shop, whose six components, and two upcasters, are a program each |
 | `angzarr-component-serve-deadline-app` | test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-app` | starts an application written in Rust, with the usual choices made |
@@ -165,6 +165,20 @@ an application that runs already with `migrate=true`. How a policy sets an alarm
 aggregate takes it, is in [the scheduler's page](docs/intent/scheduler/scheduler-design.md),
 and is the same in one program and in many.
 
+**An ingester is a pod like the others**, a name and an image in the chart. Its author
+writes any program, which reads the outside source and hands facts in by the same
+generated client as in one program; only where the client gets its connection differs:
+
+```rust
+let coordinator = coordinator(std::env::var_os("ANGZARR_COORDINATOR_SOCKET"))?;
+let payments = BankPaymentsClient::new(coordinator);
+```
+
+Beside that it says what it is, by `Component::ingester` of angzarr-component-serve, whose
+documentation has a whole `main`. What the chart's `values.yaml` says of ingesters is worth
+reading first: how many copies, what a program does while its source is away, and what no
+health check can see.
+
 **What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
 the files of the tables, in the write-ahead log, in the log's archive and in backups. A
 plain `VACUUM` may leave some of them. To be rid of them, run this on the component's
@@ -183,9 +197,8 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 - *Wait for a handler.* A command with `HandleSync` is refused, since no handler runs in
   the aggregate's coordinator. Send it without, and read or subscribe to what the handler
   makes of it.
-- *Serve an ingester.* The program that serves a component refuses one. It refuses an
-  aggregate too that brings its upcaster within its own program: an upcaster is a program
-  beside it, `upcaster:` in the chart.
+- *Take an upcaster within an aggregate's own program.* It is a program beside it,
+  `upcaster:` in the chart.
 - *Tell a subscriber what another copy recorded.* With `replicas` above 1 for an
   aggregate, one hears only what the copy that it reached has recorded. Keep one copy of
   an aggregate that has subscribers, or read as well. Handlers miss nothing: they hear by
@@ -201,6 +214,7 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
   | calls that an aggregate has under way at once | 256 |
   | messages in a chain, from the first | 100 hops |
   | memory for the states of aggregates | none |
+  | how long the id of a fact from outside is known | 30 days |
 
   What can be set is in the chart's values, and in the table of
   `crates/angzarr-coordinator-app/src/settings.rs`.

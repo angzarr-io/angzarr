@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use angzarr_component_serve_app::bank::Bank;
 use angzarr_embedded::Time as _;
 use angzarr_embedded_host::TokioTime;
 
@@ -29,9 +30,11 @@ use crate::program::{Lines, Program, until};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
+const PAID: &str = "shop.v1.OrderPaid";
 const POLICY: &str = "policy-order-stock";
 const PROJECTOR: &str = "projector-stock-reservations";
 const REACTOR: &str = "reactor-order-receipt";
+const INGESTER: &str = "ingester-bank-payments";
 const SCHEDULER: &str = "agg-scheduler";
 
 /// `kubectl` in the shop's namespace, or in that of the servers.
@@ -223,6 +226,8 @@ struct Cluster {
     policy: SocketAddr,
     projector: SocketAddr,
     reactor: SocketAddr,
+    ingester: SocketAddr,
+    bank: Bank,
     written: Written,
     began: Instant,
 }
@@ -251,6 +256,8 @@ impl Cluster {
             policy: at("POLICY_MANAGEMENT"),
             projector: at("PROJECTOR_MANAGEMENT"),
             reactor: at("REACTOR_MANAGEMENT"),
+            ingester: at("INGESTER_MANAGEMENT"),
+            bank: Bank::at(given("BANK")),
             written: Written::followed(),
             began: Instant::now(),
         };
@@ -301,11 +308,31 @@ impl Cluster {
         assert_eq!(stream, wanted, "{item}, each once");
     }
 
+    /// The bank says that order `n` was paid, by a payment of the order's own number.
+    async fn is_paid(&self, n: u32) {
+        let (payment, order) = (format!("c-{n}"), id(n));
+        let paid = self.bank.is_paid(&payment, &order, n);
+        paid.await.expect("the bank is told");
+    }
+
+    /// Waits until each of `orders`, of which nothing else is recorded, is paid, once.
+    async fn each_is_paid_once(&self, orders: impl IntoIterator<Item = u32>) {
+        for n in orders {
+            let recorded = async || {
+                let events = self.callers.events(n).await;
+                events.filter(|events| !events.is_empty())
+            };
+            let recorded = until(&format!("order {n} is paid"), recorded).await;
+            assert_eq!(recorded, [PAID], "order {n}");
+        }
+    }
+
     /// No handler has given an event up, nor has the broker.
     async fn no_dead_letter(&self) {
         assert_eq!(dead_letters(self.policy, POLICY).await, 0);
         assert_eq!(dead_letters(self.projector, PROJECTOR).await, 0);
         assert_eq!(dead_letters(self.reactor, REACTOR).await, 0);
+        assert_eq!(dead_letters(self.ingester, INGESTER).await, 0);
         if self.broker == "rabbitmq" {
             let list = "exec rabbitmq-0 -- rabbitmqctl --quiet list_queues name messages";
             let list: Vec<&str> = list.split(' ').collect();
@@ -469,6 +496,51 @@ async fn a_reactor_killed_as_it_acts_repeats_none() {
     ));
 }
 
+/// Why (747, C-1297, C-1298): a payment that is lost or booked twice is money. The bank does
+/// not answer for a while, both programs of the ingester's pod are killed, the orders' pod is
+/// away, and at last the bank says all of it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_payment_is_recorded_once_whatever_is_away() {
+    let cluster = Cluster::with_new(&[INGESTER]).await;
+    let pays = async |orders: std::ops::RangeInclusive<u32>| {
+        for n in orders {
+            cluster.is_paid(n).await;
+        }
+    };
+    pays(9001..=9010).await;
+    cluster.each_is_paid_once(9001..=9010).await;
+    cluster.bank.is_closed(true).await.expect("told");
+    pays(9011..=9020).await;
+    // Its program stays, and asks again until that is back.
+    until("the ingester's program finds the bank closed", async || {
+        let log = kubectl("shop", &["logs", &format!("deployment/{INGESTER}")]);
+        (log.contains("the bank does not answer")).then_some(())
+    })
+    .await;
+    cluster.bank.is_closed(false).await.expect("told");
+    cluster.each_is_paid_once(9011..=9020).await;
+    assert_eq!(restarts(INGESTER), 0, "nothing of its pod has ended");
+
+    scaled("shop", "deployment/agg-order", 0).await;
+    pays(9021..=9030).await;
+    killed(INGESTER);
+    pays(9031..=9040).await;
+    scaled("shop", "deployment/agg-order", 1).await;
+    cluster.each_is_paid_once(9021..=9040).await;
+
+    pays(9001..=9041).await;
+    // The last on the statement, so all before it were read again.
+    cluster.each_is_paid_once([9041]).await;
+    cluster.each_is_paid_once(9001..=9040).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(&format!(
+        "41 payments of a bank's statement, the bank closed for a while, the ingester's pod \
+         killed, the orders' away, and 40 of them said twice: each recorded once; the \
+         ingester's programs started anew {} times",
+        restarts(INGESTER),
+    ));
+}
+
 /// What the broker holds for applications: its streams, or its queues.
 fn names(broker: &str) -> Vec<String> {
     if broker == "nats" {
@@ -595,11 +667,21 @@ fn released() -> bool {
     release.expect("the script runs").success()
 }
 
+/// Beside each order `n` of the release a payment is said for the order of this and `n`.
+const PAID_IN_RELEASE: u32 = 1_000_000;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_release_under_load_loses_nothing() {
     let cluster = Cluster::open().await;
     const ITEMS: [&str; 4] = ["sofa", "bench", "stool", "shelf"];
-    let components = ["agg-order", "agg-stock", POLICY, PROJECTOR, REACTOR];
+    let components = [
+        "agg-order",
+        "agg-stock",
+        POLICY,
+        PROJECTOR,
+        REACTOR,
+        INGESTER,
+    ];
     let running = || components.map(|component| pods("shop", component));
     let before = running();
     for item in ITEMS {
@@ -615,6 +697,7 @@ async fn a_release_under_load_loses_nothing() {
         let asked = Instant::now();
         cluster.callers.orders(n, item, n).await;
         longest = longest.max(asked.elapsed());
+        cluster.is_paid(PAID_IN_RELEASE + n).await;
         ordered.entry(item).or_default().push(n);
         n += 1;
         after += u32::from(release.is_finished());
@@ -631,6 +714,11 @@ async fn a_release_under_load_loses_nothing() {
             assert_eq!(until("the order is read", read).await, [PLACED], "{n}");
         }
     }
+    let caught_up = over.elapsed();
+    // Both copies of the ingester read the statement for a moment. The one that is second is
+    // started again, which Kubernetes takes its time for.
+    let paid = PAID_IN_RELEASE + 100..PAID_IN_RELEASE + n;
+    cluster.each_is_paid_once(paid).await;
     for (before, after) in before.iter().zip(running()) {
         assert!(
             before.is_disjoint(&after),
@@ -638,7 +726,6 @@ async fn a_release_under_load_loses_nothing() {
         );
     }
     cluster.no_dead_letter().await;
-    let caught_up = over.elapsed();
     // Less than either broker takes to give up a copy, or holds back what one gave back.
     assert!(caught_up < Duration::from_secs(20), "{caught_up:?}");
     // A call that goes to a pod that is gone is not refused: it waits for a minute.
@@ -653,7 +740,7 @@ async fn a_release_under_load_loses_nothing() {
     cluster.shown(&format!(
         "every pod replaced by a release under {count} orders, none of which waited longer \
          than {longest} ms: all reserved within {caught_up}s of it, each once, every stream \
-         shown in its order, no dead letter, and each old pod gone within {}s",
+         shown in its order, as many payments each recorded once, no dead letter, and each old pod gone within {}s",
         ended.as_secs(),
     ));
 }

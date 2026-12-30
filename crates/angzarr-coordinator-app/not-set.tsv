@@ -5,7 +5,7 @@
 # listed here, and for one listed that is used, or is gone (scripts/sidecar-settings.py).
 AppBuilder.retry_on	Missing: a failed event is tried again after 1 s, up to every 120 s.
 AppBuilder.suspend_after	Missing: a handler is suspended at 128 streams that fail; in one program angzarr.yaml sets it.
-AppBuilder.ingested_ids_within	No pod runs an ingester yet; in one program its host sets it, 30 days until then.
+AppBuilder.ingested_ids_within	Missing: an ingester's ids are known for 30 days; in one program its host sets it.
 AppBuilder.ingested_ids_for_ever	As AppBuilder.ingested_ids_within.
 AppBuilder.snapshot_policy	Missing: a snapshot is kept every 100 events; in one program angzarr.yaml sets it.
 AppBuilder.put_back_after	Missing: an operator puts each dead letter back himself.

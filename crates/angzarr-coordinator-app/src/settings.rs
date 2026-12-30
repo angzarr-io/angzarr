@@ -1,13 +1,14 @@
 //! What the program is told, in environment variables: read once, at its start, by
-//! the program alone. Four have to be given; every other has a default. All that is
+//! the program alone. Three have to be given; every other has a default. All that is
 //! wrong is told at once ([`Settings::told`]).
 //!
 //! | Variable | What | Unless it is set |
 //! |---|---|---|
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
 //! | `ANGZARR_UPCASTER_SOCKET` | Where the component's upcaster serves, written as `ANGZARR_SOCKET` is: a second process, which nothing waits for but what is of an old form, and a handler's events until it has once been there | there is no upcaster |
+//! | `ANGZARR_COORDINATOR_SOCKET` | Where the coordinator takes in what an ingester's program hands it: the absolute path of a socket of its own, as the program is told, in a directory that both share. No port offers that | nobody can hand anything in; an ingester's has to be set |
 //! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database`. The connection is not encrypted | has to be set |
-//! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
+//! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set, but for an ingester, whose facts go by gRPC alone: its coordinator lets go of the broker that it is given as soon as it knows what it is beside |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
 //! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
 //! | `ANGZARR_LISTEN` | Where ordinary calls are answered | `0.0.0.0:50051` |
@@ -37,7 +38,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,7 @@ use crate::secret::{self, Nats, Secret};
 pub mod name {
     pub const SOCKET: &str = "ANGZARR_SOCKET";
     pub const UPCASTER_SOCKET: &str = "ANGZARR_UPCASTER_SOCKET";
+    pub const COORDINATOR_SOCKET: &str = "ANGZARR_COORDINATOR_SOCKET";
     pub const STORE_URL: &str = "ANGZARR_STORE_URL";
     pub const EVENT_BUS_URL: &str = "ANGZARR_EVENT_BUS_URL";
     pub const COORDINATOR_ADDRESS: &str = "ANGZARR_COORDINATOR_ADDRESS";
@@ -74,8 +76,11 @@ pub mod name {
 #[derive(Debug)]
 pub struct Settings {
     pub of: Of,
+    /// Where an ingester's program hands its facts in; none, nowhere.
+    pub taken_in_at: Option<PathBuf>,
     pub store: Store,
-    pub bus: Bus,
+    /// None: none was given, which only an ingester does without.
+    pub bus: Option<Bus>,
     pub addresses: Addresses,
     pub listen: SocketAddr,
     pub management: SocketAddr,
@@ -181,12 +186,18 @@ impl Settings {
             wrong: Vec::new(),
         };
         let is_inside = inside.is_some();
-        let of = match inside {
-            Some(inside) => Some(Of::Inside(inside)),
-            None => process(&mut from).map(Of::Process),
+        let (of, taken_in_at) = match inside {
+            Some(inside) => (Some(Of::Inside(inside)), None),
+            None => (process(&mut from).map(Of::Process), taken_in_at(&mut from)),
         };
         let store = store(&mut from);
-        let bus = bus(&mut from);
+        // Whether it is an ingester, its program says later.
+        let may_do_without = from.set(name::COORDINATOR_SOCKET).is_some() && !is_inside;
+        let has_none = may_do_without && from.set(name::EVENT_BUS_URL).is_none();
+        let bus = match has_none {
+            true => Some(None),
+            false => bus(&mut from).map(Some),
+        };
         let (addresses, wrong) = Addresses::told(told);
         from.wrong.extend(wrong);
         let mut listener = |variable, default| {
@@ -209,6 +220,7 @@ impl Settings {
         let all = (|| {
             Some(Settings {
                 of: of?,
+                taken_in_at,
                 store: store?,
                 bus: bus?,
                 addresses,
@@ -274,6 +286,13 @@ fn process(from: &mut Reading<'_>) -> Option<Process> {
     Some(Process {
         place: own?,
         upcaster,
+    })
+}
+
+/// Where an ingester's program hands its facts in, if anywhere.
+fn taken_in_at(from: &mut Reading<'_>) -> Option<PathBuf> {
+    from.if_set((name::COORDINATOR_SOCKET, Asked::Socket), |value| {
+        Some(PathBuf::from(value)).filter(|path| path.is_absolute())
     })
 }
 

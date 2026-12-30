@@ -1,8 +1,9 @@
 //! `angzarr-coordinator`: the coordinator beside one business process. It asks the
-//! process what it is, an aggregate, a policy, a projector or a reactor, and
-//! coordinates that: it stores an aggregate's events in Postgres and publishes them, or
-//! brings a handler the events it handles and sends what it answers. One program for every kind, told where
-//! things are by its environment (src/settings.rs).
+//! process what it is, an aggregate, a policy, a projector, a reactor or an ingester, and
+//! coordinates that: it stores an aggregate's events in Postgres and publishes them,
+//! brings a handler the events it handles and sends what it answers, or takes in the facts
+//! that an ingester's program hands it, on a socket of the pod alone, and sends them on.
+//! One program for every kind, told where things are by its environment (src/settings.rs).
 //!
 //! ```text
 //! angzarr-coordinator            runs, until SIGTERM
@@ -13,7 +14,8 @@
 //!
 //! **Health** is `grpc.health.v1`, on both ports: `angzarr-liveness` once the ports are
 //! open, `angzarr-readiness` while the business process is attached and the program does
-//! not stop. A broker that is away changes neither: commands are accepted without it.
+//! not stop. A broker that is away changes neither: commands are accepted without it, and an
+//! ingester needs none.
 //! On the management port alone, `angzarr-component-liveness` and `angzarr-upcaster-liveness`
 //! are down while the business process, or its upcaster, hangs: for the liveness probe of
 //! that one's own container.

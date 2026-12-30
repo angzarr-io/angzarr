@@ -4,6 +4,7 @@ use super::*;
 fn samples() -> Vec<Box<dyn Diagnostic>> {
     let asked = [
         Asked::Place,
+        Asked::Socket,
         Asked::Postgres,
         Asked::PostgresParameter,
         Asked::PostgresPlain,
@@ -33,6 +34,9 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         },
         AppError::AggregateHandlesNone {
             component: "order".to_string(),
+        },
+        AppError::IngesterHandlesNone {
+            component: "payments".to_string(),
         },
         AppError::bus(&fmt::Error),
         AppError::system(&fmt::Error),

@@ -94,6 +94,11 @@ FROM runtime AS shop-agg-stock
 COPY --from=shop-build /src/target/release/agg-stock /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/agg-stock"]
 
+# With the bank that it reads, no part of the application, as the printer below.
+FROM runtime AS shop-ingester-bank-payments
+COPY --from=shop-build /src/target/release/ingester-bank-payments /src/target/release/bank /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/ingester-bank-payments"]
+
 FROM runtime AS shop-policy-order-deadline
 COPY --from=shop-build /src/target/release/policy-order-deadline /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/policy-order-deadline"]

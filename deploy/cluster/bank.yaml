@@ -1,0 +1,33 @@
+# For the slice's test alone: the bank whose statement the shop's ingester reads, a machine
+# outside the application. The test tells it what was paid, and has it close, on a NodePort.
+# Its statement is in its memory. scripts/deploy-shop.sh writes the image's tag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bank
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bank
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bank
+    spec:
+      containers:
+        - name: bank
+          image: ghcr.io/angzarr-io/angzarr-shop-ingester-bank-payments:TAG
+          imagePullPolicy: IfNotPresent
+          command: [/usr/local/bin/bank]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bank
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: bank
+  ports:
+    - { port: 9200, nodePort: 30066 }

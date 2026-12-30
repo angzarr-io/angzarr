@@ -115,8 +115,9 @@ The client is cloned freely, and any number of tasks may send by it. A feed is r
 asked for the same feed, as two copies of the program in a release, the second to send is refused, nothing of its call is saved, and it
 asks again. Facts are handed in one at a time; a record that is two facts sends the first without the feed and the last with it.
 In one program its coordinator is the application's own: the host registers the ingester by its generated descriptor alone
-(`Registry::described_ingester`), and makes the client over `App::ingester`. In an author's own tests `testing::Intake` stands for it. A
-coordinator in a pod of the ingester's own is *(planned)*. `Components` has no field for an ingester, and the scaffold writes no file.
+(`Registry::described_ingester`), and makes the client over `App::ingester`. In an author's own tests `testing::Intake` stands for it. In a pod of
+its own the program makes the same client over `angzarr_component_serve::coordinator`, the socket of the coordinator beside it, and says
+what it is by `Component::ingester` `[proposed]`; nothing else in it differs. `Components` has no field for an ingester, and the scaffold writes no file.
 
 In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
 them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.

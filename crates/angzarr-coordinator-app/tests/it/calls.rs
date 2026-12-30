@@ -37,10 +37,10 @@ const ANOTHERS: Stands = Refused {
     because: "the admin application serves it, and not a coordinator",
 };
 
-const NO_INGESTER_YET: Stands = Refused {
+const ON_NO_PORT: Stands = Refused {
     with: "Unimplemented",
-    because: "no coordinator takes in what a feed brings yet; once one does, on its pod's own \
-              socket and never on a port",
+    because: "only an ingester's own program hands facts in, on the socket of its pod, where it \
+              works (tests/it/payments.rs)",
 };
 
 /// A delete, by the build of the program: refused `with` this in the ordinary one.
@@ -85,8 +85,8 @@ pub const CALLS: [(&str, Stands); 25] = [
     ("ReadinessAdminService.GetComponentReadiness", Works),
     ("ReadinessAdminService.GetRuntimeReadiness", Works),
     ("ReadinessAdminService.CatchUp", Works),
-    ("IngestService.Position", NO_INGESTER_YET),
-    ("IngestService.Ingest", NO_INGESTER_YET),
+    ("IngestService.Position", ON_NO_PORT),
+    ("IngestService.Ingest", ON_NO_PORT),
     ("AdminRegistryService.RegisterAdmin", ANOTHERS),
     ("AdminRegistryService.DeregisterAdmin", ANOTHERS),
     ("AdminRegistryService.ListAdminRegistrations", ANOTHERS),

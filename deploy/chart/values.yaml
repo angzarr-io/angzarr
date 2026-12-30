@@ -31,13 +31,15 @@
 #   reactor-order-receipt:
 #     image: registry.example/shop-reactor-order-receipt:1.4.0
 #     handleFrom: "2027-01-01T00:00:00Z"
+#   ingester-bank-payments:
+#     image: registry.example/shop-ingester-bank-payments:1.4.0
 #
 # Warning: a policy or a reactor without `handleFrom` handles all of history. One that
 # is added to an application that has run mails every old receipt, sends every old
 # command, as soon as the stream of each has a new event; nothing prevents it. Give it
 # the date and time, with its zone, of its first installation, and never another after
 # that. A new application needs none. A projector shows the whole history and takes
-# none, nor does an aggregate: its coordinator says so and does not run.
+# none, nor does an aggregate or an ingester: its coordinator says so and does not run.
 #
 # With more than one of `replicas`, whoever subscribes to an aggregate hears only what
 # the copy that it reached has recorded, and nothing says that something is missing.
@@ -63,7 +65,28 @@
 # half a minute, as one that cannot start is, the program is restarted too, which had no
 # work without it.
 #
-# Not served yet: an ingester.
+# An ingester's program is called by nobody: it reads its source, and hands in what it read
+# to the coordinator in its pod, by a socket, ANGZARR_COORDINATOR_SOCKET. No port takes
+# that. The facts go on to the other pods by gRPC and need no broker: with that away they
+# are recorded all the same.
+#   - Let the program serve first, and wait for its source inside, asking it again, instead
+#     of ending. After a restart its coordinator sends the facts that it confirmed only once
+#     the program has said what it is. One that ends at once because its source is away
+#     keeps them waiting for as long as that lasts, and a release stands still, for the new
+#     pod is never ready. And Kubernetes waits longer each time before it starts a program
+#     again, up to five minutes.
+#   - A program that hangs is restarted as any other. That tells of its process alone:
+#     whether it still reads its source, angzarr cannot know. Watch for facts that stop.
+#   - Keep one copy of one that reads a feed by its place. A release has two for a moment:
+#     the one that is second with a line is told ANGZARR_REASON_POSITION_MOVED, ends, and
+#     reads on from where the feed stands. Nothing is recorded twice. What a copy had taken
+#     in as it ended, the other sends on, at the latest ten seconds or so later.
+#   - One that is called, by a webhook, may have several copies. The Service of its name is
+#     the coordinator's: make one of your own, with `selector:
+#     {app.kubernetes.io/name: ingester-<name>}`, to a port of the program's. 50051 to
+#     50053 are taken in the pod.
+#   - The id of a fact is known for 30 days. One that the source says again later, for the
+#     same stream, its aggregate still knows; for another stream it is recorded again.
 components: {}
 
 # true: the application has alarms. A policy sets one ("tell this order when 15 minutes

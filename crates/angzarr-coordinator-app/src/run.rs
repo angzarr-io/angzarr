@@ -24,11 +24,12 @@ use tokio::sync::{mpsc, watch};
 use crate::bus::{self, Joined};
 use crate::deletes::Deletes;
 use crate::drained;
-use crate::error::AppError;
+use crate::error::{AppError, Asked, Wrong};
 use crate::hangs;
 use crate::inside::{Beside, Inside};
+use crate::intake::Intake;
 use crate::not_yet::NotYet;
-use crate::settings::{Of, Process, Settings};
+use crate::settings::{Of, Process, Settings, name};
 use crate::store;
 
 /// How long each may take that is let go of when the time for a stop is over: the ports,
@@ -49,12 +50,28 @@ const VERSION: &str = include_str!("../../../VERSION");
 /// An application of the one component, or of those inside.
 type Coordinator = Arc<App<Arc<PostgresStore>>>;
 
+/// How the component has its work.
+#[derive(Clone, Copy)]
+enum Has<'a> {
+    /// From whoever calls it, an aggregate.
+    Callers,
+    /// From the events of these aggregates.
+    Events(&'a [String]),
+    /// From an outside source, which its own program reads.
+    Source,
+}
+
 /// The application started, whether it has callers, as an aggregate has, and what runs
 /// beside it.
 struct Started {
     app: Coordinator,
     is_called: bool,
     beside: Beside,
+}
+
+/// An ingester's coordinator was given no socket for its program.
+fn no_socket() -> Report {
+    report(Wrong::new(name::COORDINATOR_SOCKET, None, Asked::Socket))
 }
 
 fn report(error: impl Diagnostic) -> Report {
@@ -131,12 +148,31 @@ struct Ports {
 /// What is let go of when the program ends.
 struct Opened {
     pool: PgPool,
-    joined: Joined,
+    /// Where an ingester's program hands in; none once it is known that it is none.
+    intake: Option<Intake>,
+    /// None where none was given, and once it is known that the component needs none.
+    joined: Option<Joined>,
     /// Once it is known what is sent as.
     sending: Option<Sending>,
 }
 
 impl Opened {
+    /// What `settings` say of it, each opened or waited for.
+    async fn by(settings: &Settings, on: &On) -> Result<Opened, Report> {
+        // Before anything that takes time: the program beside this one calls as it starts.
+        let intake = intake(settings, on).await?;
+        let joined = match &settings.bus {
+            Some(bus) => Some(bus::joined(bus, Arc::clone(&on.time)).await?),
+            None => None,
+        };
+        Ok(Opened {
+            pool: store::pool(&settings.store),
+            intake,
+            joined,
+            sending: None,
+        })
+    }
+
     /// `telemetry` sent from here on if it has its name already; else handed back.
     fn sends_named(&mut self, telemetry: Option<Telemetry>) -> Option<Telemetry> {
         let telemetry = telemetry?;
@@ -151,8 +187,43 @@ impl Opened {
     fn sends(&mut self, telemetry: Telemetry, name: &str) {
         let version = Some(VERSION.trim());
         let sending = telemetry.begin(Service { name, version });
-        self.joined.measured(sending.metrics());
+        if let Some(joined) = &mut self.joined {
+            joined.measured(sending.metrics());
+        }
         self.sending = Some(sending);
+    }
+
+    /// The broker, of a component that needs one.
+    ///
+    /// # Errors
+    ///
+    /// None was given.
+    fn joined(&mut self) -> Result<&mut Joined, Report> {
+        let none = || report(Wrong::new(name::EVENT_BUS_URL, None, Asked::Broker));
+        self.joined.as_mut().ok_or_else(none)
+    }
+
+    /// The broker let go of, by a component that needs none, `within` that time.
+    async fn leaves_broker(&mut self, within: Duration) {
+        if let Some(joined) = self.joined.take() {
+            joined.left(within).await;
+        }
+    }
+
+    /// The socket of the ingester's program closed.
+    async fn takes_no_more(&mut self) {
+        if let Some(intake) = self.intake.take()
+            && let Err(error) = intake.closed(LAST).await
+        {
+            tracing::warn!(why = %error, "the ingester's socket did not close well");
+        }
+    }
+
+    /// What `app`'s ingester `name` is handed is taken in from here on.
+    fn takes_in(&self, app: &Coordinator, name: &str) -> Result<(), Report> {
+        let intake = self.intake.as_ref().ok_or_else(no_socket)?;
+        intake.answers(app.ingester(name).map_err(report)?);
+        Ok(())
     }
 }
 
@@ -184,13 +255,9 @@ pub async fn run(
     let (rerouted, mut refused) = mpsc::unbounded_channel();
     let component = Component::of(&settings, &on, rerouted);
     let is_drained = drained_port(&settings).await?;
-    // The two ports last: nothing after them ends the program but by a stop.
-    let mut opened = Opened {
-        pool: store::pool(&settings.store),
-        joined: bus::joined(&settings.bus, on.time.clone()).await?,
-        sending: None,
-    };
+    let mut opened = Opened::by(&settings, &on).await?;
     let unnamed = opened.sends_named(telemetry);
+    // The two ports last: nothing after them ends the program but by a stop.
     let ports = ports(&settings, &on, &component.conditions()).await?;
     component.hangs_told(&ports.management, &on.spawn).await;
     let mut coordinator = None;
@@ -244,8 +311,23 @@ async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report
     Ok(is_drained)
 }
 
+/// The socket at which `settings` have an ingester's program hand its facts in, if any.
+async fn intake(settings: &Settings, on: &On) -> Result<Option<Intake>, Report> {
+    let Some(at) = &settings.taken_in_at else {
+        if let Of::Process(_) = settings.of {
+            // Known before its program says that it is one, which it may end too soon to do.
+            let variable = name::COORDINATOR_SOCKET;
+            tracing::info!("{variable} is not set, so an ingester could not run here");
+        }
+        return Ok(None);
+    };
+    let bound = Intake::bound(at, Arc::clone(&on.spawn), Arc::clone(&on.time)).await;
+    bound.map(Some)
+}
+
 /// The business process about to be attached to. One that comes back declared
-/// otherwise (another input or output, or a reactor that is idempotent no more) is a release that only a new start takes, which is told to `rerouted`.
+/// otherwise (another input or output, or a reactor that is idempotent no more) is a release
+/// that only a new start takes, which is told to `rerouted`.
 fn attaching(
     process: &Process,
     settings: &Settings,
@@ -325,18 +407,48 @@ fn handling_from(
             Ok(builder.component_handles_from(component, from))
         }
         Some(Kind::Projector(_)) => Err(report(AppError::ProjectorHandlesAll { component })),
+        Some(Kind::Ingester(_)) => Err(report(AppError::IngesterHandlesNone { component })),
         _ => Err(report(AppError::AggregateHandlesNone { component })),
     }
 }
 
-/// The aggregates whose events the component handles; none for an aggregate, which
-/// handles its own commands alone.
-fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
-    match descriptor.kind.as_ref()? {
-        Kind::Policy(policy) => Some(&policy.input_aggregates),
-        Kind::Projector(projector) => Some(&projector.input_aggregates),
-        Kind::Reactor(reactor) => Some(&reactor.input_aggregates),
-        _ => None,
+impl Has<'_> {
+    /// As the component of `descriptor` does.
+    fn of(descriptor: &ComponentDescriptor) -> Has<'_> {
+        match &descriptor.kind {
+            Some(Kind::Policy(policy)) => Has::Events(&policy.input_aggregates),
+            Some(Kind::Projector(projector)) => Has::Events(&projector.input_aggregates),
+            Some(Kind::Reactor(reactor)) => Has::Events(&reactor.input_aggregates),
+            Some(Kind::Ingester(_)) => Has::Source,
+            _ => Has::Callers,
+        }
+    }
+
+    fn is_called(self) -> bool {
+        matches!(self, Has::Callers)
+    }
+
+    /// `registry` told where the aggregates of other pods are, as `settings` say: those
+    /// whose events it is brought, and whichever others it sends to.
+    fn finds_others(
+        self,
+        registry: &mut Registry,
+        settings: &Settings,
+        on: &On,
+    ) -> Result<(), Report> {
+        let addresses = settings.addresses.clone();
+        let at = move |aggregate: &str| addresses.of(aggregate);
+        let elsewhere = Elsewhere::at(at, on.time.clone());
+        let inputs = match self {
+            Has::Events(inputs) => inputs,
+            Has::Callers | Has::Source => &[],
+        };
+        for aggregate in inputs {
+            let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
+            remote.map_err(report)?;
+        }
+        registry.others(elsewhere.others()).map_err(report)?;
+        Ok(())
     }
 }
 
@@ -356,24 +468,17 @@ async fn started(
     let (host, beside) = component.registered(&mut registry, tables).await?;
     let descriptor = registry.descriptors().first().cloned();
     let descriptor = descriptor.ok_or_else(|| report(AppError::NothingInside))?;
-    let inputs = inputs(&descriptor);
+    let has = Has::of(&descriptor);
     if let Some(telemetry) = telemetry {
         // An aggregate's service, by which the others find it too (src/addresses.rs).
-        let name = match inputs {
-            None => format!("agg-{}", descriptor.name),
-            Some(_) => descriptor.name.clone(),
+        let name = match has.is_called() {
+            true => format!("agg-{}", descriptor.name),
+            false => descriptor.name.clone(),
         };
         opened.sends(telemetry, &name);
     }
-    if inputs.is_some() || is_inside {
-        let addresses = settings.addresses.clone();
-        let at = move |aggregate: &str| addresses.of(aggregate);
-        let elsewhere = Elsewhere::at(at, on.time.clone());
-        for aggregate in inputs.unwrap_or_default() {
-            let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
-            remote.map_err(report)?;
-        }
-        registry.others(elsewhere.others()).map_err(report)?;
+    if is_inside || !has.is_called() {
+        has.finds_others(&mut registry, settings, on)?;
     }
     let builder = App::builder(store, registry, on.time.clone())
         .host(host)
@@ -385,26 +490,45 @@ async fn started(
         Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
         None => builder,
     };
-    let builder = match inputs {
-        None => builder
-            .publish_to(Arc::clone(&opened.joined.publishes))
-            .exposed(Exposure::new([(descriptor.name.as_str(), Reach::Ip)])),
-        Some(inputs) => {
-            let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-            builder.fed_by(&inputs, Arc::clone(&opened.joined.feeds))
-        }
-    };
-    let app = builder.start().await.map_err(report)?;
-    if inputs.is_some() {
-        opened.joined.watch(descriptor.name.clone());
+    let builder = has_its_work(builder, has, &descriptor.name, opened).await?;
+    let app = Arc::new(builder.start().await.map_err(report)?);
+    if let Has::Source = has {
+        opened.takes_in(&app, &descriptor.name)?;
     }
     let kind = angzarr_embedded::kind_of(&descriptor).as_str_name();
     tracing::info!(component = descriptor.name, kind, "started");
     Ok(Started {
-        app: Arc::new(app),
-        is_called: inputs.is_none(),
+        app,
+        is_called: has.is_called(),
         beside,
     })
+}
+
+/// `builder` with the component `name` joined to where it `has` its work from: the broker,
+/// which an ingester has nothing to do with, or the socket of its program, which only an
+/// ingester has.
+async fn has_its_work(
+    builder: AppBuilder<Arc<PostgresStore>>,
+    has: Has<'_>,
+    name: &str,
+    opened: &mut Opened,
+) -> Result<AppBuilder<Arc<PostgresStore>>, Report> {
+    if let Has::Source = has {
+        opened.leaves_broker(Duration::ZERO).await;
+        let there = opened.intake.is_some();
+        return there.then_some(builder).ok_or_else(no_socket);
+    }
+    if let Some(intake) = opened.intake.take() {
+        intake.closed(Duration::ZERO).await?;
+    }
+    let joined = opened.joined()?;
+    let Has::Events(inputs) = has else {
+        let builder = builder.publish_to(Arc::clone(&joined.publishes));
+        return Ok(builder.exposed(Exposure::new([(name, Reach::Ip)])));
+    };
+    let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+    joined.watch(name.to_string());
+    Ok(builder.fed_by(&inputs, Arc::clone(&joined.feeds)))
 }
 
 /// `app` served, on the connections that are open too: its component's callers on the
@@ -431,7 +555,7 @@ fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
 async fn stopped(
     app: Option<&Coordinator>,
     ports: Ports,
-    opened: Opened,
+    mut opened: Opened,
     (within, time): (Duration, &dyn Time),
 ) {
     let began = time.steady();
@@ -447,6 +571,8 @@ async fn stopped(
     if let Some(app) = app {
         app.shutdown(left()).await;
     }
+    // After the application, which tells an ingester's program that it stops.
+    opened.takes_no_more().await;
     let closing = match closed {
         Some(closed) => closed,
         None => closing.await,
@@ -457,7 +583,7 @@ async fn stopped(
     if let Err(error) = closing {
         tracing::warn!(why = %error, "a port did not close well");
     }
-    opened.joined.left(left()).await;
+    opened.leaves_broker(left()).await;
     // At once with the database, of which nothing more is measured.
     let last = async {
         if let Some(sending) = opened.sending {

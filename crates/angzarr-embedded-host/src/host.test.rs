@@ -1422,10 +1422,7 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 fn a_restarted_child_must_describe_the_same_component() {
     use pb::component_descriptor::Kind;
     use pb::ComponentKind::{Aggregate, Policy, Projector};
-    use ComponentKindConfig::{
-        Aggregate as AggregateKind, Policy as PolicyKind, Projector as ProjectorKind,
-    };
-    let same = |kind, first: &_, again: &_| same_component(("order", kind), first, again).is_ok();
+    let same = |first: &_, again: &_| same_component("order", first, again).is_ok();
     let aggregate = described(Aggregate);
     let rebuilt = pb::ComponentDescriptor {
         rules_version: "1.5.0".to_string(),
@@ -1436,24 +1433,24 @@ fn a_restarted_child_must_describe_the_same_component() {
         })),
         ..aggregate.clone()
     };
-    assert!(same(AggregateKind, &aggregate, &rebuilt));
+    assert!(same(&aggregate, &rebuilt));
     let renamed = pb::ComponentDescriptor {
         name: "other".to_string(),
         ..aggregate.clone()
     };
-    assert!(!same(AggregateKind, &aggregate, &renamed));
+    assert!(!same(&aggregate, &renamed));
     let rekinded = described(Policy);
-    assert!(!same(AggregateKind, &aggregate, &rekinded));
+    assert!(!same(&aggregate, &rekinded));
 
     let policy = described(Policy);
     let rebuilt = pb::ComponentDescriptor {
         rules_version: "1.5.0".to_string(),
         ..policy.clone()
     };
-    assert!(same(PolicyKind, &policy, &rebuilt));
+    assert!(same(&policy, &rebuilt));
     let mut resourced = policy.clone();
     policy_of(&mut resourced).input_aggregates = vec!["cart".to_string()];
-    assert!(!same(PolicyKind, &policy, &resourced));
+    assert!(!same(&policy, &resourced));
 
     let projector = described(Projector);
     let more = pb::ComponentDescriptor {
@@ -1462,8 +1459,8 @@ fn a_restarted_child_must_describe_the_same_component() {
         })),
         ..projector.clone()
     };
-    assert!(same(ProjectorKind, &projector, &projector.clone()));
-    assert!(!same(ProjectorKind, &projector, &more));
+    assert!(same(&projector, &projector.clone()));
+    assert!(!same(&projector, &more));
 }
 
 /// A restarted child describing another component is not registered, and

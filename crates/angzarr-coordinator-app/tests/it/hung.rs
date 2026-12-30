@@ -6,7 +6,7 @@ use angzarr_embedded::v1::RuntimeCondition;
 
 use crate::callers::says;
 use crate::program::{Program, health, until};
-use crate::world::{Broker, World};
+use crate::world::{Broker, PAYMENTS, World};
 
 const COMPONENT: &str = "angzarr-component-liveness";
 const UPCASTER: &str = "angzarr-upcaster-liveness";
@@ -64,6 +64,39 @@ async fn whoever_runs_a_program_that_hangs_is_told_which() {
     told(true, true, true).await;
     assert_eq!(world.reserved("lamp", 2).await, [1, 1]);
     drop(upcaster);
+    world.close().await;
+}
+
+/// C-2560 with the shop's ingester, whose program is called for no work: it hangs, is told
+/// of, and is well once it goes on.
+///
+/// Why: nobody waits for an ingester. One that stands still is payments that nobody hears
+/// of, and only this says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ingesters_program_that_hangs_is_told_of_too() {
+    let mut world = World::open("hung_ingester", Broker::nats()).await;
+    // One that has nothing to say.
+    let bank = crate::ports::free();
+    let (_runs, _) = crate::payments::bank(bank).await;
+    let told_of = vec![("BANK", bank.to_string())];
+    world.adds(PAYMENTS, PAYMENTS, told_of).await;
+    let at = world.management(PAYMENTS);
+    let told = async |world: &mut World, well: bool| {
+        until("it is told of", async || {
+            if well {
+                world.tended(PAYMENTS);
+            }
+            health(at, COMPONENT).await.filter(|told| *told == well)
+        })
+        .await;
+    };
+    told(&mut world, true).await;
+    hangs(world.process(PAYMENTS), true);
+    told(&mut world, false).await;
+    assert_eq!(health(at, "angzarr-liveness").await, Some(true));
+    hangs(world.process(PAYMENTS), false);
+    told(&mut world, true).await;
+    world.kill(PAYMENTS);
     world.close().await;
 }
 

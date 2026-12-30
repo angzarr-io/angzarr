@@ -4,6 +4,7 @@
 # that a library refused the program with has that library's message, never one here.
 
 setting-place = { $variable } is "{ $value }": it takes the absolute path of the socket that the business process serves, as /run/angzarr/component.sock, or its host and port, as 127.0.0.1:50050
+setting-socket = { $variable } is "{ $value }": an ingester's coordinator needs it, and it takes the absolute path of a socket that the coordinator makes and the ingester's program is told too, as /run/angzarr/coordinator/coordinator.sock
 setting-postgres = { $variable } is missing, or no address of a Postgres database: it takes one of this component's own, as postgres://user:password@host:5432/database, in which a character of a password that means something in an address is written by its code, as %2F for a slash
 setting-postgres-parameter = { $variable } has a parameter that is not known: after its question mark it takes statement-cache-capacity, host, hostaddr, port, dbname, user, password, application_name and options
 setting-postgres-plain = { $variable } asks for an encrypted connection, by sslmode or a certificate, and this program cannot encrypt what it sends to Postgres: take that out of the address, and let the database be reached over a closed network only
@@ -21,6 +22,7 @@ operators-call = this port, that of commands and facts, takes no { $call } but t
 migrations-pending = the database lacks { $pending } of this program's migrations, and it is updated only on request: run `{ $program } migrate` with the same ANGZARR_STORE_URL once, then start this again
 handle-from-projector = ANGZARR_HANDLE_FROM is set for "{ $component }", a projector, which takes no start time: it shows the whole history, and would lack all that is older. Take the setting away
 handle-from-aggregate = ANGZARR_HANDLE_FROM is set for "{ $component }", an aggregate, which takes no start time: it handles no other component's events. Take the setting away
+handle-from-ingester = ANGZARR_HANDLE_FROM is set for "{ $component }", an ingester, which takes no start time: it handles no events, and where a feed begins is its program's to say. Take the setting away
 bus-not-connected = the event bus has not been reached since the start: it is tried on, and nothing that is recorded is lost
 nothing-inside = this program has no component in it, so there is nothing to run: whoever builds it has to register one
 migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `{ $program } migrate` goes on from there

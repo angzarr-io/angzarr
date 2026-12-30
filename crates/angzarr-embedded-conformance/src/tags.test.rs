@@ -182,10 +182,10 @@ const UNBOUND_OVER_POSTGRES: Tag = Tag {
 };
 
 /// What the coordinator's own program sends to a collector, and says of its broker and of
-/// the upcaster beside it.
+/// the upcaster beside it, and where an ingester's takes in.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     name: "unbound_coordinator_program",
-    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, upcaster.rs, with the example shop's upcasters, and hung.rs, with a program that hangs; angzarr-component-serve's serve.rs holds a long command (C-2562)",
+    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, upcaster.rs, with the example shop's upcasters, hung.rs, with a program that hangs, and payments.rs, with the example shop's ingester; angzarr-component-serve's serve.rs holds a long command (C-2562)",
 };
 
 /// An upcaster of a policy's, a projector's or a reactor's own.
@@ -518,8 +518,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-2511#2", UNBOUND_OVER_POSTGRES),
     ("C-2516#2", UNBOUND_OVER_POSTGRES),
-    ("C-2519#1", PARKED),
-    ("C-2519#2", PARKED),
+    ("C-2519#1", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2519#2", UNBOUND_COORDINATOR_PROGRAM),
     // per_call_delivery.feature
     ("C-1466#3", PARKED),
     // policy_addressing.feature

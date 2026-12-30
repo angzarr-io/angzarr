@@ -47,6 +47,9 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # For an ingester; with any other program the coordinator closes it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             {{- if $is.upcaster }}
             - name: ANGZARR_UPCASTER_SOCKET
               value: /run/angzarr/upcaster/upcaster.sock
@@ -127,6 +130,9 @@ spec:
             # everyone's in the pod.
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            # Where an ingester hands in what it read; no other program needs it.
+            - name: ANGZARR_COORDINATOR_SOCKET
+              value: /run/angzarr/coordinator/coordinator.sock
             {{- with $is.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

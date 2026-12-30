@@ -4,7 +4,7 @@
 //! `held`, the shop with a test for its projector; `hung`, a program that hangs;
 //! `receipts`, its reactor, in several copies too; `released`, what a caller sees as its
 //! old pod ends; `deletes`, its streams removed, or not; `ingested`, an
-//! ingester over its database; `upcaster`, the order and the policy with a second program
+//! ingester over its database; `payments`, the shop's ingester in a pod; `upcaster`, the order and the policy with a second program
 //! beside each, which knows old events; `calls`, every call that the specification has,
 //! each as its row says; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
@@ -24,6 +24,8 @@ mod held;
 mod hung;
 #[cfg(feature = "server")]
 mod ingested;
+#[cfg(feature = "server")]
+mod payments;
 mod ports;
 mod program;
 #[cfg(feature = "server")]
