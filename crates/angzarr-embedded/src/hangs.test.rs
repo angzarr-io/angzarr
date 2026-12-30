@@ -371,48 +371,109 @@ async fn a_caller_who_stops_waiting_does_not_end_the_handlers_work() {
     }
 }
 
-/// An executor that ends: it runs so many tasks yet, and drops those after them.
+/// An executor that drops tasks.
 #[derive(Default)]
-struct Drops(Mutex<Option<usize>>);
+struct Drops(Mutex<Left>);
+
+/// What it does yet: so many tasks run to their end, and after them so many begin. The
+/// rest it never begins.
+struct Left {
+    run: usize,
+    begin: usize,
+}
+
+impl Default for Left {
+    fn default() -> Left {
+        let run = usize::MAX;
+        Left { run, begin: 0 }
+    }
+}
 
 impl angzarr_ports::Spawn for Drops {
-    fn spawn(&self, task: BoxFuture<'static, ()>) {
-        let mut yet = self.0.lock().unwrap();
-        *yet = match *yet {
-            Some(0) => return,
-            yet => yet.map(|yet| yet - 1),
-        };
-        drop(tokio::spawn(task));
+    fn spawn(&self, mut task: BoxFuture<'static, ()>) {
+        let mut left = self.0.lock().unwrap();
+        if left.run > 0 {
+            left.run -= 1;
+            drop(tokio::spawn(task));
+        } else if left.begin > 0 {
+            left.begin -= 1;
+            drop(tokio::spawn(async move {
+                assert!(now(task.as_mut()).await.is_none(), "it is at work");
+            }));
+        }
+    }
+}
+
+/// A projector or a policy that `scripted` is, its logic on `tasks`.
+fn on(tasks: &Arc<Drops>, name: &str, scripted: &super::tests::Scripted) -> World {
+    let set = |settings: Settings| {
+        let settings = settings.time_with(Arc::new(Clock)).logic_within(LIMIT);
+        let settings = settings.spawn_on(tasks.clone());
+        settings.on_retryable(OnRetryable {
+            max_retries: 2,
+            ..OnRetryable::default()
+        })
+    };
+    match name {
+        PROJECTOR => World::projecting_so(scripted, set),
+        _ => World::reacting_so(scripted, set),
     }
 }
 
 /// Why (C-2426, C-1715; BUS-RUN-005): a program that ends drops its tasks one after
 /// another, and may drop the logic's, the handler's own or that of its message's target,
-/// while the handler's still runs. The logic has not failed. With a dead letter written in
-/// that moment no start would give the event again: it would stay undone until an operator
-/// came upon it.
+/// while the handler's still runs. With a dead letter written in that moment no start would
+/// give the event again: it would stay undone until an operator came upon it. The logic
+/// that was at work is one try, for it may have done half; what never began is none, so
+/// the last of an event's three tries is left to it.
 #[tokio::test(start_paused = true)]
 async fn an_event_whose_program_ends_under_its_logic_is_given_again_at_the_next_start() {
-    let moment = || tokio::time::sleep(Duration::from_millis(1));
-    for (name, before) in [(PROJECTOR, 0), (POLICY, 0), (POLICY, 1)] {
-        let (host, tasks) = (Host::default(), Arc::new(Drops::default()));
+    // Long enough for more tries than an event has.
+    let moment = || tokio::time::sleep(Duration::from_secs(60));
+    for (name, run, begin) in [
+        (PROJECTOR, 0, 0),
+        (POLICY, 0, 0),
+        (POLICY, 1, 0),
+        (PROJECTOR, 0, 1),
+        (PROJECTOR, 0, 2),
+    ] {
+        let tasks = Arc::new(Drops::default());
         let scripted = super::tests::Scripted::default();
-        let set = |settings| host.within(LIMIT, settings).spawn_on(tasks.clone());
-        let world = match name {
-            PROJECTOR => World::projecting_so(&scripted, set),
-            _ => World::reacting_so(&scripted, set),
-        };
+        let world = on(&tasks, name, &scripted);
         world.commit(1).await;
-        *tasks.0.lock().unwrap() = Some(before);
+        *tasks.0.lock().unwrap() = Left { run, begin };
+        scripted.0.lock().unwrap().busy = (begin > 0).then(Arc::default);
         let ends = world.hub(name);
         moment().await;
-        assert_eq!(scripted.handed().len(), before, "{name}: dropped");
-        assert_eq!(world.letters(), [], "{name}: no failure of the event");
+        assert_eq!(scripted.handed().len(), run + begin, "{name}: dropped");
+        assert_eq!(world.letters(), [], "{name}: the event is not given up");
         drop(ends);
 
-        *tasks.0.lock().unwrap() = None;
+        *tasks.0.lock().unwrap() = Left::default();
+        scripted.0.lock().unwrap().busy = None;
         let _starts = world.hub(name);
         moment().await;
         assert_eq!(world.position(name), 1, "{name}: given again");
     }
+}
+
+/// Why: an executor that goes on and drops whatever it has begun does so for good. A
+/// person has to hear of it, so the event's tries end there as where a program crashes at
+/// it each time.
+#[tokio::test(start_paused = true)]
+async fn logic_that_its_executor_always_breaks_off_leaves_a_dead_letter() {
+    let tasks = Arc::new(Drops::default());
+    let scripted = super::tests::Scripted::default();
+    let world = on(&tasks, PROJECTOR, &scripted);
+    world.commit(1).await;
+    let (run, begin) = (0, usize::MAX);
+    *tasks.0.lock().unwrap() = Left { run, begin };
+    scripted.0.lock().unwrap().busy = Some(Arc::default());
+    let _hub = world.hub(PROJECTOR);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let letters = world.letters();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(letters[0].failures, 3, "each of its tries");
+    let why = crate::toys::last_code(&letters[0]);
+    assert_eq!(why, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
 }

@@ -184,6 +184,8 @@ before is known by its id. So a restart or a peak at the target leaves no dead l
 - A target that was given the message and failed, crashed or did not answer in time is not away. That is a failure, and its
   tries count. They stay counted while the target is away, so a command that brings its target down each time is given up
   after its tries.
+- Logic that a program drops as it ends, a handler's own or a target's, is judged alike `[proposed]`: before it began it was
+  given nothing and is away; once it had begun it broke off, which is one try, since it may have done half of its work.
 - A target that cannot fetch the message's sensitive values *(planned)* has failed on it.
 - If another message of the same answer failed for good, the event goes on the DLQ at once all the same.
 - The cost: a target that is gone for good, or always too busy, shows only in the alerts. Its streams wait until a release sends
