@@ -181,6 +181,12 @@ const UNBOUND_OVER_POSTGRES: Tag = Tag {
     why: "this tier has no Postgres: angzarr-coordinator-app's tests/it/ingested.rs holds it over one",
 };
 
+/// Copies of a program over one database server, where one is gone for good.
+const UNBOUND_STANDING_COPY: Tag = Tag {
+    name: "unbound_standing_copy",
+    why: "this tier's stores are a file and memory, which no other copy uses: angzarr-embedded's left_by_another.test.rs and starts.test.rs hold it over a store that says it is shared, and angzarr-scheduler-pod's tests/it/alarms.rs over Postgres, its copies killed",
+};
+
 /// What the coordinator's own program sends to a collector, and says of its broker and of
 /// the upcaster beside it, and where an ingester's takes in.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
@@ -518,6 +524,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-2511#2", UNBOUND_OVER_POSTGRES),
     ("C-2516#2", UNBOUND_OVER_POSTGRES),
+    ("C-2596", UNBOUND_STANDING_COPY),
+    ("C-2597", UNBOUND_STANDING_COPY),
+    ("C-2598", UNBOUND_STANDING_COPY),
     ("C-2519#1", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2519#2", UNBOUND_COORDINATOR_PROGRAM),
     // per_call_delivery.feature
