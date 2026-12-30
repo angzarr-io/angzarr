@@ -317,6 +317,26 @@ async fn an_id_names_one_fact_whatever_its_type() {
     }
 }
 
+/// Why (C-2594): two files that both number their lines from 1 are the likeliest way to give two
+/// facts one id. The second one's program must hear that its line was not taken in, and with
+/// the feed's name before the number both are recorded.
+#[tokio::test(start_paused = true)]
+async fn an_id_names_one_fact_over_all_feeds() {
+    let world = world();
+    let calls = calls(&world);
+    let live = world.started().await;
+    for (feed, id, answer) in [
+        ("nl", "1", Applied),
+        ("de", "1", Duplicate),
+        ("be", "be:1", Applied),
+    ] {
+        let taken = of_feed(&calls, (feed, "", "p1"), [paid(7, 9, id)]).await;
+        assert_eq!(taken.expect("confirmed"), [answer], "{feed}");
+    }
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [9, 9]);
+}
+
 /// The days that have passed.
 struct Dated(Arc<Mutex<i64>>);
 
