@@ -204,6 +204,8 @@ struct Script<S> {
     listings: u32,
     /// Reads of what waits for each handler made.
     backlogs: u32,
+    /// Reads of the outbox made ([`At::Outbox`]).
+    outbox_reads: u32,
     /// What the next reads of the outbox wait for, each.
     held_outbox: VecDeque<BoxFuture<'static, ()>>,
 }
@@ -232,6 +234,7 @@ impl<S> Default for Script<S> {
             failing_outbox: 0,
             listings: 0,
             backlogs: 0,
+            outbox_reads: 0,
             held_outbox: VecDeque::new(),
         }
     }
@@ -424,6 +427,13 @@ impl<S> FaultyStore<S> {
         self.script().held_outbox.push_back(Box::pin(until));
     }
 
+    /// How often a stream was read, and how often the outbox: which streams have something
+    /// that waits, what waits on one, and how much ([`At::Outbox`]).
+    pub fn reads(&self) -> (u32, u32) {
+        let script = self.script();
+        (script.reads, script.outbox_reads)
+    }
+
     /// How often it was asked what waits for each handler ([`EventStore::backlog`]).
     pub fn backlogs(&self) -> u32 {
         self.script().backlogs
@@ -540,6 +550,7 @@ impl<S: EventStore> FaultyStore<S> {
         }
         self.interleave(At::Outbox);
         let mut script = self.script();
+        script.outbox_reads += 1;
         let fails = script.failing_outbox > 0;
         script.failing_outbox = script.failing_outbox.saturating_sub(1);
         match fails {
@@ -748,6 +759,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
         self.interleave(At::Outbox);
+        self.script().outbox_reads += 1;
         self.inner.waiting(stream, hearer, from, limit).await
     }
 

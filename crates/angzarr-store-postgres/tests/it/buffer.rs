@@ -2,7 +2,9 @@
 //! Postgres itself refuses in the middle of a write, and what the calls cost. Two copies on
 //! one feed are in `races.rs`.
 
-use angzarr_ports::angzarr_proto::v1::{DeliveryOutcome, EventMeta, FactPage, ReferenceBook};
+use angzarr_ports::angzarr_proto::v1::{
+    DeliveryOutcome, EventMeta, EventPage, FactPage, ReferenceBook,
+};
 use angzarr_ports::buffer::{fact_page, Buffer, Ids, Line, Place, TakeIn, TakenIn};
 use angzarr_ports::contract::{main_stream, mark, page};
 use angzarr_ports::{
@@ -77,21 +79,32 @@ pub(crate) async fn tells<const N: usize>(
     line: u8,
     of: [u8; N],
 ) -> Result<TakenIn, StoreError> {
-    let facts = of.map(|n| {
-        let fact = ReferenceBook {
-            page: Some(FactPage {
-                fact_id: Some(Uuid::from_bytes([n; 16]).into()),
-                ..FactPage::default()
-            }),
-            ..ReferenceBook::default()
-        };
-        fact_page("", fact, EventMeta::default())
+    tells_lines(store, [(line, of)]).await
+}
+
+/// The facts of each of `lines`, as [`tells`] has them, handed in in one call.
+pub(crate) async fn tells_lines<const L: usize, const N: usize>(
+    store: &PostgresStore,
+    lines: [(u8, [u8; N]); L],
+) -> Result<TakenIn, StoreError> {
+    let lines = lines.map(|(line, of)| (line, of.map(told)));
+    let lines = lines.each_ref().map(|(line, facts)| Line {
+        stream: main_stream(FEED, *line),
+        facts,
     });
-    let lines = [Line {
-        stream: main_stream(FEED, line),
-        facts: &facts,
-    }];
     store.take_in(TakeIn::Unplaced(&lines), IDS).await
+}
+
+/// The fact with the id `n`.
+fn told(n: u8) -> EventPage {
+    let fact = ReferenceBook {
+        page: Some(FactPage {
+            fact_id: Some(Uuid::from_bytes([n; 16]).into()),
+            ..FactPage::default()
+        }),
+        ..ReferenceBook::default()
+    };
+    fact_page("", fact, EventMeta::default())
 }
 
 /// What became of each fact.

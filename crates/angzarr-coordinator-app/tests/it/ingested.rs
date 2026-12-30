@@ -192,6 +192,14 @@ impl Database {
         Database { at, runtime }
     }
 
+    /// `sql` run, by another than any copy.
+    fn run(&self, sql: &'static str) {
+        self.runtime.block_on(async {
+            let ran = sqlx::raw_sql(sql).execute(&pool(&self.at)).await;
+            ran.expect("it runs");
+        });
+    }
+
     /// How many rows of `table` there are.
     fn rows(&self, table: &str) -> i64 {
         self.number(format!("SELECT count(*) FROM {table}"))
@@ -356,6 +364,37 @@ fn crashes(feed: &str, database: &Database, ends: &[Fault]) {
     assert_eq!(database.rows("buffered_facts"), 0, "{feed} {ends:?}");
     assert_eq!(database.rows("dead_letters"), 0, "{feed} {ends:?}");
     second.crash();
+}
+
+/// Why (C-2511): a disk that is full takes no fact, and one that is confirmed all the same
+/// is lost, for its source forgets it. Postgres says so itself, on the table that a feed's
+/// place is in.
+#[test]
+fn what_a_full_database_does_not_take_is_not_confirmed_and_is_recorded_once_it_does() {
+    let database = Database::new("ingest_full");
+    let copy = Process::on(&database);
+    copy.hands_in(request(1, FEED)).expect("confirmed");
+    copy.quiet();
+    database.run(
+        "CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION USING ERRCODE = 'disk_full'; END $$; \
+         CREATE TRIGGER full_disk BEFORE INSERT OR UPDATE ON feeds \
+         FOR EACH ROW EXECUTE FUNCTION full_disk()",
+    );
+    let second = IngestRequest {
+        held: Some(place("p1")),
+        ..request(2, FEED)
+    };
+    let refused = copy.hands_in(second.clone()).expect_err("it is full");
+    assert_eq!(refused.key, "ANGZARR_REASON_STORE_UNAVAILABLE");
+    assert_eq!(copy.stands(), Some(place("p1")));
+
+    database.run("DROP TRIGGER full_disk ON feeds");
+    let taken = copy.hands_in(second).expect("confirmed");
+    assert_eq!(taken, [DeliveryOutcome::Applied]);
+    copy.quiet();
+    assert_eq!([copy.recorded(1), copy.recorded(2)], [1, 1]);
+    copy.crash();
 }
 
 /// Why (C-2514): what one copy confirmed and never sent, no source has any more. The other

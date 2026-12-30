@@ -386,6 +386,43 @@ async fn two_copies_that_hand_in_one_fact_take_it_in_once() {
     assert_eq!(outcomes(second), [Applied, Duplicate]);
 }
 
+/// Why: two calls that name the same facts, or the same lines, in opposite orders wait for
+/// each other for ever if each takes them as it names them: the server ends one, and its
+/// source is told of a fault that there is none of. Both are held before the middle one of
+/// three, where each would have taken its own first and not yet the other's.
+#[tokio::test]
+async fn calls_that_name_the_same_in_opposite_orders_do_not_wait_for_each_other() {
+    use crate::buffer::{outcomes, tells_lines};
+    use angzarr_ports::angzarr_proto::v1::DeliveryOutcome::{Applied, Duplicate};
+    let mut held = Held::new().await;
+    held.database
+        .run(
+            "CREATE FUNCTION hold_row() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN PERFORM pg_advisory_xact_lock_shared(1); RETURN NEW; END $$; \
+             CREATE TRIGGER held_middle BEFORE INSERT ON seen_facts FOR EACH ROW \
+             WHEN (get_byte(NEW.fact_id, 0) = 2) EXECUTE FUNCTION hold_row(); \
+             CREATE TRIGGER held_middle BEFORE INSERT ON feeds FOR EACH ROW \
+             WHEN (get_byte(NEW.root, 0) = 2) EXECUTE FUNCTION hold_row();",
+        )
+        .await;
+    let facts = |of| move |store| async move { tells_lines(&store, of).await };
+    let (first, second) = held
+        .race(facts([(4, [1, 2, 3])]), facts([(5, [3, 2, 1])]))
+        .await;
+    assert_eq!(outcomes(first), [Applied; 3]);
+    assert_eq!(outcomes(second), [Duplicate; 3]);
+
+    let lines = |of| move |store| async move { tells_lines(&store, of).await };
+    let (first, second) = held
+        .race(
+            lines([(1, [11]), (2, [12]), (3, [13])]),
+            lines([(3, [23]), (2, [22]), (1, [21])]),
+        )
+        .await;
+    assert_eq!(outcomes(first), [Applied; 3]);
+    assert_eq!(outcomes(second), [Applied; 3]);
+}
+
 /// Two instances of one handler finish one event: one moves the position, and the
 /// other is refused, naming where it is, whether or not the position had a row to
 /// wait for.

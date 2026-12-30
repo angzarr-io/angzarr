@@ -846,6 +846,41 @@ fn what_a_copy_left_that_is_gone_is_sent_by_another_at_its_second_look() {
     assert_eq!(world.waiting(1), [0; 0]);
 }
 
+/// Why (ruling 442): what a store pays for a call its own tests count, and how often the
+/// publisher calls, nobody else does. One read more at a save is paid at every event, and one
+/// more at a look by every copy, every ten seconds, for each stream that waits.
+#[test]
+fn a_start_a_save_and_a_look_read_the_store_this_often() {
+    let world = World::new();
+    let mut before = (0, 0);
+    let mut paid = |world: &World| {
+        let now = world.store.reads();
+        let (streams, outbox) = std::mem::replace(&mut before, now);
+        (now.0 - streams, now.1 - outbox)
+    };
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(paid(&world), (0, 1), "a start: which streams wait");
+    world.commit(&copy, 1, 3);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
+    assert_eq!(paid(&world), (0, 0), "a save tells all that a sweep needs");
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(paid(&world), (0, 1), "a look at nothing");
+
+    for root in [1, 2] {
+        world.left(root, 2);
+    }
+    world.pass(LOOK, [&mut copy]);
+    let look = (0, 1 + 2);
+    assert_eq!(paid(&world), look, "and at each stream that waits");
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(world.broker.taken_of(2), [0, 1]);
+    let swept = (2, 2);
+    let both = (look.0 + swept.0, look.1 + swept.1);
+    assert_eq!(paid(&world), both, "each swept: what waits, and its events");
+}
+
 /// Why (ruling 727): a copy at work on a long backlog is alive. A look that joined it would send
 /// all of that twice.
 #[test]
