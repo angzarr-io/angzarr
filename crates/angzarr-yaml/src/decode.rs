@@ -115,9 +115,26 @@ impl Expected {
         }
     }
 
+    /// The largest number of an integer's type.
+    pub(crate) fn largest(self) -> Option<u128> {
+        Some(match self {
+            Expected::I8 => i8::MAX as u128,
+            Expected::I16 => i16::MAX as u128,
+            Expected::I32 => i32::MAX as u128,
+            Expected::I64 => i64::MAX as u128,
+            Expected::I128 => i128::MAX as u128,
+            Expected::U8 => u8::MAX.into(),
+            Expected::U16 => u16::MAX.into(),
+            Expected::U32 => u32::MAX.into(),
+            Expected::U64 => u64::MAX.into(),
+            Expected::U128 => u128::MAX,
+            _ => return None,
+        })
+    }
+
     /// The token of an unsigned number that begins at 1, when `text`, which the
     /// type refused, is a 0: that is a number of its width.
-    fn begins_at_one(self, text: &str) -> Option<&'static str> {
+    pub(crate) fn begins_at_one(self, text: &str) -> Option<&'static str> {
         if text.parse::<u128>() != Ok(0) {
             return None;
         }
@@ -129,6 +146,27 @@ impl Expected {
             Expected::U128 => Some("u128-from-1"),
             _ => None,
         }
+    }
+}
+
+/// The numbers that a type takes of those that its scalar can hold: `from`, and up to `to`
+/// where it has an end. A type refuses one outside it with this as what it expected
+/// (`de::Error::invalid_value`), and the decode tells the range
+/// ([`DecodeProblem::Range`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub from: f64,
+    pub to: Option<f64>,
+}
+
+/// What every range's token begins with.
+const RANGE: &str = "number-from-";
+
+/// The token the error's `expected` arg carries: `number-from-0-to-1`, `number-from-1`.
+impl de::Expected for Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{RANGE}{}", self.from)?;
+        self.to.map_or(Ok(()), |to| write!(f, "-to-{to}"))
     }
 }
 
@@ -168,6 +206,8 @@ pub enum DecodeProblem {
     Type { expected: Expected, found: Kind },
     /// A scalar whose text is not what the type asks: `8o` for a `u16`.
     Scalar { expected: Expected, text: String },
+    /// A number outside those that the type takes, whose [`Range`]'s token `expected` is.
+    Range { expected: String, text: String },
     /// A key the mapping's type does not have; `known` lists those it has,
     /// when the type declares them (`deny_unknown_fields`), else is empty.
     UnknownKey {
@@ -196,20 +236,25 @@ impl DecodeError {
     /// The path written out: keys dotted, items bracketed (`a[1].b`); empty
     /// for the root.
     pub fn key_path(&self) -> String {
-        let mut out = String::new();
-        for seg in &self.path {
-            match seg {
-                PathSeg::Key(k) => {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push_str(k);
-                }
-                PathSeg::Item(i) => out.push_str(&format!("[{i}]")),
-            }
-        }
-        out
+        key_path(&self.path)
     }
+}
+
+/// `path` written out ([`DecodeError::key_path`]).
+fn key_path(path: &[PathSeg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        match seg {
+            PathSeg::Key(k) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(k);
+            }
+            PathSeg::Item(i) => out.push_str(&format!("[{i}]")),
+        }
+    }
+    out
 }
 
 impl fmt::Display for DecodeError {
@@ -225,6 +270,7 @@ impl Diagnostic for DecodeError {
         match self.problem {
             DecodeProblem::Type { .. } => code!("decode-type"),
             DecodeProblem::Scalar { .. } => code!("decode-scalar"),
+            DecodeProblem::Range { .. } => code!("decode-range"),
             DecodeProblem::UnknownKey { .. } => code!("decode-unknown-key"),
             DecodeProblem::MissingKey { .. } => code!("decode-missing-key"),
             DecodeProblem::UnknownVariant { .. } => code!("decode-unknown-variant"),
@@ -241,6 +287,9 @@ impl Diagnostic for DecodeError {
             DecodeProblem::Scalar { expected, text } => {
                 let expected = expected.begins_at_one(text).unwrap_or(expected.token());
                 (expected.into(), text.as_str().into())
+            }
+            DecodeProblem::Range { expected, text } => {
+                (expected.as_str().into(), text.as_str().into())
             }
             DecodeProblem::UnknownKey { key, known } => {
                 (known.join(",").into(), key.as_str().into())
@@ -331,6 +380,8 @@ enum Pending {
     /// `invalid_type`, `invalid_value`, `invalid_length`: judged against the
     /// node, not serde's English.
     Unexpected,
+    /// `invalid_value` of a number, by its [`Range`]'s token.
+    Outside(String),
     /// `custom`: the type's own text.
     Custom(String),
     /// `missing_field`, from the mapping's own decode.
@@ -350,6 +401,7 @@ impl fmt::Display for Failure {
             .fmt(f),
             Pending::Custom(text) => f.write_str(text),
             Pending::Unexpected => f.write_str(code!("decode-type")),
+            Pending::Outside(_) => f.write_str(code!("decode-range")),
             Pending::Missing(key) => DecodeError {
                 path,
                 problem: DecodeProblem::MissingKey {
@@ -372,8 +424,12 @@ impl de::Error for Failure {
         Failure::pending(Pending::Unexpected)
     }
 
-    fn invalid_value(_: de::Unexpected<'_>, _: &dyn de::Expected) -> Failure {
-        Failure::pending(Pending::Unexpected)
+    fn invalid_value(_: de::Unexpected<'_>, expected: &dyn de::Expected) -> Failure {
+        let expected = expected.to_string();
+        Failure::pending(match expected.starts_with(RANGE) {
+            true => Pending::Outside(expected),
+            false => Pending::Unexpected,
+        })
     }
 
     fn invalid_length(_: usize, _: &dyn de::Expected) -> Failure {
@@ -425,6 +481,10 @@ impl Failure {
                     expected,
                     found: at.kind(),
                 },
+            },
+            Pending::Outside(expected) => DecodeProblem::Range {
+                expected,
+                text: at.found(),
             },
             Pending::Custom(text) => DecodeProblem::Invalid {
                 expected,
@@ -968,6 +1028,10 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
         DecodeProblem::Scalar {
             expected: Expected::U32,
             text: "0".into(),
+        },
+        DecodeProblem::Range {
+            expected: "number-from-0-to-1".into(),
+            text: "77.5".into(),
         },
         DecodeProblem::UnknownKey {
             key: "colour".into(),

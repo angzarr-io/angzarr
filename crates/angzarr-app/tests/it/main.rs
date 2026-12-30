@@ -2,6 +2,7 @@
 //! application, the buy-in, started as its author starts it.
 
 mod choices;
+mod settings;
 mod start;
 
 use angzarr_app::Starting;

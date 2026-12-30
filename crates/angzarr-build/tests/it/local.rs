@@ -345,8 +345,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
 
 /// A generated application builds at the pins the generator writes into its
 /// manifest, main.rs included: what is generated once and the user's
-/// (main.rs calls `angzarr_app`, or with a host config `angzarr_embedded_host`, at
-/// `ANGZARR_EMBEDDED_REV`) and
+/// (main.rs calls `angzarr_app` at `ANGZARR_EMBEDDED_REV`) and
 /// what its build.rs generates every build (angzarr-build at
 /// `ANGZARR_BUILD_REV`) agree with the runtime they pin. The goldens hold
 /// main.rs's text; only this compiles it. Both forms are built, with a host config and

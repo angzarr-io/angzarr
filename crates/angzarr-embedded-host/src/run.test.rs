@@ -391,7 +391,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
     assert!(app.is_ok(), "{:?}", app.err());
 }
 
-/// Why: the owner's ruling: `run` is the generated main's one
+/// Why: the owner's ruling: `run` is a host's one
 /// call, and every task it runs is the host's. The config's read, which
 /// blocks, is handed to the host's spawner, counted, never to a blocking
 /// pool or a thread of angzarr's; so are the watch of its store's write lock

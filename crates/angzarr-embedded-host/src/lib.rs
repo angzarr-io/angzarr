@@ -89,7 +89,8 @@ mod door;
 pub mod error;
 pub mod host;
 mod open;
-pub mod output;
+pub mod origins;
+mod output;
 pub mod probe;
 pub mod remote;
 pub mod report;
@@ -123,7 +124,7 @@ pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
 };
-pub use run::{run, run_with, run_with_languages, Configured, RunApp};
+pub use run::{in_program, run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;

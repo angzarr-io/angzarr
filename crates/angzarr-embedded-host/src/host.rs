@@ -54,7 +54,8 @@
 //! launched, its calls retryable (cause `not-running`) until the host ends. A call in flight on a child that
 //! is stopped fails retryably, and is never sent again.
 //!
-//! The generated `main.rs` calls [`crate::run`], which holds the
+//! A host that keeps its store in the config's own file calls
+//! [`crate::run`], which holds the
 //! in-process registrations to the config's listing; by hand, in
 //! outline:
 //!
@@ -123,6 +124,7 @@ use crate::config::{
     Placement, Supervision,
 };
 use crate::error::HostError;
+use crate::origins::Origins;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
@@ -200,9 +202,20 @@ pub struct Launcher {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
+    origins: Origins,
 }
 
 impl Launcher {
+    /// The environment variables of this program that the config was read from
+    /// ([`crate::config::WithVariables::origins`]). An error is told by them
+    /// ([`Origins::told`]), and no child inherits them: one that is an application of
+    /// angzarr's itself would take them for its own settings, and open this one's store.
+    /// What a component's `env` names it is given all the same.
+    pub fn read_from(mut self, origins: Origins) -> Launcher {
+        self.origins = origins;
+        self
+    }
+
     /// The languages its components may be written in: the built-in ones
     /// ([`Languages::builtin`]) until given. A component in a language not
     /// among them is refused before any child starts
@@ -262,6 +275,7 @@ impl Launcher {
                 Arc::new(TokioSpawn::new(runtime))
             }
         };
+        let origins = Arc::new(self.origins);
         let launched = Launched {
             fs: self.fs,
             spawn,
@@ -269,8 +283,10 @@ impl Launcher {
             time: self.time,
             observer: self.observer,
             metrics: self.metrics,
+            origins: Arc::clone(&origins),
         };
-        Host::started(self.config, &self.socket_dir, &self.languages, launched).await
+        let started = Host::started(self.config, &self.socket_dir, &self.languages, launched);
+        started.await.map_err(|error| origins.told(error))
     }
 }
 
@@ -330,6 +346,7 @@ struct Launched {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
+    origins: Arc<Origins>,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -406,7 +423,7 @@ impl Host {
     /// spawner and children's output set first if they are not the
     /// defaults. Its children's sockets go in the directory `config`
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
-    /// application's host chooses it (the generated `main.rs`, the runtime
+    /// application's host chooses it (angzarr-app: the runtime
     /// directory or `/tmp`), as the library reads no environment and knows
     /// no well-known path. `fs` is the host's filesystem, which its
     /// children's socket files are on: each child is told to serve, and is
@@ -434,6 +451,7 @@ impl Host {
             time: Arc::new(time),
             observer: unobserved(),
             metrics: None,
+            origins: Origins::default(),
         }
     }
 
@@ -461,6 +479,7 @@ impl Host {
             time,
             observer,
             metrics,
+            origins,
         } = launched;
         let remote = remote_components(&config, languages)?;
         let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
@@ -492,6 +511,7 @@ impl Host {
                 time: time.clone(),
                 observer: observer.clone(),
                 metrics: metrics.clone(),
+                origins: Arc::clone(&origins),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -846,8 +866,8 @@ pub(crate) fn socket_dir(
 /// The runtime directory as a socket directory, from `xdg_runtime_dir`
 /// (`$XDG_RUNTIME_DIR`, which the application's host reads, never this
 /// crate): taken when it is absolute and short enough to hold the host's
-/// socket names. What the generated `main.rs` gives [`crate::run`], else
-/// `/tmp`.
+/// socket names. What a host gives [`crate::run`], else a short directory of its own
+/// choice.
 pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
     xdg_runtime_dir.filter(|dir| dir.is_absolute() && dir.as_os_str().len() <= MAX_SOCKET_DIR)
 }
@@ -1218,6 +1238,8 @@ pub(crate) struct Supervisor {
     /// What it measures through ([`Launcher::metrics`]); the kernel's
     /// default when none.
     pub(crate) metrics: Option<Arc<dyn Metrics>>,
+    /// The variables that the config was read from ([`Launcher::read_from`]).
+    pub(crate) origins: Arc<Origins>,
 }
 
 impl Supervisor {
@@ -1298,6 +1320,7 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     self.relaunch_failed(&mut failed, &error);
+                    let error = self.origins.told(error);
                     self.told(SupervisorEvent::RelaunchFailed(&error)).await;
                     if !self
                         .waited_out(failed.in_a_row - 1, &clock, &mut stop)
@@ -1318,7 +1341,8 @@ impl Supervisor {
     fn relaunch_failed(&self, failed: &mut Relaunches, error: &HostError) {
         use coded_diagnostic::Diagnostic;
         failed.in_a_row = failed.in_a_row.saturating_add(1);
-        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, error);
+        let told = self.origins.told(error.clone());
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, &told);
         let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
         let another = matches!(
@@ -1470,6 +1494,7 @@ impl Supervisor {
             timeout_ms: self.supervision.handshake_timeout_ms.get(),
             exited: None,
         };
+        let error = self.origins.told(error);
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
         self.told(SupervisorEvent::Misconfigured(&error)).await;
@@ -1669,6 +1694,9 @@ impl Supervisor {
         let mut command = Command::new(&self.launch.program);
         if !self.launch.inherit_env {
             command.env_clear();
+        }
+        for variable in self.origins.variables() {
+            command.env_remove(variable);
         }
         command
             .args(&self.launch.args)

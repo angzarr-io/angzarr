@@ -84,6 +84,8 @@
 //! only as the type asks, unknown keys refused (under an untagged enum or
 //! `#[serde(flatten)]`, only as strictly as the types under them), every
 //! failure a key path and a code.
+//! [`variables`] gives each setting of such a type an environment variable, and
+//! lays those that are set over a document before it is decoded.
 //! [`versioned`] loads documents stamped with a root `schema_version` (or a
 //! key the kind names), running registered migrations up to the version the
 //! code reads. [`edit`] changes
@@ -93,6 +95,7 @@
 pub mod decode;
 pub mod edit;
 mod error;
+pub mod variables;
 pub mod versioned;
 
 use std::borrow::Cow;
@@ -1496,6 +1499,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(versioned::diagnostic_samples());
     samples.extend(edit::diagnostic_samples());
     samples.extend(decode::diagnostic_samples());
+    samples.extend(variables::diagnostic_samples());
     samples
 }
 
