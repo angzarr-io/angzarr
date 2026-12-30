@@ -20,9 +20,10 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use super::direct_tests::{message, Does, World, HOUR, SHARED};
+use super::first_time_tests::{letters, recorded, Files, Kept};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::Clock;
-use crate::testing::{block_on_ready, Logged};
+use crate::testing::{block_on_ready, FaultyStore, Logged};
 use crate::toys::{cover, fact};
 use crate::v1::{component_descriptor, AngzarrReason, ComponentDescriptor, IngesterDescriptor};
 use crate::v1::{EventPage, ReferenceBook, Uuid};
@@ -926,6 +927,78 @@ async fn a_throw_out_that_was_cut_off_and_put_back_leaves_the_fact_known() {
     let again = of_none(&calls, [paid(8, 5, "pi_3")]).await;
     assert_eq!(again.expect("confirmed"), [Duplicate]);
     live.quiet().await;
+}
+
+/// What an operator does with a dead letter whose throw-out was cut off.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    ThrowsOut,
+    PutsBack,
+}
+
+/// Why (C-2595): cut off between its two writes, a throw-out has the ingester past the bad
+/// fact and nobody told of it. The operator repeats it, or puts the dead letter back, and is
+/// told that it is done: the next fact of the stream must go then, not whenever something else
+/// moves the stream, for no alert says that it waits. Asked of what is quiet at once, so that
+/// the look for what waits, every ten seconds, has no part in it.
+async fn what_waits_behind_a_cut_off_throw_out_goes_on<S: Kept>(then: Then, store: S) {
+    let world = world();
+    let store = Arc::new(FaultyStore::new(store));
+    let calls = world.kernel.ingester(&store, INGESTER);
+    let calls = calls.expect("an ingester");
+    let live = world.started_over(&store).await;
+    world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+    let facts = [paid(7, 3, "pi_3"), paid(7, 4, "pi_4")];
+    of_none(&calls, facts).await.expect("confirmed");
+    live.quiet().await;
+    let letter = letters(&store).await.pop().expect("a dead letter");
+    let id = i64::try_from(letter.id.0).expect("an id");
+    let away = StoreError::transient(angzarr_ports::Cause::new("toy-away", []));
+    let cuts = Arc::clone(&store);
+    store.before(At::Discard, move |_| cuts.refuse_writes(Some(away)));
+    let cut = world.kernel.discard_dead_letter(&*store, id).await;
+    cut.expect_err("the second write does not land");
+    store.refuse_writes(None);
+    live.quiet().await;
+    assert!(letters(&store).await[0].behind, "past it");
+    assert_eq!(recorded(&store, 7).await, 0, "and the next one waits");
+
+    let expected = match then {
+        Then::ThrowsOut => {
+            let again = world.kernel.discard_dead_letter(&*store, id).await;
+            again.expect("thrown out");
+            1
+        }
+        Then::PutsBack => {
+            let back = world.kernel.put_back(&*store, Some(Which::Id(id))).await;
+            let told = back.expect("there").next().await.expect("one");
+            let outcome = told.expect("handed out").outcome;
+            assert_eq!(outcome, Some(Outcome::Handled(Default::default())));
+            2
+        }
+    };
+    live.quiet().await;
+    assert_eq!(recorded(&store, 7).await, expected, "{then:?}");
+    assert_eq!(letters(&store).await, []);
+}
+
+/// Why: see [`what_waits_behind_a_cut_off_throw_out_goes_on`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_behind_a_cut_off_throw_out_goes_on_over_sqlite() {
+    let files = Files::new();
+    for then in [Then::ThrowsOut, Then::PutsBack] {
+        what_waits_behind_a_cut_off_throw_out_goes_on(then, files.another().await).await;
+    }
+}
+
+/// Why: as over SQLite; this is the store of an ingester in a pod.
+#[cfg(feature = "server")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_behind_a_cut_off_throw_out_goes_on_over_postgres() {
+    for then in [Then::ThrowsOut, Then::PutsBack] {
+        let store = crate::server_tests::store().await;
+        what_waits_behind_a_cut_off_throw_out_goes_on(then, store).await;
+    }
 }
 
 /// What has a fact given again whose dead letter is there.
