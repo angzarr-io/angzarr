@@ -1,5 +1,6 @@
 //! DefaultOrder: an order is placed as it was asked for, and records that the
-//! stock had too little for it. One that is to be paid by an instant lapses there.
+//! stock had too little for it. One that is to be paid by an instant lapses there, unless it
+//! was paid.
 
 use angzarr_embedded::Timestamp;
 
@@ -44,6 +45,10 @@ impl Order for DefaultOrder {
         Ok(OrderShort { left: fact.left }.into())
     }
 
+    fn record_paid(&self, fact: &RecordPaid, _ctx: &Context) -> Result<RecordPaidEmits, Bug> {
+        Ok(OrderPaid { cents: fact.cents }.into())
+    }
+
     fn await_payment(
         &self,
         cmd: &AwaitPayment,
@@ -74,6 +79,10 @@ impl Order for DefaultOrder {
     }
 
     fn apply_order_lapsed(state: &mut Self, _event: &OrderLapsed, _page: &PageContext<'_>) {
+        state.pay_by = None;
+    }
+
+    fn apply_order_paid(state: &mut Self, _event: &OrderPaid, _page: &PageContext<'_>) {
         state.pay_by = None;
     }
 

@@ -349,6 +349,7 @@ dependencies = [
  "coded-diagnostic",
  "test-dir",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -357,6 +358,7 @@ version = "0.0.0"
 dependencies = [
  "angzarr-build",
  "angzarr-component-serve",
+ "angzarr-coordinator-grpc",
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-proto",
@@ -669,7 +671,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=babad307f2cb17bc5df67a876ee209a71bbf21c8#babad307f2cb17bc5df67a876ee209a71bbf21c8"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=6ea8d4ead59a73450429847c8066583f2ada4eaa#6ea8d4ead59a73450429847c8066583f2ada4eaa"
 
 [[package]]
 name = "angzarr-proto"

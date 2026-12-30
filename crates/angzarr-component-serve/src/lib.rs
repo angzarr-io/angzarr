@@ -20,7 +20,9 @@
 //! wrote. Of a crate with one component, its `Components` serve as well. A component's
 //! upcaster, which brings what is stored in an old form to its present one, is a program
 //! of its own beside it, served in the same way by a `main` that begins with
-//! [`Component::upcaster`]. Served are `ComponentService`, which answers
+//! [`Component::upcaster`]. An ingester's program is its author's own, and calls its
+//! coordinator ([`coordinator`]); it serves what it is beside that
+//! ([`Component::ingester`]). Served are `ComponentService`, which answers
 //! `Describe` with the generated descriptor unchanged (C-0565), the service of its
 //! kind, and gRPC health. The program knows no store, no bus and no other
 //! component, and keeps nothing between two calls.
@@ -49,8 +51,8 @@ use std::time::Duration;
 use angzarr_coordinator_grpc::{Listener, Server};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
-use angzarr_embedded::v1::ComponentDescriptor;
-use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster};
+use angzarr_embedded::v1::{ComponentDescriptor, ComponentKind};
+use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster, kind_of};
 use angzarr_embedded_host::{MayBlock, TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
@@ -65,9 +67,11 @@ use angzarr_proto_component::v1::{
 use coded_diagnostic::Diagnostic;
 
 mod error;
+mod ingester;
 mod upcaster;
 
 pub use error::ServeError;
+pub use ingester::coordinator;
 
 /// How long the calls under way have to end once the program is told to stop,
 /// until it says otherwise: within the 30 seconds that Kubernetes gives.
@@ -77,6 +81,8 @@ const STOP_WITHIN: Duration = Duration::from_secs(20);
 enum Does {
     Logic(Logic),
     Upcasts(Arc<Upcaster>),
+    /// Nothing that its coordinator asks for: an ingester's.
+    HandsIn,
 }
 
 /// The one component of a program, or its upcaster, to be served.
@@ -88,24 +94,27 @@ pub struct Component {
 
 impl Component {
     /// The one component that `component` is: its generated adapter over what its
-    /// author wrote, or the `Components` of a crate that has one.
+    /// author wrote, or the `Components` of a crate that has one. An ingester, which has
+    /// no adapter, is [`Component::ingester`]'s.
     ///
     /// # Errors
     ///
-    /// What the registry refuses it for ([`ServeError::Refused`]); none, several,
-    /// an ingester, or an aggregate with an upcaster
-    /// ([`ServeError::NotOneComponent`]).
+    /// What the registry refuses it for ([`ServeError::Refused`]); none, several, or an
+    /// aggregate with an upcaster ([`ServeError::NotOneComponent`]).
     pub fn registered(component: impl Register) -> Result<Component, ServeError> {
         let mut registry = Registry::of_a_served_one();
         (component.register(&mut registry)).map_err(ServeError::Refused)?;
-        match (registry.descriptors(), registry.logic()) {
-            ([descriptor], Some(logic)) => Ok(Component {
-                descriptor: descriptor.clone(),
-                does: Does::Logic(logic),
-                stop_within: STOP_WITHIN.into(),
-            }),
-            (several, _) => Err(ServeError::not_one(several)),
-        }
+        let registered = registry.descriptors();
+        let does = match (registered, registry.logic()) {
+            ([_], Some(logic)) => Does::Logic(logic),
+            ([one], None) if kind_of(one) == ComponentKind::Ingester => Does::HandsIn,
+            _ => return Err(ServeError::not_one(registered)),
+        };
+        Ok(Component {
+            descriptor: registered[0].clone(),
+            does,
+            stop_within: STOP_WITHIN.into(),
+        })
     }
 
     /// How long the calls under way have to end once it is told to stop, before
@@ -142,6 +151,7 @@ impl Component {
         let server =
             Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));
         let server = match self.does {
+            Does::HandsIn => server,
             Does::Upcasts(upcaster) => {
                 let service = upcaster_service_grpc::Server(upcaster);
                 server.add_service(MayBlock(UpcasterServiceServer::new(service)))

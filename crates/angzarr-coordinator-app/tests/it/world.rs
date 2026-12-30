@@ -28,6 +28,9 @@ const COMPONENTS: [(&str, &str); 4] = [
     ),
 ];
 
+/// The ingester, which no test's shop has from the start.
+pub const PAYMENTS: &str = "ingester-bank-payments";
+
 /// Whether the coordinators here can run `component`: the policy declares deletes, which
 /// the ordinary program makes none of (ruling 762).
 fn runs(component: &str) -> bool {
@@ -145,7 +148,7 @@ struct Pair {
     coordinator: Program,
 }
 
-/// Where a pod's two ports are, and its database; the component that it is of, with its
+/// Where a pod's ports are, and its database; the component that it is of, with its
 /// program, and what that is told besides.
 struct Place {
     component: &'static str,
@@ -153,6 +156,7 @@ struct Place {
     told: Vec<(&'static str, String)>,
     ordinary: SocketAddr,
     management: SocketAddr,
+    drained: SocketAddr,
     database: String,
 }
 
@@ -165,6 +169,8 @@ pub struct World {
     pairs: BTreeMap<&'static str, Pair>,
     /// What the projector wrote, in all its runs.
     pub written: Lines,
+    /// What both programs of the ingester's pods wrote, in all their runs.
+    pub ingester: Lines,
     /// What the coordinators are told besides, from their next start on.
     pub settings: Vec<(&'static str, String)>,
     /// Who orders, and brings stock.
@@ -182,6 +188,7 @@ impl World {
                 told: Vec::new(),
                 ordinary: free(),
                 management: free(),
+                drained: free(),
                 database: database(&format!("{name}_{}", component.replace('-', "_"))).await,
             };
             places.insert(component, place);
@@ -194,6 +201,7 @@ impl World {
             places,
             pairs: BTreeMap::new(),
             written: Lines::default(),
+            ingester: Lines::default(),
             settings: Vec::new(),
             callers: Callers::at(orders, stock),
         };
@@ -233,6 +241,7 @@ impl World {
             told,
             ordinary: free(),
             management: free(),
+            drained: free(),
             database,
         };
         self.places.insert(pod, place);
@@ -240,7 +249,21 @@ impl World {
             self.migrated(pod).await;
         }
         self.start(pod);
-        self.works(pod).await;
+        match component {
+            PAYMENTS => self.stands(pod).await,
+            _ => self.works(pod).await,
+        }
+    }
+
+    /// Waits until the ingester's pod `pod` is ready, kept running: its program may be there
+    /// before its coordinator's socket, and ends then.
+    pub async fn stands(&mut self, pod: &'static str) {
+        until(&format!("{pod} is ready"), async || {
+            self.tended(pod);
+            let at = self.places[pod].management;
+            health(at, "angzarr-readiness").await.filter(|ready| *ready)
+        })
+        .await;
     }
 
     /// `pod`'s database brought to the coordinator's migrations.
@@ -256,13 +279,17 @@ impl World {
         let mut command = Command::new(COORDINATOR);
         command
             .env("ANGZARR_SOCKET", self.socket(component))
+            .env("ANGZARR_COORDINATOR_SOCKET", self.intake(component))
             .env("ANGZARR_STORE_URL", &place.database)
-            .env("ANGZARR_EVENT_BUS_URL", self.broker.url())
-            .env("ANGZARR_EVENT_BUS_NAME", &self.name)
             .env("ANGZARR_LISTEN", place.ordinary.to_string())
             .env("ANGZARR_MANAGEMENT_LISTEN", place.management.to_string())
-            // Nobody waits here: a port that is anyone's.
-            .env("ANGZARR_DRAINED_LISTEN", "127.0.0.1:0");
+            .env("ANGZARR_DRAINED_LISTEN", place.drained.to_string());
+        // The ingester has none, and needs none.
+        if place.component != PAYMENTS {
+            command
+                .env("ANGZARR_EVENT_BUS_URL", self.broker.url())
+                .env("ANGZARR_EVENT_BUS_NAME", &self.name);
+        }
         for aggregate in ["order", "stock"] {
             let own = aggregate.to_ascii_uppercase();
             let address = format!("http://{}", self.places[aggregate].ordinary);
@@ -277,24 +304,59 @@ impl World {
         self.dir.path().join(component).join("c.sock")
     }
 
+    /// The socket at which `component`'s coordinator has an ingester's program hand in.
+    pub fn intake(&self, component: &str) -> PathBuf {
+        self.dir.path().join(component).join("in").join("c.sock")
+    }
+
     /// `component`'s pod started: its coordinator first, as a sidecar is.
     pub fn start(&mut self, component: &'static str) {
-        let coordinator = Program::started(&mut self.coordinator(component), &Lines::default());
-        let place = &self.places[component];
-        let mut command = program(place.program);
-        command
-            .env("ANGZARR_SOCKET", self.socket(component))
-            .envs(place.told.clone());
-        let written = match component {
-            "projector-stock-reservations" => self.written.clone(),
+        let said = match self.places[component].component {
+            PAYMENTS => self.ingester.clone(),
             _ => Lines::default(),
         };
-        let process = Program::started(&mut command, &written);
+        let coordinator = Program::started(&mut self.coordinator(component), &said);
+        let process = self.process_started(component);
         let pair = Pair {
             process: Some(process),
             coordinator,
         };
         self.pairs.insert(component, pair);
+    }
+
+    /// `component`'s business process, started.
+    fn process_started(&self, component: &str) -> Program {
+        let place = &self.places[component];
+        let mut command = program(place.program);
+        command
+            .env("ANGZARR_SOCKET", self.socket(component))
+            .env("ANGZARR_COORDINATOR_SOCKET", self.intake(component))
+            .envs(place.told.clone());
+        let written = match place.component {
+            "projector-stock-reservations" => self.written.clone(),
+            PAYMENTS => self.ingester.clone(),
+            _ => Lines::default(),
+        };
+        Program::started(&mut command, &written)
+    }
+
+    /// What of `component`'s pod has ended, started again, as Kubernetes does.
+    pub fn tended(&mut self, component: &'static str) {
+        let coordinator = &mut self.pairs.get_mut(component).expect("a pod").coordinator;
+        if !coordinator.runs() {
+            let anew = Program::started(&mut self.coordinator(component), &self.ingester);
+            self.pairs.get_mut(component).expect("a pod").coordinator = anew;
+        }
+        let process = &mut self.pairs.get_mut(component).expect("a pod").process;
+        if !process.as_mut().is_some_and(Program::runs) {
+            let anew = self.process_started(component);
+            self.pairs.get_mut(component).expect("a pod").process = Some(anew);
+        }
+    }
+
+    /// `component`'s coordinator, which runs.
+    pub fn coordinates(&self, component: &str) -> &Program {
+        &self.pairs[component].coordinator
     }
 
     /// Both of `component`'s programs gone at once, as at a machine's end.
@@ -400,6 +462,12 @@ impl World {
     /// Where `component`'s coordinator takes commands.
     pub fn calls(&self, component: &str) -> SocketAddr {
         self.places[component].ordinary
+    }
+
+    /// Every port of `component`'s pod.
+    pub fn ports(&self, component: &str) -> [SocketAddr; 3] {
+        let place = &self.places[component];
+        [place.ordinary, place.management, place.drained]
     }
 
     /// Waits until `component`'s coordinator is ready, and its handler, if it is one,

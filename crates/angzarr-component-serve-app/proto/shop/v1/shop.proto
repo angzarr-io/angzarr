@@ -1,7 +1,8 @@
 syntax = "proto3";
 
 // A shop: an order asks for stock, which is reserved, or refused where there is
-// too little, and the order is told so. One that is not paid in time lapses.
+// too little, and the order is told so. One that is not paid in time lapses, and the
+// shop's bank says which were paid.
 package shop.v1;
 
 import "google/protobuf/timestamp.proto";
@@ -20,6 +21,7 @@ message Order {
     RecallItem recall_item = 3;
     AwaitPayment await_payment = 4;
     io.angzarr.scheduler.v1.RecordAlarm record_alarm = 5;
+    RecordPaid record_paid = 6;
   }
   message RecordAlarm {
     message Emits {
@@ -87,6 +89,20 @@ message PaymentAwaited {
 
 // Nobody paid it in time.
 message OrderLapsed {}
+
+// The bank says that the order was paid.
+message RecordPaid {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderPaid order_paid = 1;
+  }
+
+  uint32 cents = 1;
+}
+
+message OrderPaid {
+  uint32 cents = 1;
+}
 
 // The stock of one item, whose stream is the item's.
 message Stock {
@@ -174,5 +190,16 @@ message Receipts {
   };
   message Follows {
     OrderPlaced order_placed = 1;
+  }
+}
+
+// What the bank's statement says of the shop's orders is recorded on each.
+message BankPayments {
+  option (io.angzarr.v1.component) = {
+    component_name: "ingester-bank-payments"
+    ingester: {}
+  };
+  message Sends {
+    RecordPaid record_paid = 1;
   }
 }

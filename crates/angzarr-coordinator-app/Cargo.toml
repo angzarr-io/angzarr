@@ -80,6 +80,8 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 coded-diagnostic = { workspace = true, features = ["build"] }
 # The shop's messages and clients: its programs run in tests/it.
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+# What an ingester hands in, kept in memory (src/intake.test.rs).
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # A write that fails, or that lands and is not answered for (tests/it/ingested.rs).
 angzarr-ports = { path = "../angzarr-ports", features = ["faulty"] }
 # A stream read as a client reads it.

@@ -13,6 +13,8 @@ use crate::secret::tellable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     Place,
+    /// Where the coordinator serves an ingester's program.
+    Socket,
     Postgres,
     PostgresParameter,
     /// An address that asks for no encryption.
@@ -59,6 +61,7 @@ impl Diagnostic for Wrong {
     fn code(&self) -> &str {
         match self.asked {
             Asked::Place => code!("setting-place"),
+            Asked::Socket => code!("setting-socket"),
             Asked::Postgres => code!("setting-postgres"),
             Asked::PostgresParameter => code!("setting-postgres-parameter"),
             Asked::PostgresPlain => code!("setting-postgres-plain"),
@@ -110,6 +113,8 @@ pub enum AppError {
     ProjectorHandlesAll { component: String },
     /// A start time for an aggregate, which handles no events of others.
     AggregateHandlesNone { component: String },
+    /// A start time for an ingester, which handles no events.
+    IngesterHandlesNone { component: String },
     /// A program whose components are inside has none.
     NothingInside,
     /// `migrate` was told to stop before it was done.
@@ -198,6 +203,7 @@ impl Diagnostic for AppError {
             },
             AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
             AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
+            AppError::IngesterHandlesNone { .. } => code!("handle-from-ingester"),
             AppError::NothingInside => code!("nothing-inside"),
             AppError::MigrationStopped { .. } => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
@@ -214,7 +220,8 @@ impl Diagnostic for AppError {
             ],
             AppError::MigrationStopped { program } => vec![("program", program.as_str().into())],
             AppError::ProjectorHandlesAll { component }
-            | AppError::AggregateHandlesNone { component } => {
+            | AppError::AggregateHandlesNone { component }
+            | AppError::IngesterHandlesNone { component } => {
                 vec![("component", component.as_str().into())]
             }
             AppError::BusNotConnected | AppError::NothingInside => Vec::new(),

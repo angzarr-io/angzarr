@@ -10,8 +10,8 @@
 //! place of the one held. Refused, with an alert, are one that the
 //! coordinator's validation refuses (C-0564, C-0687), another name than the
 //! platform gave, or than the first one if it gave none, another kind than before,
-//! and a policy, projector or reactor declared otherwise (a reactor's word that it
-//! is idempotent too), which an application registers as it is built: the
+//! and a policy, projector, reactor or ingester declared otherwise (a reactor's word that
+//! it is idempotent too), which an application registers as it is built: the
 //! [`Observer`] is told, so that the program can end and begin anew with it
 //! (C-1127). A process refused is asked again once its connection has ended.
 //!
@@ -26,6 +26,10 @@
 //! ([`Attach::retry_on`]). Each is logged, before the process has ever been there at
 //! info, for a sidecar starts first; once the pauses have stopped growing,
 //! the quick tries are spent, and each one that fails is an alert (C-0566).
+//!
+//! An ingester's process is asked for its description and its health alone: it is given no
+//! work, but hands in what it reads ([`App::ingester`](crate::App::ingester)). While it is
+//! away, what it handed in before goes on being sent.
 //!
 //! A process that hangs is given no work, and whoever runs it is told ([`Attach::hangs`]).
 //!
@@ -57,7 +61,7 @@ use crate::config::{ComponentKindConfig, Supervision};
 use crate::error::HostError;
 use crate::host::{
     describe, described_not, described_well, hosted, registered_by, unobserved, ChildExit, End,
-    Host, Observer, Supervised, SupervisorEvent,
+    Host, Hosted, Observer, Supervised, SupervisorEvent,
 };
 use crate::remote::{causes, Link};
 use crate::rpc::{connect_once, Ended};
@@ -254,7 +258,10 @@ impl Attach {
         let parts = (name.clone(), descriptor, link, timed);
         let supervised = Supervised {
             name,
-            hosted: hosted(kind, parts, String::new()),
+            hosted: match kind {
+                Some(kind) => hosted(kind, parts, String::new()),
+                None => Hosted::Ingester(Box::new(parts.1)),
+            },
             stop: Mutex::new(Some(stop)),
             ended: tokio::sync::Mutex::new(End::Awaited(ended)),
         };
@@ -318,8 +325,8 @@ struct Keeper {
     pulse: Pulse,
 }
 
-/// The first description taken, and its kind.
-type First = oneshot::Sender<(ComponentKindConfig, pb::ComponentDescriptor)>;
+/// The first description taken, and its kind ([`attachable`]).
+type First = oneshot::Sender<(Option<ComponentKindConfig>, pb::ComponentDescriptor)>;
 
 impl Keeper {
     /// Keeps the process described until `stop`, the first description taken told
@@ -428,11 +435,11 @@ impl Keeper {
         &self,
         descriptor: &pb::ComponentDescriptor,
         first: bool,
-    ) -> Result<ComponentKindConfig, HostError> {
+    ) -> Result<Option<ComponentKindConfig>, HostError> {
         let name = self.component.name.get().unwrap_or(&descriptor.name);
         described_well(name, descriptor)?;
         let kind = attachable(name, descriptor)?;
-        registered_by((name, kind), &self.link, descriptor, first)?;
+        registered_by(name, &self.link, descriptor, first)?;
         let _ = self.component.name.set(descriptor.name.clone());
         Ok(kind)
     }
@@ -474,16 +481,17 @@ impl Keeper {
 }
 
 /// The kind of `descriptor`, of those that can be attached to: an aggregate, a
-/// policy, a projector or a reactor.
+/// policy, a projector or a reactor; none for an ingester, which is not called.
 fn attachable(
     component: &str,
     descriptor: &pb::ComponentDescriptor,
-) -> Result<ComponentKindConfig, HostError> {
+) -> Result<Option<ComponentKindConfig>, HostError> {
     match &descriptor.kind {
-        Some(Kind::Aggregate(_)) => Ok(ComponentKindConfig::Aggregate),
-        Some(Kind::Policy(_)) => Ok(ComponentKindConfig::Policy),
-        Some(Kind::Projector(_)) => Ok(ComponentKindConfig::Projector),
-        Some(Kind::Reactor(_)) => Ok(ComponentKindConfig::Reactor),
+        Some(Kind::Aggregate(_)) => Ok(Some(ComponentKindConfig::Aggregate)),
+        Some(Kind::Policy(_)) => Ok(Some(ComponentKindConfig::Policy)),
+        Some(Kind::Projector(_)) => Ok(Some(ComponentKindConfig::Projector)),
+        Some(Kind::Reactor(_)) => Ok(Some(ComponentKindConfig::Reactor)),
+        Some(Kind::Ingester(_)) => Ok(None),
         _ => Err(HostError::Descriptor {
             aggregate: component.to_string(),
             cause: Misconfigured::DescriptorNoKind {

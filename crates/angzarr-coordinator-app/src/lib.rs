@@ -1,5 +1,5 @@
-//! The coordinator as a program: its settings, its log, its two ports, its database and
-//! its broker, joined around one [`App`](angzarr_embedded_host::App). What it coordinates
+//! The coordinator as a program: its settings, its log, its two ports, an ingester's
+//! socket, its database and its broker, joined around one [`App`](angzarr_embedded_host::App). What it coordinates
 //! is a business process that it attaches to, in the program `angzarr-coordinator`
 //! (src/main.rs), or components that a program has [`Inside`] itself, which is then a
 //! `main` of one line ([`Program`]).
@@ -12,6 +12,7 @@ mod drained;
 mod error;
 mod hangs;
 mod inside;
+mod intake;
 mod log;
 mod not_yet;
 mod run;

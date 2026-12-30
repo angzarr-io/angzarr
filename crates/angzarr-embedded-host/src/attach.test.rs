@@ -289,6 +289,13 @@ fn acting(inputs: &[&str], idempotent: bool) -> Option<Kind> {
     }))
 }
 
+/// An ingester's kind.
+fn handing_in(sends: &str) -> Option<Kind> {
+    Some(Kind::Ingester(pb::IngesterDescriptor {
+        sends: vec![sends.to_string()],
+    }))
+}
+
 /// A command given to the aggregate behind `host`.
 pub(super) async fn commanded(host: &Host) -> Result<cpb::HandleResponse, CodedError> {
     let handler = host.handler("order").expect("the aggregate");
@@ -558,6 +565,33 @@ async fn a_reactor_back_with_another_declaration_is_refused() {
         let refused = "refused angzarr-embedded-host-rerouted";
         assert_eq!(told.next_but_tries().await, refused);
     }
+}
+
+/// Why: an ingester's coordinator knows what it may send by its program's word alone, and
+/// calls nothing of it: an application over it must start without asking for a limit of its
+/// calls. A release that sends something else is taken by a new start, as any other's is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ingester_is_registered_by_its_word_and_never_called() {
+    let (socket, _) = files();
+    let first = orders("1.4.2", handing_in("test.v1.Paid"));
+    let process = Process::describing(first.clone(), Some(&socket), None);
+    let (attach, mut told) = orders_on(&socket);
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next_but_tries().await, "published");
+    let mut registry = Registry::new();
+    host.register(&mut registry).expect("registered");
+    assert_eq!(registry.descriptors(), [first]);
+    let app = App::builder(Arc::new(MemoryStore::new()), registry, TokioTime::new());
+    let app = app.host(host).spawn_on(crate::counted::current());
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    app.ingester("orders").expect("an ingester");
+
+    drop(process);
+    assert_eq!(told.next().await, "withdrawn");
+    let changed = orders("1.5.0", handing_in("test.v1.Refunded"));
+    let _second = Process::describing(changed, Some(&socket), None);
+    let refused = "refused angzarr-embedded-host-rerouted";
+    assert_eq!(told.next_but_tries().await, refused);
 }
 
 /// C-0564 and C-0687: a descriptor that the coordinator's validation refuses is

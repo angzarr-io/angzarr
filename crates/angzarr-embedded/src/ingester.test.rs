@@ -28,8 +28,8 @@ fn ingester_descriptor(name: &str, sends: &[String]) -> ComponentDescriptor {
     }
 }
 
-/// WHY: an ingester is served by no program alone yet: a program told that it
-/// is one component would serve a feed that no coordinator reads.
+/// WHY: angzarr calls nothing of an ingester, whose program is its author's own (784).
+/// Logic made of one would be called for work that nothing in it does.
 #[test]
 fn an_ingester_alone_is_no_logic_to_serve() {
     let mut registry = Registry::new();

@@ -20,6 +20,9 @@ pub enum ServeError {
     /// `place` is where nothing can be served: neither the absolute path of a
     /// socket nor an IP address with a port; empty where none was given.
     NoPlace { place: String },
+    /// `place` is not the absolute path of a socket, where an ingester's coordinator
+    /// could be; empty where none was given.
+    NoCoordinator { place: String },
     /// The place could not be listened on, or its listener failed: answered as the
     /// server's error, its code and args.
     Listen(ListenError),
@@ -65,6 +68,7 @@ impl Diagnostic for ServeError {
             ServeError::Listen(cause) => cause.code(),
             ServeError::NotOneComponent { .. } => code!("not-one-component"),
             ServeError::NoPlace { .. } => code!("no-place"),
+            ServeError::NoCoordinator { .. } => code!("no-coordinator"),
             ServeError::Signal { .. } => code!("signal"),
         }
     }
@@ -76,7 +80,9 @@ impl Diagnostic for ServeError {
             ServeError::NotOneComponent { registered } => {
                 vec![("registered", registered.as_str().into())]
             }
-            ServeError::NoPlace { place } => vec![("place", place.as_str().into())],
+            ServeError::NoPlace { place } | ServeError::NoCoordinator { place } => {
+                vec![("place", place.as_str().into())]
+            }
             ServeError::Signal { ext_err_txt } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
@@ -91,6 +97,9 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
             registered: "order, stock".to_string(),
         }),
         Box::new(ServeError::NoPlace {
+            place: "somewhere".to_string(),
+        }),
+        Box::new(ServeError::NoCoordinator {
             place: "somewhere".to_string(),
         }),
         Box::new(ServeError::Signal {

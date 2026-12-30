@@ -1,4 +1,4 @@
-# The example of a distributed application: a shop whose five components are five
+# The example of a distributed application: a shop whose six components are six
 # programs, each served to a coordinator of its own by angzarr-component-serve, and two
 # more beside the order's and the policy's, their upcasters.
 # Its tests (tests/it) start the programs as Kubernetes would, attach to them, and
@@ -6,7 +6,7 @@
 [package]
 name = "angzarr-component-serve-app"
 version = "0.0.0"
-description = "Test-only: the example shop, whose order, stock, policy between them, projector of reservations, reactor that has receipts printed and two upcasters of old orders are a program each."
+description = "Test-only: the example shop, whose order, stock, policy between them, projector of reservations, reactor that has receipts printed, ingester of what the bank says was paid and two upcasters of old orders are a program each."
 edition = "2024"
 authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"
@@ -36,9 +36,13 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 angzarr-build.workspace = true
 
 [dev-dependencies]
+# The ingester's coordinator, played in a test behind its socket.
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 # The coordinator's side is angzarr-embedded-host's `Host::attach`, and an App over
 # what was attached to, its streams in memory.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# `delete`: the policy declares deletes, and a coordinator without it takes none such.
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["delete"] }
 # SIGTERM, as Kubernetes stops a program.
 libc.workspace = true
 test-dir.workspace = true
