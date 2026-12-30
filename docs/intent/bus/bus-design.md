@@ -217,7 +217,7 @@ Logic that may hang, or bring its process down, belongs in a process of its own,
 from the moment it is saved. Nothing is given or replayed there.
 
 **Resumed.** A resume looks for nothing. The handler takes up what it missed on a stream when that stream next has an event,
-when the program next starts, or when an operator has it brought up to date.
+when the program next starts, or when an operator has it brought up to date. On a store that other copies use, the look for what a copy left finds the streams that wait too, so they go on by themselves (*The outbox*).
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
@@ -259,7 +259,7 @@ fails, it is a dead letter of its own, and 5 still counts as handled. If event 8
 7 given ahead of it, the dead letter left with that, and a replay finds nothing to put back. A stop or a crash cuts this
 work off like any other (*Stops and crashes*). One more case leaves the rest waiting: a backfill has just handled 5, its operator
 left before 6, and a replay of 5 that was asked for meanwhile finds it handled. A replay that hands nothing starts nothing, so 6 and
-7 then wait for the stream's next event, the program's next start or a backfill.
+7 then wait for the stream's next event, the program's next start or a backfill, or are taken up by the look (*The outbox*).
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
 last failure is that old is then put back by itself, again and again until it is handled, and what waits behind it follows. That of a permanent
@@ -314,10 +314,10 @@ Between processes it is the same, and no broker is part of it.
 
 **An orderly stop.** The bus takes nothing more of a broker, and gives back what no handler has begun, for the next copy to have at once; RabbitMQ
 passes it on when what this copy is at is done `[proposed]`. An event that another copy is at, or that waits because what its handler needs is away, is left to the broker too: it has the event, and brings it to
-whoever is there `[proposed]`. If only this program knows of the event, as in one that sends to no broker, nobody else would try it, so it is tried on. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
+whoever is there `[proposed]`. If only this program knows of the event, as in one that sends to no broker, nobody else would try it, so it is tried on, though another copy may look for it later: nobody here can tell whether one stands. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
 
 **What they cut off goes on by itself**: at the program's next start, or with the stream's next event if that
-comes first. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker, for alarms, and for a delete or an end.
+comes first. On a store that other copies use, one that stands takes it up. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker, for alarms, and for a delete or an end.
 
 ### The outbox
 **One entry for each event and each hearer.** A **hearer** is a handler of this program that follows the aggregate, or the broker that its events go to, if there is one. An entry says: this hearer has not had this event yet. It is saved in the
@@ -372,9 +372,16 @@ While the broker is full, that is while it is there and has no room for an event
 a start stops only once 256 streams wait for room `[proposed]`. The streams behind these are then reached by the look described next: so at a start other streams may wait about 20 seconds for each 256 full ones ahead of them,
 some two hours behind 100 000 `[proposed]`. New events on them go out at once. The adapter's error says which it is: away, full, or a refusal of this one event.
 
-**What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
+**What a copy left that is gone for good**, on a stream with no further event, a copy that stands takes up. Every 10 seconds each copy looks which streams have
 something waiting for the broker, 256 of them at a time `[proposed]`: twice at the same, then on to the next, and behind the last it begins anew. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
 again itself, and what another copy makes progress on. While the broker is away, that is while it cannot be reached, it forgets what it saw. A broker that is full or refuses an event is there: the look goes on, so while a broker is full for all, each copy comes to hold more of the streams that wait, 256 with every second look `[proposed]`.
+
+**Handlers inside the program are looked after in the same way**, each apart, on a store server, which other copies may use: the store says so of itself `[proposed]`. A SQLite file has one copy, so nothing is looked for there and no timer runs. What a copy left is so handled about 20 seconds later, and 20 more for each 256 streams ahead of it.
+- **A dead letter is not tried by the clock**, nor what waits behind it. Once an operator throws the dead letter out, its stream is taken up like any other.
+- **A suspended handler's** streams are not opened. Once it is resumed they go on by themselves.
+- **What waits here for its next try** keeps its pauses.
+- **Two copies may come to one event**, as with a broker: when a handler takes longer than the look, or its target is away for both. One position is saved, each message is recorded once by its id, and a reactor records its start (Handlers).
+- **The cost**: one small read for each handler and copy every 10 seconds, up to three more for each stream that waits. While a target is away, two copies try and alert twice as often. A handler that takes longer than about 20 seconds is run by a second copy too.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
@@ -387,7 +394,7 @@ so no start tells a handler of the other. Several copies need a store server. A 
 - **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.
 - **An import, or a write by another program**, wakes nobody either.
 - **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. So may the copy that deletes, if a save of that same moment is told to what sends after the delete `[proposed]`. Handlers pass over it, but the broker has had the deleted content.
-- **A stop while the broker is away** takes all the time that the platform gives it, trying to send what waits. Nothing is lost: the next start sends it.
+- **A stop while the broker is away** takes all the time that the platform gives it, trying to send what waits. Nothing is lost: the next start sends it, or another copy.
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.
 - **A new handler** has no entries for what was recorded before it. An old stream reaches it with its next event, or when an operator has it backfilled. The same holds for what an older copy
   of the program records during a release, for a handler that only the newer one has.
@@ -395,7 +402,6 @@ so no start tells a handler of the other. Several copies need a store server. A 
 - **The release that brings the outbox** begins with an empty one. What was cut off before, or waited for a suspended handler, takes one backfill of every handler.
 - **A backfill that was cut off** is not gone on with. The operator asks again.
 - **What a broker dropped** because of its age or amount is not sent again.
-- **A copy that is gone for good:** what it left for a handler on a quiet stream waits until any copy starts. What it left for the broker does not.
 
 The costs: an entry for each event and hearer, so a little more work for each write; and a handler that is suspended for long gathers one for each event, which each start reads.
 
@@ -479,7 +485,7 @@ message to another target is new, and both stand. What makes a message the same 
 | A message more than 100 hops from the beginning is not sent, and its event goes on the DLQ | Only measure how far a chain has come; look for rings among the declarations when the application starts | A ring fills the store until somebody looks at the measure. A ring among the declarations may be meant, as in a game, and only the logic knows that it ends. The mail standard, [RFC 5321, section 6.3](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.3), counts the same way and names at least 100; [AWS Lambda](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html) stops at about 16, and hands the event to its dead letter queue if there is one. The cost: a stream stands until somebody acts, and work that is meant to take more than 100 hops needs a higher limit, or an alarm in between. |
 | A position for each stream | One saved place for all events, read on from there, as [Marten](../../prior-art.md#marten) does; or one by time for each slice of the streams, as [Akka](../../prior-art.md#akka) does | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: positions alone do not show which streams wait, short of comparing every one; the outbox does that. |
 | One entry for each event and each that has to hear of it | Nothing saved, so that what a crash cut off waits for the stream's next event or an operator; comparing every stream at a start; one entry for each event, which goes with the last who had to hear of it | Without it a quiet, an ended or a deleted stream waits, and nothing shows it. A comparison would load everything just when everything restarts. With one entry for all, each has to look how far the others are, and two that finish together need a lock. The cost: more entries, 191 bytes each on Postgres. |
-| The outbox is read at a start, and for a stream when that saves an event | Look at fixed times; let the copies watch each other | Nothing runs while nothing happens. The cost: what a copy that is gone left on a quiet stream waits for the next start. |
+| The outbox is read at a start, for a stream when that saves an event, and every 10 seconds where other copies may have left something: for the broker, and for the handlers on a store server | Never look, so that what a copy that is gone left on a quiet stream waits for the next start; let the copies watch each other; have a copy keep a lease on each stream | A pod may be gone at any time while another stands, and an alarm's stream has no next event. A sign of life or a lease is a write for each copy or stream, all the time; the look is one small read, and what it takes up twice is saved once. A program that is alone, on SQLite, has no timer. |
 | Copies send to a broker without a lock, and an event that it did not take stops none after it | A lock on the stream while one copy sends; stop at the event that the broker did not take | Every handler keeps the order by its position, whatever the broker brings. A lock holds a connection to the database while the broker answers. The cost: an event may be sent twice, or after a later one. |
 | An event that ends the whole program is given again at every start, until a corrected release runs or events can be blanked (Store) | Suspend before the start; leave the event out after three starts that ended with it | It is seen at once, and nothing is added. Counting takes one more save before each event that a start gives, and an aggregate loads the event again with the next command anyway. The cost: until the release nothing in that program works. Logic that may do this belongs in a process of its own. |
 | A handler that a crash cut off is asked again | Save its messages first and send them afterwards, an outbox for messages beside the one for events | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |

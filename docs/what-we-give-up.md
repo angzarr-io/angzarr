@@ -21,7 +21,7 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 
 ## Freshness
 - **A read model runs behind.** Whoever needs to see their own change at once names the handler to wait for, and pays with a slower answer (Bus). For a handler in another program that is *(planned)*.
-- **A handler that missed an event catches up late**: at the stream's next event, or when a person asks. What a stop or a crash cut off comes by itself, but only at the program's next start. A stream that has ended or was deleted has no next event, so a handler that was not in the program hears of it only when a person asks. In return no start, connection or resume reads through history (Bus).
+- **A handler that missed an event catches up late**: at the stream's next event, or when a person asks. What a stop or a crash cut off comes by itself, but only at the program's next start, or some 20 seconds later if another copy stands. A stream that has ended or was deleted has no next event, so a handler that was not in the program hears of it only when a person asks. In return no start, connection or resume reads through history (Bus).
 
 ## Certainty
 - **An event that makes its handler end the whole program does so again at every start**, until a corrected release runs. In a process of its own, only that process ends (Bus).

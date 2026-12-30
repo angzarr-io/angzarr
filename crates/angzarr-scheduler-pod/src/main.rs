@@ -22,10 +22,10 @@
 //! Health and the log are the coordinator's too; what the clock alerts of is told as
 //! `angzarr_scheduler_pod::clock`.
 //!
-//! **Run one copy**, and end it before the next one starts: an alarm that comes due while
-//! none runs goes off at the next start. Two copies on one database fire each alarm once, but
-//! what one leaves as it ends, stopped or killed, the other does not take up: an alarm whose
-//! target was not told yet, or that was just set. The next start of any copy goes on with it.
+//! **One copy is enough**: an alarm that comes due while none runs goes off at the next start.
+//! Two on one database, as for a moment in a release, fire each alarm once, and what one
+//! leaves as it ends, stopped or killed, the other goes on with by itself, some twenty
+//! seconds later.
 
 use std::process::ExitCode;
 

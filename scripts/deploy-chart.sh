@@ -69,12 +69,6 @@ jobs() { template a.shop deploy/chart --values - "$@" <<< "$one" | grep -c '^kin
 template shop deploy/chart --values - --set 'scheduler=true,coordinator.image=registry.example/a/coordinator,coordinator.tag=t' <<< "$one" \
     | grep -qF 'image: registry.example/a/angzarr-scheduler-pod:t' || fail "the scheduler's image is not from the coordinator's registry"
 
-# Why: a copy that ends while the next one stands already can leave an alarm that nobody
-# tells of. So a release ends the old copy before it starts the new one.
-template shop deploy/chart --set scheduler=true --show-only templates/scheduler.yaml \
-    | sed -n '/^  strategy:/,/^  [^ ]/p' | grep -qxF '    type: Recreate' \
-    || fail "a release of the scheduler has two copies of it for a moment: its strategy is not Recreate"
-
 # named <release> <namespace> [argument]...: each name that a coordinator is told for the
 # application on its broker.
 named() {
