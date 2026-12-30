@@ -366,6 +366,28 @@ pub enum ByField {}
 /// `send_to_with` take it, with a root of the client's aggregate.
 pub enum ByRoot {}
 
+/// What a client's `send` and `send_with` ask of a `MessageT`'s [`Takes::Stream`]: that it is
+/// [`ByField`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` marks no stream: name its root, `send_to(root, ..)`",
+    label = "no field of the message is marked as the one that names its stream",
+    note = "with options, `send_to_with(root, ..)`"
+)]
+pub trait NamedByField<MessageT> {}
+
+impl<MessageT> NamedByField<MessageT> for ByField {}
+
+/// What a client's `send_to` and `send_to_with` ask of a `MessageT`'s [`Takes::Stream`]: that
+/// it is [`ByRoot`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` names its stream itself: `send(..)`, with no root",
+    label = "a field of the message names its stream",
+    note = "with options, `send_with(..)`"
+)]
+pub trait NamedByRoot<MessageT> {}
+
+impl<MessageT> NamedByRoot<MessageT> for ByRoot {}
+
 /// A generated `<Aggregate>Client`, and one message that its aggregate takes: how it is sent,
 /// whole or built field by field.
 #[diagnostic::on_unimplemented(

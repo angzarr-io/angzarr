@@ -63,19 +63,31 @@ fn a_whole_message_takes_the_id_that_its_type_asks_for() {
 }
 
 /// Why (C-1100): the root is given where the type marks no field for it and nowhere else, as
-/// for a policy's outputs, and it is one of the client's own aggregate.
+/// for a policy's outputs, and it is one of the client's own aggregate. Whoever takes the one
+/// function for the other is told which it is: the types that differ say nothing to him.
 #[test]
 fn a_whole_message_names_its_stream_once() {
-    let twice = calling(&format!("wallet.send_to(at, {HOLD}, id).await?;")).expect("two roots");
-    assert!(
-        twice.contains("ByRoot") && twice.contains("ByField"),
-        "{twice}"
-    );
-    let never = calling(&format!("wallet.send({GIFT}, \"gift-1\").await?;")).expect("no root");
-    assert!(
-        never.contains("ByRoot") && never.contains("ByField"),
-        "{never}"
-    );
+    let of = "angzarr_build_surface_app::domain::surface::v1::";
+    let twice =
+        format!("error[E0277]: `{of}Hold` names its stream itself: `send(..)`, with no root");
+    let never =
+        format!("error[E0277]: `{of}Gift` marks no stream: name its root, `send_to(root, ..)`");
+    for (sent, said) in [
+        (format!("send_to(at, {HOLD}, id)"), &twice),
+        (
+            format!("send_to_with(at, {HOLD}, SendOptions::new(id))"),
+            &twice,
+        ),
+        (format!("send({GIFT}, \"gift-1\")"), &never),
+        (
+            format!("send_with({GIFT}, SendOptions::new(\"gift-1\"))"),
+            &never,
+        ),
+    ] {
+        let refused = calling(&format!("wallet.{sent}.await?;")).expect(&sent);
+        assert!(refused.contains(said), "{sent}: {refused}");
+        assert!(!refused.contains("type mismatch"), "{sent}: {refused}");
+    }
     let other = calling(&format!(
         "wallet.send_to(stock, {GIFT}, \"gift-1\").await?;"
     ));

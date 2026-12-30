@@ -756,7 +756,8 @@ pub use angzarr_router::cpb::Output;
 /// What a generated client of an aggregate calls with: see
 /// [`client`](super::client).
 pub use super::client::{
-    required, ByField, ByRoot, Call, Client, FactName, Filled, IdFor, Refusals, Takes,
+    required, ByField, ByRoot, Call, Client, FactName, Filled, IdFor, NamedByField, NamedByRoot,
+    Refusals, Takes,
 };
 
 /// What a generated policy's reaction answers, and what generated code

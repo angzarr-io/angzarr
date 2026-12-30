@@ -75,6 +75,8 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::ByRoot",
     "angzarr_embedded::markup::Compensation",
     "angzarr_embedded::markup::IdFor",
+    "angzarr_embedded::markup::NamedByField",
+    "angzarr_embedded::markup::NamedByRoot",
     "angzarr_embedded::markup::Takes",
     "angzarr_embedded::markup::AggregateDispatch",
     "angzarr_embedded::markup::AggregateRoot",

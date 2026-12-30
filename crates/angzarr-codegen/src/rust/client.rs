@@ -364,13 +364,15 @@ fn sending(component: &Component) -> TokenStream {
     let root = root();
     let of = format_ident!("{}", root_type_name(component));
     let answer = quote!(<Self as #root::markup::Takes<MessageT>>::Answer);
-    let bounds = |stream: TokenStream| {
+    // Asked by a trait of its own, which says what to write instead.
+    let bounds = |named: TokenStream| {
         quote! {
-            Self: #root::markup::Takes<MessageT, Stream = #root::markup::#stream>,
+            Self: #root::markup::Takes<MessageT>,
+            <Self as #root::markup::Takes<MessageT>>::Stream: #root::markup::#named<MessageT>,
             IdT: #root::markup::IdFor<<Self as #root::markup::Takes<MessageT>>::Id>,
         }
     };
-    let (by_field, by_root) = (bounds(quote!(ByField)), bounds(quote!(ByRoot)));
+    let (by_field, by_root) = (bounds(quote!(NamedByField)), bounds(quote!(NamedByRoot)));
     let taken: Vec<String> = (component.inputs.iter())
         .filter(|input| !is_free(&input.message))
         .map(|input| {

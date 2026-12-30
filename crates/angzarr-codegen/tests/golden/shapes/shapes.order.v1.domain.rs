@@ -860,10 +860,10 @@ impl OrderClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -880,10 +880,10 @@ impl OrderClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByField,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -904,10 +904,10 @@ impl OrderClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
@@ -925,10 +925,10 @@ impl OrderClient {
         ::angzarr_embedded::KernelError,
     >
     where
-        Self: ::angzarr_embedded::markup::Takes<
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
             MessageT,
-            Stream = ::angzarr_embedded::markup::ByRoot,
-        >,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
         IdT: ::angzarr_embedded::markup::IdFor<
             <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
         >,
