@@ -1,8 +1,14 @@
 //! The first slice: the shop's pods in Kubernetes, made by the chart, over the
 //! broker that `just deploy::slice-test` names. What `shop` shows of the programs is
 //! shown here of their pods: that Kubernetes and the chart start them, end them and
-//! replace them so that nothing is lost. Each step prints a line that says what it
-//! showed.
+//! replace them so that nothing is lost.
+//!
+//! Why: whoever runs angzarr puts his application into Kubernetes with the chart, and
+//! machines die there, brokers stop and releases are made while customers order. The
+//! business must see none of it.
+//!
+//! Each step is a test of its own, one after another on one shop, and prints a line that
+//! says what it showed: orders and items are its own, so that any can be run alone.
 //!
 //! Two fields of a pod can be lost with every step passed, the coordinator's readiness and
 //! its startup probe: without them a pod is called too early, and its callers are told to
@@ -218,6 +224,18 @@ struct Cluster {
 }
 
 impl Cluster {
+    /// The shop, with new pods for `these` of its components. Kubernetes waits before it
+    /// starts a program that ended before, twice as long each time, to five minutes: a
+    /// step that ends programs begins with pods in which none has.
+    async fn with_new(these: &[&str]) -> Cluster {
+        for component in these {
+            let pod = format!("deployment/{component}");
+            kubectl("shop", &["rollout", "restart", &pod]);
+            kubectl("shop", &["rollout", "status", &pod, "--timeout", "90s"]);
+        }
+        Cluster::open().await
+    }
+
     async fn open() -> Cluster {
         let at = |name| given(name).parse().expect("an address");
         let cluster = Cluster {
@@ -241,11 +259,10 @@ impl Cluster {
         cluster
     }
 
-    /// Says what step `n` showed, and how long it took.
-    fn shown(&mut self, n: u8, what: &str) {
+    /// Says what a step showed, and how long it took.
+    fn shown(&self, what: &str) {
         let took = self.began.elapsed().as_secs_f32();
-        println!("step {n} ({}, {took:.1}s): {what}", self.broker);
-        self.began = Instant::now();
+        println!("step ({}, {took:.1}s): {what}", self.broker);
     }
 
     /// The broker's own servers, stopped or started.
@@ -293,29 +310,12 @@ impl Cluster {
     }
 }
 
-/// Why: whoever runs angzarr puts his application into Kubernetes with the chart, and
-/// machines die there, brokers stop and releases are made while customers order. The
-/// business must see none of it.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_shop_runs_in_kubernetes() {
-    let mut cluster = Cluster::open().await;
-    an_order_is_reserved(&mut cluster).await;
-    a_short_order_is_told(&mut cluster).await;
-    a_killed_policy_handles_each_order_once(&mut cluster).await;
-    an_order_waits_for_the_broker(&mut cluster).await;
-    a_release_under_load_loses_nothing(&mut cluster).await;
-    an_order_waits_for_the_stock(&mut cluster).await;
-    an_aggregate_killed_among_orders_loses_none(&mut cluster).await;
-    a_reactor_killed_as_it_acts_repeats_none(&mut cluster).await;
-    a_stock_is_deleted_for_the_policy_of_another_pod(&mut cluster).await;
-    a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(&mut cluster).await;
-    a_program_that_hangs_is_restarted(&mut cluster).await;
-}
-
 /// Why (rulings 755, 762): the shop's policy declares deletes, so the shop is installed
 /// with the coordinator that makes them. The policy's answer, a delete, removes the stream
 /// of another pod, and the projector's pod hears of it.
-async fn a_stock_is_deleted_for_the_policy_of_another_pod(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stock_is_deleted_for_the_policy_of_another_pod() {
+    let cluster = Cluster::open().await;
     cluster.callers.receives("kettle", 5).await;
     cluster.callers.recalls(7000, "kettle").await;
     let deleted = async || {
@@ -329,10 +329,7 @@ async fn a_stock_is_deleted_for_the_policy_of_another_pod(cluster: &mut Cluster)
     };
     until("the projector is told", shown).await;
     cluster.no_dead_letter().await;
-    cluster.shown(
-        9,
-        "a stock is deleted for the policy of another pod, and the projector's hears",
-    );
+    cluster.shown("a stock is deleted for the policy of another pod, and the projector's hears");
 }
 
 /// What the printer said so far: how often it began each receipt, by its text; and how
@@ -357,7 +354,9 @@ fn receipts() -> (BTreeMap<String, usize>, usize) {
 /// Why (HANDLER-ACT-001, HANDLER-ACT-002): what is done outside cannot be taken back. Two
 /// pods share the receipts, and one dies with the printer at work on some of its own:
 /// each customer has his receipt, and none has two.
-async fn a_reactor_killed_as_it_acts_repeats_none(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reactor_killed_as_it_acts_repeats_none() {
+    let cluster = Cluster::open().await;
     cluster.callers.receives("rug", 1_000_000).await;
     let pods = pods("shop", REACTOR);
     assert_eq!(pods.len(), 2, "two copies");
@@ -398,41 +397,70 @@ async fn a_reactor_killed_as_it_acts_repeats_none(cluster: &mut Cluster) {
     let twice: Vec<_> = begun.iter().filter(|(_, times)| **times > 1).collect();
     assert!(twice.is_empty(), "printed again: {twice:?}");
     cluster.no_dead_letter().await;
-    cluster.shown(
-        8,
-        &format!(
-            "one of two pods of the reactor killed among {} orders with receipts in print: {} of \
-             its receipts asked about by a copy after it, within {took}s, and of all {} receipts \
-             of this test none lost and 0 printed twice",
-            wanted.len(),
-            now - known,
-            begun.len(),
-        ),
-    );
+    cluster.shown(&format!(
+        "one of two pods of the reactor killed among {} orders with receipts in print: {} of \
+         its receipts asked about by a copy after it, within {took}s, and of all {} receipts \
+         of this test none lost and 0 printed twice",
+        wanted.len(),
+        now - known,
+        begun.len(),
+    ));
 }
 
-async fn an_order_is_reserved(cluster: &mut Cluster) {
+/// What the broker holds for applications: its streams, or its queues.
+fn names(broker: &str) -> Vec<String> {
+    if broker == "nats" {
+        let at = "/api/v1/namespaces/default/pods/nats-0:8222/proxy/jsz?streams=true";
+        let said = kubectl("default", &["get", "--raw", at]);
+        // Its account has a name in this too, NATS's own for the only one.
+        let names = said.lines().filter_map(|line| {
+            let name = line.trim().strip_prefix("\"name\": \"")?;
+            name.split('"').next().filter(|name| *name != "$G")
+        });
+        // A stream is called so in capitals.
+        return names.map(str::to_lowercase).collect();
+    }
+    let list = ["exec", "rabbitmq-0", "--", "rabbitmqctl", "--quiet"];
+    let of = ["list_queues", "name", "--no-table-headers"];
+    let queues = kubectl("default", &[&list[..], &of[..]].concat());
+    queues.lines().map(str::to_string).collect()
+}
+
+/// Why (ruling 775): two installations of one release name share a broker, and neither may
+/// take the other's events. All that the broker holds for this one says the namespace too.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_on_the_broker_is_named_after_the_namespace_and_the_release() {
+    let cluster = Cluster::open().await;
+    let names = names(&cluster.broker);
+    let ours = |name: &String| name.split('.').next() == Some("shop_shop");
+    assert!(!names.is_empty() && names.iter().all(ours), "{names:?}");
+    cluster.shown(&format!("on the broker: {names:?}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_is_reserved() {
+    let cluster = Cluster::open().await;
     cluster.callers.receives("lamp", 5).await;
     cluster.callers.orders(1, "lamp", 3).await;
     cluster.reserved("lamp", &[3]).await;
-    cluster.shown(
-        1,
-        "3 of 5 lamps ordered, and the projector shows them reserved",
-    );
+    cluster.shown("3 of 5 lamps ordered, and the projector shows them reserved");
 }
 
-async fn a_short_order_is_told(cluster: &mut Cluster) {
-    cluster.callers.orders(2, "lamp", 4).await;
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_order_is_told() {
+    let cluster = Cluster::open().await;
+    cluster.callers.receives("lantern", 2).await;
+    cluster.callers.orders(2, "lantern", 4).await;
     let told = async || (cluster.callers.events(2).await).filter(|events| events.len() > 1);
     assert_eq!(until("the order is told", told).await, [PLACED, SHORT]);
-    cluster.reserved("lamp", &[3]).await;
-    cluster.shown(
-        2,
-        "4 lamps ordered where 2 are left: the stock refuses, and the order's stream says so",
-    );
+    cluster.reserved("lantern", &[]).await;
+    cluster
+        .shown("4 lanterns ordered where 2 are: the stock refuses, and the order's stream says so");
 }
 
-async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_policy_handles_each_order_once() {
+    let cluster = Cluster::with_new(&[POLICY]).await;
     cluster.callers.receives("chair", 1000).await;
     for n in 11..=30 {
         cluster.callers.orders(n, "chair", n).await;
@@ -442,10 +470,10 @@ async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
     }
     let wanted: Vec<u32> = (11..=30).collect();
     cluster.reserved("chair", &wanted).await;
-    assert!(restarts(POLICY) >= 2, "both of its programs were killed");
+    let again = async || (restarts(POLICY) >= 3).then_some(());
+    until("all three of its programs are started anew", again).await;
     cluster.no_dead_letter().await;
     cluster.shown(
-        3,
         "the policy's pod killed among 20 orders, and started anew: each order reserved once",
     );
 }
@@ -454,7 +482,9 @@ async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
 /// that the shop has accepted is accepted, whatever ends then. The broker is stopped so
 /// that some are stored and not published at that moment for certain: with it there, the
 /// moment is so short that a kill among 400 orders missed it.
-async fn an_aggregate_killed_among_orders_loses_none(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_aggregate_killed_among_orders_loses_none() {
+    let cluster = Cluster::with_new(&["agg-order"]).await;
     cluster.callers.receives("desk", 1_000_000).await;
     let wanted: Vec<u32> = (5001..=5060).collect();
     for n in &wanted {
@@ -475,13 +505,14 @@ async fn an_aggregate_killed_among_orders_loses_none(cluster: &mut Cluster) {
     );
     cluster.no_dead_letter().await;
     cluster.shown(
-        7,
         "the orders' pod killed among 60 orders, 20 of them not published yet, and started \
          anew: each reserved once",
     );
 }
 
-async fn an_order_waits_for_the_broker(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_waits_for_the_broker() {
+    let cluster = Cluster::open().await;
     cluster.callers.receives("table", 1000).await;
     cluster.broker_scaled(0).await;
     cluster.callers.orders(31, "table", 7).await;
@@ -492,10 +523,7 @@ async fn an_order_waits_for_the_broker(cluster: &mut Cluster) {
     cluster.broker_scaled(1).await;
     cluster.reserved("table", &[7]).await;
     cluster.no_dead_letter().await;
-    cluster.shown(
-        4,
-        "an order accepted while the broker was stopped, and reserved once it was back",
-    );
+    cluster.shown("an order accepted while the broker was stopped, and reserved once it was back");
 }
 
 /// `helm upgrade`, which replaces every pod; whether it went well.
@@ -505,7 +533,9 @@ fn released() -> bool {
     release.expect("the script runs").success()
 }
 
-async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_under_load_loses_nothing() {
+    let cluster = Cluster::open().await;
     const ITEMS: [&str; 4] = ["sofa", "bench", "stool", "shelf"];
     let components = ["agg-order", "agg-stock", POLICY, PROJECTOR, REACTOR];
     let running = || components.map(|component| pods("shop", component));
@@ -558,15 +588,12 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     assert!(ended < Duration::from_secs(20), "{endings:?}");
     let (count, longest) = (n - 100, longest.as_millis());
     let caught_up = caught_up.as_secs();
-    cluster.shown(
-        5,
-        &format!(
-            "every pod replaced by a release under {count} orders, none of which waited longer \
-             than {longest} ms: all reserved within {caught_up}s of it, each once, every stream \
-             shown in its order, no dead letter, and each old pod gone within {}s",
-            ended.as_secs(),
-        ),
-    );
+    cluster.shown(&format!(
+        "every pod replaced by a release under {count} orders, none of which waited longer \
+         than {longest} ms: all reserved within {caught_up}s of it, each once, every stream \
+         shown in its order, no dead letter, and each old pod gone within {}s",
+        ended.as_secs(),
+    ));
 }
 
 /// How many alerts of an event that waits the policy's coordinator has given.
@@ -578,7 +605,9 @@ fn alerts() -> usize {
     log.lines().filter(is_alert).count()
 }
 
-async fn an_order_waits_for_the_stock(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_waits_for_the_stock() {
+    let cluster = Cluster::with_new(&[POLICY]).await;
     cluster.callers.receives("clock", 1000).await;
     scaled("shop", "deployment/agg-stock", 0).await;
     let (away, earlier) = (Instant::now(), alerts());
@@ -599,17 +628,14 @@ async fn an_order_waits_for_the_stock(cluster: &mut Cluster) {
     scaled("shop", "deployment/agg-stock", 1).await;
     cluster.reserved("clock", &[9]).await;
     cluster.no_dead_letter().await;
-    cluster.shown(
-        6,
-        &format!(
-            "an order whose stock was away for {away}s, past the quick tries{}: it waited, was \
-             reserved once the stock was back, no dead letter",
-            match and_killed {
-                true => ", and whose policy's pod was killed meanwhile",
-                false => "",
-            }
-        ),
-    );
+    cluster.shown(&format!(
+        "an order whose stock was away for {away}s, past the quick tries{}: it waited, was \
+         reserved once the stock was back, no dead letter",
+        match and_killed {
+            true => ", and whose policy's pod was killed meanwhile",
+            false => "",
+        }
+    ));
 }
 
 /// `statement` asked of the order's database: its one answer.
@@ -659,7 +685,9 @@ fn readiness() -> (bool, bool) {
 /// without it; Kubernetes takes no pod for ready of which a container does not run, and
 /// sends it no orders. Whoever runs one copy must know that, and that it passes by itself
 /// with no order lost.
-async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut Cluster) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back() {
+    let cluster = Cluster::with_new(&["agg-order"]).await;
     cluster.callers.receives("vase", 1000).await;
     cluster.callers.orders(60, "vase", 1).await;
     stored_long_ago(60);
@@ -692,14 +720,11 @@ async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut 
     assert_eq!(until("the old order is read", read).await, [PLACED]);
     cluster.reserved("vase", &[1, 2]).await;
     cluster.no_dead_letter().await;
-    cluster.shown(
-        10,
-        &format!(
-            "the orders' upcaster killed, the {kills}. time: the pod was not ready for {unready}s \
-             though its coordinator was, then ready by itself; an order given meanwhile was \
-             accepted, and one of an old form read"
-        ),
-    );
+    cluster.shown(&format!(
+        "the orders' upcaster killed, the {kills}. time: the pod was not ready for {unready}s \
+         though its coordinator was, then ready by itself; an order given meanwhile was \
+         accepted, and one of an old form read"
+    ));
 }
 
 /// How often `container` of the order's pod was started again.
@@ -719,8 +744,10 @@ fn restarts_of(container: &str) -> u32 {
 /// that it runs, would leave it so for ever. It restarts the one that hangs, soon, and
 /// neither the coordinator nor the other program.
 // @spec C-2560, C-2561, C-2563
-async fn a_program_that_hangs_is_restarted(cluster: &mut Cluster) {
-    cluster.callers.receives("bench", 1000).await;
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_hangs_is_restarted() {
+    let cluster = Cluster::with_new(&["agg-order"]).await;
+    cluster.callers.receives("mat", 1000).await;
     let all = || ["component", "upcaster", "coordinator"].map(restarts_of);
     let mut took = Vec::new();
     for (n, hung) in [(70, 0), (71, 1)] {
@@ -732,18 +759,15 @@ async fn a_program_that_hangs_is_restarted(cluster: &mut Cluster) {
         until("the program that hangs is started anew", again).await;
         took.push(began.elapsed().as_secs());
         until("the pod is ready", async || readiness().0.then_some(())).await;
-        cluster.callers.orders(n, "bench", n).await;
+        cluster.callers.orders(n, "mat", n).await;
         let mut wanted = before;
         wanted[hung] += 1;
         assert_eq!(all(), wanted, "it alone");
     }
-    cluster.reserved("bench", &[70, 71]).await;
+    cluster.reserved("mat", &[70, 71]).await;
     cluster.no_dead_letter().await;
-    cluster.shown(
-        11,
-        &format!(
-            "the orders' program held still, then its upcaster: Kubernetes started each anew, \
-             and nothing beside it, after {took:?}s, and the orders that followed were reserved"
-        ),
-    );
+    cluster.shown(&format!(
+        "the orders' program held still, then its upcaster: Kubernetes started each anew, \
+         and nothing beside it, after {took:?}s, and the orders that followed were reserved"
+    ));
 }

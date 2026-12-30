@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The test cluster of distributed mode: one kind node, `angzarr-deploy`, on podman
-# or docker, on a network of its own. Its kubeconfig is target/deploy/kubeconfig;
+# The test cluster of distributed mode: one kind node, `angzarr-deploy`, or as
+# DEPLOY_CLUSTER names it when it is made, on podman or docker, on a network of its own. Its kubeconfig is target/deploy/kubeconfig;
 # the user's ~/.kube/config is neither read nor written.
 #
 #   scripts/deploy-cluster.sh <engine> up
@@ -18,15 +18,15 @@ cd "$(dirname "$0")/.."
 engine=$1 command=$2
 shift 2
 
-name=angzarr-deploy
 # The node of kind 0.31, which later kinds take too. Kubernetes 1.36, for its
 # MutatingAdmissionPolicy, needs kind 0.32 or later: 0.31 loads no image into it.
 node=docker.io/kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
 state=$PWD/target/deploy
 export KUBECONFIG=$state/kubeconfig
-# The engine on which this worktree's cluster is, from before it is made until all
-# of it is gone.
+# The engine on which this worktree's cluster is, and its name, from before it is made
+# until all of it is gone.
 on=$(cat "$state/engine" 2> /dev/null || true)
+name=$(cat "$state/name" 2> /dev/null || echo "${DEPLOY_CLUSTER:-angzarr-deploy}")
 case "$command" in
     down) engine=${on:-$engine} ;;
     load | run | at | kill | hang)
@@ -53,6 +53,7 @@ case "$command" in
         ! there || { echo "Another worktree's cluster $name is up on $engine; one runs at a time." >&2; exit 1; }
         mkdir -p "$state"
         echo "$engine" > "$state/engine"
+        echo "$name" > "$state/name"
         kind create cluster --name "$name" --image "$node" --config deploy/cluster/kind.yaml --kubeconfig "$KUBECONFIG" --wait 180s \
             || { "$0" "$engine" down; exit 1; }
         ;;

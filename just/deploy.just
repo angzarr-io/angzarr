@@ -62,7 +62,8 @@ check:
     @cd '{{TOP}}' && scripts/deploy-check.sh '{{engine}}' && echo 'ok   deploy-check ({{engine}})'
 
 # One node in one container; its kubeconfig is target/deploy/kubeconfig, never the
-# user's own. One cluster runs at a time on a machine.
+# user's own. One cluster runs at a time on a machine, but for one that DEPLOY_CLUSTER
+# gives another name.
 # Bring up the test cluster (kind), after `check`.
 [no-exit-message]
 up:
@@ -138,17 +139,18 @@ chart-test:
     @just _run deploy-chart-test '{{engine}}' cargo \
         {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run {{TOP}}/scripts/deploy-chart-test.sh
 
-# Over NATS, then over RabbitMQ, or over the one named. Needs `up`, `load`, `services`.
+# Over NATS, then over RabbitMQ, or over the one named; every step, or those named by
+# their tests' names in cluster.rs. Needs `up`, `load`, `services`.
 # Run the example shop in the cluster, each step told in a line.
 [no-exit-message]
-slice-test *buses: (_require-nextest)
+slice-test *asked: (_require-nextest)
     #!/usr/bin/env bash
     set -euo pipefail
     cd '{{TOP}}'
     rc=0
     just _run deploy-slice-test '{{engine}}' tests \
-        scripts/deploy-slice-test.sh '{{engine}}' "$(just deploy::tag)" {{buses}} || rc=$?
-    [ "$rc" -ne 0 ] || grep '^step ' "${GATE_LOG_DIR:-target/logs}/deploy-slice-test.log"
+        scripts/deploy-slice-test.sh '{{engine}}' "$(just deploy::tag)" {{asked}} || rc=$?
+    grep -E '^(step|time|failed:) ' "${GATE_LOG_DIR:-target/logs}/deploy-slice-test.log" || true
     exit "$rc"
 
 _require-nextest:
