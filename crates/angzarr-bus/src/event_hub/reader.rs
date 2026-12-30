@@ -580,12 +580,14 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 
     /// [`begin`](Self::begin) for what `stream` is owed, up to `head`; none, where that is
-    /// another copy's by now.
+    /// another copy's by now, or waits for the stream's next try.
     fn begin_owed<'a>(&'a self, stream: &'a StreamKey, head: u64) -> Option<Turn<'a, H>> {
         let turn = self.begin(stream);
         // Asked once it is begun: from then on it is not left.
-        let is_left = locked(&self.mail).is_left(stream, head);
-        (!is_left).then_some(turn)
+        let mut mail = locked(&self.mail);
+        let waits = mail.is_left(stream, head) || mail.is_early(stream, head, self.time.steady());
+        drop(mail);
+        (!waits).then_some(turn)
     }
 
     /// Turns of `stream` until what its `task` asks is handled, or one ends

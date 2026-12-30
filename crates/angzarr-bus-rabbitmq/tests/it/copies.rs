@@ -68,8 +68,9 @@ async fn one_poisonous_stream_with_many_waiting_stops_no_other_and_goes_on_once_
     tokio::time::sleep(world.pause * 3).await;
     let seen = world.until("a look", |_| true).await;
     let tries = given_up(&seen) - before;
-    let copies_and_pauses = 2 * 4;
-    assert!(tries <= copies_and_pauses, "{tries} tries in 3 pauses");
+    // At the first moment, and at each of the three when a pause is over.
+    let copies_and_tries = 2 * 4;
+    assert!(tries <= copies_and_tries, "{tries} tries in 3 pauses");
 
     world.mended(POISON);
     let what = "all that waited";

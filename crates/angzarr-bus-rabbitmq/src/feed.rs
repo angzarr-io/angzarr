@@ -77,6 +77,9 @@ impl Feed for RabbitFeed {
     /// time it comes.
     async fn next(&self) -> Result<Brought<Ticket>, RabbitError> {
         let delivery = self.delivered().await?;
+        // Of a message that any consumer had, given back or lost with it. The server's header
+        // `x-delivery-count` counts only the lost ones.
+        let redelivered = delivery.redelivered;
         let ticket = Ticket(delivery.acker);
         let read = message::read(&delivery.properties, &Bytes::from(delivery.data));
         Ok(match read {
@@ -89,6 +92,7 @@ impl Feed for RabbitFeed {
                     .into_iter()
                     .collect(),
                 trace: message::trace_of(&delivery.properties).map(Arc::new),
+                redelivered,
                 ticket: Some(ticket),
             }),
             Err(event) => {

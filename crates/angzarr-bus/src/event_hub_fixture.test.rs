@@ -987,6 +987,8 @@ struct Message {
     body: Body,
     /// The trace beside it.
     trace: Option<TraceContext>,
+    /// How often it was sent.
+    deliveries: u32,
 }
 
 enum Body {
@@ -997,8 +999,9 @@ enum Body {
 }
 
 impl Message {
-    /// It, sent as the message `number`.
-    fn brought(&self, number: usize) -> Brought<usize> {
+    /// It, sent once more as the message `number`.
+    fn brought(&mut self, number: usize) -> Brought<usize> {
+        self.deliveries += 1;
         let of = self.of.as_ref().map(|(stream, sequence)| {
             let stream = StreamKey::try_from(stream).expect("a stream");
             (stream, *sequence)
@@ -1014,6 +1017,7 @@ impl Message {
                 head: sequence + 1,
                 pages: page.into_iter().collect(),
                 trace: self.trace.clone().map(Arc::new),
+                redelivered: self.deliveries > 1,
                 ticket: Some(number),
             }),
             (event, _) => Brought::Unreadable(Unreadable {
@@ -1092,6 +1096,7 @@ impl Broker {
                 of,
                 body,
                 trace: None,
+                deliveries: 0,
             });
             mail.unsent.push_back(number);
             mail.unanswered.insert(number);
@@ -1125,7 +1130,9 @@ impl Broker {
 
     /// The message `number` is sent to a copy that dies before it looks at it.
     pub(crate) fn is_sent(&self, number: usize) {
-        locked(&self.mail).unsent.retain(|one| *one != number);
+        let mut mail = locked(&self.mail);
+        mail.unsent.retain(|one| *one != number);
+        mail.messages[number].deliveries += 1;
     }
 
     /// The connection breaks.
