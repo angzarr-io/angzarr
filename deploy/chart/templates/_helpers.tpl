@@ -12,7 +12,51 @@ helm.sh/chart: {{ .root.Chart.Name }}-{{ .root.Chart.Version }}
 {{- end }}
 
 {{- define "angzarr.coordinatorImage" -}}
-{{ .Values.coordinator.image }}{{ if .Values.coordinator.purge }}-purge{{ end }}:{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
+{{ .Values.coordinator.image }}{{ if .Values.coordinator.purge }}-purge{{ end }}:{{ include "angzarr.coordinatorTag" . }}
+{{- end }}
+
+{{- define "angzarr.coordinatorTag" -}}
+{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
+{{- end }}
+
+{{/* The scheduler's, from the same registry and of the same tag. */}}
+{{- define "angzarr.schedulerImage" -}}
+{{ regexReplaceAll "[^/]+$" .Values.coordinator.image "angzarr-scheduler-pod" }}:{{ include "angzarr.coordinatorTag" . }}
+{{- end }}
+
+{{/* What a coordinator is told of the application, beside a program or with the scheduler
+inside: (dict "root" $ "component" name "is" its entry). */}}
+{{- define "angzarr.application" -}}
+{{ include "angzarr.storeUrl" . }}
+- name: ANGZARR_EVENT_BUS_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .root.Values.eventBusSecret }}
+      key: url
+{{- with include "angzarr.eventBusName" .root }}
+{{ . }}
+{{- end }}
+- name: ANGZARR_STOP_WITHIN
+  value: {{ .root.Values.stopSeconds }}s
+{{- end }}
+
+{{/* How others find an aggregate, by the name of its component. */}}
+{{- define "angzarr.service" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .component }}
+  labels:
+    {{- include "angzarr.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "angzarr.selector" . | nindent 4 }}
+  # Not the management port, which is an operator's and asks nobody who they are.
+  ports:
+    - name: calls
+      port: 50051
+      targetPort: calls
+      appProtocol: kubernetes.io/h2c
 {{- end }}
 
 {{/* Whether this run updates the databases: true, or empty. */}}

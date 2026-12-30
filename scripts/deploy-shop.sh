@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 helm=${HELM:-helm}
-components=(agg-order agg-stock policy-order-stock projector-stock-reservations reactor-order-receipt)
+components=(agg-order agg-stock policy-order-deadline policy-order-stock projector-stock-reservations reactor-order-receipt)
 declare -A schemes=([nats]=nats [rabbitmq]=amqp) ports=([nats]=4222 [rabbitmq]=5672)
 
 secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
@@ -32,11 +32,13 @@ case "$1" in
         sed "s|:TAG$|:$tag|" deploy/cluster/printer.yaml | kubectl apply --filename -
         secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
-        for component in "${components[@]}"; do
+        for component in "${components[@]}" agg-scheduler; do
             for statement in "drop database if exists \"$component\" with (force)" "create database \"$component\""; do
                 kubectl exec postgres-0 -- psql --username postgres --quiet --command "$statement"
             done
             secret "$component-store" "postgres://postgres:postgres@postgres.default:5432/$component" # gitleaks:allow
+        done
+        for component in "${components[@]}"; do
             images+=(--set "components.$component.image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag")
         done
         for component in agg-order policy-order-stock; do
@@ -52,7 +54,7 @@ case "$1" in
         ;;
     logs)
         kubectl --namespace shop get pods
-        for component in "${components[@]}"; do
+        for component in "${components[@]}" agg-scheduler; do
             echo "the coordinator of $component:"
             kubectl --namespace shop logs --tail 40 --container coordinator \
                 --selector "app.kubernetes.io/name=$component" || true

@@ -51,17 +51,7 @@ spec:
             - name: ANGZARR_UPCASTER_SOCKET
               value: /run/angzarr/upcaster/upcaster.sock
             {{- end }}
-            {{- include "angzarr.storeUrl" $at | nindent 12 }}
-            - name: ANGZARR_EVENT_BUS_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.eventBusSecret }}
-                  key: url
-            {{- with include "angzarr.eventBusName" $ }}
-            {{- . | nindent 12 }}
-            {{- end }}
-            - name: ANGZARR_STOP_WITHIN
-              value: {{ $.Values.stopSeconds }}s
+            {{- include "angzarr.application" $at | nindent 12 }}
             {{- with $is.handleFrom }}
             - name: ANGZARR_HANDLE_FROM
               value: {{ . | quote }}
@@ -158,19 +148,5 @@ spec:
             - name: angzarr
               mountPath: /run/angzarr
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $component }}
-  labels:
-    {{- include "angzarr.labels" $at | nindent 4 }}
-spec:
-  selector:
-    {{- include "angzarr.selector" $at | nindent 4 }}
-  # Not the management port, which is an operator's and asks nobody who they are.
-  ports:
-    - name: calls
-      port: 50051
-      targetPort: calls
-      appProtocol: kubernetes.io/h2c
+{{ include "angzarr.service" $at }}
 {{- end }}

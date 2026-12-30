@@ -8,9 +8,10 @@ TOP := justfile_directory()
 engine := env("CONTAINER_ENGINE", "podman")
 
 # The example shop's programs, each a target `shop-<program>` of
-# deploy/Containerfile; its other target is `coordinator`, built twice. An
+# deploy/Containerfile; its other targets are `coordinator`, built twice, and
+# `scheduler-pod`. An
 # upcaster's is named after its component's.
-shop := "agg-order agg-order-upcaster agg-stock policy-order-stock policy-order-stock-upcaster projector-stock-reservations reactor-order-receipt"
+shop := "agg-order agg-order-upcaster agg-stock policy-order-deadline policy-order-stock policy-order-stock-upcaster projector-stock-reservations reactor-order-receipt"
 
 default:
     @just --list deploy
@@ -25,7 +26,7 @@ tag:
 
 # CARGO_BUILD_JOBS is the caller's; another number of jobs builds all again. A tree
 # whose Cargo.lock names a local checkout is refused: no image can hold that.
-# Build the images: ghcr.io/angzarr-io/angzarr-coordinator; angzarr-coordinator-purge, which deletes streams for good; and the example shop's, angzarr-shop-<component>.
+# Build the images: ghcr.io/angzarr-io/angzarr-coordinator; angzarr-coordinator-purge, which deletes streams for good; angzarr-scheduler-pod, for alarms; and the example shop's, angzarr-shop-<component>.
 [no-exit-message]
 images:
     #!/usr/bin/env bash
@@ -36,7 +37,7 @@ images:
         exit 1
     fi
     tag=$(just deploy::tag)
-    for name in coordinator coordinator-purge {{prepend("shop-", shop)}}; do
+    for name in coordinator coordinator-purge scheduler-pod {{prepend("shop-", shop)}}; do
         target=${name%-purge} features=()
         [ "$name" = "$target" ] || features=(--build-arg COORDINATOR_FEATURES=purge)
         just _run "deploy-image-$name" "{{engine}}, $tag" cargo \
@@ -82,7 +83,7 @@ load: images
     cd '{{TOP}}'
     tag=$(just deploy::tag)
     images=()
-    for name in coordinator coordinator-purge {{prepend("shop-", shop)}}; do images+=("ghcr.io/angzarr-io/angzarr-$name:$tag"); done
+    for name in coordinator coordinator-purge scheduler-pod {{prepend("shop-", shop)}}; do images+=("ghcr.io/angzarr-io/angzarr-$name:$tag"); done
     exec just _run deploy-load "{{engine}}, $tag" cargo scripts/deploy-cluster.sh '{{engine}}' load "${images[@]}"
 
 # deploy/cluster/servers/*.yaml, from their plain images, nothing kept. For tests alone.

@@ -21,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use angzarr_embedded::Time as _;
+use angzarr_embedded_host::TokioTime;
+
 use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago};
 use crate::program::{Lines, Program, until};
 
@@ -29,6 +32,7 @@ const SHORT: &str = "shop.v1.OrderShort";
 const POLICY: &str = "policy-order-stock";
 const PROJECTOR: &str = "projector-stock-reservations";
 const REACTOR: &str = "reactor-order-receipt";
+const SCHEDULER: &str = "agg-scheduler";
 
 /// `kubectl` in the shop's namespace, or in that of the servers.
 fn kubectl(namespace: &str, arguments: &[&str]) -> String {
@@ -333,6 +337,61 @@ async fn a_stock_is_deleted_for_the_policy_of_another_pod() {
     until("the projector is told", shown).await;
     cluster.no_dead_letter().await;
     cluster.shown("a stock is deleted for the policy of another pod, and the projector's hears");
+}
+
+/// The alarms that are set, as the scheduler's own database has them.
+fn alarms_set() -> usize {
+    let count = "SELECT count(*) FROM \"projector-scheduler-list\"";
+    let asked = [
+        &["exec", "postgres-0", "--", "psql", "--username", "postgres"][..],
+        &["--dbname", SCHEDULER, "--tuples-only", "--command", count],
+    ];
+    let count = kubectl("default", &asked.concat());
+    count.trim().parse().expect("a count")
+}
+
+/// Why (rulings 760, 758): an order is to be paid in time. The alarm is set by one pod,
+/// kept by a second and comes back to a third, and the one that keeps it dies while it
+/// waits: the order lapses all the same, not before its time, and once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alarm_goes_off_whose_scheduler_was_killed() {
+    let cluster = Cluster::with_new(&[SCHEDULER]).await;
+    let time = TokioTime::new();
+    let pay_by = time.now() + Duration::from_secs(15);
+    cluster.callers.is_to_pay_by(8000, pay_by).await;
+    until("the alarm is set", async || {
+        (alarms_set() == 1).then_some(())
+    })
+    .await;
+    killed(SCHEDULER);
+    assert!(
+        time.now() < pay_by,
+        "the kill came too late to show anything"
+    );
+    let awaited = "shop.v1.PaymentAwaited";
+    let events = async || cluster.callers.events(8000).await;
+    until("the order lapses", async || {
+        (events().await?.len() > 1).then_some(())
+    })
+    .await;
+    let late = time.now().duration_since(pay_by);
+    assert!(late.is_positive(), "too early: {late:#}");
+    until("the alarm is off the list", async || {
+        (alarms_set() == 0).then_some(())
+    })
+    .await;
+    // Time for one too many.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        events().await.expect("read"),
+        [awaited, "shop.v1.OrderLapsed"]
+    );
+    cluster.no_dead_letter().await;
+    cluster.shown(&format!(
+        "an alarm set by the policy's pod, its scheduler killed while it waited, and the \
+         order lapsed once, {:.1}s after its time",
+        late.as_secs_f64()
+    ));
 }
 
 /// What the printer said so far: how often it began each receipt, by its text; and how

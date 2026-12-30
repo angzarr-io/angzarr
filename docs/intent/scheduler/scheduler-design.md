@@ -7,7 +7,7 @@ prefix: SCHED
 ## Purpose
 The scheduler lets an application wait for a time (a [durable timer](../../prior-art.md#durable-timer)): "if no payment arrives within 15 minutes, cancel the order". It is
 a **package of ordinary components** that angzarr brings, for whoever wants alarms. **It can be taken out**: angzarr's core and
-bus know nothing of it, nothing else of angzarr's depends on it but the supplied program *(planned)*, and a check of the build holds that `[proposed]`. It uses only what any
+bus know nothing of it, nothing else of angzarr's depends on it but the program that is its pod (below), and a check of the build holds that. It uses only what any
 application can use. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
 the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules are in the
 feature files, as `@SCHED-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
@@ -140,7 +140,23 @@ Everything above holds embedded, without a broker, as it does distributed, and t
   list's storage and the pause. So an application in Python alone has alarms.
 - **By a Rust application:** it adds the package in code, and hands in the list's connection, the one time that it gives the
   App, a task for the clock, and its way to send. The package opens, starts and reads nothing by itself.
-- **Distributed** *(planned)*, the supplied program runs the scheduler's three components and its clock together `[proposed]`, and nothing else.
+- **Distributed**, a program of its own, `angzarr-scheduler-pod` `[proposed]`, runs the scheduler's three components and its
+  clock together, and nothing else. It is the coordinator's program with these inside, in place of a business process beside it.
+  To the others it is an aggregate like any other: a policy's command to set an alarm comes in on the port of the calls, and
+  Delivery's fact goes to the coordinator of the target's aggregate. The chart adds it, as `agg-scheduler`, with one value,
+  `scheduler: true`. Its database is its own, and holds the list too.
+
+**One copy of it is enough** `[proposed]`. While that is away no alarm fires; what came due fires once it is back. With two on
+one database an alarm still fires once. The clock of one hears at once only of the alarms that were set through its own copy,
+and finds the others' within a pause.
+
+**An application that sets alarms and has no scheduler** is not told so at its start `[proposed]`: a policy declares which
+messages it sends, and not to which aggregates, and no coordinator knows what `ArmAlarm` is, since it knows nothing of the
+scheduler. The policy's event waits, as for any aggregate that is away, and each failed try is an alert that names the aggregate `scheduler`.
+The chart says at its installation whether it brought a scheduler.
+
+**The scheduler's pod does not yet** put its dead letters back by age, as no coordinator does, nor delete its streams when it
+is asked.
 
 An alarm does not start a program that is closed.
 

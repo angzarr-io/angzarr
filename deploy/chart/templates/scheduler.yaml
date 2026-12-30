@@ -1,0 +1,79 @@
+{{- if .Values.scheduler }}
+{{- if hasKey .Values.components "agg-scheduler" }}
+{{- fail "`scheduler: true` adds agg-scheduler, which `components` has too: take one of them out" }}
+{{- end }}
+{{- $at := dict "root" $ "component" "agg-scheduler" "is" dict }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agg-scheduler
+  labels:
+    {{- include "angzarr.labels" $at | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "angzarr.selector" $at | nindent 6 }}
+  strategy:
+    rollingUpdate:
+      # The new pod is ready before the old one ends. Two at once tell of an alarm once.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "angzarr.labels" $at | nindent 8 }}
+    spec:
+      # angzarr asks nothing of the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # As long as a component's, which has a program to end as well.
+      terminationGracePeriodSeconds: {{ add (mul 2 .Values.stopSeconds) 10 }}
+      securityContext:
+        {{- include "angzarr.podSecurity" . | nindent 8 }}
+      containers:
+        # A coordinator with the scheduler inside, in place of a program beside it.
+        - name: coordinator
+          image: {{ include "angzarr.schedulerImage" . }}
+          imagePullPolicy: IfNotPresent
+          env:
+            {{- include "angzarr.application" $at | nindent 12 }}
+            {{- with .Values.coordinator.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: calls
+              containerPort: 50051
+            - name: management
+              containerPort: 50052
+          startupProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-readiness
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: [/usr/local/bin/angzarr-scheduler-pod, drain]
+          securityContext:
+            {{- include "angzarr.containerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.coordinator.resources | nindent 12 }}
+---
+{{ include "angzarr.service" $at }}
+{{- end }}

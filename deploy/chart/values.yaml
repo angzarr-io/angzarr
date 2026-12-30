@@ -56,8 +56,24 @@
 # half a minute, as one that cannot start is, the program is restarted too, which had no
 # work without it.
 #
-# Not served yet: an ingester and the scheduler.
+# Not served yet: an ingester.
 components: {}
+
+# true: the application has alarms. A policy sets one ("tell this order when 15 minutes
+# are over"), and the aggregate is told by a fact; the README says how both are written.
+# They are kept by a pod of their own, agg-scheduler, which this adds, with nothing else to
+# say. Its database, its own alone, is in the Secret agg-scheduler-store that you make, as
+# a component's. Its image is angzarr-scheduler-pod, from where the coordinator's comes and
+# of the same tag. An application that runs already gets it with `--set migrate=true` too.
+#
+# There is one copy of it. While that is away no alarm goes off; one that came due
+# meanwhile does once it is back, and none is lost.
+#
+# Nothing here can tell that an application sets alarms and this is false: a component says
+# which messages it sends, and not to whom. Its policy then waits with the first alarm of
+# each stream, and goes on once there is a scheduler. The log of that policy's coordinator
+# has an ERROR line meanwhile at each try, with `aggregate=scheduler`.
+scheduler: false
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # A component's database, its own alone: the Secret <component>-store, as

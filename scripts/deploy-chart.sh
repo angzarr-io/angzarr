@@ -52,6 +52,8 @@ refused "an upcaster's misspelt value" 'components: {agg-order: {image: a, upcas
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
 refused "a start time that is a date alone" 'components: {reactor-a: {image: a, handleFrom: "2027-01-01"}}'
+refused "a scheduler said twice" 'scheduler: true
+components: {agg-scheduler: {image: a}}'
 refused "a login's Secret by its bare name" 'imagePullSecrets: [registry-login]'
 
 # An upgrade updates no database unless it is told to, and an installation does.
@@ -60,6 +62,12 @@ jobs() { template a.shop deploy/chart --values - "$@" <<< "$one" | grep -c '^kin
 [ "$(jobs)" = 1 ] || fail "a first installation makes no database ready"
 [ "$(jobs --is-upgrade)" = 0 ] || fail "an upgrade updates databases, not being told to"
 [ "$(jobs --is-upgrade --set migrate=true)" = 1 ] || fail "an upgrade that is told to update databases does not"
+
+[ "$(jobs --set scheduler=true)" = 2 ] || fail "a first installation makes no database ready for the alarms"
+
+# Why (624): a registry of one's own is said once, for the coordinator.
+template shop deploy/chart --values - --set 'scheduler=true,coordinator.image=registry.example/a/coordinator,coordinator.tag=t' <<< "$one" \
+    | grep -qF 'image: registry.example/a/angzarr-scheduler-pod:t' || fail "the scheduler's image is not from the coordinator's registry"
 
 # named <release> <namespace> [argument]...: each name that a coordinator is told for the
 # application on its broker.
