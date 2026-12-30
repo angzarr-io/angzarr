@@ -21,7 +21,7 @@ fn a_stop_ends_a_start_that_waits_for_the_store() {
     world.run();
     let stopped = world.pool.spawn_watched(hub.stop());
     world.run();
-    assert_eq!(stopped.take(), Some(()));
+    assert_eq!(stopped.take(), Some(0));
     assert_eq!(world.pool.live(), 0);
 
     world.disk.faulty.fail_outbox_reads(1);
@@ -30,7 +30,7 @@ fn a_stop_ends_a_start_that_waits_for_the_store() {
     assert_eq!(world.pool.live(), 3, "it waits for its next attempt");
     let stopped = world.pool.spawn_watched(hub.stop());
     world.run();
-    assert_eq!(stopped.take(), Some(()));
+    assert_eq!(stopped.take(), Some(0));
     assert_eq!(world.pool.live(), 0);
 }
 
@@ -54,7 +54,7 @@ fn a_stop_ends_only_once_the_starts_task_has() {
     assert_eq!(stopped.take(), None, "it has the store yet");
     world.pool.put_back(2, start);
     world.run();
-    assert_eq!(stopped.take(), Some(()));
+    assert_eq!(stopped.take(), Some(0));
 }
 
 /// Why (BUS-AWAY-001): a store that is away for an hour must not be asked in a busy loop,

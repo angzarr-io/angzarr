@@ -233,7 +233,7 @@ impl Runs for Sending {
         steps.iter().for_each(StopHandle::fire);
     }
 
-    fn stop(&self) -> BoxFuture<'static, ()> {
+    fn stop(&self) -> BoxFuture<'static, usize> {
         stopped(&self.publisher, |on| Box::pin(on.stop()))
     }
 }

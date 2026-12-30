@@ -695,6 +695,40 @@ async fn a_stop_with_no_time_begins_nothing_and_loses_nothing() {
     assert_eq!(view.handed(), [0]);
 }
 
+/// Why: a copy that ends with work left behind may leave it for long, where no other copy
+/// starts after it. Unsaid, nobody would look for it. A stop that did all says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_leaves_events_says_so_once_and_at_which_handlers() {
+    use crate::testing::Logged;
+    let world = World::both(&Scripted::default(), &Scripted::default());
+    let logged = Logged::new();
+    let left = || {
+        let lines = logged.of(crate::log::BUS).into_iter();
+        let mut lines = lines.filter(|line| line.fields.contains_key("streams"));
+        let line = lines.next();
+        assert_eq!(lines.next(), None, "one line");
+        line
+    };
+    let handlers = world.running().await;
+    world.commit(1).await;
+    logged.during(handlers.shutdown(HOUR)).await;
+    assert_eq!(left(), None);
+
+    let handlers = world.running().await;
+    world.commit(2).await;
+    logged.during(handlers.shutdown(Duration::ZERO)).await;
+    logged.during(handlers.shutdown(Duration::ZERO)).await;
+    let line = left().expect("told");
+    assert_eq!(line.level, tracing::Level::WARN);
+    assert_eq!(line.field("streams"), Some("2"));
+    assert_eq!(line.field("store"), Some(world.store.name()));
+    let mut named: Vec<_> = line.fields["handlers"].split(", ").collect();
+    named.sort_unstable();
+    let mut both = [POLICY, PROJECTOR];
+    both.sort_unstable();
+    assert_eq!(named, both);
+}
+
 /// Why: a host that has shut down may move or delete the store's file. A task,
 /// a callback or a kernel somebody kept must not have it open still.
 #[tokio::test(start_paused = true)]

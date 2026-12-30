@@ -806,8 +806,9 @@ impl<H: Handler> Hub<H> {
     }
 
     /// Stop the handler: from this call on no message is taken; a step that
-    /// runs finishes, and no other begins. The future ends with the tasks.
-    pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
+    /// runs finishes, and no other begins. The future ends with the tasks, and answers on
+    /// how many streams the handler was owed something still, as far as it had been told.
+    pub fn stop(self) -> impl Future<Output = usize> + MaybeSend + 'static {
         self.leave();
         let Hub {
             running,
@@ -818,9 +819,10 @@ impl<H: Handler> Hub<H> {
         drop(feeds);
         let stopped = running.stop();
         async move {
-            stopped.await;
+            let left = stopped.await.unhandled.len();
             // However it ended: dropped, it has let go as well.
             let _ = opened.await;
+            left
         }
     }
 }

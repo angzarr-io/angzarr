@@ -813,8 +813,8 @@ impl Runs for Past {
 
     fn cut(&self) {}
 
-    fn stop(&self) -> BoxFuture<'static, ()> {
-        Box::pin(std::future::ready(()))
+    fn stop(&self) -> BoxFuture<'static, usize> {
+        Box::pin(std::future::ready(0))
     }
 }
 
@@ -992,8 +992,8 @@ impl Runs for AtWork {
 
     fn cut(&self) {}
 
-    fn stop(&self) -> BoxFuture<'static, ()> {
-        Box::pin(std::future::ready(()))
+    fn stop(&self) -> BoxFuture<'static, usize> {
+        Box::pin(std::future::ready(0))
     }
 }
 
@@ -1107,8 +1107,8 @@ impl Runs for GoesOn {
 
     fn cut(&self) {}
 
-    fn stop(&self) -> BoxFuture<'static, ()> {
-        Box::pin(std::future::ready(()))
+    fn stop(&self) -> BoxFuture<'static, usize> {
+        Box::pin(std::future::ready(0))
     }
 }
 
