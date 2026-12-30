@@ -2,12 +2,13 @@
 //! `markup::IngestClient`: a function for each fact that its `sends` lists, and the feed
 //! of a source that is read by position. The place that a feed moves on to is said
 //! before the fact (`<Ingester>At`), which has the same functions. A fact's call is the
-//! one that the layer of its own package has ([`super::client`]).
+//! one that the layer of its own package has ([`super::client`]). One that is there whole is
+//! handed in by the client's own `send`, `send_to` and `send_to_any` ([`sending`]).
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use super::{client, ident, layer_item, root};
+use super::{client, ident, layer_item, outputs, root};
 use crate::common::{message_name, root_type_name, snake};
 use crate::error::{CodegenError, ProtoError};
 use crate::model::{Component, refuse_taken};
@@ -15,6 +16,11 @@ use crate::scaffold::Home;
 
 /// The functions of the client that are of no fact.
 const OF_THE_CLIENT: &[&str] = &["feed", "new", "within"];
+
+/// The functions of the client, and of a feed's place, that hand in a fact that is there
+/// whole. A fact of such a name has no function of its own: it is handed in by one of these. Nor has
+/// one that has no call.
+const OF_THE_SENDING: &[&str] = &["send", "send_to", "send_to_any"];
 
 /// A fact that the ingester hands in.
 struct Handed {
@@ -24,6 +30,12 @@ struct Handed {
     /// Its call's type.
     call: TokenStream,
     doc: String,
+    /// The fact's type.
+    fact: TokenStream,
+    /// Whether its type marks the parts of its id.
+    is_marked: bool,
+    /// Whether it has a call: one with a field `send` has none.
+    has_call: bool,
     /// The root that the function takes, where no field of the fact names its stream.
     root: Option<TokenStream>,
 }
@@ -61,11 +73,15 @@ pub(super) fn items(
         reads it; of two that asked for the same feed, the second to send is refused with \
         `ANGZARR_REASON_POSITION_MOVED`, and nothing of its call is saved. After an error, \
         ask for the feed again.";
-    let alone = handed.iter().map(|fact| {
+    let hands_in = handed.iter().map(|fact| fact.handed_in_by(&name));
+    let free = || handed.iter().filter(|fact| fact.is_free());
+    let whole = sending(&handed, &name, &quote!(&self), &quote!(self.0.hand_in()));
+    let whole_placed = sending(&handed, &name, &quote!(self), &quote!(self.0));
+    let alone = free().map(|fact| {
         let hand_in = quote!(self.0.hand_in());
         fact.function(&quote!(&self), &hand_in, &quote!('static))
     });
-    let placed = handed.iter().map(|fact| {
+    let placed = free().map(|fact| {
         let hand_in = quote!(self.0);
         fact.function(&quote!(self), &hand_in, &quote!('f))
     });
@@ -98,7 +114,16 @@ pub(super) fn items(
                 self.0.feed(name).await
             }
 
+            #whole
+
             #(#alone)*
+        }
+
+        #(#hands_in)*
+
+        // Of a client of one fact, another is refused by this trait's words, not as a mismatch.
+        impl #root::markup::HandsIn<#root::markup::Unsendable> for #name {
+            type Id = String;
         }
 
         impl #root::markup::IngesterClient for #name {
@@ -117,12 +142,110 @@ pub(super) fn items(
 
         #allowed
         impl<'f> #at<'f> {
+            #whole_placed
+
             #(#placed)*
         }
     })
 }
 
+/// The functions of `receiver` that hand in a fact that is there whole, one that `client`
+/// lists, by `hand_in`; a fact of `handed` that has no function of its own is named there.
+fn sending(
+    handed: &[Handed],
+    client: &syn::Ident,
+    receiver: &TokenStream,
+    hand_in: &TokenStream,
+) -> TokenStream {
+    let root = root();
+    let answer = quote!(Result<#root::v1::DeliveryOutcome, #root::KernelError>);
+    let hands_in = quote!(#client: #root::markup::HandsIn<FactT>);
+    let id = quote!(<#client as #root::markup::HandsIn<FactT>>::Id);
+    let given = quote!(let id: #id = #root::markup::IdFor::id(id););
+    let taken: Vec<String> = (handed.iter())
+        .filter(|fact| !fact.is_free())
+        .map(|fact| {
+            let (declared, function) = (&fact.declared, &fact.function);
+            format!(
+                " `{declared}` has no `{function}` of its own to build it by: it is sent whole."
+            )
+        })
+        .collect();
+    let taken = taken.iter().map(|line| quote!(#[doc = #line]));
+    quote! {
+        /// Hands in `fact`, whole, known by `id`, for the stream that its own field names. The
+        /// id and the answer are those of the function named after the fact, which builds it
+        /// field by field, and what its `send` warns of holds here. Here the compiler finds a
+        /// field that nobody gave, and one that is added to the fact later.
+        #(#taken)*
+        pub async fn send<FactT, IdT>(#receiver, fact: FactT, id: IdT) -> #answer
+        where
+            #hands_in,
+            FactT: #root::markup::Rooted,
+            IdT: #root::markup::IdFor<#id>,
+        {
+            #given
+            #hand_in.naming(&fact)?.fact(fact, id).await
+        }
+
+        /// As `send`, of a fact that has no field to name its stream: to `root`, one of its
+        /// aggregate.
+        pub async fn send_to<FactT, IdT>(
+            #receiver,
+            root: FactT::Root,
+            fact: FactT,
+            id: IdT,
+        ) -> #answer
+        where
+            #hands_in,
+            FactT: #root::markup::Unrooted,
+            IdT: #root::markup::IdFor<#id>,
+        {
+            #given
+            #hand_in.to(root).fact(fact, id).await
+        }
+
+        /// As `send`, of a fact that any aggregate may take: to `root`, one of the aggregate
+        /// that it is for.
+        pub async fn send_to_any<RootT, FactT, IdT>(
+            #receiver,
+            root: RootT,
+            fact: FactT,
+            id: IdT,
+        ) -> #answer
+        where
+            RootT: #root::markup::AggregateRoot,
+            #hands_in,
+            FactT: #root::markup::SharedFact,
+            IdT: #root::markup::IdFor<#id>,
+        {
+            #given
+            #hand_in.to(root).fact(fact, id).await
+        }
+    }
+}
+
 impl Handed {
+    /// Whether it has a function of its own name, which starts its call.
+    fn is_free(&self) -> bool {
+        self.has_call && !OF_THE_SENDING.contains(&self.function.to_string().as_str())
+    }
+
+    /// That `client` hands it in, and what it is known by.
+    fn handed_in_by(&self, client: &syn::Ident) -> TokenStream {
+        let root = root();
+        let fact = &self.fact;
+        let id = match self.is_marked {
+            true => quote!(#root::markup::FactName),
+            false => quote!(String),
+        };
+        quote! {
+            impl #root::markup::HandsIn<#fact> for #client {
+                type Id = #id;
+            }
+        }
+    }
+
     /// The function of `receiver` that starts the fact's call, sent by `hand_in`.
     fn function(
         &self,
@@ -168,6 +291,9 @@ fn handed(
             declared: fact.full_name().to_string(),
             function: ident(&snake(&name)),
             call: layer_item(fact, &client::fact_call_name(fact), home, paths)?,
+            fact: layer_item(fact, &name, home, paths)?,
+            has_call: !outputs::has_a_send(fact),
+            is_marked: !crate::model::id_parts(fact).is_empty(),
             doc: format!(" The fact `{name}`."),
             root,
         })

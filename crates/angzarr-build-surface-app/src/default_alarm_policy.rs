@@ -2,7 +2,7 @@
 //! and the pot of the order's root, each named with its root, since any aggregate
 //! may take an alarm. The pot does not.
 
-use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::alarms::v1::RecordAlarmOutputs as _;
 use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
@@ -15,12 +15,16 @@ impl AlarmPolicy for DefaultAlarmPolicy {
         ctx: &PolicyContext,
     ) -> Result<Outputs<AlarmPolicySends>, Bug> {
         let root = ctx.source_root();
-        let note = event.address.clone();
-        let alarm = RecordAlarm { note };
         Ok(Outputs::new()
-            .send_to_any(PotRoot::of(root.clone()), alarm.clone())
-            .send_to_any(StockRoot::of(root.clone()), alarm.clone())
-            .send_to_any(BuyInRoot::of(root.clone()), alarm))
+            .record_alarm(PotRoot::of(root.clone()))
+            .note(&event.address)
+            .send()
+            .record_alarm(StockRoot::of(root.clone()))
+            .note(&event.address)
+            .send()
+            .record_alarm(BuyInRoot::of(root.clone()))
+            .note(&event.address)
+            .send())
     }
 }
 

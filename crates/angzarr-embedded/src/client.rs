@@ -9,6 +9,7 @@
 //! no setting and never sends again by itself.
 
 use angzarr_ports::TimeLimit;
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -135,6 +136,35 @@ impl<I> SendOptions<I> {
     }
 }
 
+impl<I> SendOptions<I> {
+    /// The same options, the id as `id` makes it.
+    fn under<J>(self, id: impl FnOnce(I) -> J) -> SendOptions<J> {
+        SendOptions {
+            id: id(self.id),
+            limit: self.limit,
+            expected_sequence: self.expected_sequence,
+            correlation_id: self.correlation_id,
+            handlers: self.handlers,
+        }
+    }
+
+    /// The same options, the id as a generated call's message is sent under.
+    pub fn id_into<J>(self) -> SendOptions<J>
+    where
+        I: Into<J>,
+    {
+        self.under(Into::into)
+    }
+
+    /// The same options, the id as a whole message of [`Takes::Id`] is sent under.
+    pub fn id_for<J>(self) -> SendOptions<J>
+    where
+        I: IdFor<J>,
+    {
+        self.under(IdFor::id)
+    }
+}
+
 impl<I: Into<Uuid>> SendOptions<I> {
     /// The command was decided on its stream at `head`: on one that has moved past
     /// it, it is answered as it declares. A fact has happened, whatever its stream
@@ -240,7 +270,7 @@ impl Call {
     pub async fn fact<M, E>(
         self,
         message: M,
-        options: SendOptions<impl Into<Option<&str>>>,
+        options: SendOptions<impl Into<FactName>>,
     ) -> Result<Accepted<E>, KernelError>
     where
         M: DomainMessage,
@@ -281,18 +311,18 @@ pub(crate) fn stream_named_by<M: Rooted>(message: &M) -> Result<Cover, KernelErr
 pub(crate) fn fact_book<M: DomainMessage>(
     stream: &Cover,
     message: M,
-    id: Option<&str>,
+    FactName(id): FactName,
 ) -> Result<ReferenceBook, KernelError> {
-    if id == Some("") {
+    if id.as_deref() == Some("") {
         return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
     }
-    let origin = FactOrigin {
-        external_id: id.unwrap_or_default().to_string(),
-        ..FactOrigin::default()
-    };
     let marked = match id {
         None => marked_fact_id(stream, &message),
         Some(_) => None,
+    };
+    let origin = FactOrigin {
+        external_id: id.unwrap_or_default(),
+        ..FactOrigin::default()
     };
     let mut book = ReferenceBook::fact(stream.clone(), pack_message(message), origin);
     if let Some(page) = &mut book.page {
@@ -334,16 +364,9 @@ fn refused<R: Refusals>(refusal: &Any) -> Result<R, KernelError> {
 
 /// A generated call of a fact, before it is sent, by `T`: a [`Call`] of its aggregate's
 /// coordinator, or an ingester's [`HandIn`](super::ingest::HandIn).
-pub trait FactCall<T>: Sized {
-    /// The fact.
-    type Fact: DomainMessage;
-
+pub trait FactCall<T>: Filled<To = T> {
     /// The call sent by `by`, no field given yet.
     fn sent_by(by: T) -> Self;
-
-    /// What sends it, and the fact made of its fields: an error naming the first that it
-    /// must have and that nobody gave.
-    fn made(self) -> Result<(T, Self::Fact), KernelError>;
 }
 
 /// `value`, of the field `field` that `message` must have: an error naming it
@@ -352,8 +375,162 @@ pub fn required<T>(
     message: &'static str,
     field: &'static str,
     value: Option<T>,
-) -> Result<T, KernelError> {
-    value.ok_or_else(|| unsent(&WireError::Missing { message, field }.to_wire()))
+) -> Result<T, WireError> {
+    value.ok_or(WireError::Missing { message, field })
+}
+
+/// A message whose type marks the field that names its stream: a client's `send` and
+/// `send_with` take it, and no root.
+pub enum ByField {}
+
+/// A message whose type marks no field that names its stream: a client's `send_to` and
+/// `send_to_with` take it, with a root of the client's aggregate.
+pub enum ByRoot {}
+
+/// What a client's `send` and `send_with` ask of a `MessageT`'s [`Takes::Stream`]: that it is
+/// [`ByField`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` marks no stream: name its root, `send_to(root, ..)`",
+    label = "no field of the message is marked as the one that names its stream",
+    note = "with options, `send_to_with(root, ..)`"
+)]
+pub trait NamedByField<MessageT> {}
+
+impl<MessageT> NamedByField<MessageT> for ByField {}
+
+/// What a client's `send_to` and `send_to_with` ask of a `MessageT`'s [`Takes::Stream`]: that
+/// it is [`ByRoot`].
+#[diagnostic::on_unimplemented(
+    message = "`{MessageT}` names its stream itself: `send(..)`, with no root",
+    label = "a field of the message names its stream",
+    note = "with options, `send_with(..)`"
+)]
+pub trait NamedByRoot<MessageT> {}
+
+impl<MessageT> NamedByRoot<MessageT> for ByRoot {}
+
+/// A generated `<Aggregate>Client`, and one message that its aggregate takes: how it is sent,
+/// whole or built field by field.
+#[diagnostic::on_unimplemented(
+    message = "the aggregate of `{Self}` does not take `{MessageT}`",
+    label = "no message of this client's",
+    note = "add `{MessageT}` to the messages of the aggregate in its .proto"
+)]
+pub trait Takes<MessageT> {
+    /// What says its stream: [`ByField`] or [`ByRoot`].
+    type Stream;
+    /// What it is sent under: a command's UUID, or a fact's name, a `String`, or a
+    /// [`FactName`] where the type marks the parts of its id.
+    type Id;
+    /// What its sender is answered.
+    type Answer;
+
+    /// `message` sent by `call`, with `options`.
+    fn sent(
+        call: Call,
+        message: MessageT,
+        options: SendOptions<Self::Id>,
+    ) -> impl Future<Output = Result<Self::Answer, KernelError>> + Send;
+}
+
+/// What a whole message is sent under, as its caller has it, where it is sent under an
+/// `IdT`: a command's UUID; or the name of a fact, a text, or `None` where its type marks the
+/// parts of its id.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no id that this message is sent under",
+    label = "not an id of this message",
+    note = "a command's is a UUID; a fact's is its sender's name for it, a text, and `None` \
+            only where its type marks the parts of its id"
+)]
+pub trait IdFor<IdT> {
+    /// The id.
+    fn id(self) -> IdT;
+}
+
+impl<I: Into<Uuid>> IdFor<Uuid> for I {
+    fn id(self) -> Uuid {
+        self.into()
+    }
+}
+
+impl<T: AsRef<str> + ?Sized> IdFor<String> for &T {
+    fn id(self) -> String {
+        self.as_ref().to_string()
+    }
+}
+
+impl<T: AsRef<str> + ?Sized> IdFor<FactName> for &T {
+    fn id(self) -> FactName {
+        FactName(Some(self.as_ref().to_string()))
+    }
+}
+
+impl IdFor<String> for String {
+    fn id(self) -> String {
+        self
+    }
+}
+
+impl IdFor<FactName> for String {
+    fn id(self) -> FactName {
+        self.into()
+    }
+}
+
+impl IdFor<FactName> for Option<&str> {
+    fn id(self) -> FactName {
+        self.into()
+    }
+}
+
+/// A fact's id, its sender's name for it; or none, of one that is known by the parts its
+/// type marks.
+pub struct FactName(Option<String>);
+
+impl FactName {
+    /// Whether its sender gave it one.
+    pub(crate) fn is_given(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl From<String> for FactName {
+    fn from(name: String) -> FactName {
+        FactName(Some(name))
+    }
+}
+
+impl From<&str> for FactName {
+    fn from(name: &str) -> FactName {
+        FactName(Some(name.to_string()))
+    }
+}
+
+impl From<Option<&str>> for FactName {
+    fn from(name: Option<&str>) -> FactName {
+        FactName(name.map(str::to_string))
+    }
+}
+
+/// A generated `<Message>Call`: the message's fields, each as far as somebody gave it, and
+/// what the message is sent by, a client's [`Call`] or a policy's
+/// [`Outputs`](super::outputs::Outputs).
+pub trait Filled {
+    /// What it is sent by.
+    type To;
+    /// The message.
+    type Message;
+
+    /// The message, and what it is sent by; or the field that it must have and that nobody
+    /// gave.
+    fn filled(self) -> (Self::To, Result<Self::Message, WireError>);
+}
+
+/// A field that nobody gave to a call: it was not sent.
+impl From<WireError> for KernelError {
+    fn from(missing: WireError) -> KernelError {
+        unsent(&missing.to_wire())
+    }
 }
 
 /// `why` a call was not sent, its caller's mistake, as the coordinator says what

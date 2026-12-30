@@ -554,14 +554,18 @@ pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
-/// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field; `send_to` with
-/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none; `send_to_any` with a
-/// root of any aggregate for a fact that any may take; `delete` with
-/// the root of the stream to delete. Each compiles only for what the
-/// policy's `sends` lists.
+/// What a policy's reaction returns, built by value. A message is built by the
+/// function of its name, which its aggregate's `<Aggregate>Outputs` has, with a
+/// root of that aggregate (`AggregateRoot`: `of` a UUID, or `natural` from a key)
+/// where no field of it names its stream: a step for each field, then `send()`.
+/// A fact that any aggregate may take has its own `<Fact>Outputs`, and the root
+/// says for whom it is. A message that is there whole goes by `send`, `send_to`
+/// and `send_to_any`. `delete` takes the root of the stream to delete. Each
+/// compiles only for what the policy's `sends` lists.
 pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
+/// What `refused` builds its compensation with, as `Outputs` does a message: the
+/// function of a fact is on the followed aggregate's `<Aggregate>Compensations`.
+pub use ::angzarr_embedded::markup::Compensation;
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -648,6 +652,12 @@ impl ::angzarr_embedded::Unwritten for Bug {
 impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
     fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
         Bug::new("event-unreadable").arg("cause", cause)
+    }
+}
+/// A compensation without a field that it must have: a bug that names both.
+impl ::core::convert::From<::angzarr_embedded::WireError> for Bug {
+    fn from(cause: ::angzarr_embedded::WireError) -> Bug {
+        Bug::new("field-missing").arg("cause", cause)
     }
 }
 /// A command handler's bug, as it fails: `Failed::Bug`, or
@@ -2151,55 +2161,152 @@ impl LedgerClient {
     pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
         LedgerClient(calls.into())
     }
-    /// The command `Post`.
+    /// Sends `message`, whole, under `id`, to the stream that its own field names. A
+    /// command's id is a UUID; a fact's is its sender's name for it, and may be `None`
+    /// where the type marks the parts of it. The answer is that of the function named
+    /// after the message, which builds it field by field. Here the compiler finds a
+    /// field that nobody gave, and one that is added to the message later.
+    pub async fn send<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_with(message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(self.0.call(), message, options.id_for())
+            .await
+    }
+    /// As `send`, of a message that has no field to name its stream: to `root`.
+    pub async fn send_to<MessageT, IdT>(
+        &self,
+        root: LedgerRoot,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_to_with(root, message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send_to`, with what else `options` says about the sending.
+    pub async fn send_to_with<MessageT, IdT>(
+        &self,
+        root: LedgerRoot,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        let call = self.0.call().to(root);
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(call, message, options.id_for())
+            .await
+    }
+    /// The command `Post`, to `root`: `send(id)` sends it.
     pub fn post(&self, root: LedgerRoot) -> PostCall {
         PostCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Open`.
+    /// The command `Open`, to `root`: `send(id)` sends it.
     pub fn open(&self, root: LedgerRoot) -> OpenCall {
         OpenCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Four`.
+    /// The command `Four`, to `root`: `send(id)` sends it.
     pub fn four(&self, root: LedgerRoot) -> FourCall {
         FourCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Maybe`.
+    /// The command `Maybe`, to `root`: `send(id)` sends it.
     pub fn maybe(&self, root: LedgerRoot) -> MaybeCall {
         MaybeCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `MaybeBoth`.
+    /// The command `MaybeBoth`, to `root`: `send(id)` sends it.
     pub fn maybe_both(&self, root: LedgerRoot) -> MaybeBothCall {
         MaybeBothCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Batch`.
+    /// The command `Batch`, to `root`: `send(id)` sends it.
     pub fn batch(&self, root: LedgerRoot) -> BatchCall {
         BatchCall {
             call: self.0.call().to(root),
         }
     }
-    /// The command `Raw`.
+    /// The command `Raw`, to `root`: `send(id)` sends it.
     pub fn raw(&self, root: LedgerRoot) -> RawCall {
         RawCall {
             call: self.0.call().to(root),
         }
     }
-    /// The fact `Arrived`.
+    /// The fact `Arrived`, to `root`: `send(id)` sends it.
     pub fn arrived(&self, root: LedgerRoot) -> ArrivedCall {
-        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
+        ArrivedCall {
+            call: self.0.call().to(root),
+        }
     }
-    /// The fact `Swept`.
+    /// The fact `Swept`, to `root`: `send(id)` sends it.
     pub fn swept(&self, root: LedgerRoot) -> SweptCall {
-        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
+        SweptCall {
+            call: self.0.call().to(root),
+        }
     }
 }
 /// What `Post` answers: accepted, or one of its refusals.
@@ -2207,16 +2314,37 @@ pub type PostAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<LedgerEvent>,
     PostRefuses,
 >;
-/// A call of `Post`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Post> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = PostAnswer;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Post,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
+        call.command(message, options).await
+    }
+}
+/// A call of `Post`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct PostCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct PostCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> PostCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for PostCall<ToT> {
+    type To = ToT;
+    type Message = Post;
+    fn filled(self) -> (ToT, Result<Post, ::angzarr_embedded::WireError>) {
+        let message = Ok(Post {});
+        (self.call, message)
+    }
+}
 impl PostCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2234,20 +2362,47 @@ impl PostCall {
         self,
         options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
-        let message = Post {};
-        self.call.command(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Post,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `Open`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Open> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Open,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.unrefusable(message, options).await
+    }
+}
+/// A call of `Open`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct OpenCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct OpenCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> OpenCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for OpenCall<ToT> {
+    type To = ToT;
+    type Message = Open;
+    fn filled(self) -> (ToT, Result<Open, ::angzarr_embedded::WireError>) {
+        let message = Ok(Open {});
+        (self.call, message)
+    }
+}
 impl OpenCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2271,20 +2426,47 @@ impl OpenCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Open {};
-        self.call.unrefusable(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Open,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `Four`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Four> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Four,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.unrefusable(message, options).await
+    }
+}
+/// A call of `Four`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct FourCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct FourCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> FourCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for FourCall<ToT> {
+    type To = ToT;
+    type Message = Four;
+    fn filled(self) -> (ToT, Result<Four, ::angzarr_embedded::WireError>) {
+        let message = Ok(Four {});
+        (self.call, message)
+    }
+}
 impl FourCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2308,20 +2490,47 @@ impl FourCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Four {};
-        self.call.unrefusable(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Four,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `Maybe`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Maybe> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Maybe,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.unrefusable(message, options).await
+    }
+}
+/// A call of `Maybe`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct MaybeCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct MaybeCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> MaybeCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for MaybeCall<ToT> {
+    type To = ToT;
+    type Message = Maybe;
+    fn filled(self) -> (ToT, Result<Maybe, ::angzarr_embedded::WireError>) {
+        let message = Ok(Maybe {});
+        (self.call, message)
+    }
+}
 impl MaybeCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2345,20 +2554,47 @@ impl MaybeCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Maybe {};
-        self.call.unrefusable(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Maybe,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `MaybeBoth`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<MaybeBoth> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: MaybeBoth,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.unrefusable(message, options).await
+    }
+}
+/// A call of `MaybeBoth`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct MaybeBothCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct MaybeBothCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> MaybeBothCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for MaybeBothCall<ToT> {
+    type To = ToT;
+    type Message = MaybeBoth;
+    fn filled(self) -> (ToT, Result<MaybeBoth, ::angzarr_embedded::WireError>) {
+        let message = Ok(MaybeBoth {});
+        (self.call, message)
+    }
+}
 impl MaybeBothCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2382,8 +2618,11 @@ impl MaybeBothCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = MaybeBoth {};
-        self.call.unrefusable(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            MaybeBoth,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
 /// What `Batch` answers: accepted, or one of its refusals.
@@ -2391,16 +2630,37 @@ pub type BatchAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<LedgerEvent>,
     PostRefused,
 >;
-/// A call of `Batch`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Batch> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = BatchAnswer;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Batch,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
+        call.command(message, options).await
+    }
+}
+/// A call of `Batch`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct BatchCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct BatchCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> BatchCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for BatchCall<ToT> {
+    type To = ToT;
+    type Message = Batch;
+    fn filled(self) -> (ToT, Result<Batch, ::angzarr_embedded::WireError>) {
+        let message = Ok(Batch {});
+        (self.call, message)
+    }
+}
 impl BatchCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2418,20 +2678,47 @@ impl BatchCall {
         self,
         options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
-        let message = Batch {};
-        self.call.command(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Batch,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `Raw`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Raw> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Raw,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.unrefusable(message, options).await
+    }
+}
+/// A call of `Raw`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct RawCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct RawCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> RawCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for RawCall<ToT> {
+    type To = ToT;
+    type Message = Raw;
+    fn filled(self) -> (ToT, Result<Raw, ::angzarr_embedded::WireError>) {
+        let message = Ok(Raw {});
+        (self.call, message)
+    }
+}
 impl RawCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2455,32 +2742,47 @@ impl RawCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Raw {};
-        self.call.unrefusable(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Raw,
+        >>::sent(call, message?, options.id_into())
+            .await
     }
 }
-/// A call of `Arrived`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<Arrived> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = String;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Arrived,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.fact(message, options).await
+    }
+}
+/// A call of `Arrived`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct ArrivedCall<T = ::angzarr_embedded::markup::Call> {
-    call: T,
-}
-#[allow(clippy::too_many_lines)]
-impl<T> ::angzarr_embedded::markup::FactCall<T> for ArrivedCall<T> {
-    type Fact = Arrived;
-    fn sent_by(by: T) -> Self {
-        ArrivedCall { call: by }
-    }
-    fn made(self) -> Result<(T, Arrived), ::angzarr_embedded::KernelError> {
-        let made = Arrived {};
-        Ok((self.call, made))
-    }
+pub struct ArrivedCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl<T> ArrivedCall<T> {}
+impl<ToT> ArrivedCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for ArrivedCall<ToT> {
+    type To = ToT;
+    type Message = Arrived;
+    fn filled(self) -> (ToT, Result<Arrived, ::angzarr_embedded::WireError>) {
+        let message = Ok(Arrived {});
+        (self.call, message)
+    }
+}
 impl ArrivedCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2504,8 +2806,16 @@ impl ArrivedCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
-        call.fact(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Arrived,
+        >>::sent(call, message?, options.id_into())
+            .await
+    }
+}
+impl<ToT> ::angzarr_embedded::markup::FactCall<ToT> for ArrivedCall<ToT> {
+    fn sent_by(by: ToT) -> Self {
+        ArrivedCall { call: by }
     }
 }
 impl ArrivedCall<::angzarr_embedded::markup::HandIn<'_>> {
@@ -2538,32 +2848,45 @@ impl ArrivedCall<::angzarr_embedded::markup::HandIn<'_>> {
         ::angzarr_embedded::v1::DeliveryOutcome,
         ::angzarr_embedded::KernelError,
     > {
-        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        let message = message?;
         call.fact(message, id).await
     }
 }
-/// A call of `Swept`: a step for each field, then `send` or `send_with`.
-#[must_use = "a call does nothing until it is sent"]
-pub struct SweptCall<T = ::angzarr_embedded::markup::Call> {
-    call: T,
+impl ::angzarr_embedded::markup::Takes<Swept> for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = String;
+    type Answer = ::angzarr_embedded::Accepted<LedgerEvent>;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: Swept,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        call.fact(message, options).await
+    }
 }
-#[allow(clippy::too_many_lines)]
-impl<T> ::angzarr_embedded::markup::FactCall<T> for SweptCall<T> {
-    type Fact = Swept;
-    fn sent_by(by: T) -> Self {
-        SweptCall { call: by }
-    }
-    fn made(self) -> Result<(T, Swept), ::angzarr_embedded::KernelError> {
-        let made = Swept {};
-        Ok((self.call, made))
-    }
+/// A call of `Swept`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
+#[must_use = "a call does nothing until it is sent"]
+pub struct SweptCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl<T> SweptCall<T> {}
+impl<ToT> SweptCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for SweptCall<ToT> {
+    type To = ToT;
+    type Message = Swept;
+    fn filled(self) -> (ToT, Result<Swept, ::angzarr_embedded::WireError>) {
+        let message = Ok(Swept {});
+        (self.call, message)
+    }
+}
 impl SweptCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2587,8 +2910,16 @@ impl SweptCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
-        call.fact(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <LedgerClient as ::angzarr_embedded::markup::Takes<
+            Swept,
+        >>::sent(call, message?, options.id_into())
+            .await
+    }
+}
+impl<ToT> ::angzarr_embedded::markup::FactCall<ToT> for SweptCall<ToT> {
+    fn sent_by(by: ToT) -> Self {
+        SweptCall { call: by }
     }
 }
 impl SweptCall<::angzarr_embedded::markup::HandIn<'_>> {
@@ -2621,8 +2952,382 @@ impl SweptCall<::angzarr_embedded::markup::HandIn<'_>> {
         ::angzarr_embedded::v1::DeliveryOutcome,
         ::angzarr_embedded::KernelError,
     > {
-        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        let message = message?;
         call.fact(message, id).await
+    }
+}
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for LedgerClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
+/// What a policy or a reactor sends `ledger`: a function for each message that it
+/// takes, on the `Outputs` of one whose `sends` lists it.
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+pub trait LedgerOutputs<MarkerT>: Sized {
+    /// The command `Post`, to `root`: `send()` sends it.
+    fn post(
+        self,
+        root: LedgerRoot,
+    ) -> PostCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Post>;
+    /// The command `Open`, to `root`: `send()` sends it.
+    fn open(
+        self,
+        root: LedgerRoot,
+    ) -> OpenCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Open>;
+    /// The command `Four`, to `root`: `send()` sends it.
+    fn four(
+        self,
+        root: LedgerRoot,
+    ) -> FourCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Four>;
+    /// The command `Maybe`, to `root`: `send()` sends it.
+    fn maybe(
+        self,
+        root: LedgerRoot,
+    ) -> MaybeCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Maybe>;
+    /// The command `MaybeBoth`, to `root`: `send()` sends it.
+    fn maybe_both(
+        self,
+        root: LedgerRoot,
+    ) -> MaybeBothCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<MaybeBoth>;
+    /// The command `Batch`, to `root`: `send()` sends it.
+    fn batch(
+        self,
+        root: LedgerRoot,
+    ) -> BatchCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Batch>;
+    /// The command `Raw`, to `root`: `send()` sends it.
+    fn raw(
+        self,
+        root: LedgerRoot,
+    ) -> RawCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Raw>;
+    /// The fact `Arrived`, to `root`: `send()` sends it.
+    fn arrived(
+        self,
+        root: LedgerRoot,
+    ) -> ArrivedCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Arrived>;
+    /// The fact `Swept`, to `root`: `send()` sends it.
+    fn swept(
+        self,
+        root: LedgerRoot,
+    ) -> SweptCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Swept>;
+}
+impl<MarkerT> LedgerOutputs<MarkerT> for ::angzarr_embedded::markup::Outputs<MarkerT> {
+    fn post(
+        self,
+        root: LedgerRoot,
+    ) -> PostCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Post>,
+    {
+        PostCall { call: (self, root) }
+    }
+    fn open(
+        self,
+        root: LedgerRoot,
+    ) -> OpenCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Open>,
+    {
+        OpenCall { call: (self, root) }
+    }
+    fn four(
+        self,
+        root: LedgerRoot,
+    ) -> FourCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Four>,
+    {
+        FourCall { call: (self, root) }
+    }
+    fn maybe(
+        self,
+        root: LedgerRoot,
+    ) -> MaybeCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Maybe>,
+    {
+        MaybeCall { call: (self, root) }
+    }
+    fn maybe_both(
+        self,
+        root: LedgerRoot,
+    ) -> MaybeBothCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<MaybeBoth>,
+    {
+        MaybeBothCall {
+            call: (self, root),
+        }
+    }
+    fn batch(
+        self,
+        root: LedgerRoot,
+    ) -> BatchCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Batch>,
+    {
+        BatchCall { call: (self, root) }
+    }
+    fn raw(
+        self,
+        root: LedgerRoot,
+    ) -> RawCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Raw>,
+    {
+        RawCall { call: (self, root) }
+    }
+    fn arrived(
+        self,
+        root: LedgerRoot,
+    ) -> ArrivedCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Arrived>,
+    {
+        ArrivedCall { call: (self, root) }
+    }
+    fn swept(
+        self,
+        root: LedgerRoot,
+    ) -> SweptCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<Swept>,
+    {
+        SweptCall { call: (self, root) }
+    }
+}
+impl<MarkerT> PostCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Post>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> OpenCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Open>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> FourCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Four>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> MaybeCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Maybe>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> MaybeBothCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<MaybeBoth>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> BatchCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Batch>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> RawCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Raw>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> ArrivedCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Arrived>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+impl<MarkerT> SweptCall<(::angzarr_embedded::markup::Outputs<MarkerT>, LedgerRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<Swept>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
+    }
+}
+/// What a policy or a reactor that follows `ledger` compensates a refusal with: a
+/// function for each fact that it takes, on `Compensation::new()`. A step for each
+/// field, then `send()?`, which answers what `refused` does, `Some` of the fact, or
+/// an error naming a field that it must have and that nobody gave. The compiler
+/// does not find that field, nor one that is added to the fact later; of
+/// `Some(<Fact> { .. })` it finds both.
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+pub trait LedgerCompensations<CompensationT>: Sized {
+    /// The fact `Arrived`.
+    fn arrived(
+        self,
+    ) -> ArrivedCall<::angzarr_embedded::markup::Compensation<CompensationT>>;
+    /// The fact `Swept`.
+    fn swept(self) -> SweptCall<::angzarr_embedded::markup::Compensation<CompensationT>>;
+}
+impl<CompensationT> LedgerCompensations<CompensationT>
+for ::angzarr_embedded::markup::Compensation<CompensationT> {
+    fn arrived(
+        self,
+    ) -> ArrivedCall<::angzarr_embedded::markup::Compensation<CompensationT>> {
+        ArrivedCall { call: self }
+    }
+    fn swept(
+        self,
+    ) -> SweptCall<::angzarr_embedded::markup::Compensation<CompensationT>> {
+        SweptCall { call: self }
+    }
+}
+impl<
+    CompensationT: From<Arrived>,
+> ArrivedCall<::angzarr_embedded::markup::Compensation<CompensationT>> {
+    /// The compensation: `Some` of the fact.
+    pub fn send(self) -> Result<Option<CompensationT>, ::angzarr_embedded::WireError> {
+        let (_, fact) = ::angzarr_embedded::markup::Filled::filled(self);
+        fact.map(|fact| Some(fact.into()))
+    }
+}
+impl<
+    CompensationT: From<Swept>,
+> SweptCall<::angzarr_embedded::markup::Compensation<CompensationT>> {
+    /// The compensation: `Some` of the fact.
+    pub fn send(self) -> Result<Option<CompensationT>, ::angzarr_embedded::WireError> {
+        let (_, fact) = ::angzarr_embedded::markup::Filled::filled(self);
+        fact.map(|fact| Some(fact.into()))
     }
 }
 /// Calls to `audit`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
@@ -2638,7 +3343,100 @@ impl AuditClient {
     pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
         AuditClient(calls.into())
     }
-    /// The command `RunAudit`.
+    /// Sends `message`, whole, under `id`, to the stream that its own field names. A
+    /// command's id is a UUID; a fact's is its sender's name for it, and may be `None`
+    /// where the type marks the parts of it. The answer is that of the function named
+    /// after the message, which builds it field by field. Here the compiler finds a
+    /// field that nobody gave, and one that is added to the message later.
+    pub async fn send<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_with(message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByField<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(self.0.call(), message, options.id_for())
+            .await
+    }
+    /// As `send`, of a message that has no field to name its stream: to `root`.
+    pub async fn send_to<MessageT, IdT>(
+        &self,
+        root: AuditRoot,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_to_with(root, message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send_to`, with what else `options` says about the sending.
+    pub async fn send_to_with<MessageT, IdT>(
+        &self,
+        root: AuditRoot,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<MessageT>,
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::Stream: ::angzarr_embedded::markup::NamedByRoot<MessageT>,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        let call = self.0.call().to(root);
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(call, message, options.id_for())
+            .await
+    }
+    /// The command `RunAudit`, to `root`: `send(id)` sends it.
     pub fn run_audit(&self, root: AuditRoot) -> RunAuditCall {
         RunAuditCall {
             call: self.0.call().to(root),
@@ -2650,16 +3448,37 @@ pub type RunAuditAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<AuditEvent>,
     RunAuditRefuses,
 >;
-/// A call of `RunAudit`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<RunAudit> for AuditClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = RunAuditAnswer;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: RunAudit,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
+        call.command(message, options).await
+    }
+}
+/// A call of `RunAudit`: a step for each field, then a client's `send` or `send_with`, or the `send` of a policy or of an ingester.
 #[must_use = "a call does nothing until it is sent"]
-pub struct RunAuditCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct RunAuditCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<ToT> RunAuditCall<ToT> {}
+impl<ToT> ::angzarr_embedded::markup::Filled for RunAuditCall<ToT> {
+    type To = ToT;
+    type Message = RunAudit;
+    fn filled(self) -> (ToT, Result<RunAudit, ::angzarr_embedded::WireError>) {
+        let message = Ok(RunAudit {});
+        (self.call, message)
+    }
+}
 impl RunAuditCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2677,8 +3496,68 @@ impl RunAuditCall {
         self,
         options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
-        let message = RunAudit {};
-        self.call.command(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <AuditClient as ::angzarr_embedded::markup::Takes<
+            RunAudit,
+        >>::sent(call, message?, options.id_into())
+            .await
+    }
+}
+impl ::angzarr_embedded::markup::Takes<::angzarr_embedded::markup::Unsendable>
+for AuditClient {
+    type Stream = ::angzarr_embedded::markup::ByField;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = ::angzarr_embedded::markup::Unsendable;
+    async fn sent(
+        _: ::angzarr_embedded::markup::Call,
+        never: ::angzarr_embedded::markup::Unsendable,
+        _: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<Self::Answer, ::angzarr_embedded::KernelError> {
+        match never {}
+    }
+}
+/// What a policy or a reactor sends `audit`: a function for each message that it
+/// takes, on the `Outputs` of one whose `sends` lists it.
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+pub trait AuditOutputs<MarkerT>: Sized {
+    /// The command `RunAudit`, to `root`: `send()` sends it.
+    fn run_audit(
+        self,
+        root: AuditRoot,
+    ) -> RunAuditCall<(::angzarr_embedded::markup::Outputs<MarkerT>, AuditRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<RunAudit>;
+}
+impl<MarkerT> AuditOutputs<MarkerT> for ::angzarr_embedded::markup::Outputs<MarkerT> {
+    fn run_audit(
+        self,
+        root: AuditRoot,
+    ) -> RunAuditCall<(::angzarr_embedded::markup::Outputs<MarkerT>, AuditRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<RunAudit>,
+    {
+        RunAuditCall { call: (self, root) }
+    }
+}
+impl<MarkerT> RunAuditCall<(::angzarr_embedded::markup::Outputs<MarkerT>, AuditRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<RunAudit>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
     }
 }
 /// The prost settings this layer is generated for, checked against
@@ -3203,21 +4082,25 @@ impl LedgerAuditPolicyRefusal {
 ///
 /// Each reaction takes the event and its context and returns, as a value, its
 /// `Outputs`: what it sends its target, a command or a fact the target
-/// declares, each sent in the arm the target declares and to the root its type
-/// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none, `send_to_any`
-/// with a root of any aggregate for a fact that any may take, `delete` with the
-/// root of a stream to delete. `Outputs` take only what its `sends` lists:
-/// anything else does not compile. Or its `Bug`: a defect, since a policy
-/// reacts to events the application's own aggregates recorded, dead-lettered at
-/// once, or, marked `retryable` (a dependency down for now), reacted to again
-/// with capped backoff first. Its one `refused` callback, required when a
-/// command it sends can be refused, takes the refused command, a choice of
-/// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers its compensation: a fact of
-/// the aggregate it follows that its `sends` lists, or nothing. It names no
-/// target: the fact goes to the stream whose event caused the command. Or it
-/// answers its `Bug`: it cannot decline.
+/// declares, built by the function of its name, a step for each field, then
+/// `send()`: `Outputs::new().reserve_stock(root).quantity(2).send()`. The
+/// functions are those of the target's `<Aggregate>Outputs` (of a fact that any
+/// aggregate may take, `<Fact>Outputs`), to be imported where the target is
+/// another package's. A type naming its stream by its `(root)` field takes no
+/// root. A message that is there whole is sent by `send`, `send_to` or
+/// `send_to_any`, in which the compiler also finds a field that is missing or
+/// was added; `delete` takes the root of a stream to delete. `Outputs` take
+/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
+/// defect, since a policy reacts to events the application's own aggregates
+/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
+/// for now), reacted to again with capped backoff first. Its one `refused`
+/// callback, required when a command it sends can be refused, takes the refused
+/// command, a choice of exactly those commands, and its refusal, a choice of
+/// exactly those there can be (a missing arm does not compile), and answers its
+/// compensation: a fact of the aggregate it follows that its `sends` lists
+/// (`Ok(Compensation::new().hold_lost().short(1).send()?)`), or `None`. It
+/// names no target: the fact goes to the stream whose event caused the command.
+/// Or it answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and

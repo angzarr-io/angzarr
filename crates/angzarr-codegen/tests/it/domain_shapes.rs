@@ -521,7 +521,9 @@ fn test_an_anchor_is_an_aggregate_type_beside_its_interface() {
 }
 
 /// Every component's interface is its stem (Scheme A): an aggregate's state
-/// less `State`, a policy's anchor as it is; and no state's name is a trait.
+/// less `State`, a policy's anchor as it is; and no state's name is a trait. The
+/// builders of each aggregate's messages stand beside them (`<Aggregate>Outputs`,
+/// and `<Aggregate>Compensations` of its facts).
 #[test]
 fn test_every_components_interface_is_its_stem() {
     let generated = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE).unwrap();
@@ -539,6 +541,11 @@ fn test_every_components_interface_is_its_stem() {
     assert_eq!(
         traits,
         [
+            "WalletOutputs",
+            "WalletCompensations",
+            "BuyInOutputs",
+            "BuyInCompensations",
+            "TableOutputs",
             "Wallet",
             "BuyIn",
             "Table",

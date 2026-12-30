@@ -23,11 +23,11 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         event: &BuyInStarted,
         ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        let hold = Hold {
-            cents: event.cents,
-            buy_in: ctx.source_root().value.to_vec(),
-        };
-        Ok(Outputs::new().send_to(wallet(&event.wallet), hold))
+        Ok(Outputs::new()
+            .hold(wallet(&event.wallet))
+            .cents(event.cents)
+            .buy_in(ctx.source_root().value.to_vec())
+            .send())
     }
 
     fn buy_in_held(
@@ -35,11 +35,11 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         event: &BuyInHeld,
         _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        let capture = CaptureHeld {
-            cents: event.cents,
-            table: event.table.clone(),
-        };
-        Ok(Outputs::new().send_to(wallet(&event.wallet), capture))
+        Ok(Outputs::new()
+            .capture_held(wallet(&event.wallet))
+            .cents(event.cents)
+            .table(event.table.clone())
+            .send())
     }
 
     /// A refused hold fails the buy-in that asked for it.
@@ -51,7 +51,10 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
     ) -> Result<Option<RecordHoldRefused>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
         let BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
-        Ok(Some(RecordHoldRefused { short }))
+        Ok(Compensation::new()
+            .record_hold_refused()
+            .short(short)
+            .send()?)
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {

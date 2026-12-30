@@ -13,8 +13,7 @@ impl PotWalletPolicy for DefaultPotWalletPolicy {
         ctx: &PolicyContext,
     ) -> Result<Outputs<PotWalletPolicySends>, Bug> {
         let wallet = WalletRoot::of(ctx.source_root().clone());
-        let cents = event.cents;
-        Ok(Outputs::new().send_to(wallet, Withdraw { cents }))
+        Ok(Outputs::new().withdraw(wallet).cents(event.cents).send())
     }
 
     fn refused(

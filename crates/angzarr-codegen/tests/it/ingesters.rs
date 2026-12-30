@@ -188,6 +188,29 @@ fn a_fact_named_as_a_function_of_the_client_is_refused() {
     assert_eq!(layer, Err(CodegenError::Proto(taken)));
 }
 
+/// Why (ruling 534): the client hands in a whole fact by functions of its own. One of their
+/// name keeps its name, and only its builder is not there; the layer says so.
+#[test]
+fn a_fact_named_as_a_function_that_sends_is_handed_in_whole() {
+    for (fact, function) in [
+        ("Send", "send"),
+        ("SendTo", "send_to"),
+        ("SendToAny", "send_to_any"),
+    ] {
+        let source = source(SENDS).replace("RecordSettled", fact);
+        let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+        let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
+        let client = &layer[layer.find("impl PaymentsFeedClient {").unwrap()..];
+        assert!(
+            client.contains(&format!("pub async fn {function}<")),
+            "{client}"
+        );
+        assert!(!client.contains(&format!("pub fn {function}(")), "{client}");
+        let said = format!("`settling.v1.{fact}` has no `{function}` of its own");
+        assert!(client.contains(&said), "{client}");
+    }
+}
+
 /// Why (component-options.md section 7): a fact that any aggregate may take says nothing
 /// of whose stream it is for, so its sender does, by a root; and its call is made where
 /// it is declared, for no aggregate there has one.
@@ -198,10 +221,30 @@ fn a_fact_that_any_aggregate_may_take_is_handed_in_to_the_one_whose_root_is_give
     let source = format!("{}\n{noted}", source(body));
     let set = descriptors_of(&[(FILE, &source)], &[FILE]);
     let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
-    assert!(layer.contains("pub struct RecordNotedCall<T> {"), "{layer}");
+    assert!(
+        layer.contains("pub struct RecordNotedCall<ToT> {"),
+        "{layer}"
+    );
     let started =
         "root: impl ::angzarr_embedded::markup::AggregateRoot,\n    ) -> RecordNotedCall<";
     assert_eq!(layer.matches(started).count(), 2, "{layer}");
+}
+
+/// Why (ruling 534): the last step of a call is `send`, so a call with a step of that name has
+/// two functions `send`, and the layer does not compile. No aggregate here takes the fact and
+/// refuses its field, so the fact is there, without a call, and the client says so.
+#[test]
+fn a_fact_for_any_aggregate_with_a_field_named_send_has_no_call() {
+    let body = "message Sends { RecordNoted record_noted = 1; }";
+    let noted = "message RecordNoted { option (io.angzarr.v1.fact) = {}; string send = 1; }";
+    let source = format!("{}\n{noted}", source(body));
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
+    assert!(!layer.contains("RecordNotedCall"), "{layer}");
+    assert!(!layer.contains("pub fn record_noted("), "{layer}");
+    let said = "`settling.v1.RecordNoted` has no `record_noted` of its own";
+    assert!(layer.contains(said), "{layer}");
+    assert!(layer.contains("pub async fn send_to_any<"), "{layer}");
 }
 
 /// Why: a warning that its author can do nothing about hides the next one.

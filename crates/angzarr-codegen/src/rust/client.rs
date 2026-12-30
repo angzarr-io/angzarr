@@ -1,13 +1,19 @@
 //! The client of each aggregate (`<Aggregate>Client`), over angzarr-embedded's
 //! `markup::Client`: a function for each message that the aggregate takes, whose
 //! call (`<Message>Call`) has a step for each field and then its sending, and what
-//! a command that declares refusals answers (`<Command>Answer`). What is the same
+//! a command that declares refusals answers (`<Command>Answer`). The same call is what
+//! a policy or a reactor builds the message by ([`super::outputs`]): it is generic over
+//! what holds it, and only its `send` differs. What is the same
 //! for every message is the library's: a call holds the message's fields alone,
 //! and what is said about its sending is a `SendOptions`.
 //!
 //! The call of a fact is over whoever sends it (`markup::FactCall`), so an ingester's
 //! client ([`super::ingest_client`]) has the same. A fact that any aggregate may take has
-//! a call for ingesters alone ([`shared`]) where no aggregate of its package takes it.
+//! a call of its own ([`shared`]) where no aggregate of its package takes it.
+//!
+//! A message that is there whole is sent by the client's `send` and `send_to`, each with a
+//! form that takes a `SendOptions` ([`sending`]). They and the call send by one function,
+//! the message's `markup::Takes` ([`takes`]), so what they take and answer is the same.
 //!
 //! A call has functions of its own ([`OF_THE_CALL`]), and so has a client
 //! ([`OF_THE_CLIENT`]). A field, or a message, of such a name is refused
@@ -17,7 +23,7 @@ use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
-use super::{Field, Layer, Member, Shape, fields_of, ident, named_in, prost_field, root};
+use super::{Field, Layer, Member, Shape, fields_of, ident, named_in, outputs, prost_field, root};
 use crate::common::{message_name, root_type_name, snake};
 use crate::model::{Component, Input, Package};
 
@@ -26,6 +32,15 @@ const OF_THE_CALL: &[&str] = &["send", "send_with"];
 
 /// The functions of a client that are of no message.
 const OF_THE_CLIENT: &[&str] = &["new"];
+
+/// The functions of a client that send a message that is there whole. A message of such a
+/// name has no function of its own: it is sent by one of these.
+const OF_THE_SENDING: &[&str] = &["send", "send_with", "send_to", "send_to_with"];
+
+/// Whether `message` has a function of its own name on a client.
+fn is_free(message: &MessageDescriptor) -> bool {
+    !OF_THE_SENDING.contains(&function_name(message).to_string().as_str())
+}
 
 /// `<Aggregate>Client`.
 fn client_name(component: &Component) -> String {
@@ -44,7 +59,7 @@ fn stem(component: &Component, input: &Input) -> String {
 }
 
 /// `<Message>Call`.
-fn call_name(component: &Component, input: &Input) -> String {
+pub(super) fn call_name(component: &Component, input: &Input) -> String {
     format!("{}Call", stem(component, input))
 }
 
@@ -68,7 +83,8 @@ pub(super) fn names(component: &Component) -> Vec<String> {
         answer.into_iter().chain([call_name(component, input)])
     };
     let messages = component.inputs.iter().flat_map(of);
-    messages.chain([client_name(component)]).collect()
+    let sent = outputs::names(component);
+    (messages.chain([client_name(component)]).chain(sent)).collect()
 }
 
 /// Each function that `component`'s client, or a call of it, has by a name of the
@@ -84,27 +100,35 @@ pub(super) fn members(component: &Component) -> impl Iterator<Item = Member> {
         });
         steps.chain([Member {
             declared: input.message.full_name().to_string(),
-            name: function_name(input).to_string(),
+            name: function_name(&input.message).to_string(),
             item: client_name(component),
             own: OF_THE_CLIENT,
         }])
     })
 }
 
-/// The function of a client that starts a call of `input`.
-fn function_name(input: &Input) -> syn::Ident {
-    ident(&snake(&message_name(&input.message)))
+/// The function that starts a call of `message`.
+pub(super) fn function_name(message: &MessageDescriptor) -> syn::Ident {
+    ident(&snake(&message_name(message)))
 }
 
-/// The client of `component`; nothing where it takes no message.
-pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
+/// The client of `component`, and the builders of a policy's messages for it, but for those
+/// of the `shared` facts, which any aggregate may take; nothing where it takes no message.
+pub(super) fn items(
+    component: &Component,
+    shared: &[MessageDescriptor],
+    at: &Layer,
+) -> TokenStream {
     if component.inputs.is_empty() {
         return quote!();
     }
     let root = root();
     let name = format_ident!("{}", client_name(component));
-    let functions = component.inputs.iter().map(|i| function(component, i, at));
+    let free = component.inputs.iter().filter(|i| is_free(&i.message));
+    let functions = free.map(|i| function(component, i, at));
+    let sending = sending(component);
     let calls = component.inputs.iter().map(|i| call(component, i, at));
+    let outputs = outputs::items(component, shared, at);
     let allowed = allowed();
     let doc = format!(
         " Calls to `{}`: the coordinator of another program that has it, or of this one. \
@@ -123,10 +147,30 @@ pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
                 #name(calls.into())
             }
 
+            #sending
+
             #(#functions)*
         }
 
         #(#calls)*
+
+        // Of a client of one message, another is refused by this trait's words, not as a
+        // mismatch.
+        impl #root::markup::Takes<#root::markup::Unsendable> for #name {
+            type Stream = #root::markup::ByField;
+            type Id = #root::v1::Uuid;
+            type Answer = #root::markup::Unsendable;
+
+            async fn sent(
+                _: #root::markup::Call,
+                never: #root::markup::Unsendable,
+                _: #root::SendOptions<Self::Id>,
+            ) -> Result<Self::Answer, #root::KernelError> {
+                match never {}
+            }
+        }
+
+        #outputs
     }
 }
 
@@ -143,18 +187,39 @@ pub(super) fn allowed() -> TokenStream {
     }
 }
 
+/// What is said at `input`'s function: what it sends and where, and what the compiler does
+/// not find in it, with the form in which it does.
+fn said(input: &Input) -> String {
+    let ty = message_name(&input.message);
+    let kind = if input.fact { "fact" } else { "command" };
+    let (to, whole) = match input.root {
+        Some(_) => (
+            "the stream that its field names",
+            format!("send({ty} {{ .. }}, id)"),
+        ),
+        None => ("`root`", format!("send_to(root, {ty} {{ .. }}, id)")),
+    };
+    if input.message.fields().len() == 0 {
+        return format!("The {kind} `{ty}`, to {to}: `send(id)` sends it.");
+    }
+    format!(
+        "The {kind} `{ty}`, to {to}: a step for each field, then `send(id)`.\n\n\
+         The compiler does not find a field that nobody gave, nor one that is added to the \
+         message later. One that it must have is an error that names it, and nothing is sent. \
+         One that may be left out, a list or a map is found by nobody. `{whole}` names every \
+         field, so there the compiler finds both."
+    )
+}
+
 /// The function that starts a call of `input`: it takes the root where the
 /// message marks no field that names its stream.
 fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
-    let message = message_name(&input.message);
-    let function = function_name(input);
+    let function = function_name(&input.message);
     let call = format_ident!("{}", call_name(component, input));
     let fields = fields_of(&input.message, at).0;
     let holder = holder(&fields);
     let names = fields.iter().map(|f| &f.name);
-    let root = root();
-    let kind = if input.fact { "fact" } else { "command" };
-    let doc = format!(" The {kind} `{message}`.");
+    let doc = outputs::docs(&said(input));
     let (param, to) = match input.root {
         Some(_) => (None, None),
         None => {
@@ -162,120 +227,49 @@ fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
             (Some(quote!(, root: #ty)), Some(quote!(.to(root))))
         }
     };
-    let started = match input.fact {
-        true => quote!(#root::markup::FactCall::sent_by(self.0.call()#to)),
-        false => quote! {
+    quote! {
+        #doc
+        pub fn #function(&self #param) -> #call {
             #call {
                 #holder: self.0.call()#to,
                 #(#names: ::std::default::Default::default(),)*
             }
-        },
-    };
-    quote! {
-        #[doc = #doc]
-        pub fn #function(&self #param) -> #call {
-            #started
         }
     }
 }
 
 /// The name of a call's own part beside the message's `fields`.
-fn holder(fields: &[Field]) -> syn::Ident {
+pub(super) fn holder(fields: &[Field]) -> syn::Ident {
     match fields.iter().any(|f| f.name == "call") {
         true => format_ident!("call_"),
         false => format_ident!("call"),
     }
 }
 
-/// What a call is made of: the message that it sends, and its fields.
-struct Called<'a> {
-    name: syn::Ident,
-    message: &'a MessageDescriptor,
-    fields: Vec<Field>,
-}
-
-impl<'a> Called<'a> {
-    fn of(name: &str, message: &'a MessageDescriptor, at: &Layer) -> Called<'a> {
-        Called {
-            name: format_ident!("{name}"),
-            message,
-            fields: fields_of(message, at).0,
-        }
-    }
-
-    /// The fields as the call holds them until it is sent.
-    fn held(&self, at: &Layer) -> TokenStream {
-        let held = self.fields.iter().map(|f| {
-            let (name, ty) = (&f.name, given(f, self.message, at));
-            match f.shape {
-                Shape::Single(_) | Shape::Choice { .. } => quote!(#name: Option<#ty>),
-                _ => quote!(#name: #ty),
-            }
-        });
-        quote!(#(#held,)*)
-    }
-
-    /// A step for each field.
-    fn steps(&self, at: &Layer) -> TokenStream {
-        self.fields
-            .iter()
-            .map(|f| step(f, self.message, at))
-            .collect()
-    }
-
-    /// The message made of the call's fields; an error naming the first that it must
-    /// have and that nobody gave.
-    fn made(&self) -> TokenStream {
-        let root = root();
-        let message = ident(&message_name(self.message));
-        let full = self.message.full_name();
-        let values = self.fields.iter().map(|f| {
-            let (name, proto) = (&f.name, &f.proto_name);
-            match f.shape {
-                Shape::Single(_) | Shape::Choice { .. } => {
-                    quote!(#name: #root::markup::required(#full, #proto, self.#name)?)
-                }
-                _ => quote!(#name: self.#name),
-            }
-        });
-        quote!(#message { #(#values),* })
-    }
-}
-
-/// `input`'s call, and what it answers.
+/// `input`'s call, what it answers, and how it is sent by a client.
 fn call(component: &Component, input: &Input, at: &Layer) -> TokenStream {
-    let called = Called::of(&call_name(component, input), &input.message, at);
-    let message = message_name(&input.message);
-    let doc = format!(" A call of `{message}`: a step for each field, then `send` or `send_with`.");
-    if input.fact {
-        let aggregates = quote!(#[doc = #doc]);
-        let send = send(component, input, &called);
-        // Another package's fact is handed in by its own package's call ([`shared`]).
-        let hand_in = component.at_home(input).then(|| hand_in(Known::of(input)));
-        return fact_call(&called, at, &aggregates, Some(send), hand_in);
-    }
     let root = root();
-    let (name, holder) = (&called.name, holder(&called.fields));
-    let (held, steps) = (called.held(at), called.steps(at));
-    let send = send(component, input, &called);
+    let name = format_ident!("{}", call_name(component, input));
+    let client = quote!(#root::markup::Call);
+    let call = steps(&name, Some(&client), &input.message, at);
+    let send = send(component, input);
+    let takes = takes(component, input);
     let answer = answer(component, input);
-    let allowed = allowed();
+    // Another package's fact is handed in by its own package's call ([`shared`]).
+    let handed = input.fact && component.at_home(input);
+    let hand_in = handed.then(|| ingesters(&name, &input.message, Known::of(input), at));
     quote! {
         #answer
 
-        #[doc = #doc]
-        #[must_use = "a call does nothing until it is sent"]
-        pub struct #name {
-            #holder: #root::markup::Call,
-            #held
-        }
+        #takes
 
-        #allowed
+        #call
+
         impl #name {
-            #steps
-
             #send
         }
+
+        #hand_in
     }
 }
 
@@ -344,89 +338,129 @@ impl Known {
     }
 }
 
-/// The call of a fact, over whoever sends it: `send`, over its aggregate's client, where
-/// it has one, and `hand_in`, over an ingester's.
-fn fact_call(
-    called: &Called,
+/// How an ingester sends the call `name` of `message`, a fact.
+fn ingesters(
+    name: &syn::Ident,
+    message: &MessageDescriptor,
+    known: Known,
     at: &Layer,
-    doc: &TokenStream,
-    send: Option<TokenStream>,
-    hand_in: Option<TokenStream>,
 ) -> TokenStream {
     let root = root();
-    let name = &called.name;
-    let holder = holder(&called.fields);
-    let message = ident(&message_name(called.message));
-    let names = called.fields.iter().map(|f| &f.name);
-    let (held, steps, made) = (called.held(at), called.steps(at), called.made());
-    let allowed = allowed();
-    let by = match send {
-        Some(_) => quote!(<T = #root::markup::Call>),
-        None => quote!(<T>),
-    };
-    let send = send.map(|send| quote!(impl #name { #send }));
-    let hand_in = hand_in.map(|hand_in| {
-        quote! {
-            impl #name<#root::markup::HandIn<'_>> { #hand_in }
-        }
-    });
+    let fields = fields_of(message, at).0;
+    let holder = holder(&fields);
+    let names = fields.iter().map(|f| &f.name);
+    let hand_in = hand_in(known);
     quote! {
-        #doc
-        #[must_use = "a call does nothing until it is sent"]
-        pub struct #name #by {
-            #holder: T,
-            #held
-        }
-
-        #[allow(clippy::too_many_lines)]
-        impl<T> #root::markup::FactCall<T> for #name<T> {
-            type Fact = #message;
-
-            fn sent_by(by: T) -> Self {
+        impl<ToT> #root::markup::FactCall<ToT> for #name<ToT> {
+            fn sent_by(by: ToT) -> Self {
                 #name {
                     #holder: by,
                     #(#names: ::std::default::Default::default(),)*
                 }
             }
-
-            fn made(self) -> Result<(T, #message), #root::KernelError> {
-                let made = #made;
-                Ok((self.#holder, made))
-            }
         }
 
-        #allowed
-        impl<T> #name<T> {
-            #steps
-        }
-
-        #send
-
-        #hand_in
+        impl #name<#root::markup::HandIn<'_>> { #hand_in }
     }
 }
 
-/// The call of `fact`, which any aggregate may take, by an ingester: the only one that
-/// its own package has of it.
+/// The call of `fact`, which any aggregate may take: the only one that its own package has
+/// of it.
 pub(super) fn shared(fact: &MessageDescriptor, at: &Layer) -> TokenStream {
-    let called = Called::of(&fact_call_name(fact), fact, at);
-    let doc = format!(
-        " An ingester's call of `{}`: a step for each field, then `send`.",
-        message_name(fact)
-    );
+    let name = format_ident!("{}", fact_call_name(fact));
     let known = Known {
         is_rooted: false,
         is_marked: !crate::model::id_parts(fact).is_empty(),
     };
-    let hand_in = hand_in(known);
-    fact_call(&called, at, &quote!(#[doc = #doc]), None, Some(hand_in))
+    let call = steps(&name, None, fact, at);
+    let hand_in = ingesters(&name, fact, known, at);
+    quote!(#call #hand_in)
 }
 
 /// Each fact of `package` that an ingester's call of it is [`shared`] of: that no aggregate
-/// of the package takes, whose call of it would be the same.
+/// of the package takes, whose call of it would be the same. One with a field `send` has no
+/// call, for the call's last step has that name.
 pub(super) fn shared_facts(package: &Package) -> impl Iterator<Item = &MessageDescriptor> {
     let taken = |fact: &MessageDescriptor| package.components.iter().any(|c| c.takes(fact));
-    package.shared_facts.iter().filter(move |fact| !taken(fact))
+    package
+        .shared_facts
+        .iter()
+        .filter(move |fact| !taken(fact) && !outputs::has_a_send(fact))
+}
+
+/// The call `name` of `message`: a step for each field, and the message that they make. It
+/// is held by `holder` where its user names no other.
+pub(super) fn steps(
+    name: &syn::Ident,
+    held_by: Option<&TokenStream>,
+    message: &MessageDescriptor,
+    at: &Layer,
+) -> TokenStream {
+    let root = root();
+    let fields = fields_of(message, at).0;
+    let holder = holder(&fields);
+    let held = fields.iter().map(|f| {
+        let (name, ty) = (&f.name, given(f, message, at));
+        match f.shape {
+            Shape::Single(_) | Shape::Choice { .. } => quote!(#name: Option<#ty>),
+            _ => quote!(#name: #ty),
+        }
+    });
+    let steps = fields.iter().map(|f| step(f, message, at));
+    let made = made(message, &fields);
+    let ty = ident(&message_name(message));
+    let default = held_by.map(|holder| quote!(= #holder));
+    let allowed = allowed();
+    let doc = format!(
+        " A call of `{ty}`: a step for each field, then a client's `send` or `send_with`, or \
+         the `send` of a policy or of an ingester."
+    );
+    quote! {
+        #[doc = #doc]
+        #[must_use = "a call does nothing until it is sent"]
+        pub struct #name<ToT #default> {
+            #holder: ToT,
+            #(#held,)*
+        }
+
+        #allowed
+        impl<ToT> #name<ToT> {
+            #(#steps)*
+        }
+
+        impl<ToT> #root::markup::Filled for #name<ToT> {
+            type To = ToT;
+            type Message = #ty;
+
+            fn filled(self) -> (ToT, Result<#ty, #root::WireError>) {
+                let message = #made;
+                (self.#holder, message)
+            }
+        }
+    }
+}
+
+/// `message` made of what was given of its `fields`; an error naming the first that it must
+/// have and that nobody gave.
+fn made(message: &MessageDescriptor, fields: &[Field]) -> TokenStream {
+    let root = root();
+    let ty = ident(&message_name(message));
+    let full = message.full_name();
+    let values = fields.iter().map(|f| {
+        let (name, proto) = (&f.name, &f.proto_name);
+        match f.shape {
+            Shape::Single(_) | Shape::Choice { .. } => {
+                quote!(#name: #root::markup::required(#full, #proto, self.#name)?)
+            }
+            _ => quote!(#name: self.#name),
+        }
+    });
+    let made = quote!(Ok(#ty { #(#values),* }));
+    let must_have = |f: &Field| matches!(f.shape, Shape::Single(_) | Shape::Choice { .. });
+    match fields.iter().any(must_have) {
+        true => quote!((|| #made)()),
+        false => made,
+    }
 }
 
 /// The type that a caller gives `field` of `message` as.
@@ -476,18 +510,151 @@ fn answer(component: &Component, input: &Input) -> Option<TokenStream> {
     })
 }
 
-/// `send` and `send_with` of `called`, `input`'s call: the message made of its fields,
-/// handed to the library's call.
-fn send(component: &Component, input: &Input, called: &Called) -> TokenStream {
+/// The functions of `component`'s client that send a message that is there whole.
+fn sending(component: &Component) -> TokenStream {
     let root = root();
-    let holder = holder(&called.fields);
-    let events = format_ident!("{}Event", component.name);
-    let answer = match answer_name(component, input) {
+    let of = format_ident!("{}", root_type_name(component));
+    let answer = quote!(<Self as #root::markup::Takes<MessageT>>::Answer);
+    // Asked by a trait of its own, which says what to write instead.
+    let bounds = |named: TokenStream| {
+        quote! {
+            Self: #root::markup::Takes<MessageT>,
+            <Self as #root::markup::Takes<MessageT>>::Stream: #root::markup::#named<MessageT>,
+            IdT: #root::markup::IdFor<<Self as #root::markup::Takes<MessageT>>::Id>,
+        }
+    };
+    let (by_field, by_root) = (bounds(quote!(NamedByField)), bounds(quote!(NamedByRoot)));
+    let taken: Vec<String> = (component.inputs.iter())
+        .filter(|input| !is_free(&input.message))
+        .map(|input| {
+            let ty = message_name(&input.message);
+            let function = function_name(&input.message);
+            format!(" `{ty}` has no `{function}` of its own to build it by: it is sent whole.")
+        })
+        .collect();
+    let taken = taken.iter().map(|line| quote!(#[doc = #line]));
+    quote! {
+        /// Sends `message`, whole, under `id`, to the stream that its own field names. A
+        /// command's id is a UUID; a fact's is its sender's name for it, and may be `None`
+        /// where the type marks the parts of it. The answer is that of the function named
+        /// after the message, which builds it field by field. Here the compiler finds a
+        /// field that nobody gave, and one that is added to the message later.
+        #(#taken)*
+        pub async fn send<MessageT, IdT>(
+            &self,
+            message: MessageT,
+            id: IdT,
+        ) -> Result<#answer, #root::KernelError>
+        where
+            #by_field
+        {
+            self.send_with(message, #root::SendOptions::new(id)).await
+        }
+
+        /// As `send`, with what else `options` says about the sending.
+        pub async fn send_with<MessageT, IdT>(
+            &self,
+            message: MessageT,
+            options: #root::SendOptions<IdT>,
+        ) -> Result<#answer, #root::KernelError>
+        where
+            #by_field
+        {
+            <Self as #root::markup::Takes<MessageT>>::sent(self.0.call(), message, options.id_for())
+                .await
+        }
+
+        /// As `send`, of a message that has no field to name its stream: to `root`.
+        pub async fn send_to<MessageT, IdT>(
+            &self,
+            root: #of,
+            message: MessageT,
+            id: IdT,
+        ) -> Result<#answer, #root::KernelError>
+        where
+            #by_root
+        {
+            self.send_to_with(root, message, #root::SendOptions::new(id)).await
+        }
+
+        /// As `send_to`, with what else `options` says about the sending.
+        pub async fn send_to_with<MessageT, IdT>(
+            &self,
+            root: #of,
+            message: MessageT,
+            options: #root::SendOptions<IdT>,
+        ) -> Result<#answer, #root::KernelError>
+        where
+            #by_root
+        {
+            let call = self.0.call().to(root);
+            <Self as #root::markup::Takes<MessageT>>::sent(call, message, options.id_for()).await
+        }
+    }
+}
+
+/// What `input` answers its sender, refusals or none.
+fn answered(component: &Component, input: &Input) -> TokenStream {
+    match answer_name(component, input) {
         Some(answer) => {
             let answer = format_ident!("{answer}");
             quote!(#answer)
         }
-        None => quote!(#root::Accepted<#events>),
+        None => {
+            let root = root();
+            let events = format_ident!("{}Event", component.name);
+            quote!(#root::Accepted<#events>)
+        }
+    }
+}
+
+/// How `component`'s client sends `input`, built or whole.
+fn takes(component: &Component, input: &Input) -> TokenStream {
+    let root = root();
+    let client = format_ident!("{}", client_name(component));
+    let ty = ident(&message_name(&input.message));
+    let answer = answered(component, input);
+    let (stream, naming) = match input.root {
+        Some(_) => (quote!(ByField), Some(quote!(.naming(&message)?))),
+        None => (quote!(ByRoot), None),
+    };
+    let (id, sent) = match (input.fact, input.id_parts.is_empty()) {
+        (true, true) => (quote!(String), quote!(fact)),
+        (true, false) => (quote!(#root::markup::FactName), quote!(fact)),
+        (false, _) => {
+            let sent = match input.refuses.is_empty() {
+                true => quote!(unrefusable),
+                false => quote!(command),
+            };
+            (quote!(#root::v1::Uuid), sent)
+        }
+    };
+    quote! {
+        impl #root::markup::Takes<#ty> for #client {
+            type Stream = #root::markup::#stream;
+            type Id = #id;
+            type Answer = #answer;
+
+            async fn sent(
+                call: #root::markup::Call,
+                message: #ty,
+                options: #root::SendOptions<Self::Id>,
+            ) -> Result<#answer, #root::KernelError> {
+                call #naming .#sent(message, options).await
+            }
+        }
+    }
+}
+
+/// `send` and `send_with` of a client's call of `input`.
+fn send(component: &Component, input: &Input) -> TokenStream {
+    let root = root();
+    let client = format_ident!("{}", client_name(component));
+    let ty = ident(&message_name(&input.message));
+    let answer = answered(component, input);
+    let into = match input.fact && !input.id_parts.is_empty() {
+        true => quote!(options.id_into::<Option<&str>>().id_into()),
+        false => quote!(options.id_into()),
     };
     let known = Known::of(input);
     let (id, doc) = match input.fact {
@@ -497,19 +664,6 @@ fn send(component: &Component, input: &Input, called: &Called) -> TokenStream {
             " Sends it, decided once under `id`.",
         ),
     };
-    let (call, sent) = match (input.fact, input.refuses.is_empty()) {
-        (true, _) => (quote!(call), quote!(fact)),
-        (false, true) => (quote!(self.#holder), quote!(unrefusable)),
-        (false, false) => (quote!(self.#holder), quote!(command)),
-    };
-    let made = match input.fact {
-        true => quote!(let (call, message) = #root::markup::FactCall::made(self)?;),
-        false => {
-            let made = called.made();
-            quote!(let message = #made;)
-        }
-    };
-    let naming = known.naming();
     quote! {
         #[doc = #doc]
         /// A field that it must have and that nobody gave is an error naming it, and
@@ -525,8 +679,8 @@ fn send(component: &Component, input: &Input, called: &Called) -> TokenStream {
             self,
             options: #root::SendOptions<#id>,
         ) -> Result<#answer, #root::KernelError> {
-            #made
-            #call #naming .#sent(message, options).await
+            let (call, message) = #root::markup::Filled::filled(self);
+            <#client as #root::markup::Takes<#ty>>::sent(call, message?, #into).await
         }
     }
 }
@@ -536,6 +690,7 @@ fn hand_in(known: Known) -> TokenStream {
     let root = root();
     let (id, naming, doc) = (known.id(), known.naming(), known.doc());
     let warning = known.warning();
+    let given = (known.is_marked).then(|| quote!(let id: Option<&str> = id.into();));
     quote! {
         #[doc = #doc]
         /// Once it is `Ok` the source may forget the record, and the place of its feed is
@@ -553,7 +708,9 @@ fn hand_in(known: Known) -> TokenStream {
             self,
             id: #id,
         ) -> Result<#root::v1::DeliveryOutcome, #root::KernelError> {
-            let (call, message) = #root::markup::FactCall::made(self)?;
+            let (call, message) = #root::markup::Filled::filled(self);
+            let message = message?;
+            #given
             call #naming .fact(message, id).await
         }
     }

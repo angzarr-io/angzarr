@@ -18,6 +18,7 @@ impl TableBuyInPolicy for DefaultTableBuyInPolicy {
         let buy_in = BuyInRoot::of(Uuid {
             value: event.buy_in.clone().into(),
         });
+        // Sent whole: a field that is added to the message fails the build here.
         let requested = RecordSeatRequested {
             wallet: event.wallet.clone(),
             cents: event.cents,

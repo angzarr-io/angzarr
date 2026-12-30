@@ -1,5 +1,7 @@
 //! What a generated policy's reaction answers (the owner's ruling R9,
-//! "R9 generated API"): a pure value, [`Outputs`], built with
+//! "R9 generated API"): a pure value, [`Outputs`], built with the functions
+//! that are generated for each message (`<Aggregate>Outputs`), or, of a message
+//! that is there whole, with
 //! [`Outputs::send`] and [`Outputs::send_to`], each compiling only for an
 //! input its policy's `sends` declares ([`Sends`]) and only with the root
 //! the input's type allows (decision 14.150): a type marking a `(root)`
@@ -19,6 +21,7 @@ use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, 
 use angzarr_proto::CodedError;
 
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
+use super::wire::WireError;
 use super::DiagnosticToWire as _;
 
 /// What a policy or a reactor declares it sends: its generated marker `M`
@@ -33,7 +36,7 @@ use super::DiagnosticToWire as _;
 )]
 pub trait Sends<C> {}
 
-/// What no policy sends. Every generated [`Sends`] marker sends it too.
+/// What nobody sends. Every generated [`Sends`] marker, and every client, sends it too.
 pub enum Unsendable {}
 
 /// A command or fact type: whether its destination records it as a fact
@@ -47,6 +50,11 @@ pub trait Sendable: DomainMessage {
 
 /// A command or fact type whose `(root)` field names its stream: its
 /// sender names no root.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` marks no stream: name its root, `send_to(root, ..)`",
+    label = "no field of it is marked as the one that names its stream",
+    note = "a fact that any aggregate may take: `send_to_any(root, ..)`"
+)]
 pub trait Rooted: Sendable {
     /// The root its field names: a natural key's
     /// `compute_root(the type's aggregate, the key)`, or a UUID field's value.
@@ -55,6 +63,12 @@ pub trait Rooted: Sendable {
 
 /// A command or fact type marking no root field: its sender names the
 /// stream, by a root of its aggregate ([`Unrooted::Root`]).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` takes no root of its aggregate",
+    label = "not sent by `send_to`",
+    note = "if a field of it names its stream, `send(..)`, with no root",
+    note = "a fact that any aggregate may take: `send_to_any(root, ..)`"
+)]
 pub trait Unrooted: Sendable {
     /// Its aggregate's root type: one per aggregate.
     type Root: AggregateRoot;
@@ -132,8 +146,8 @@ pub fn uuid_root<C: DomainMessage>(field: &str, uuid: &Uuid) -> Result<Uuid, Roo
     }
 }
 
-/// Why a `(root)` field names no stream: the reaction's bug, and nothing is
-/// sent.
+/// Why an output cannot be sent, its `(root)` field naming no stream or another
+/// field missing: the reaction's bug, and nothing is sent.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RootError {
     /// It is empty, and every empty key would name one and the same stream:
@@ -152,6 +166,9 @@ pub enum RootError {
         /// Why, as angzarr-proto's `ids` says it.
         ext_err_txt: String,
     },
+    /// A field that the message must have and that its builder was not given
+    /// ([`WireError::Missing`]).
+    Missing(WireError),
 }
 
 impl RootError {
@@ -170,7 +187,7 @@ impl RootError {
             RootError::Empty { .. } => {
                 super::route::spec_coded(AngzarrReason::RootFieldEmpty, args)
             }
-            RootError::Underived { .. } => {
+            RootError::Underived { .. } | RootError::Missing(_) => {
                 CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
             }
         }
@@ -190,6 +207,7 @@ impl coded_diagnostic::Diagnostic for RootError {
         match self {
             RootError::Empty { .. } => AngzarrReason::RootFieldEmpty.as_str_name(),
             RootError::Underived { .. } => coded_diagnostic::code!("underived-root"),
+            RootError::Missing(why) => why.code(),
         }
     }
 
@@ -206,6 +224,7 @@ impl coded_diagnostic::Diagnostic for RootError {
                 ("input_type", input_type.as_str().into()),
                 ("ext_err_txt", ext_err_txt.as_str().into()),
             ],
+            RootError::Missing(why) => why.args(),
         }
     }
 }
@@ -216,7 +235,7 @@ impl IntoBug for RootError {
     fn into_bug(self) -> Bug {
         match self {
             RootError::Empty { .. } => Bug::from_error(self.coded()),
-            RootError::Underived { .. } => Bug::coded(
+            RootError::Underived { .. } | RootError::Missing(_) => Bug::coded(
                 coded_diagnostic::Diagnostic::code(&self),
                 angzarr_coordinator_base::flat_args(&self),
             ),
@@ -227,9 +246,10 @@ impl IntoBug for RootError {
 /// What a policy's reaction sends, in order, each to the root of its
 /// stream; built by value, so a reaction is a pure function of its event.
 /// `M` is the policy's generated marker ([`Sends`]).
+#[must_use = "nothing is sent of outputs that no reaction answers"]
 pub struct Outputs<M> {
     sent: Vec<Sent>,
-    /// The first root that could not be derived, if any.
+    /// The first message that cannot be sent, if any.
     failed: Option<RootError>,
     declared: PhantomData<fn() -> M>,
 }
@@ -388,8 +408,8 @@ impl<M> Outputs<M> {
 
     /// These outputs as the router's `Output`s, each the Cover of its
     /// stream (its type's aggregate, its root) and its payload in the arm
-    /// its type declares, in order: a reaction's answer. Or why a root could
-    /// not be derived: a bug of the reaction.
+    /// its type declares, in order: a reaction's answer. Or why one of them
+    /// cannot be sent: a bug of the reaction.
     pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, RootError> {
         if let Some(error) = self.failed {
             return Err(error);
@@ -422,6 +442,39 @@ impl<M> Outputs<M> {
     fn fail(mut self, error: RootError) -> Self {
         self.failed.get_or_insert(error);
         self
+    }
+}
+
+/// What a policy's or a reactor's `refused` builds its compensation with: the functions that
+/// are generated for each fact of the aggregate that it follows (`<Aggregate>Compensations`).
+/// The last step, `send`, answers what `refused` does, `Some` of the fact, or the field
+/// that nobody gave. `CompensationT` is the one fact that `sends` lists, or the choice of
+/// several.
+pub struct Compensation<CompensationT>(PhantomData<fn() -> CompensationT>);
+
+impl<CompensationT> Compensation<CompensationT> {
+    /// No fact yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<CompensationT> Default for Compensation<CompensationT> {
+    fn default() -> Self {
+        Compensation(PhantomData)
+    }
+}
+
+/// What a generated builder's last step answers: `outputs` and its `message`, sent by
+/// `send`; or, a field of it missing, the reaction's failure, which names it.
+pub fn sent<M, C>(
+    outputs: Outputs<M>,
+    message: Result<C, WireError>,
+    send: impl FnOnce(Outputs<M>, C) -> Outputs<M>,
+) -> Outputs<M> {
+    match message {
+        Ok(message) => send(outputs, message),
+        Err(missing) => outputs.fail(RootError::Missing(missing)),
     }
 }
 

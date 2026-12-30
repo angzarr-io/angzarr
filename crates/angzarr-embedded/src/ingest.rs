@@ -33,7 +33,7 @@ use angzarr_proto_transport_distributed::v1::{
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use super::check::Malformed;
-use super::client::{fact_book, stream_named_by, unsent};
+use super::client::{fact_book, stream_named_by, unsent, FactName};
 use super::error::KernelError;
 use super::markup::DomainMessage;
 use super::outputs::{AggregateRoot, Rooted};
@@ -304,17 +304,30 @@ impl HandIn<'_> {
     pub async fn fact<M: DomainMessage>(
         self,
         message: M,
-        id: impl Into<Option<&str>>,
+        id: impl Into<FactName>,
     ) -> Result<DeliveryOutcome, KernelError> {
         let id = id.into();
+        let is_named = id.is_given();
         let book = fact_book(&self.stream, message, id)?;
         let marked = book.page.as_ref().and_then(|page| page.fact_id.as_ref());
-        if id.is_none() && marked.is_none() {
+        if !is_named && marked.is_none() {
             return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
         }
         let [outcome] = self.client.save([book], self.place).await?;
         Ok(outcome)
     }
+}
+
+/// A generated `<Ingester>Client`, and one fact that its `sends` lists.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not list `{FactT}` in its `sends`",
+    label = "not declared in its `sends`",
+    note = "add `{FactT}` to its `sends` in its .proto"
+)]
+pub trait HandsIn<FactT> {
+    /// What it is known by: its sender's name for it, a `String`, or a
+    /// [`FactName`] where its type marks the parts of its id.
+    type Id: Into<FactName>;
 }
 
 /// A place in a feed, as its source counts it: a number, or a text or bytes that only
