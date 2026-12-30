@@ -96,8 +96,9 @@ type Held = (Vec<EventPage>, u64, Option<Snapshot>);
 
 async fn held(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, StoreError> {
     let read = store.read(stream, 0, None).await?;
+    let head = store.head(stream).await?;
     let snapshot = store.read_snapshot(stream).await?;
-    Ok((read.pages, read.next_sequence, snapshot))
+    Ok((read.pages, head.next_sequence, snapshot))
 }
 
 /// Give `stream` its history: two events and their snapshot, in one write.
