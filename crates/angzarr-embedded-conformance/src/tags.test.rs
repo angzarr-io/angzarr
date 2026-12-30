@@ -509,6 +509,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2287#2", UNBOUND_HANDLER_KIND),
     ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", PARKED),
+    ("C-2509#1", PARKED),
+    ("C-2509#2", PARKED),
     // ingester_delivery.feature
     ("C-2510#1", PARKED),
     ("C-2510#2", PARKED),

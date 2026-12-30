@@ -884,6 +884,7 @@ impl From<Letter> for AngzarrDeadLetter {
             failures: letter.failures,
             first: Some(letter.first.into()),
             latest: Some(letter.latest.into()),
+            rejected_fact: None,
         }
     }
 }

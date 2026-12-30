@@ -64,6 +64,7 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
             }),
         ),
         latest: told(2, dead_letter_failure::Why::Transport(transport)),
+        rejected_fact: None,
     };
     assert_eq!(AngzarrDeadLetter::from(letter), wire);
 }
