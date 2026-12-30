@@ -682,7 +682,7 @@ impl<X> crate::Unwritten for Failed<X> {
     }
 }
 
-/// The failure of a command handler, or an ingester, that has the marker `unwritten!`, `at` its file and
+/// The failure of a command handler that has the marker `unwritten!`, `at` its file and
 /// line.
 #[derive(Debug)]
 pub(crate) struct AnswerUnwritten {
@@ -759,12 +759,11 @@ pub use angzarr_router::cpb::Output;
 
 /// What a generated client of an aggregate calls with: see
 /// [`client`](super::client).
-pub use super::client::{required, Call, Client, Refusals};
+pub use super::client::{required, Call, Client, FactCall, Refusals};
 
-/// What a generated ingester is made of: see [`ingest`](super::ingest).
-pub use super::ingest::{
-    Fact, Facts, Feed, FeedPosition, Feeds, IngestClient, IngestError, Ingester, IntoFact,
-};
+/// What a generated client of an ingester is made of: see [`ingest`](super::ingest).
+pub use super::ingest::{Feed, FeedPosition, HandIn, IngestClient, IngesterClient};
+pub use angzarr_proto_transport_distributed::v1::IngestService;
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).

@@ -2195,15 +2195,11 @@ impl LedgerClient {
     }
     /// The fact `Arrived`.
     pub fn arrived(&self, root: LedgerRoot) -> ArrivedCall {
-        ArrivedCall {
-            call: self.0.call().to(root),
-        }
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
     }
     /// The fact `Swept`.
     pub fn swept(&self, root: LedgerRoot) -> SweptCall {
-        SweptCall {
-            call: self.0.call().to(root),
-        }
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
     }
 }
 /// What `Post` answers: accepted, or one of its refusals.
@@ -2465,14 +2461,26 @@ impl RawCall {
 }
 /// A call of `Arrived`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
-pub struct ArrivedCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct ArrivedCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for ArrivedCall<T> {
+    type Fact = Arrived;
+    fn sent_by(by: T) -> Self {
+        ArrivedCall { call: by }
+    }
+    fn made(self) -> Result<(T, Arrived), ::angzarr_embedded::KernelError> {
+        let made = Arrived {};
+        Ok((self.call, made))
+    }
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<T> ArrivedCall<T> {}
 impl ArrivedCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2496,20 +2504,44 @@ impl ArrivedCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Arrived {};
-        self.call.fact(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl ArrivedCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the fact is saved, with the place of its feed where it is of
+    /// one, and the source may forget the record; its aggregate records it after that. A
+    /// field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been: of a feed, ask for the
+    /// feed again; else sending again under the same id is safe.
+    pub async fn send(self, id: &str) -> Result<(), ::angzarr_embedded::KernelError> {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
     }
 }
 /// A call of `Swept`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
-pub struct SweptCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct SweptCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for SweptCall<T> {
+    type Fact = Swept;
+    fn sent_by(by: T) -> Self {
+        SweptCall { call: by }
+    }
+    fn made(self) -> Result<(T, Swept), ::angzarr_embedded::KernelError> {
+        let made = Swept {};
+        Ok((self.call, made))
+    }
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
+impl<T> SweptCall<T> {}
 impl SweptCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
@@ -2533,8 +2565,20 @@ impl SweptCall {
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = Swept {};
-        self.call.fact(message, options).await
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl SweptCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the fact is saved, with the place of its feed where it is of
+    /// one, and the source may forget the record; its aggregate records it after that. A
+    /// field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been: of a feed, ask for the
+    /// feed again; else sending again under the same id is safe.
+    pub async fn send(self, id: &str) -> Result<(), ::angzarr_embedded::KernelError> {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
     }
 }
 /// Calls to `audit`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.

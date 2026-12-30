@@ -248,8 +248,7 @@ impl Component {
                 .collect();
         }
         if self.kind == ComponentKind::Ingester {
-            let marker = self.marker.full_name().to_string();
-            return vec![(crate::scaffold::DRAIN.to_string(), marker)];
+            return Vec::new();
         }
         let reactor = self.kind == ComponentKind::Reactor;
         let judged = reactor && !self.idempotent;

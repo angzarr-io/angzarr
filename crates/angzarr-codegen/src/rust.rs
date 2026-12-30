@@ -32,6 +32,7 @@ use crate::model::{COVER, Component, ComponentKind, DURATION, Package, SEQUENCE,
 use crate::scaffold::Home;
 
 mod client;
+mod ingest_client;
 
 /// The runtime crate the generated code targets, as its Rust identifier:
 /// every path into it and the prose naming it in generated docs are built
@@ -143,6 +144,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     }
     items.extend(package.components.iter().map(choices_of_refusals));
     items.extend(package.components.iter().map(|c| client::items(c, &at)));
+    items.extend(client::shared_facts(package).map(|fact| client::shared(fact, &at)));
     items.extend(wire_settings(&package.messages, &at));
     items.extend(domain_messages(package, &at));
     for component in package
@@ -335,9 +337,10 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         let source = syn::parse_str(source).expect("the emitter writes valid Rust");
         items.extend(declared(source).map(|name| (component.clone(), name)));
     }
-    let read: Vec<(&Component, String)> = (NAMING_MORE.into_iter())
-        .filter_map(|kind| package.components.iter().find(|c| c.kind == kind))
-        .flat_map(|c| declared_in(kind_reexports(c.kind)).map(move |name| (c, name)))
+    let reactor = package.components.iter();
+    let reactor = reactor.filter(|c| c.kind == ComponentKind::Reactor).take(1);
+    let read: Vec<(&Component, String)> = reactor
+        .flat_map(|c| declared_in(reactor_reexports()).map(move |name| (c, name)))
         .collect();
     let is_read = |name: &String| read.iter().any(|(_, other)| other == name);
     let runtime = [handler_context(), window_reexports(package)];
@@ -352,6 +355,8 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         of.chain(client::names(c)).map(move |name| (c, name))
     });
     items.extend((payloads.chain(read)).map(|(c, name)| (c.marker.full_name().to_string(), name)));
+    let calls = client::shared_facts(package);
+    items.extend(calls.map(|fact| (fact.full_name().to_string(), client::fact_call_name(fact))));
     for (at, (component, name)) in items.iter().enumerate() {
         let mut others = messages.iter().chain(&items[..at]);
         if let Some((message, _)) = others.find(|(_, other)| other == name) {
@@ -737,21 +742,10 @@ fn window_reexports(package: &Package) -> TokenStream {
     }
 }
 
-/// The kinds whose functions name something of the runtime that no other's do.
-const NAMING_MORE: [ComponentKind; 2] = [ComponentKind::Reactor, ComponentKind::Ingester];
-
-/// What the functions of a component of `kind` name besides what every layer
-/// re-exports: a reactor's context and its verdict, and an ingester's feeds and facts.
-fn kind_reexports(kind: ComponentKind) -> TokenStream {
+/// What the functions of a reactor name besides what every layer re-exports: its context
+/// and its verdict.
+fn reactor_reexports() -> TokenStream {
     let root = root();
-    if kind == ComponentKind::Ingester {
-        return quote! {
-            /// What an ingester's `drain` is handed (`Feeds`), what it hands in: a message
-            /// made a `Fact` of its stream and its record's id by `IntoFact`'s `to` and
-            /// `id`, or several, `Facts`; and what it fails with, any error by `?`.
-            pub use #root::markup::{Fact, Facts, Feeds, IngestError, IntoFact};
-        };
-    }
     quote! {
         /// What a reactor's function reads besides the event or the refusal: what
         /// a policy's reads, its key, the same each time it is handed the
@@ -761,12 +755,10 @@ fn kind_reexports(kind: ComponentKind) -> TokenStream {
     }
 }
 
-/// [`kind_reexports`] of each kind that is among `components`.
-fn reexports_of<'a>(components: impl Iterator<Item = &'a Component> + Clone) -> TokenStream {
-    let there = |kind: &ComponentKind| components.clone().any(|c| c.kind == *kind);
-    (NAMING_MORE.into_iter().filter(there))
-        .map(kind_reexports)
-        .collect()
+/// [`reactor_reexports`] where a reactor is among `components`.
+fn reexports_of<'a>(mut components: impl Iterator<Item = &'a Component>) -> TokenStream {
+    let reactor = components.any(|c| c.kind == ComponentKind::Reactor);
+    reactor.then(reactor_reexports).unwrap_or_default()
 }
 
 /// What the user's handlers read and fail with, under the domain layer's
@@ -1216,31 +1208,35 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// be refused, `<Sender>Command`, exactly those that can, `<Sender>Refusal`,
 /// exactly their refusals, and, of several, `<Sender>Compensation`
 /// ([`refusal_choices`]). A type of another
-/// package's layer is named at that layer's path in `paths`.
+/// package's layer is named at that layer's path in `paths`. An ingester, whom nobody
+/// answers, has its client alone ([`ingest_client`]).
 pub(crate) fn sender_choices(
     sender: &crate::model::Component,
     home: Home,
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
-    let by = match sender.kind {
-        ComponentKind::Ingester => "Feeds",
-        _ => "Outputs",
-    };
+    if sender.kind == ComponentKind::Ingester {
+        return Ok(written(ingest_client::items(sender, home, pool, paths)?));
+    }
     let doc = format!(
-        " What {} sends, as its `sends` in the proto declares: the marker its `{by}` carry.",
+        " What {} sends, as its `sends` in the proto declares: the marker its `Outputs` carry.",
         sender.name
     );
     let marker = format_ident!("{}", sends_marker_name(sender));
     let marker = all_sends_marker(&marker, sender, home, pool, paths, &doc)?;
     let choices = refusal_choices(sender, home, pool, paths)?;
-    let file: syn::File = syn::parse2(quote! {
+    Ok(written(quote! {
         #marker
 
         #choices
-    })
-    .expect("the emitter writes valid Rust");
-    Ok(prettyplease::unparse(&file))
+    }))
+}
+
+/// `items` as source.
+fn written(items: TokenStream) -> String {
+    let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
+    prettyplease::unparse(&file)
 }
 
 /// The marker `marker`, documented `doc`: `Sends<C>` for each command or

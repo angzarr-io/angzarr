@@ -2,23 +2,25 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_proto::v1::{reason_args, AngzarrReason, ReferenceBook};
+use angzarr_proto::v1::fact_page::Provenance;
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, ReferenceBook};
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
     FeedCursor, IngestRequest, IngestResponse, IngestService, PositionRequest, PositionResponse,
 };
 
-use crate::ingest::{Fact, FeedPosition, Feeds, IngestClient};
-use crate::markup::DomainMessage;
+use crate::ingest::FeedPosition;
+use crate::markup::{decode_message, DomainMessage};
 
-/// An ingester's coordinator for its author's own tests: it takes in what the ingester
-/// hands in, and keeps where each feed stands, in memory. Nothing is sent on.
+/// An ingester's coordinator for its author's own tests, which its generated client is
+/// made over: it takes in what is handed in, and keeps where each feed stands, in memory.
+/// Nothing is sent on.
 ///
 /// ```
 /// use angzarr_embedded::testing::Intake;
 ///
 /// let intake = Intake::new().standing_at("account-1", 41_u64);
-/// // `ingester.drain(intake.feeds()).await?` reads on after 41, and then
+/// // A program given `BankFeedClient::new(intake.clone())` reads on after 41, and then
 /// // `intake.facts()` is what it handed in.
 /// assert_eq!(intake.position("account-1"), Some(41_u64));
 /// ```
@@ -59,19 +61,14 @@ impl Intake {
         self.taken().away = away;
     }
 
-    /// What an ingester's `drain` is given.
-    pub fn feeds<M>(&self) -> Feeds<M> {
-        Feeds::from(IngestClient::new(self.clone()))
-    }
-
     /// The facts that it took in, in order.
     ///
     /// # Panics
     ///
     /// On one of another type than `C`.
-    pub fn facts<C: DomainMessage>(&self) -> Vec<Fact<C>> {
+    pub fn facts<C: DomainMessage + Clone>(&self) -> Vec<TakenIn<C>> {
         let fact = |book: &ReferenceBook| {
-            Fact::read(book).unwrap_or_else(|| panic!("a fact of another type: {book:?}"))
+            TakenIn::read(book).unwrap_or_else(|| panic!("a fact of another type: {book:?}"))
         };
         self.taken().facts.iter().map(fact).collect()
     }
@@ -90,6 +87,33 @@ impl Intake {
 
     fn taken(&self) -> MutexGuard<'_, Taken> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One fact that an [`Intake`] took in.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TakenIn<C> {
+    /// Its record's own id; none where the fact is known by the parts of it that its type
+    /// marks.
+    pub id: Option<String>,
+    /// The stream that it is for: an aggregate's root names it (`root.stream()`).
+    pub stream: Cover,
+    pub fact: C,
+}
+
+impl<C: DomainMessage + Clone> TakenIn<C> {
+    fn read(book: &ReferenceBook) -> Option<TakenIn<C>> {
+        let page = book.page.as_ref()?;
+        let fact = decode_message::<C>(page.payload.as_ref()?).ok()??;
+        let id = match &page.provenance {
+            Some(Provenance::External(origin)) => origin.external_id.clone(),
+            _ => String::new(),
+        };
+        Some(TakenIn {
+            id: Some(id).filter(|id| !id.is_empty()),
+            stream: book.cover.clone()?,
+            fact: Arc::unwrap_or_clone(fact),
+        })
     }
 }
 
