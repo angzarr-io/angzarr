@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
 
+use crate::COORDINATOR;
 use crate::ports::free;
-use crate::program::{COORDINATOR, Lines, Program, until};
+use crate::program::{Lines, Program, until};
 use crate::world::{Broker, World, database};
 
 const PLACED: &str = "shop.v1.OrderPlaced";

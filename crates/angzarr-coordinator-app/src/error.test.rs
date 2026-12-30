@@ -21,9 +21,12 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
     let own = [
         AppError::usage("help"),
         AppError::OperatorsCall { call: "EndStream" },
-        AppError::MigrationsPending { pending: 2 },
+        AppError::MigrationsPending {
+            pending: 2,
+            program: "angzarr-coordinator".to_string(),
+        },
         AppError::BusNotConnected,
-        AppError::MigrationStopped,
+        AppError::migration_stopped(),
         AppError::ProjectorHandlesAll {
             component: "shelf".to_string(),
         },
@@ -54,7 +57,10 @@ fn every_error_has_its_message() {
 /// errors too, and never a password.
 #[test]
 fn an_error_is_told_in_words() {
-    let pending = Report::of(&AppError::MigrationsPending { pending: 2 });
+    let pending = Report::of(&AppError::MigrationsPending {
+        pending: 2,
+        program: "angzarr-coordinator".to_string(),
+    });
     assert!(
         Told(&pending)
             .to_string()

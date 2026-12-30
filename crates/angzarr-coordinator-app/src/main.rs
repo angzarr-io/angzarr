@@ -2,7 +2,7 @@
 //! process what it is, an aggregate, a policy, a projector or a reactor, and
 //! coordinates that: it stores an aggregate's events in Postgres and publishes them, or
 //! brings a handler the events it handles and sends what it answers. One program for every kind, told where
-//! things are by its environment ([`settings`]).
+//! things are by its environment (src/settings.rs).
 //!
 //! ```text
 //! angzarr-coordinator            runs, until SIGTERM
@@ -39,134 +39,8 @@
 //! send an aggregate commands can purge its streams too. Built without it, it refuses
 //! every delete, and sends none that a handler here answers with; the log says so.
 
-mod addresses;
-mod bus;
-mod deletes;
-mod drain;
-mod drained;
-mod error;
-mod hangs;
-mod log;
-mod not_yet;
-mod run;
-mod secret;
-mod settings;
-mod store;
-
-use std::collections::BTreeMap;
 use std::process::ExitCode;
-use std::sync::Arc;
-
-use angzarr_embedded_host::TokioTime;
-use angzarr_otel::{Host, Telemetry};
-use coded_diagnostic::{Diagnostic, Report};
-use tokio::runtime::{Handle, Runtime};
-use tracing_subscriber::layer::SubscriberExt as _;
-
-use error::{AppError, Told, Wrong};
-use settings::Settings;
 
 fn main() -> ExitCode {
-    let ended = match Runtime::new() {
-        Ok(runtime) => {
-            let ended = runtime.block_on(asked());
-            // Not waited for: a name that a library still looks up would hold up the end.
-            runtime.shutdown_background();
-            ended
-        }
-        Err(why) => Err(one(&AppError::system(&why))),
-    };
-    let Err(why) = ended else {
-        return ExitCode::SUCCESS;
-    };
-    for why in &why {
-        eprintln!("angzarr-coordinator: {}", Told(why));
-    }
-    ExitCode::FAILURE
-}
-
-/// What the program was asked for, its log and what it measures set up before.
-async fn asked() -> Result<(), Vec<Report>> {
-    let told: BTreeMap<String, String> = std::env::vars_os()
-        .filter_map(|(name, value)| {
-            let name = name.into_string().ok()?;
-            // What is wrong with one of the standard's, angzarr-otel tells.
-            let value = match name.starts_with("OTEL_") {
-                true => value.to_string_lossy().into_owned(),
-                false => value.into_string().ok()?,
-            };
-            Some((name, value))
-        })
-        .collect();
-    let least = settings::log_level(&told);
-    let asked: Vec<String> = (std::env::args_os().skip(1))
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    // Of the coordinator alone: the others are over at once.
-    let telemetry = match asked[..] {
-        [] => Some(telemetry(&told)?),
-        _ => None,
-    };
-    let listener = tracing_subscriber::registry()
-        .with(telemetry.as_ref().and_then(Telemetry::layer))
-        .with(log::layer(least, std::io::stderr));
-    // The first in the process, so it is taken.
-    let _ = tracing::subscriber::set_global_default(listener);
-    done(&asked, &told, telemetry).await
-}
-
-/// Where measures and traces go, as `told`.
-fn telemetry(told: &BTreeMap<String, String>) -> Result<Telemetry, Vec<Report>> {
-    let system = |why| one(&AppError::system(&why));
-    let cwd = std::env::current_dir().map_err(system)?;
-    let fs = file_system::Os::new(os::host(), &cwd).map_err(system)?;
-    let host = Host {
-        runtime: Handle::current(),
-        time: Arc::new(TokioTime::new()),
-    };
-    Ok(Telemetry::told(told, &fs, host))
-}
-
-fn wrong(settings: Vec<Wrong>) -> Vec<Report> {
-    settings.iter().map(|one| Report::of(one)).collect()
-}
-
-fn one(why: &impl Diagnostic) -> Vec<Report> {
-    vec![Report::of(why)]
-}
-
-/// What was `asked` for; else all that kept it from being done.
-async fn done(
-    asked: &[String],
-    told: &BTreeMap<String, String>,
-    telemetry: Option<Telemetry>,
-) -> Result<(), Vec<Report>> {
-    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
-    let usage = |argument: &str| one(&AppError::usage(argument));
-    let time = Arc::new(TokioTime::new());
-    match asked[..] {
-        [] => {
-            let settings = Settings::told(told).map_err(wrong)?;
-            run::run(settings, telemetry).await.map_err(|why| vec![why])
-        }
-        ["migrate"] => {
-            let store = settings::told_store(told).map_err(wrong)?;
-            let terminated = angzarr_component_serve::terminated().map_err(|why| one(&why))?;
-            let applied = tokio::select! {
-                applied = store::migrate(&store, time.clone()) => applied.map_err(|why| vec![why])?,
-                () = terminated => return Err(one(&AppError::MigrationStopped)),
-            };
-            tracing::info!(applied, "the database is up to date");
-            Ok(())
-        }
-        ["drain", ref process @ ..] if process.len() < 2 => {
-            let process = process.first().copied().unwrap_or("1");
-            let running = process.parse().ok().filter(|process| *process > 0);
-            let running = running.ok_or_else(|| usage(process))?;
-            let management = settings::told_management(told).map_err(wrong)?;
-            let drained = drain::drain(running, management, &*time).await;
-            drained.map_err(|why| vec![why])
-        }
-        ref other => Err(usage(&other.join(" "))),
-    }
+    angzarr_coordinator_app::Program::beside_a_process().main()
 }

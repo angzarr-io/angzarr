@@ -38,6 +38,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded_host::Place;
@@ -48,6 +49,7 @@ use tonic::transport::Endpoint;
 
 use crate::addresses::Addresses;
 use crate::error::{Asked, Wrong};
+use crate::inside::Inside;
 use crate::secret::{self, Nats, Secret};
 
 /// The variables, each by its name.
@@ -71,9 +73,7 @@ pub mod name {
 /// What the program is told, checked.
 #[derive(Debug)]
 pub struct Settings {
-    pub place: Place,
-    /// None: it has no upcaster.
-    pub upcaster: Option<Place>,
+    pub of: Of,
     pub store: Store,
     pub bus: Bus,
     pub addresses: Addresses,
@@ -85,6 +85,21 @@ pub struct Settings {
     /// From when on a policy or a reactor handles what is recorded, if not from the
     /// first event on.
     pub handle_from: Option<Timestamp>,
+}
+
+/// What is coordinated.
+#[derive(Clone, Debug)]
+pub enum Of {
+    Process(Process),
+    Inside(Arc<dyn Inside>),
+}
+
+/// The business process, by where it serves.
+#[derive(Clone, Debug)]
+pub struct Process {
+    pub place: Place,
+    /// None: it has no upcaster.
+    pub upcaster: Option<Place>,
 }
 
 /// The database, and how many connections to it.
@@ -150,18 +165,26 @@ impl Reading<'_> {
 }
 
 impl Settings {
-    /// What `told`, the environment, says.
+    /// What `told`, the environment, says to a program with the components `inside`,
+    /// which asks for no business process and nothing that is said of one; to one with
+    /// none, all of it.
     ///
     /// # Errors
     ///
     /// Everything that is missing or cannot be, in the order of the table above.
-    pub fn told(told: &BTreeMap<String, String>) -> Result<Settings, Vec<Wrong>> {
+    pub fn told(
+        told: &BTreeMap<String, String>,
+        inside: Option<Arc<dyn Inside>>,
+    ) -> Result<Settings, Vec<Wrong>> {
         let mut from = Reading {
             told,
             wrong: Vec::new(),
         };
-        let own = from.one((name::SOCKET, Asked::Place), None, place);
-        let upcaster = upcaster(&mut from);
+        let is_inside = inside.is_some();
+        let of = match inside {
+            Some(inside) => Some(Of::Inside(inside)),
+            None => process(&mut from).map(Of::Process),
+        };
         let store = store(&mut from);
         let bus = bus(&mut from);
         let (addresses, wrong) = Addresses::told(told);
@@ -177,13 +200,15 @@ impl Settings {
         let logic_within = time(name::LOGIC_WITHIN, "30s");
         let stop_within = time(name::STOP_WITHIN, "20s");
         let instant = (name::HANDLE_FROM, Asked::Instant);
-        let handle_from = from.if_set(instant, |value| value.parse().ok());
+        let handle_from = match is_inside {
+            true => None,
+            false => from.if_set(instant, |value| value.parse().ok()),
+        };
         // The log is there before the settings are ([`log_level`]).
         from.one((name::LOG, Asked::LogLevel), Some("info"), level);
         let all = (|| {
             Some(Settings {
-                place: own?,
-                upcaster,
+                of: of?,
                 store: store?,
                 bus: bus?,
                 addresses,
@@ -240,6 +265,16 @@ pub fn log_level(told: &BTreeMap<String, String>) -> tracing::Level {
 
 fn level(value: &str) -> Option<tracing::Level> {
     value.parse().ok()
+}
+
+/// Where the business process serves, and its upcaster.
+fn process(from: &mut Reading<'_>) -> Option<Process> {
+    let own = from.one((name::SOCKET, Asked::Place), None, place);
+    let upcaster = upcaster(from);
+    Some(Process {
+        place: own?,
+        upcaster,
+    })
 }
 
 /// Where the upcaster serves, if there is one.

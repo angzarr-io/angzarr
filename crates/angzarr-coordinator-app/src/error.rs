@@ -2,6 +2,7 @@
 //! en-US message ([`told`]).
 
 use std::fmt;
+use std::path::Path;
 
 use angzarr_embedded::{PublishFailure, PublishFault};
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
@@ -100,7 +101,7 @@ pub enum AppError {
     /// An operator's call on the port of the calls.
     OperatorsCall { call: &'static str },
     /// The database lacks migrations that this build has.
-    MigrationsPending { pending: u64 },
+    MigrationsPending { pending: u64, program: String },
     /// No connection to the broker has been made since the start.
     BusNotConnected,
     /// What the broker's client is told, or a call of the system's, was refused.
@@ -110,9 +111,16 @@ pub enum AppError {
     /// A start time for an aggregate, which handles no events of others.
     AggregateHandlesNone { component: String },
     /// `migrate` was told to stop before it was done.
-    MigrationStopped,
+    MigrationStopped { program: String },
     /// The program that is to drain cannot be told.
     NotTold { process: i32, ext_err_txt: String },
+}
+
+/// The name that whoever started this program knows it by.
+fn invoked() -> String {
+    let program = std::env::args_os().next().unwrap_or_default();
+    let name = Path::new(&program).file_name().unwrap_or(&program);
+    tellable(&name.to_string_lossy()).to_string()
 }
 
 /// What refused the program.
@@ -128,6 +136,18 @@ impl AppError {
         AppError::Usage {
             argument: tellable(argument).to_string(),
         }
+    }
+
+    /// The database lacks `pending` migrations, which this program brings when asked.
+    pub fn migrations_pending(pending: u64) -> AppError {
+        let program = invoked();
+        AppError::MigrationsPending { pending, program }
+    }
+
+    /// `migrate` was told to stop before it was done.
+    pub fn migration_stopped() -> AppError {
+        let program = invoked();
+        AppError::MigrationStopped { program }
     }
 
     fn refused(what: What, error: &dyn std::error::Error) -> AppError {
@@ -176,7 +196,7 @@ impl Diagnostic for AppError {
             },
             AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
             AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
-            AppError::MigrationStopped => code!("migration-stopped"),
+            AppError::MigrationStopped { .. } => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
         }
     }
@@ -185,12 +205,16 @@ impl Diagnostic for AppError {
         match self {
             AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
             AppError::OperatorsCall { call } => vec![("call", (*call).into())],
-            AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
+            AppError::MigrationsPending { pending, program } => vec![
+                ("pending", (*pending).into()),
+                ("program", program.as_str().into()),
+            ],
+            AppError::MigrationStopped { program } => vec![("program", program.as_str().into())],
             AppError::ProjectorHandlesAll { component }
             | AppError::AggregateHandlesNone { component } => {
                 vec![("component", component.as_str().into())]
             }
-            AppError::BusNotConnected | AppError::MigrationStopped => Vec::new(),
+            AppError::BusNotConnected => Vec::new(),
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
@@ -210,6 +234,15 @@ pub struct Told<'a>(pub &'a Report);
 
 impl fmt::Display for Told<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        ToldWith(self.0, "").fmt(f)
+    }
+}
+
+/// `why` in words, those of a catalog beside this program's own among them.
+pub struct ToldWith<'a>(pub &'a Report, pub &'a str);
+
+impl fmt::Display for ToldWith<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let messages = [
             EN_US,
             angzarr_embedded::EN_US,
@@ -224,6 +257,7 @@ impl fmt::Display for Told<'_> {
             angzarr_proto::REASONS_EN_US,
         ];
         let messages = messages.map(|(_, messages)| messages).join("\n");
+        let messages = format!("{messages}\n{}", self.1);
         coded_diagnostic::catalog::render(&messages, self.0, f)
     }
 }

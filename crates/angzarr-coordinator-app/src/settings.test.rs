@@ -19,15 +19,56 @@ const NEEDED: [(&str, &str); 3] = [
 /// [`NEEDED`] with `more`, which stands in its place where it names the same.
 fn told(more: &[(&str, &str)]) -> Result<Settings, Vec<Wrong>> {
     let all: Vec<_> = NEEDED.iter().chain(more).copied().collect();
-    Settings::told(&environment(&all))
+    Settings::told(&environment(&all), None)
+}
+
+/// The business process of `settings`.
+fn process(settings: &Settings) -> &Process {
+    match &settings.of {
+        Of::Process(process) => process,
+        Of::Inside(inside) => panic!("{inside:?}"),
+    }
+}
+
+/// Components that nobody registers.
+#[derive(Debug)]
+struct Nothing;
+
+impl Inside for Nothing {
+    fn messages(&self) -> &'static str {
+        ""
+    }
+
+    fn register<'a>(
+        &'a self,
+        _: &'a mut angzarr_embedded::Registry,
+        _: angzarr_store_postgres::PostgresTables,
+    ) -> angzarr_embedded::BoxFuture<'a, Result<crate::Beside, coded_diagnostic::Report>> {
+        panic!("only the settings are read")
+    }
+}
+
+/// Why (ruling 624): a program with its components inside has no process to find, so it
+/// needs its database and its broker alone, and passes over what is said of a process.
+#[test]
+fn a_program_with_components_inside_asks_for_no_process() {
+    let more = [(name::SOCKET, "nowhere"), (name::HANDLE_FROM, "yesterday")];
+    let told: Vec<_> = NEEDED[1..].iter().chain(&more).copied().collect();
+    let settings = Settings::told(&environment(&told), Some(Arc::new(Nothing)));
+    let settings = settings.expect("enough");
+    assert!(matches!(settings.of, Of::Inside(_)));
+    assert_eq!(settings.handle_from, None);
 }
 
 /// Why (ruling 624): a deployment names its three places and nothing else.
 #[test]
 fn what_is_not_set_has_the_common_value() {
     let settings = told(&[]).expect("enough");
-    assert_eq!(settings.place.to_string(), "/run/angzarr/component.sock");
-    assert!(settings.upcaster.is_none());
+    assert_eq!(
+        process(&settings).place.to_string(),
+        "/run/angzarr/component.sock"
+    );
+    assert!(process(&settings).upcaster.is_none());
     assert_eq!(settings.listen, "0.0.0.0:50051".parse().unwrap());
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
     assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
@@ -58,8 +99,11 @@ fn everything_can_be_set() {
         (name::LOG, "debug"),
     ]);
     let settings = settings.expect("taken");
-    assert_eq!(settings.place.to_string(), "http://component:50050/");
-    let upcaster = settings.upcaster.expect("one");
+    assert_eq!(
+        process(&settings).place.to_string(),
+        "http://component:50050/"
+    );
+    let upcaster = process(&settings).upcaster.clone().expect("one");
     assert_eq!(upcaster.to_string(), "/run/angzarr/upcaster.sock");
     assert!(matches!(settings.bus.at, Broker::RabbitMq(_)));
     assert_eq!(settings.bus.name, "shop-2");
@@ -90,7 +134,7 @@ fn variables(wrong: &[Wrong]) -> Vec<String> {
 /// each.
 #[test]
 fn all_that_is_missing_or_wrong_is_told_at_once() {
-    let missing = Settings::told(&environment(&[(name::SOCKET, " ")]));
+    let missing = Settings::told(&environment(&[(name::SOCKET, " ")]), None);
     let missing = missing.expect_err("three are missing");
     assert_eq!(variables(&missing), NEEDED.map(|(name, _)| name));
 

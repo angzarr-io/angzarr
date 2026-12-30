@@ -1,7 +1,7 @@
 [package]
 name = "angzarr-coordinator-app"
 version = "0.1.0"
-description = "The program `angzarr-coordinator`: the coordinator that runs beside one business process of a distributed application, whichever kind of component that is."
+description = "The program `angzarr-coordinator`: the coordinator that runs beside one business process of a distributed application, whichever kind of component that is; and as a library, for a program with components of its own inside."
 edition = "2024"
 authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"

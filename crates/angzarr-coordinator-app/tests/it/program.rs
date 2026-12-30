@@ -14,9 +14,6 @@ use tonic_health::pb::health_client::HealthClient;
 /// Longer than anything here takes: how a broken build fails, never how a test passes.
 pub const SAFETY_NET: Duration = Duration::from_secs(100);
 
-/// The program under test.
-pub const COORDINATOR: &str = env!("CARGO_BIN_EXE_angzarr-coordinator");
-
 /// The lines that a program, or several one after the other, wrote.
 #[derive(Clone, Default)]
 pub struct Lines(Arc<Mutex<Vec<String>>>);
@@ -62,14 +59,8 @@ impl Program {
         self.ended().await
     }
 
-    /// Held by the system where it stands, or, not `held`, going on: it answers nothing
-    /// and its connections stay open, as those of a program that hangs.
-    #[cfg(feature = "server")]
-    pub fn hangs(&self, held: bool) {
-        self.signalled(if held { libc::SIGSTOP } else { libc::SIGCONT });
-    }
-
-    fn signalled(&self, signal: libc::c_int) {
+    /// Sent `signal`.
+    pub fn signalled(&self, signal: libc::c_int) {
         let id = i32::try_from(self.id()).expect("a process's id");
         // SAFETY: a signal to a child of this process that is not waited for yet, so
         // its id is still its own.

@@ -15,8 +15,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+use crate::COORDINATOR;
 use crate::ports::free;
-use crate::program::{COORDINATOR, Lines, Program, channel, health, until};
+use crate::program::{Lines, Program, channel, health, until};
 
 /// A coordinator told of places where nothing is, but for what `told` says; it ends
 /// by itself where it is told what cannot be.

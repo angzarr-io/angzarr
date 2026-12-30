@@ -109,7 +109,7 @@ async fn closes(pool: &PgPool, is_over: bool) -> Vec<String> {
 
 /// That the database was given up, for whoever asks why a stop took all its time.
 const GIVEN_UP: &str =
-    "WARN angzarr_coordinator::store: the database did not answer, and is not waited for";
+    "WARN angzarr_coordinator_app::store: the database did not answer, and is not waited for";
 
 /// Why: whatever was being asked is dropped as the stop begins, and the server is asked
 /// whether that connection still serves. Where that is before the pool is closed, nothing
