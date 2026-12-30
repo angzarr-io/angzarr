@@ -314,6 +314,11 @@ async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report
 /// The socket at which `settings` have an ingester's program hand its facts in, if any.
 async fn intake(settings: &Settings, on: &On) -> Result<Option<Intake>, Report> {
     let Some(at) = &settings.taken_in_at else {
+        if let Of::Process(_) = settings.of {
+            // Known before its program says that it is one, which it may end too soon to do.
+            let variable = name::COORDINATOR_SOCKET;
+            tracing::info!("{variable} is not set, so an ingester could not run here");
+        }
         return Ok(None);
     };
     let bound = Intake::bound(at, Arc::clone(&on.spawn), Arc::clone(&on.time)).await;

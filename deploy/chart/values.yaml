@@ -62,9 +62,12 @@
 # to the coordinator in its pod, by a socket, ANGZARR_COORDINATOR_SOCKET. No port takes
 # that. The facts go on to the other pods by gRPC and need no broker: with that away they
 # are recorded all the same.
-#   - A program that ends with an error, for its source is away or its coordinator is, is
-#     started again by Kubernetes, which waits longer each time, up to five minutes. For a
-#     source that is often away, let the program wait and ask again by itself.
+#   - Let the program serve first, and wait for its source inside, asking it again, instead
+#     of ending. After a restart its coordinator sends the facts that it confirmed only once
+#     the program has said what it is. One that ends at once because its source is away
+#     keeps them waiting for as long as that lasts, and a release stands still, for the new
+#     pod is never ready. And Kubernetes waits longer each time before it starts a program
+#     again, up to five minutes.
 #   - A program that hangs is restarted as any other. That tells of its process alone:
 #     whether it still reads its source, angzarr cannot know. Watch for facts that stop.
 #   - Keep one copy of one that reads a feed by its place. A release has two for a moment:
@@ -75,8 +78,8 @@
 #     the coordinator's: make one of your own, with `selector:
 #     {app.kubernetes.io/name: ingester-<name>}`, to a port of the program's. 50051 to
 #     50053 are taken in the pod.
-#   - The id of a fact is known for 30 days: one that the source says again later is
-#     recorded again.
+#   - The id of a fact is known for 30 days. One that the source says again later, for the
+#     same stream, its aggregate still knows; for another stream it is recorded again.
 components: {}
 
 # true: the application has alarms. A policy sets one ("tell this order when 15 minutes

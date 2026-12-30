@@ -16,9 +16,6 @@ use tonic::transport::Endpoint;
 
 use crate::{Component, ServeError};
 
-/// What an error names that did not reach it.
-const COORDINATOR: &str = "coordinator";
-
 impl Component {
     /// The ingester that `descriptor`, its generated one, declares, for a program that hands
     /// facts in. The program serves what it is, by which its coordinator knows what it may
@@ -52,6 +49,12 @@ impl Component {
     /// has told it what it is. A program that is told to stop is dropped where it stands;
     /// what it had not been answered for its source gives again.
     ///
+    /// **Serve first, and wait for the source inside `run`**, asking it again, instead of
+    /// ending. After a restart the coordinator sends the facts that it confirmed only once
+    /// the program has said what it is. One that ends at once because its source is away
+    /// keeps them waiting for as long as that lasts, and a release stands still, for the new
+    /// pod is never ready.
+    ///
     /// # Errors
     ///
     /// What the registry refuses it for ([`ServeError::Refused`]).
@@ -66,7 +69,8 @@ impl Component {
 /// The coordinator beside an ingester's program, for the program's generated client. `at` is
 /// what the program was told, in `ANGZARR_COORDINATOR_SOCKET`: the absolute path of the
 /// coordinator's socket. It is connected to at the first call, and again at the first one
-/// after the connection was lost; a call that finds no coordinator there fails.
+/// after the connection was lost; a call that finds no coordinator there fails, with an error
+/// that names the variable and the path.
 ///
 /// # Errors
 ///
@@ -85,5 +89,7 @@ pub fn coordinator(at: Option<OsString>) -> Result<impl IngestService + Clone, S
     })?;
     let client = IngestServiceClient::new(endpoint.connect_lazy());
     let time = Arc::new(TokioTime::new());
-    Ok(ingest_service_grpc::Client::new(COORDINATOR, client, time))
+    // In an error it stands where a component's name does, and is read by the author.
+    let name = format!("ANGZARR_COORDINATOR_SOCKET={place}");
+    Ok(ingest_service_grpc::Client::new(name, client, time))
 }

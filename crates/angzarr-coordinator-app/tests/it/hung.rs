@@ -75,9 +75,11 @@ async fn whoever_runs_a_program_that_hangs_is_told_which() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ingesters_program_that_hangs_is_told_of_too() {
     let mut world = World::open("hung_ingester", Broker::nats()).await;
-    // Where no bank is: whether it reads its source, this does not say.
-    let nowhere = vec![("BANK", crate::ports::free().to_string())];
-    world.adds(PAYMENTS, PAYMENTS, nowhere).await;
+    // One that has nothing to say.
+    let bank = crate::ports::free();
+    let (_runs, _) = crate::payments::bank(bank).await;
+    let told_of = vec![("BANK", bank.to_string())];
+    world.adds(PAYMENTS, PAYMENTS, told_of).await;
     let at = world.management(PAYMENTS);
     let told = async |world: &mut World, well: bool| {
         until("it is told of", async || {

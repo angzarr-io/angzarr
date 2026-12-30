@@ -176,7 +176,8 @@ let payments = BankPaymentsClient::new(coordinator);
 
 Beside that it says what it is, by `Component::ingester` of angzarr-component-serve, whose
 documentation has a whole `main`. What the chart's `values.yaml` says of ingesters is worth
-reading first: how many copies, and what no health check can see.
+reading first: how many copies, what a program does while its source is away, and what no
+health check can see.
 
 **What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
 the files of the tables, in the write-ahead log, in the log's archive and in backups. A

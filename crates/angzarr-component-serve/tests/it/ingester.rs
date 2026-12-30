@@ -60,7 +60,9 @@ async fn each_call_finds_the_coordinator_that_is_there() {
         let told = calls.position(&asked, Deadline::NONE).await;
         told.map(|told| told.position.expect("it stands").cursor)
     };
-    assert!(asks().await.is_err(), "nobody is there");
+    let nobody = format!("{:?}", asks().await.expect_err("nobody is there"));
+    let named = format!("ANGZARR_COORDINATOR_SOCKET={}", socket.display());
+    assert!(nobody.contains(&named), "it says who is away: {nobody}");
     for stands in [3_u64, 7] {
         let intake = Intake::new().standing_at("statement", stands);
         let service = ingest_service_grpc::Server(Arc::new(intake));

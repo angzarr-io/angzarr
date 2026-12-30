@@ -78,10 +78,10 @@ async fn behind(at: &std::path::Path, intake: &Intake) -> Running {
 }
 
 /// Why (784): the program is its author's, so nobody but he can see to it that it reads on
-/// from where angzarr says that the statement stands, ends when its bank is gone, for whoever
-/// runs it to start it again, and ends well when it is told to stop.
+/// from where angzarr says that the statement stands, stays while its bank is gone, or what is
+/// confirmed already could wait for the bank too, and ends well when it is told to stop.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_statement_is_read_on_from_where_it_stands_until_the_bank_is_gone() {
+async fn the_statement_is_read_on_from_where_it_stands_though_the_bank_was_gone() {
     let dir = TestDir::new("shop-payments");
     let [own, coordinator] =
         ["own", "coordinator"].map(|name| dir.path().join(name).join("c.sock"));
@@ -115,10 +115,12 @@ async fn the_statement_is_read_on_from_where_it_stands_until_the_bank_is_gone() 
     assert_eq!(paid(intake.facts()), [250], "the first was read before");
 
     bank.is_closed(true).await.expect("told");
-    assert!(!program.ended().await, "it says that it failed");
+    // Longer than from one question to the next.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let ended = program.0.try_wait().expect("waited for");
+    assert_eq!(ended, None, "it waits for the bank");
     bank.is_closed(false).await.expect("told");
     bank.is_paid("t-3", &order, 40).await.expect("told");
-    let mut program = Program::started(&mut ingester);
     stands(3).await;
     assert_eq!(paid(intake.facts()), [250, 40]);
 

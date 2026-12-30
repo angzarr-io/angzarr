@@ -511,13 +511,15 @@ async fn each_payment_is_recorded_once_whatever_is_away() {
     cluster.each_is_paid_once(9001..=9010).await;
     cluster.bank.is_closed(true).await.expect("told");
     pays(9011..=9020).await;
-    // Its program ends, for its bank is gone, and is started again until that is back.
-    until("the ingester's program ends", async || {
-        (restarts(INGESTER) > 0).then_some(())
+    // Its program stays, and asks again until that is back.
+    until("the ingester's program finds the bank closed", async || {
+        let log = kubectl("shop", &["logs", &format!("deployment/{INGESTER}")]);
+        (log.contains("the bank does not answer")).then_some(())
     })
     .await;
     cluster.bank.is_closed(false).await.expect("told");
     cluster.each_is_paid_once(9011..=9020).await;
+    assert_eq!(restarts(INGESTER), 0, "nothing of its pod has ended");
 
     scaled("shop", "deployment/agg-order", 0).await;
     pays(9021..=9030).await;

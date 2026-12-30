@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use angzarr_component_serve::coordinator;
@@ -31,6 +31,7 @@ use angzarr_embedded::{
     BoxFuture, CodedError, Deadline, GeneratedDescriptors as _, Misconfigured, Registry, pack,
 };
 use angzarr_proto_status::from_status;
+use tokio::net::{TcpListener, TcpStream};
 use tonic::Code;
 
 use crate::callers::{id, order};
@@ -52,18 +53,22 @@ struct Shop {
     _runs: Program,
 }
 
+/// The bank's program, which is asked at `at`, where nothing is paid yet.
+pub async fn bank(at: SocketAddr) -> (Program, Bank) {
+    let mut command = program("bank");
+    let command = command.env("BANK_LISTEN", at.to_string());
+    let runs = Program::started(command, &Lines::default());
+    let bank = Bank::at(at.to_string());
+    until("the bank opens", async || bank.after(None).await.ok()).await;
+    (runs, bank)
+}
+
 impl Shop {
     async fn open(name: &str) -> Shop {
         // Both builds are tested with one database server beneath them.
         let build = if cfg!(feature = "delete") { "d" } else { "o" };
         let at = free();
-        let mut command = program("bank");
-        let runs = Program::started(
-            command.env("BANK_LISTEN", at.to_string()),
-            &Lines::default(),
-        );
-        let bank = Bank::at(at.to_string());
-        until("the bank opens", async || bank.after(None).await.ok()).await;
+        let (runs, bank) = bank(at).await;
         let world = World::open(&format!("{name}_{build}"), Broker::nats()).await;
         let mut shop = Shop {
             world,
@@ -173,6 +178,52 @@ async fn only_its_own_program_hands_in_and_no_broker_is_needed() {
     shop.world.close().await;
 }
 
+/// A way to `broker`: where it begins, and how many connections go through it.
+async fn way_to(broker: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bound");
+    let at = listener.local_addr().expect("bound");
+    let open = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&open);
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            let open = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let mut to = TcpStream::connect(broker).await.expect("the broker runs");
+                open.fetch_add(1, Ordering::Relaxed);
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+                open.fetch_sub(1, Ordering::Relaxed);
+            });
+        }
+    });
+    (at, open)
+}
+
+/// Why: the chart gives every coordinator the broker's address. One of an ingester's that
+/// kept the connection would alert whenever the broker is away, which is nothing to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ingesters_coordinator_lets_go_of_the_broker_that_it_is_given() {
+    let mut shop = Shop::open("payments_lets_go").await;
+    let broker = shop.world.broker.url();
+    let broker = broker.trim_start_matches("nats://").parse();
+    let (at, open) = way_to(broker.expect("an address")).await;
+    let has = async |count: usize| {
+        until(&format!("{count} connections"), async || {
+            (open.load(Ordering::Relaxed) == count).then_some(())
+        })
+        .await;
+    };
+    let given = ("ANGZARR_EVENT_BUS_URL", format!("nats://{at}"));
+    shop.world.settings.push(given);
+    shop.world.loses(PAYMENTS);
+    let lines = Lines::default();
+    shop.world.replace_coordinator(PAYMENTS, &lines).await;
+    // Nobody has said yet what it is beside.
+    has(1).await;
+    shop.world.stands(PAYMENTS).await;
+    has(0).await;
+    shop.world.close().await;
+}
+
 /// Why: that a program is an ingester's is known only once it is there. A coordinator that
 /// was given no broker, as that of an ingester may be, or no socket, must then say what it
 /// lacks, and not run as if it had it.
@@ -192,7 +243,7 @@ async fn a_coordinator_that_lacks_what_its_component_needs_says_which_and_ends()
                 ("ANGZARR_EVENT_BUS_URL", broker),
                 ("ANGZARR_COORDINATOR_SOCKET", String::new()),
             ],
-            "ANGZARR_COORDINATOR_SOCKET is",
+            "ANGZARR_COORDINATOR_SOCKET is \"\"",
         ),
     ] {
         shop.world.settings = settings;
