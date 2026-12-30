@@ -80,8 +80,8 @@ its work and its answer, a failure included, and goes on from the new position. 
 and handles both. What is saved stays whole and in order. What can happen twice, or late, is what angzarr does not save:
 - a projector's rows, so it writes them on condition that the sequence it saved for the stream is lower than the event's, in one transaction with it;
 - a reactor's act outside, so the copy that means to act records its start first, and the other leaves the event to it (Handlers);
-- a message, which its target knows by its id. A refused command left nothing there, so for a handler fed by a broker the coordinator always
-  looks for its compensation before it sends one (Handlers).
+- a message, which its target knows by its id. A refused command left nothing there, so a handler fed by a broker notes that it
+  compensates before it does, and looks for the compensation where it finds that note (Handlers).
 
 A **caller who waits** for a handler has that stream taken up next (below).
 

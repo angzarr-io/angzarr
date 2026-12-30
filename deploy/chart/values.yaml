@@ -81,6 +81,10 @@ eventBusSecret: event-bus
 # by its database, and restarts until its new one takes its place. No event is lost.
 # `helm rollback` does not undo an update: the older release refuses the newer database.
 # To go back, restore the databases too, from a backup made before.
+#
+# A policy's or a reactor's database that is restored has forgotten what it was doing
+# since the backup. If a target had refused a command of its, and the compensation was
+# on its way, the command may be sent once more and be accepted: then both stand.
 migrate: false
 
 # The longest that the work under way may take when a pod is to end. One that has

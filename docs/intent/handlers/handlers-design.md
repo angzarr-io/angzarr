@@ -61,9 +61,14 @@ If this call fails, the whole event is handled again later.
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
 there, nobody has acted on a refusal, and the command may be decided afresh. On the in-process bus, an event that came with its message looks
-nothing up. For a handler fed by a broker it always looks, also for an event read from the store, since another copy of the handler may have been given it before; the cost is one read
-at the aggregate of the event for each command sent. What stays: if two copies handle one event, the second may look before the first one's compensation is saved, and
-send the command afterwards; if the target then accepts what it refused the first, both stand; a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
+nothing up. For a handler fed by a broker that stream is at another coordinator, so it looks only where a
+compensation may be: when this handler has noted that it compensates the event, or when the event was read at that coordinator, which has just answered. The note is
+[intent and reconciliation](../../prior-art.md#write-ahead-intent): it is written in the handler's own store before the compensation is sent, only if the handler still stands at the event,
+and saving the position clears it; it is read just before each command is sent. So an event that comes for the first time costs its aggregate no call, and its
+commands go out also while that aggregate is away *(proposed)*. What stays: if two copies handle one event, the second may have its command on its way before the first one notes that it compensates;
+if the target then accepts what it refused the first, both stand; if the handler's store lost the note, because it was restored from an older copy or moved by an export and import
+while a compensation was out, and the event comes with its message once more, the command is sent again and may be accepted;
+a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
 a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
 nothing: an end leaves a dead letter as any message to a stream that is over does (Bus), a delete an alert alone, for the event is gone.
 
