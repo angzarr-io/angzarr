@@ -44,7 +44,7 @@ use coded_diagnostic::code;
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
-    Processed, ReadStore, ReadUnit, SnapshotStore, Start, Watch, Write, Written,
+    Processed, ReadStore, ReadUnit, SnapshotStore, Standing, Start, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{BoxFuture, Cause, StoreError, Timestamp, Uuid};
@@ -92,8 +92,8 @@ pub enum At {
     Start,
     /// A compensation noted ([`PositionStore::note_compensation`]).
     Note,
-    /// Whether one is noted, asked ([`PositionStore::is_compensation_noted`]).
-    Noted,
+    /// Where a handler stands, asked ([`PositionStore::standing`]).
+    Standing,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
     /// A [`DeadLetterStore::discard`].
@@ -761,9 +761,9 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
         }
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.interleave(At::Noted);
-        self.inner.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.interleave(At::Standing);
+        self.inner.standing(key).await
     }
 }
 

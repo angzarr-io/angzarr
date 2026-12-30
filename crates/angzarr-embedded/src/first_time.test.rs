@@ -9,7 +9,7 @@
 //! the policy reaches the bank by a door of its own.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use angzarr_bus::Publish as _;
@@ -31,21 +31,29 @@ use crate::v1::{AngzarrReason, CommandBook, Cover, ReferenceBook};
 use crate::{Kernel, Registry, Remote, Settings};
 use angzarr_proto::unreachable;
 
-const BANK: u128 = 3;
+pub(super) const BANK: u128 = 3;
 /// What the event 10 commands, and where else it may send a note.
-const STOCK: u128 = 7;
-const NOTED: u128 = 9;
-const COMPENSATION: u64 = 99;
+pub(super) const STOCK: u128 = 7;
+pub(super) const NOTED: u128 = 9;
+pub(super) const COMPENSATION: u64 = 99;
+
+/// What becomes of a fact that is brought to the bank: it takes what records it.
+pub(super) type Chance = Box<
+    dyn Fn(ReferenceBook, Recording) -> BoxFuture<'static, Result<wire::Accepted, CodedError>>
+        + Send
+        + Sync,
+>;
+pub(super) type Recording = BoxFuture<'static, wire::Accepted>;
 
 /// How the coordinator of the bank answers one copy of the policy here.
 #[derive(Clone)]
-struct Door {
+pub(super) struct Door {
     bank: Arc<World>,
-    says: Arc<Says>,
+    pub(super) says: Arc<Says>,
 }
 
 #[derive(Default)]
-struct Says {
+pub(super) struct Says {
     /// How often it was asked to read the bank's events.
     reads: AtomicUsize,
     /// Nothing gets through.
@@ -53,25 +61,43 @@ struct Says {
     /// A fact is brought to it, and goes no further.
     holds_facts: AtomicBool,
     /// It records a fact, and its answer does not come.
-    keeps_answers: AtomicBool,
+    pub(super) keeps_answers: AtomicBool,
+    /// It records a fact once it is let, and its sender hears nothing in time.
+    pub(super) late: Mutex<Option<Arc<Notify>>>,
+    /// What says of each fact what becomes of it.
+    pub(super) chance: OnceLock<Chance>,
     /// How many facts were brought to it.
     facts: AtomicUsize,
 }
 
 impl Door {
-    fn of(bank: &Arc<World>) -> Door {
+    pub(super) fn of(bank: &Arc<World>) -> Door {
         Door {
             bank: Arc::clone(bank),
             says: Arc::default(),
         }
     }
 
-    fn reads(&self) -> usize {
+    pub(super) fn reads(&self) -> usize {
         self.says.reads.load(SeqCst)
     }
 
-    fn facts(&self) -> usize {
+    pub(super) fn facts(&self) -> usize {
         self.says.facts.load(SeqCst)
+    }
+
+    /// `fact` recorded by the bank.
+    fn recording(&self, fact: ReferenceBook) -> Recording {
+        let world = Arc::clone(&self.bank);
+        Box::pin(async move {
+            let recorded = world
+                .kernel
+                .record_any(&*world.store, fact, crate::toys::at(5000));
+            wire::Accepted {
+                events: None,
+                delivery: recorded.await.expect("recorded").delivery().into(),
+            }
+        })
     }
 
     /// It answers everything from now on, and is counted anew.
@@ -109,17 +135,24 @@ impl wire::CommandHandlerCoordinatorService for Door {
             if self.says.holds_facts.load(SeqCst) {
                 std::future::pending::<()>().await;
             }
-            let world = &self.bank;
-            let recorded =
-                (world.kernel).record_any(&*world.store, book.clone(), crate::toys::at(5000));
-            let recorded = recorded.await.expect("recorded");
+            let recording = self.recording(book.clone());
+            if let Some(chance) = self.says.chance.get() {
+                return chance(book.clone(), recording).await;
+            }
+            let late = self.says.late.lock().unwrap().clone();
+            if let Some(let_in) = late {
+                tokio::spawn(async move {
+                    let_in.notified().await;
+                    let_in.notify_one();
+                    recording.await
+                });
+                return Err(unanswered("bank", unreachable::TIMEOUT));
+            }
+            let accepted = recording.await;
             if self.says.keeps_answers.load(SeqCst) {
                 std::future::pending::<()>().await;
             }
-            Ok(wire::Accepted {
-                events: None,
-                delivery: recorded.delivery().into(),
-            })
+            Ok(accepted)
         })
     }
 
@@ -150,7 +183,7 @@ impl EventRead for Door {
 
 /// The policy, sending `more` for the event 10 beside its command, and how often it was
 /// told of a refusal. The gate lets it go on with its first event.
-fn rule(kind: Kind, more: bool, gate: Option<&Arc<Notify>>) -> (Rule, Arc<AtomicUsize>) {
+pub(super) fn rule(kind: Kind, more: bool, gate: Option<&Arc<Notify>>) -> (Rule, Arc<AtomicUsize>) {
     let told = Arc::new(AtomicUsize::new(0));
     let heard = Arc::clone(&told);
     let rule = Rule::new((POLICY, "bank"), move |value, _| match (value, more) {
@@ -174,13 +207,13 @@ fn rule(kind: Kind, more: bool, gate: Option<&Arc<Notify>>) -> (Rule, Arc<Atomic
 
 /// What the handler here is.
 #[derive(Clone, Copy, Debug)]
-enum Kind {
+pub(super) enum Kind {
     Policy,
     Reactor,
 }
 
 /// Tokio's clock, whose time of day passes too: a reactor's start is over by it.
-struct Passing(tokio::time::Instant);
+pub(super) struct Passing(tokio::time::Instant);
 
 impl crate::Time for Passing {
     fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
@@ -202,12 +235,17 @@ impl crate::Time for Passing {
 }
 
 /// A process of the policy, fed by `broker` and reaching the bank by `door`.
-fn here(door: &Door, broker: &Broker, rule: Rule) -> World {
+pub(super) fn here(door: &Door, broker: &Broker, rule: Rule) -> World {
+    trying(0, door, broker, rule)
+}
+
+/// [`here`], a message tried so often again.
+pub(super) fn trying(retries: u32, door: &Door, broker: &Broker, rule: Rule) -> World {
     let mut registry = Registry::new();
     let remote = Remote::new(door.clone()).events(door.clone());
     registry.remote("bank", remote).expect("registered");
     let feeds = Arc::new(broker.clone());
-    World::set(registry, 0, [rule], |settings: Settings| {
+    World::set(registry, retries, [rule], |settings: Settings| {
         let time = Arc::new(Passing(tokio::time::Instant::now()));
         settings.fed_by(&["bank"], feeds).time_with(time)
     })
@@ -216,17 +254,37 @@ fn here(door: &Door, broker: &Broker, rule: Rule) -> World {
 // ----------------------------------------------------- the stores of the policy
 
 /// A store that a handler's records can be in.
-trait Kept: crate::Store + DeadLetterStore + Purge + CommitNotify + 'static {}
+pub(super) trait Kept:
+    crate::Store + DeadLetterStore + Purge + CommitNotify + 'static
+{
+}
 impl<S: crate::Store + DeadLetterStore + Purge + CommitNotify + 'static> Kept for S {}
 
-fn at(bank: &Cover) -> PositionKey<'_> {
+/// SQLite's stores, each in a file of its own.
+pub(super) struct Files(test_dir::TestDir, AtomicUsize);
+
+impl Files {
+    pub(super) fn new() -> Files {
+        let dir = test_dir::TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-first-time"));
+        Files(dir, AtomicUsize::new(0))
+    }
+
+    pub(super) async fn another(&self) -> angzarr_store_sqlite::SqliteStore {
+        let path = (self.0.path()).join(format!("{}.db", self.1.fetch_add(1, SeqCst)));
+        let options = Default::default();
+        let open = angzarr_store_sqlite::connect::to_write(&path, &options);
+        angzarr_store_sqlite::SqliteStore::over(open.await.expect("open"))
+    }
+}
+
+pub(super) fn at(bank: &Cover) -> PositionKey<'_> {
     PositionKey {
         handler: POLICY,
         stream: StreamRef::try_from(bank).expect("a stream"),
     }
 }
 
-async fn stands<S: Kept>(store: &FaultyStore<S>) -> u64 {
+pub(super) async fn stands<S: Kept>(store: &FaultyStore<S>) -> u64 {
     store
         .inner()
         .position(at(&cover("bank", BANK)))
@@ -234,14 +292,14 @@ async fn stands<S: Kept>(store: &FaultyStore<S>) -> u64 {
         .expect("read")
 }
 
-async fn is_noted<S: Kept>(store: &FaultyStore<S>) -> bool {
+pub(super) async fn is_noted<S: Kept>(store: &FaultyStore<S>) -> bool {
     let bank = cover("bank", BANK);
-    let noted = store.inner().is_compensation_noted(at(&bank));
-    noted.await.expect("read")
+    let standing = store.inner().standing(at(&bank));
+    standing.await.expect("read").compensates
 }
 
 /// How many events the stock `n` has.
-async fn recorded<S: Kept>(store: &FaultyStore<S>, n: u128) -> u64 {
+pub(super) async fn recorded<S: Kept>(store: &FaultyStore<S>, n: u128) -> u64 {
     let stream = cover("stock", n);
     let head = (store.inner()).head(StreamRef::try_from(&stream).expect("a stream"));
     head.await.expect("read").next_sequence
@@ -250,7 +308,7 @@ async fn recorded<S: Kept>(store: &FaultyStore<S>, n: u128) -> u64 {
 /// Until `so`. The clock may be a real one: what a test waits for comes in
 /// milliseconds, but for a try again, which comes after a second. A reactor's start whose
 /// copy died is over after seventy, and there the clock is tokio's.
-async fn until(what: &str, so: impl AsyncFn() -> bool) {
+pub(super) async fn until(what: &str, so: impl AsyncFn() -> bool) {
     let comes = async {
         while !so().await {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -407,13 +465,13 @@ impl Fails {
 }
 
 /// The dead letters that `store` holds.
-async fn letters<S: Kept>(store: &FaultyStore<S>) -> Vec<angzarr_ports::Letter> {
+pub(super) async fn letters<S: Kept>(store: &FaultyStore<S>) -> Vec<angzarr_ports::Letter> {
     let letters = store.inner().letters(None, None, None, usize::MAX);
     letters.await.expect("read")
 }
 
 /// Have an operator put back what the policy of `kernel` left, all of it.
-async fn put_back<S: Kept>(kernel: &Kernel, store: &FaultyStore<S>) {
+pub(super) async fn put_back<S: Kept>(kernel: &Kernel, store: &FaultyStore<S>) {
     let which = wire::replay_dead_letters_request::Which::Handler(POLICY.to_string());
     let mut back = (kernel.put_back(store, Some(which)).await).expect("put back");
     while let Some(one) = back.next().await {
@@ -514,16 +572,8 @@ async fn a_compensated_command_is_never_sent_again_whatever_crashes() {
 /// nothing if a file's write takes it, or keeps it, another way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compensated_command_is_never_sent_again_over_sqlite() {
-    let dir = test_dir::TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-first-time"));
-    let nth = AtomicUsize::new(0);
-    every_row(Kind::Policy, async || {
-        let name = format!("{}.db", nth.fetch_add(1, SeqCst));
-        let options = Default::default();
-        let path = dir.path().join(name);
-        let open = angzarr_store_sqlite::connect::to_write(&path, &options);
-        angzarr_store_sqlite::SqliteStore::over(open.await.expect("open"))
-    })
-    .await;
+    let files = Files::new();
+    every_row(Kind::Policy, async || files.another().await).await;
 }
 
 /// Why: as over SQLite; this is the store that several copies of a policy share.
@@ -592,136 +642,4 @@ async fn a_new_events_command_goes_out_while_the_bank_is_away() {
         2,
         "nobody had declined, so it was decided"
     );
-}
-
-// ------------------------------------------- two copies at one event at once
-
-/// Two copies of the policy over one store, both given the event 10 and at work on it.
-struct Two {
-    there: Arc<World>,
-    doors: [Door; 2],
-    copies: [World; 2],
-    gates: [Arc<Notify>; 2],
-    told: [Arc<AtomicUsize>; 2],
-    lives: Vec<super::direct_tests::Live>,
-}
-
-async fn both_at_it() -> Two {
-    let broker = Broker::default();
-    broker.brings_each(2);
-    let there = there(&broker);
-    let gates = [(); 2].map(|()| Arc::new(Notify::new()));
-    let doors = [(); 2].map(|()| Door::of(&there));
-    let rules = [0, 1].map(|nth| rule(Kind::Policy, false, Some(&gates[nth])));
-    let told = [0, 1].map(|nth| Arc::clone(&rules[nth].1));
-    let mut rules = rules.into_iter().map(|(rule, _)| rule);
-    let copies = [0, 1].map(|nth| here(&doors[nth], &broker, rules.next().expect("two")));
-    let mut lives = vec![there.started().await];
-    for copy in &copies {
-        lives.push(copy.started_over(&copies[0].store).await);
-    }
-    there.records("bank", BANK, 10).await;
-    let asked = async || copies.iter().all(|copy| copy.asked(POLICY) == [10]);
-    until("both are asked", asked).await;
-    Two {
-        there,
-        doors,
-        copies,
-        gates,
-        told,
-        lives,
-    }
-}
-
-impl Two {
-    fn stock(&self) -> Vec<u64> {
-        self.copies[0].recorded("stock", STOCK)
-    }
-
-    async fn stands_at(&self, next: u64) {
-        let store = &self.copies[0].store;
-        until("handled", async || stands(store).await == next).await;
-        for live in &self.lives {
-            live.quiet().await;
-        }
-    }
-}
-
-/// Why (C-2381, "is slow"): one copy has compensated and hangs. The other was given the
-/// event before that, and comes to its command afterwards: it finds the note.
-#[tokio::test(start_paused = true)]
-async fn a_slower_copy_does_not_send_what_the_other_compensated() {
-    let two = both_at_it().await;
-    let [one, other] = &two.copies;
-    one.desk.answers(&cover("stock", STOCK), [Does::Refuses]);
-    two.doors[0].says.keeps_answers.store(true, SeqCst);
-    two.gates[0].notify_one();
-    let compensated = async || two.there.recorded("bank", BANK) == [10, COMPENSATION];
-    until("compensated", compensated).await;
-    two.gates[1].notify_one();
-    until("handled", async || stands(&one.store).await == 2).await;
-    assert_eq!(other.desk.reached(&cover("stock", STOCK)), []);
-    assert_eq!(two.stock(), [0; 0]);
-    assert!(two.doors[1].reads() > 0);
-}
-
-/// Why: a copy whose command was refused, while another's was accepted and its event
-/// counted as handled, must not decline what stands. It compensates with nothing, for
-/// its note is refused.
-#[tokio::test(start_paused = true)]
-async fn a_copy_that_comes_second_compensates_nothing() {
-    let two = both_at_it().await;
-    let [one, other] = &two.copies;
-    // The target refuses the one, and takes the other's before the one has noted that.
-    let late = Arc::new(Notify::new());
-    one.desk.answers(&cover("stock", STOCK), [Does::Refuses]);
-    let held = Arc::clone(&late);
-    one.store.hold_note(async move { held.notified().await });
-    two.gates[0].notify_one();
-    until("told", async || two.told[0].load(SeqCst) == 1).await;
-    two.gates[1].notify_one();
-    until("handled", async || stands(&one.store).await == 1).await;
-    late.notify_one();
-    two.stands_at(1).await;
-    assert_eq!(two.stock(), [10], "the hold stands");
-    assert_eq!(
-        two.there.recorded("bank", BANK),
-        [10],
-        "and no decline of it"
-    );
-    for copy in [one, other] {
-        assert_eq!(copy.letters(), []);
-        assert_eq!(copy.alerts(), 0);
-    }
-}
-
-/// Why: what no note closes (docs/intent/handlers, "What stays"). A copy that has looked,
-/// and whose command is on its way as the other's is refused and compensated, has it
-/// accepted: both stand. The day that this fails, the page is to say so no more.
-#[tokio::test(start_paused = true)]
-async fn a_command_on_its_way_as_the_other_copy_compensates_stands_beside_it() {
-    let two = both_at_it().await;
-    let [one, other] = &two.copies;
-    let stock = cover("stock", STOCK);
-    // It is at the target, which takes it once another stock is commanded.
-    other.desk.answers(&stock, [Does::Meets]);
-    two.gates[1].notify_one();
-    until("on its way", async || {
-        !other.desk.reached(&stock).is_empty()
-    })
-    .await;
-    one.desk.answers(&stock, [Does::Refuses]);
-    two.gates[0].notify_one();
-    let compensated = async || two.there.recorded("bank", BANK) == [10, COMPENSATION];
-    until("compensated", compensated).await;
-    let elsewhere = cover("stock", 1);
-    other.desk.answers(&elsewhere, [Does::Meets]);
-    let meets = (
-        Some(elsewhere),
-        &message("stock", "Do", 1),
-        Some(crate::toys::another_id()),
-    );
-    other.desk.decided(meets).await.expect("taken");
-    two.stands_at(2).await;
-    assert_eq!(two.stock(), [10]);
 }

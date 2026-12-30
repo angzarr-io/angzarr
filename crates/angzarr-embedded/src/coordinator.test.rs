@@ -350,11 +350,11 @@ mod dedup {
             self.store.note_compensation(key, position).await
         }
 
-        async fn is_compensation_noted(
+        async fn standing(
             &self,
             key: crate::PositionKey<'_>,
-        ) -> Result<bool, crate::StoreError> {
-            self.store.is_compensation_noted(key).await
+        ) -> Result<angzarr_ports::Standing, crate::StoreError> {
+            self.store.standing(key).await
         }
     }
 
@@ -2352,11 +2352,11 @@ mod rules_version {
             self.store.note_compensation(key, position).await
         }
 
-        async fn is_compensation_noted(
+        async fn standing(
             &self,
             key: crate::PositionKey<'_>,
-        ) -> Result<bool, crate::StoreError> {
-            self.store.is_compensation_noted(key).await
+        ) -> Result<angzarr_ports::Standing, crate::StoreError> {
+            self.store.standing(key).await
         }
     }
 

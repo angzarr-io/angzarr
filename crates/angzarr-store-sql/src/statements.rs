@@ -262,14 +262,10 @@ pub fn note_compensation(key: PositionKey<'_>, position: u64) -> Built {
         .to_owned())
 }
 
-/// Row `(compensates)`: 1 where a compensation is noted at `key`; no row, or 0, where
-/// none is.
-pub fn compensates(key: PositionKey<'_>) -> SelectStatement {
-    Query::select()
-        .column(Positions::Compensates)
-        .from(Positions::Table)
-        .cond_where(position_of(key))
-        .to_owned()
+/// Row `(next, compensates)`: where `key`'s handler stands, and 1 where a compensation is
+/// noted there; no row where it stands at 0 with none.
+pub fn stands(key: PositionKey<'_>) -> SelectStatement {
+    position(key).column(Positions::Compensates).to_owned()
 }
 
 /// Row `(starts)`: `start` begun, only where its handler stands at its position (no

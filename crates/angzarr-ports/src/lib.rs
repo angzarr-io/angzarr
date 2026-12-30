@@ -136,8 +136,8 @@ pub use store::Purge;
 pub use store::{
     Append, Begun, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow,
     FailedEvent, Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Start, Started,
-    Store, Watch, Why, Write, Written, UNNAMED_STORE,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Standing, Start,
+    Started, Store, Watch, Why, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};

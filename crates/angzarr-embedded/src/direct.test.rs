@@ -101,7 +101,12 @@ pub(super) struct Desk {
     reached: Mutex<Vec<Reached>>,
     /// Where two targets meet ([`Does::Meets`]).
     both: Meeting,
+    /// What says instead of the script what an aggregate makes of a message to a stream.
+    pub(super) chance: std::sync::OnceLock<Chance>,
 }
+
+/// What an aggregate makes of the next message to a stream, once it has made it.
+pub(super) type Chance = Box<dyn Fn(Cover) -> BoxFuture<'static, Does> + Send + Sync>;
 
 /// Lets nobody on before two are here.
 struct Meeting(tokio::sync::Barrier);
@@ -136,6 +141,10 @@ impl Desk {
             let mut script = self.script.lock().unwrap();
             let next = script.get_mut(&format!("{stream:?}"));
             next.and_then(VecDeque::pop_front).unwrap_or(Does::Takes)
+        };
+        let does = match self.chance.get() {
+            Some(chance) => chance(stream.clone()).await,
+            None => does,
         };
         let value = value_of(value);
         let id = id.expect("an id");

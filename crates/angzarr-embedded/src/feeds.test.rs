@@ -67,6 +67,22 @@ struct Held {
     broken: usize,
     /// Every event is brought so many times over.
     copies: usize,
+    /// Each time to another connection.
+    apart: bool,
+    /// What each connection was brought.
+    brought: std::collections::BTreeSet<(usize, usize)>,
+}
+
+impl Held {
+    /// The next event that waits for `consumer`, for its connection `nth`.
+    fn next(&mut self, consumer: &str, nth: usize) -> Option<usize> {
+        let waiting = self.waiting.get_mut(consumer).unwrap();
+        let brought = |event: &usize| self.apart && self.brought.contains(&(nth, *event));
+        let at = waiting.iter().position(|event| !brought(event))?;
+        let event = waiting.remove(at)?;
+        self.brought.insert((nth, event));
+        Some(event)
+    }
 }
 
 impl Broker {
@@ -78,7 +94,8 @@ impl Broker {
     pub(super) fn breaks(&self) {
         let mut held = self.held();
         held.broken = held.opened;
-        for (consumer, nth) in std::mem::take(&mut held.out) {
+        // They wait in the order that they came in.
+        for (consumer, nth) in std::mem::take(&mut held.out).into_iter().rev() {
             held.waiting.entry(consumer).or_default().push_front(nth);
         }
         drop(held);
@@ -88,6 +105,17 @@ impl Broker {
     /// Every event is brought so many `times` from now on.
     pub(super) fn brings_each(&self, times: usize) {
         self.held().copies = times;
+    }
+
+    /// As [`Broker::brings_each`], each time to another connection.
+    pub(super) fn brings_each_to_another(&self, times: usize) {
+        let mut held = self.held();
+        (held.copies, held.apart) = (times, true);
+    }
+
+    /// Whether as many connections were opened.
+    pub(super) fn opened(&self, connections: usize) -> bool {
+        self.held().opened >= connections
     }
 
     /// Whether `consumer` was opened, and has answered everything.
@@ -188,7 +216,7 @@ impl Feed for Connection {
                 if self.nth <= held.broken {
                     return Err(BrokerDown::at(0));
                 }
-                let next = held.waiting.get_mut(&self.consumer).unwrap().pop_front();
+                let next = held.next(&self.consumer, self.nth);
                 if let Some(nth) = next {
                     held.out.push((self.consumer.clone(), nth));
                     let (stream, page) = held.log[nth].clone();
@@ -232,6 +260,7 @@ impl Feed for Connection {
             let out = held.out.iter().position(|one| one == &of);
             held.out.remove(out.expect("brought"));
             held.waiting.get_mut(&of.0).unwrap().push_back(of.1);
+            held.brought.retain(|(_, event)| *event != of.1);
             drop(held);
             broker.0 .1.notify_waiters();
         });

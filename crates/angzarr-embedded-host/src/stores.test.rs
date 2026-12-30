@@ -272,8 +272,8 @@ impl PositionStore for Closable {
         self.store.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.store.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<angzarr_ports::Standing, StoreError> {
+        self.store.standing(key).await
     }
 }
 

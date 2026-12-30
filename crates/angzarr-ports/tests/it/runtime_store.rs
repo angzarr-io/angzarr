@@ -475,11 +475,11 @@ impl angzarr_ports::PositionStore for Kept {
         self.events.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(
+    async fn standing(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<bool, StoreError> {
-        self.events.is_compensation_noted(key).await
+    ) -> Result<angzarr_ports::Standing, StoreError> {
+        self.events.standing(key).await
     }
 }
 

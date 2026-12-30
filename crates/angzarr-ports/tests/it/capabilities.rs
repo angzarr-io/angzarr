@@ -125,11 +125,11 @@ mod one_handle_export_dead_letters_passes_on_an_isolated_handle {
     angzarr_ports::store_contract!(export_dead_letters, #[tokio::test], isolated_pair().0);
 }
 
-/// The capability's checks, by name, are the ones the sections run: eleven
-/// with the `purge` feature (two read-unit checks purge), nine without.
+/// The capability's checks, by name, are the ones the sections run: twelve
+/// with the `purge` feature (two read-unit checks purge), ten without.
 #[test]
 fn the_capability_lists_the_checks_each_flavour_runs() {
-    let expected = if cfg!(feature = "purge") { 11 } else { 9 };
+    let expected = if cfg!(feature = "purge") { 12 } else { 10 };
     assert_eq!(angzarr_ports::contract::SHARED_HANDLES.len(), expected);
     let mut names = angzarr_ports::contract::SHARED_HANDLES.to_vec();
     names.sort_unstable();

@@ -346,6 +346,14 @@ async fn next_of<S: PositionStore>(store: &S, key: PositionKey<'_>) -> Result<u6
     store.position(key).await
 }
 
+/// Whether a compensation is noted where `key`'s handler stands, which is where its
+/// position says.
+async fn noted<S: PositionStore>(store: &S, key: PositionKey<'_>) -> Result<bool, StoreError> {
+    let standing = store.standing(key).await?;
+    assert_eq!(standing.position, store.position(key).await?);
+    Ok(standing.compensates)
+}
+
 /// `key`'s handler's mark on its stream, from `expected` to `next`.
 pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
     Mark {
@@ -1280,23 +1288,23 @@ pub async fn a_compensation_is_noted_until_the_position_moves<S: Store>(store: S
     let k = key("policy-hold", main_stream("order", 1));
     for next in [1, 0] {
         let stands = next_of(&store, k).await.unwrap();
-        assert_eq!(store.is_compensation_noted(k).await, Ok(false));
+        assert_eq!(noted(&store, k).await, Ok(false));
         for _again in 0..2 {
             store.note_compensation(k, stands).await.unwrap();
-            assert_eq!(store.is_compensation_noted(k).await, Ok(true));
+            assert_eq!(noted(&store, k).await, Ok(true));
         }
         assert_eq!(next_of(&store, k).await, Ok(stands), "it moves nothing");
         let stays = [mark(k, stands, stands)];
         store.write(Write::marks(k.handler, &stays)).await.unwrap();
         assert!(begun(&store, begins(k, stands)).await.unwrap().is_some());
-        assert_eq!(store.is_compensation_noted(k).await, Ok(true), "it stays");
+        assert_eq!(noted(&store, k).await, Ok(true), "it stays");
         assert_eq!(
             begun(&store, begins(k, stands)).await,
             Ok(None),
             "and so does a start"
         );
         put(&store, k, next).await.unwrap();
-        assert_eq!(store.is_compensation_noted(k).await, Ok(false), "to {next}");
+        assert_eq!(noted(&store, k).await, Ok(false), "to {next}");
     }
 }
 
@@ -1313,7 +1321,7 @@ pub async fn a_compensation_is_noted_only_where_its_handler_stands<S: Store>(sto
                 k.handler, k.stream, elsewhere, 3
             )),
         );
-        assert_eq!(store.is_compensation_noted(k).await, Ok(false));
+        assert_eq!(noted(&store, k).await, Ok(false));
     }
     store.note_compensation(k, 3).await.unwrap();
     for other in [
@@ -1321,7 +1329,7 @@ pub async fn a_compensation_is_noted_only_where_its_handler_stands<S: Store>(sto
         key(k.handler, main_stream("order", 2)),
         key(k.handler, edition_stream("order", 1, "what-if")),
     ] {
-        assert_eq!(store.is_compensation_noted(other).await, Ok(false));
+        assert_eq!(noted(&store, other).await, Ok(false));
         assert!(store.note_compensation(other, 3).await.is_err());
         assert_eq!(next_of(&store, other).await, Ok(0));
     }
@@ -1606,14 +1614,32 @@ pub async fn a_note_and_a_position_that_moves_come_one_after_the_other<S: Store>
     let k = key("policy-hold", main_stream("order", 1));
     let handled = [mark(k, 0, 1)];
     let handles = b.write(Write::marks(k.handler, &handled));
-    let (noted, moved) = futures_join(a.note_compensation(k, 0), handles).await;
+    let (first, moved) = futures_join(a.note_compensation(k, 0), handles).await;
     moved.unwrap();
     let late = StoreError::position_moved(k.handler, k.stream, 0, 1);
-    assert!(noted.is_ok() || noted == Err(late.clone()), "{noted:?}");
-    assert_eq!(a.is_compensation_noted(k).await, Ok(false));
+    assert!(first.is_ok() || first == Err(late.clone()), "{first:?}");
+    assert_eq!(noted(&a, k).await, Ok(false));
     assert_eq!(a.note_compensation(k, 0).await, Err(late));
     b.note_compensation(k, 1).await.unwrap();
-    assert_eq!(a.is_compensation_noted(k).await, Ok(true));
+    assert_eq!(noted(&a, k).await, Ok(true));
+}
+
+/// Why (HANDLER-REFUSED-002): a copy that comes to its command late asks where its
+/// handler stands, as another is done with the event and its note goes. It is told of the
+/// note, or that the handler went on: never of neither, on which it would send a command
+/// that is compensated.
+pub async fn a_handler_stands_with_its_note_or_has_moved_on<S: Store>((a, b): (S, S)) {
+    let k = key("policy-hold", main_stream("order", 1));
+    for at in 0..20 {
+        a.note_compensation(k, at).await.unwrap();
+        let handled = [mark(k, at, at + 1)];
+        let handles = b.write(Write::marks(k.handler, &handled));
+        let (standing, moved) = futures_join(a.standing(k), handles).await;
+        moved.unwrap();
+        let standing = standing.unwrap();
+        let stood = (standing.position, standing.compensates);
+        assert!([(at, true), (at + 1, false)].contains(&stood), "{stood:?}");
+    }
 }
 
 // ------------------------------------------------------------ purge (opt-in)
@@ -3112,7 +3138,7 @@ where
     let failure = fails(k.stream, 0, 1, 1);
     put_failure(&store, k.handler, &failure).await.unwrap();
     assert_eq!(every_letter(&store).await.len(), 1);
-    assert_eq!(store.is_compensation_noted(k).await, Ok(true));
+    assert_eq!(noted(&store, k).await, Ok(true));
 }
 
 /// Why (C-1159, C-1477): a dead letter is there exactly as long as its event is
@@ -4947,6 +4973,7 @@ pub const SHARED_HANDLES: &[&str] = &[
     "two_instances_racing_on_one_position_land_one",
     "two_copies_beginning_at_one_event_begin_one",
     "a_note_and_a_position_that_moves_come_one_after_the_other",
+    "a_handler_stands_with_its_note_or_has_moved_on",
     "a_change_token_changes_when_another_handle_commits",
     "a_commit_through_another_handle_wakes_a_wait",
     "a_read_unit_sees_the_store_as_it_began",
@@ -5034,6 +5061,7 @@ macro_rules! store_contract {
             two_instances_racing_on_one_position_land_one,
             two_copies_beginning_at_one_event_begin_one,
             a_note_and_a_position_that_moves_come_one_after_the_other,
+            a_handler_stands_with_its_note_or_has_moved_on,
         );
     };
     (shared_handles_read, $(#[$t:meta])+, $f:expr) => {

@@ -932,6 +932,9 @@ enum Sent {
     Untaken,
     /// A command, refused with this typed refusal, packed.
     Refused(Written),
+    /// A command that another copy of the handler sent too, whose refusal is compensated
+    /// since this one was tried first.
+    Compensated,
 }
 
 /// What is known of whether an event was handled before, in part, when it is handed to a
@@ -1290,7 +1293,7 @@ impl<'k> Run<'k> {
         let refusal = match self.answered_by(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
             Sent::Over(error) => return Err(turn.tries.over(error)),
-            Sent::Untaken | Sent::Taken => return Ok(()),
+            Sent::Untaken | Sent::Taken | Sent::Compensated => return Ok(()),
         };
         let Some(fact) = self
             .handle_refusal(port, turn, &refusal, &delivered)
@@ -1306,7 +1309,7 @@ impl<'k> Run<'k> {
         let fact = fact.identify();
         match self.answered_by(port, turn, &fact).await? {
             Sent::Over(error) => Err(turn.tries.over(error)),
-            Sent::Refused(_) | Sent::Untaken | Sent::Taken => Ok(()),
+            Sent::Refused(_) | Sent::Untaken | Sent::Taken | Sent::Compensated => Ok(()),
         }
     }
 
@@ -1328,7 +1331,7 @@ impl<'k> Run<'k> {
                     payload: crate::pack(&reason(why)),
                     serialization: None,
                 }),
-                Sent::Taken | Sent::Untaken => None,
+                Sent::Taken | Sent::Untaken | Sent::Compensated => None,
             };
             hearers.answered(message, refused);
         }
@@ -1371,8 +1374,12 @@ impl<'k> Run<'k> {
     /// been handled before. Where another process has it, a look is a call to that one,
     /// which may be away: so only where this handler noted that it compensates
     /// ([`Run::note`]), or where the event was read there, of which a store that was put
-    /// back from a backup knows nothing. The note is read just before the command goes:
-    /// another copy may have made it since this one was handed the event.
+    /// back from a backup knows nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store's; or another copy has handled the event ([`Ended::Moved`]). Its write
+    /// took its note along, so that no note is there says nothing then.
     async fn may_be_compensated<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1384,14 +1391,15 @@ impl<'k> Run<'k> {
         if !self.is_read_elsewhere(stream) {
             return Ok(turn.known.again);
         }
-        if turn.known.read {
+        // One that the handler went on from was read there.
+        let Some(stands) = turn.known.stands else {
             return Ok(true);
-        }
+        };
         let mut tries = turn.tries.tries();
         loop {
-            match port.is_compensation_noted(handler, stream).await {
-                Ok(noted) => return Ok(noted),
-                Err(error) => tries.again(KernelError::Store(error)).await?,
+            match port.standing(handler, stream, stands).await {
+                Ok(standing) => return Ok(turn.known.read || standing.compensates),
+                Err(error) => tries.again(turn.tries.moved(error)?).await?,
             }
         }
     }
@@ -1437,7 +1445,9 @@ impl<'k> Run<'k> {
     }
 
     /// `message`, of `turn`'s event, as a step of its own, sent a few times
-    /// under its one id while it fails.
+    /// under its one id while it fails. Before each further try it is looked for as it was
+    /// before the first ([`Run::is_compensated`]): between two tries another copy may
+    /// have been refused, have compensated, and be done with the event.
     async fn delivered<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1450,6 +1460,9 @@ impl<'k> Run<'k> {
             match sent.instrument(turn.tries.at.step()).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => tries.again(error).await?,
+            }
+            if self.is_compensated(port, turn, message).await? {
+                return Ok(Sent::Compensated);
             }
         }
     }

@@ -12,8 +12,8 @@ use angzarr_ports::outbox::{self, Backlog, Entries};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Begun, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey,
-    SignedDuration, Slice, Start, Started, StoreError, StoredInstant as _, StreamRef, Suspended,
-    Suspension, Timestamp, Uuid, Waiting, Write, Written,
+    SignedDuration, Slice, Standing, Start, Started, StoreError, StoredInstant as _, StreamRef,
+    Suspended, Suspension, Timestamp, Uuid, Waiting, Write, Written,
 };
 
 use crate::error::{bad_column, RowError};
@@ -349,14 +349,21 @@ pub trait Session: SqlRunner {
         }
     }
 
-    fn is_compensation_noted(
+    /// [`angzarr_ports::PositionStore::standing`].
+    fn standing(
         &mut self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+    ) -> impl Future<Output = Result<Standing, StoreError>> + Send {
         async move {
-            let rows = self.rows(statements::compensates(key)).await?;
-            let noted = rows.first().map(|row| row.number(0)).transpose();
-            Ok(noted.map_err(Self::Dialect::unavailable)? == Some(1))
+            let rows = self.rows(statements::stands(key)).await?;
+            let Some(row) = rows.first() else {
+                return Ok(Standing::default());
+            };
+            let noted = row.number(1).map_err(Self::Dialect::unavailable)?;
+            Ok(Standing {
+                position: stored_position::<Self::Dialect>(row, 0)?,
+                compensates: noted == 1,
+            })
         }
     }
 

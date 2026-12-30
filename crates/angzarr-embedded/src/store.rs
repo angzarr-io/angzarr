@@ -55,8 +55,8 @@ use super::trace_steps;
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
     Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
-    Suspension, Watch, Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Store, StoreError,
+    StreamRef, Suspension, Watch, Why, Write, Written,
 };
 
 use angzarr_ports::{Hearer, Touched, Waiting};
@@ -355,15 +355,27 @@ impl<S: Store> StorePort<'_, S> {
         self.store.note_compensation(key, position).await
     }
 
-    /// Whether one is noted.
-    pub(crate) async fn is_compensation_noted(
+    /// Where `handler` stands on `stream`, and whether one is noted there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::PositionMoved`] where it does not stand at `expected`; the store's.
+    pub(crate) async fn standing(
         &mut self,
         handler: &str,
         stream: &Cover,
-    ) -> Result<bool, StoreError> {
+        expected: u64,
+    ) -> Result<Standing, StoreError> {
         let stream = StreamRef::try_from(stream)?;
         let key = PositionKey { handler, stream };
-        self.store.is_compensation_noted(key).await
+        let standing = self.store.standing(key).await?;
+        match standing.position == expected {
+            true => Ok(standing),
+            false => {
+                let at = standing.position;
+                Err(StoreError::position_moved(handler, stream, expected, at))
+            }
+        }
     }
 
     /// `handler`'s next sequence on `stream`.

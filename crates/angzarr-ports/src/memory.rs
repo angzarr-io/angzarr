@@ -42,7 +42,7 @@ use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import,
     ImportRow, Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore,
-    ReadUnit, ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
+    ReadUnit, ReadUntilTime, SnapshotStore, Standing, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 use crate::time::{SignedDuration, StoredInstant as _, Timestamp};
@@ -969,8 +969,12 @@ impl PositionStore for MemoryStore {
         Ok(())
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        Ok(self.lock().data.noted.contains(&place(key)))
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        let (state, place) = (self.lock(), place(key));
+        Ok(Standing {
+            position: state.data.positions.get(&place).copied().unwrap_or(0),
+            compensates: state.data.noted.contains(&place),
+        })
     }
 }
 

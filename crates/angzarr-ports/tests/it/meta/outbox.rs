@@ -11,8 +11,8 @@ use angzarr_ports::outbox::{self as rules, Entries, Step};
 use angzarr_ports::{
     angzarr_proto::v1::Cover, Append, Backlog, Begun, DeadLetterStore, EventStore, Export,
     ExportRow, Hearer, Import, ImportRow, Imported, Letter, LetterId, Mark, PositionKey,
-    PositionStore, Slice, SnapshotStore, Start, Store, StoreError, StoredInstant as _, StreamRef,
-    Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
+    PositionStore, Slice, SnapshotStore, Standing, Start, Store, StoreError, StoredInstant as _,
+    StreamRef, Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::{angzarr_proto::v1::EventMeta, Purge};
@@ -485,8 +485,8 @@ impl PositionStore for Leaky {
         self.inner.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.inner.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.inner.standing(key).await
     }
 }
 

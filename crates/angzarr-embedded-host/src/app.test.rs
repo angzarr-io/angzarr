@@ -1703,7 +1703,7 @@ mod wedge {
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_ports::{
         BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
-        SnapshotStore, Uuid, Write, WriteLockHook, Written,
+        SnapshotStore, Standing, Uuid, Write, WriteLockHook, Written,
     };
     use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
     use angzarr_embedded::Registry;
@@ -1875,8 +1875,8 @@ mod wedge {
             self.store.note_compensation(key, position).await
         }
 
-        async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-            self.store.is_compensation_noted(key).await
+        async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+            self.store.standing(key).await
         }
     }
 

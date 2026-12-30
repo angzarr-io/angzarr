@@ -32,8 +32,8 @@ use angzarr_ports::{
     Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
     PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
-    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension,
-    TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
+    SignedDuration, Slice, SnapshotStore, Standing, Start, StoreError, StreamRef, Suspended,
+    Suspension, TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
@@ -1004,8 +1004,8 @@ impl PositionStore for SqliteStore {
             .await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.conn.exec().await?.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.conn.exec().await?.standing(key).await
     }
 }
 

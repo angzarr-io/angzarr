@@ -386,12 +386,12 @@ impl angzarr_ports::PositionStore for Refusing {
         self.store.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(
+    async fn standing(
         &self,
         key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<angzarr_ports::Standing, StoreError> {
         self.refused()?;
-        self.store.is_compensation_noted(key).await
+        self.store.standing(key).await
     }
 }
 

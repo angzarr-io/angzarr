@@ -91,6 +91,10 @@ mod feeds_tests;
 #[cfg(test)]
 #[path = "first_time.test.rs"]
 mod first_time_tests;
+// Two copies at one event, and what no note closes.
+#[cfg(test)]
+#[path = "first_time_copies.test.rs"]
+mod first_time_copies_tests;
 // What a message to a stream that is over leaves.
 #[cfg(test)]
 #[path = "over.test.rs"]

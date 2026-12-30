@@ -60,8 +60,8 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Begun, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head,
     Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    RuntimeStore, SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended,
-    Suspension, Timestamp, Unavailability, Uuid, Watch, Write, Written,
+    RuntimeStore, SignedDuration, Slice, SnapshotStore, Standing, Start, StoreError, StreamRef,
+    Suspended, Suspension, Timestamp, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
@@ -438,9 +438,8 @@ impl<S: PositionStore> PositionStore for Observed<S> {
         self.landed(noted.await, Landed::Work)
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.asked(OTHER, self.store.is_compensation_noted(key))
-            .await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.asked(OTHER, self.store.standing(key)).await
     }
 }
 

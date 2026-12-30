@@ -423,8 +423,8 @@ impl PositionStore for Faulted {
         self.inner.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.inner.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<angzarr_ports::Standing, StoreError> {
+        self.inner.standing(key).await
     }
 }
 

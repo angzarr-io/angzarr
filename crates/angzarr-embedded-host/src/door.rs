@@ -33,7 +33,7 @@ use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::{Arg as CauseArg, Cause, Uuid};
 use angzarr_embedded::angzarr_ports::{
     Begun, BoxFuture, EventStore, Head, Hearer, PositionKey, PositionStore, Purge, RuntimeStore,
-    Slice, SnapshotStore, Start, Store, StreamRef, Write, Written,
+    Slice, SnapshotStore, Standing, Start, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -524,7 +524,7 @@ impl<S: PositionStore + Send + Sync> PositionStore for AtDoor<S> {
         self.store.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.store.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.store.standing(key).await
     }
 }

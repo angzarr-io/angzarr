@@ -33,7 +33,7 @@ use angzarr_ports::{
     Append, Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow,
     Imported, Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Start, Started, StoreError,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Start, Started, StoreError,
     StreamRef, Touched, Uuid, Watch, Write, Written,
 };
 
@@ -110,6 +110,8 @@ enum Bug {
     NoteIsAPosition,
     /// A failure takes the note beside it.
     FailureTakesTheNote,
+    /// Where a handler stands, and its note, are of two moments.
+    StandingIsReadApart,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
     /// A write lands without the snapshot it carries.
@@ -1218,10 +1220,16 @@ impl PositionStore for Broken {
         }
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
         let taken = self.is(Bug::FailureTakesTheNote) && !self.listed().await?.is_empty();
-        let noted = self.inner.is_compensation_noted(self.position_key(key));
-        Ok(noted.await? && !taken)
+        let mut standing = self.inner.standing(self.position_key(key)).await?;
+        standing.compensates &= !taken;
+        if self.is(Bug::StandingIsReadApart) {
+            // Read apart, the note first.
+            tokio::task::yield_now().await;
+            standing.position = self.inner.position(self.position_key(key)).await?;
+        }
+        Ok(standing)
     }
 }
 
@@ -2393,6 +2401,11 @@ fn the_note_checks_catch_one_that_is_lost_or_outlives_its_event() {
         NotesAnywhere,
         MoveLeavesANote,
     );
+    catches!(
+        a_handler_stands_with_its_note_or_has_moved_on,
+        broken_pair,
+        StandingIsReadApart,
+    );
 }
 
 /// Why: a store that lands a write without its snapshot, or a refused
@@ -2899,6 +2912,7 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
         two_instances_racing_on_one_position_land_one,
         two_copies_beginning_at_one_event_begin_one,
         a_note_and_a_position_that_moves_come_one_after_the_other,
+        a_handler_stands_with_its_note_or_has_moved_on,
         a_change_token_changes_when_another_handle_commits,
         a_commit_through_another_handle_wakes_a_wait,
         a_read_unit_sees_the_store_as_it_began,
@@ -3323,8 +3337,11 @@ mod migrations {
             self.data.note_compensation(key, position).await
         }
 
-        async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-            self.data.is_compensation_noted(key).await
+        async fn standing(
+            &self,
+            key: PositionKey<'_>,
+        ) -> Result<angzarr_ports::Standing, StoreError> {
+            self.data.standing(key).await
         }
     }
 

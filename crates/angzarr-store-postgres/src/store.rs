@@ -38,8 +38,8 @@ use angzarr_ports::{
     Begun, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
     PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration,
-    Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension, Time, Timestamp,
-    Touched, Uuid, Write, Written,
+    Slice, SnapshotStore, Standing, Start, StoreError, StreamRef, Suspended, Suspension, Time,
+    Timestamp, Touched, Uuid, Write, Written,
 };
 use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
@@ -712,8 +712,8 @@ impl PositionStore for PostgresStore {
         self.conn.written(alone_at(key), noted).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.conn.exec().await?.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.conn.exec().await?.standing(key).await
     }
 }
 

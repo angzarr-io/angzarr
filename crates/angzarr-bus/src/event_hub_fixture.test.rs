@@ -30,8 +30,8 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Hearer,
-    Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef, Touched,
-    Uuid, Why, Write, Written,
+    Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, Standing, StoreError,
+    StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -448,8 +448,8 @@ impl PositionStore for Disk {
         self.faulty.note_compensation(key, position).await
     }
 
-    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
-        self.faulty.is_compensation_noted(key).await
+    async fn standing(&self, key: PositionKey<'_>) -> Result<Standing, StoreError> {
+        self.faulty.standing(key).await
     }
 }
 
