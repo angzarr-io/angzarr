@@ -21,7 +21,7 @@ wide=$("$just" --justfile "$root/justfile" --evaluate workspace_wide)
 
 # A recipe, whose script is scripts/<recipe>.sh, and the crates that it tests.
 recipes=(
-    "test-postgres angzarr-store-postgres angzarr-scheduler angzarr-scheduler-app"
+    "test-postgres angzarr-store-postgres angzarr-scheduler angzarr-scheduler-app angzarr-scheduler-pod"
     "test-rabbitmq angzarr-bus-rabbitmq angzarr-embedded-conformance"
     "test-coordinator angzarr-coordinator-app angzarr-component-serve-app"
 )

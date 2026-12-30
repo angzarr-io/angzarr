@@ -15,3 +15,7 @@ pub mod default_reservations;
 pub mod default_stock;
 pub mod old_orders;
 pub mod printer;
+
+/// The alarm that an order's time to be paid is over: written once, for the policy that
+/// sets it and the order that knows it again.
+pub const PAYMENT: &str = "payment";

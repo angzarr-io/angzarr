@@ -23,6 +23,7 @@ components:
   reactor-order-receipt:
     image: registry.example/order-receipt:3
     handleFrom: "2027-01-01T00:00:00Z"
+scheduler: true
 eventBusSecret: broker
 migrate: true
 stopSeconds: 45

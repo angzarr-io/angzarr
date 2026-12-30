@@ -1,5 +1,5 @@
 # Messages for angzarr-coordinator-app's errors, those of the program
-# `angzarr-coordinator`. Each id is an error's code without the crate's name, which
+# `angzarr-coordinator` and of each that has its components inside. Each id is an error's code without the crate's name, which
 # the build prefixes (coded_diagnostic::build); the variables are its args. An error
 # that a library refused the program with has that library's message, never one here.
 
@@ -18,11 +18,12 @@ setting-log-level = { $variable } is "{ $value }": it takes error, warn, info, d
 setting-name = { $variable } is "{ $value }": it takes letters, digits, "-" and "_"
 usage = the program does not know "{ $argument }": without a word it runs the coordinator, and it takes `migrate`, which updates the database once and ends, and `drain`, which has the running coordinator hand off its work
 operators-call = this port, that of commands and facts, takes no { $call } but the DeleteStream of a handler, which names the handler and the event that led to it: ask the coordinator's management port, 50052 unless ANGZARR_MANAGEMENT_LISTEN says otherwise
-migrations-pending = the database lacks { $pending } of this program's migrations, and it is updated only on request: run `angzarr-coordinator migrate` with the same ANGZARR_STORE_URL once, then start this again
+migrations-pending = the database lacks { $pending } of this program's migrations, and it is updated only on request: run `{ $program } migrate` with the same ANGZARR_STORE_URL once, then start this again
 handle-from-projector = ANGZARR_HANDLE_FROM is set for "{ $component }", a projector, which takes no start time: it shows the whole history, and would lack all that is older. Take the setting away
 handle-from-aggregate = ANGZARR_HANDLE_FROM is set for "{ $component }", an aggregate, which takes no start time: it handles no other component's events. Take the setting away
 bus-not-connected = the event bus has not been reached since the start: it is tried on, and nothing that is recorded is lost
-migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `angzarr-coordinator migrate` goes on from there
+nothing-inside = this program has no component in it, so there is nothing to run: whoever builds it has to register one
+migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `{ $program } migrate` goes on from there
 not-told = the coordinator, process { $process }, cannot be told to drain: { $ext_err_txt }
 bus-refused = the address in ANGZARR_EVENT_BUS_URL cannot be used: { $ext_err_txt }
 system-refused = the operating system refused the program what it needs: { $ext_err_txt }

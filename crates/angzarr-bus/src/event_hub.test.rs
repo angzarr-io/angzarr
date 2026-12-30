@@ -738,7 +738,7 @@ fn a_stop_finishes_its_step_and_writes_nothing_for_the_rest() {
     assert_eq!(stopping.take(), None, "the step still runs");
     drop(gate);
     world.run();
-    assert_eq!(stopping.take(), Some(()));
+    assert_eq!(stopping.take(), Some(1), "the other stream's is left");
     assert_eq!(world.pool.live(), 0);
     assert_eq!((world.disk.position(1), world.disk.position(2)), (1, 0));
     assert_eq!(world.disk.faulty.attempts(), 1, "the step's own");

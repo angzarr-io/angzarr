@@ -130,6 +130,11 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
+//! - a stop that ran out of time with events not handled, or not sent to the host's broker:
+//!   at warn under [`BUS`], once, naming the store ([`STORE_NAME`]), on how many streams
+//!   (`streams`, as far as this copy knew) and at which handlers (`handlers`). They are not
+//!   lost: the next start goes on with them, and any copy with what a broker brings.
+//!
 //! - the connection an event handler's events come over, down
 //!   (`angzarr_bus::Report::Disconnected`): under [`BUS`], naming the handler
 //!   ([`SUBSCRIPTION`]), the store ([`STORE_NAME`]) and why ([`REASON`], [`ERROR`]);
@@ -1262,6 +1267,19 @@ pub fn handler_suspended(store: &str, name: &str) {
         store = %store,
         subscription = %name,
         "a handler failed on too many streams: it is suspended until an operator resumes it",
+    );
+}
+
+/// A stop left something on `streams` streams of the store that the host names `store`, for
+/// `handlers`, by name: at warn under [`BUS`]. `[proposed]`
+pub(crate) fn left_at_stop(store: &str, streams: usize, handlers: &str) {
+    tracing::warn!(
+        target: BUS,
+        parent: None,
+        store = %store,
+        streams,
+        handlers = %handlers,
+        "stopped with events that wait yet: the next start goes on with them",
     );
 }
 

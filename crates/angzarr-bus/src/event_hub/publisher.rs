@@ -169,8 +169,8 @@ impl Publisher {
     }
 
     /// Stop it: a sweep's turn that runs finishes, and no other begins. The future ends with
-    /// the tasks.
-    pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
+    /// the tasks, and answers as of [`Hub::stop`](super::Hub::stop).
+    pub fn stop(self) -> impl Future<Output = usize> + MaybeSend + 'static {
         let Publisher {
             running,
             tasks,
@@ -179,11 +179,12 @@ impl Publisher {
         drop(tasks);
         let stopped = running.stop();
         async move {
-            stopped.await;
+            let left = stopped.await.unhandled.len();
             for ended in ended {
                 // However it ended: dropped, it has let go of the store as well.
                 let _ = ended.await;
             }
+            left
         }
     }
 }

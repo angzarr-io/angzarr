@@ -37,3 +37,6 @@ mod telemetry;
 mod upcaster;
 #[cfg(feature = "server")]
 mod world;
+
+/// The program under test.
+const COORDINATOR: &str = env!("CARGO_BIN_EXE_angzarr-coordinator");

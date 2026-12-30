@@ -1,12 +1,19 @@
 //! A business as it runs in a cluster, each step in another program.
 
+use std::collections::BTreeMap;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
+use angzarr_coordinator_app::{Beside, Inside, Program as Coordinating, Tables};
+use angzarr_embedded::{BoxFuture, Registry};
+use angzarr_embedded_host::TokioTime;
+use coded_diagnostic::{Diagnostic as _, Report};
 
+use crate::COORDINATOR;
 use crate::ports::free;
-use crate::program::{COORDINATOR, Lines, Program, until};
+use crate::program::{Lines, Program, until};
 use crate::world::{Broker, World, database};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
@@ -171,4 +178,46 @@ async fn a_database_without_its_migrations_ends_the_program() {
     assert_eq!(program.ended().await.code(), Some(1));
     let said = async || (lines.all().into_iter()).find(|said| said.contains("coordinator migrate"));
     until("it says what to run", said).await;
+}
+
+/// Registers nothing.
+#[derive(Debug)]
+struct Nothing;
+
+impl Inside for Nothing {
+    fn messages(&self) -> &'static str {
+        ""
+    }
+
+    fn register<'a>(
+        &'a self,
+        _: &'a mut Registry,
+        _: Tables,
+    ) -> BoxFuture<'a, Result<Beside, Report>> {
+        let beside: Beside = Box::new(|_, _| Box::pin(std::future::pending()));
+        Box::pin(std::future::ready(Ok(beside)))
+    }
+}
+
+/// Why: whoever builds a program with its components inside, and registers none, has to
+/// read what is missing: a panic would name a line of angzarr's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_with_no_component_inside_ends_with_what_is_missing() {
+    let store = database("nothing_inside").await;
+    let mut migrate = Command::new(COORDINATOR);
+    let migrate = migrate.arg("migrate").env("ANGZARR_STORE_URL", &store);
+    let mut migrate = Program::started(migrate, &Lines::default());
+    assert!(migrate.ended().await.success());
+    let told = [
+        ("ANGZARR_STORE_URL", store),
+        ("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free())),
+        ("ANGZARR_LISTEN", free().to_string()),
+        ("ANGZARR_MANAGEMENT_LISTEN", free().to_string()),
+        ("ANGZARR_DRAINED_LISTEN", free().to_string()),
+    ];
+    let told = BTreeMap::from(told.map(|(name, value)| (name.to_string(), value)));
+    let program = Coordinating::with("nothing", Arc::new(Nothing));
+    let ran = program.run(&told, None, Arc::new(TokioTime::new())).await;
+    let why = ran.expect_err("it ends");
+    assert_eq!(why[0].code(), "angzarr-coordinator-app-nothing-inside");
 }

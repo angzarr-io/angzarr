@@ -1,9 +1,11 @@
-# The example shop (crates/angzarr-component-serve-app) as an application of the
+# The example shop (crates/angzarr-component-serve-app, and -deadline-app) as an application of the
 # chart: what an author writes. shop.yaml beside it is what Helm makes of it.
 # policy-order-stock answers a recall with the delete of a stream, which the ordinary
 # coordinator makes none of.
 coordinator:
   delete: true
+# An order that is not paid in time is told so.
+scheduler: true
 components:
   agg-order:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-order:v0.5.1
@@ -11,6 +13,8 @@ components:
       image: ghcr.io/angzarr-io/angzarr-shop-agg-order-upcaster:v0.5.1
   agg-stock:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-stock:v0.5.1
+  policy-order-deadline:
+    image: ghcr.io/angzarr-io/angzarr-shop-policy-order-deadline:v0.5.1
   policy-order-stock:
     image: ghcr.io/angzarr-io/angzarr-shop-policy-order-stock:v0.5.1
     upcaster:

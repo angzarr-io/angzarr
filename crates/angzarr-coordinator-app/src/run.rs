@@ -1,5 +1,5 @@
-//! The coordinator: its two ports, its database, its broker and its business process,
-//! and what they are joined into.
+//! The coordinator: its two ports, its database, its broker and its business process, or
+//! the components inside the program, and what they are joined into.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,12 +8,13 @@ use angzarr_coordinator::{Exposure, NoReads, Reach, Trusted};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_server::StreamAdminServiceServer;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
 use angzarr_embedded::{Registry, Spawn, Time};
-use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
 use angzarr_otel::{Sending, Service, Telemetry};
-use angzarr_store_postgres::PostgresStore;
+use angzarr_store_postgres::{PostgresStore, PostgresTables};
 use angzarr_store_postgres::sqlx::postgres::PgPool;
 use coded_diagnostic::{Diagnostic, Report};
 use tokio::signal::unix::{SignalKind, signal};
@@ -25,8 +26,9 @@ use crate::deletes::Deletes;
 use crate::drained;
 use crate::error::AppError;
 use crate::hangs;
+use crate::inside::{Beside, Inside};
 use crate::not_yet::NotYet;
-use crate::settings::Settings;
+use crate::settings::{Of, Process, Settings};
 use crate::store;
 
 /// How long each may take that is let go of when the time for a stop is over: the ports,
@@ -44,13 +46,15 @@ const PROGRAM: &str = "angzarr-coordinator";
 /// The release that this is of.
 const VERSION: &str = include_str!("../../../VERSION");
 
-/// An application of the one component.
+/// An application of the one component, or of those inside.
 type Coordinator = Arc<App<Arc<PostgresStore>>>;
 
-/// The application started, and whether it has callers: an aggregate has.
+/// The application started, whether it has callers, as an aggregate has, and what runs
+/// beside it.
 struct Started {
     app: Coordinator,
     is_called: bool,
+    beside: Beside,
 }
 
 fn report(error: impl Diagnostic) -> Report {
@@ -61,7 +65,61 @@ fn report(error: impl Diagnostic) -> Report {
 #[derive(Clone)]
 struct On {
     spawn: Arc<dyn Spawn>,
-    time: Arc<TokioTime>,
+    time: Arc<dyn Time>,
+}
+
+/// What is coordinated, about to be registered.
+enum Component {
+    Process(Box<Attach>),
+    /// And the conditions of the runtime, which a process attached to brings its own of.
+    Inside(Arc<dyn Inside>, RuntimeConditions),
+}
+
+impl Component {
+    /// What `settings` name. Of a process that comes back declared otherwise `rerouted` is
+    /// told.
+    fn of(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Report>) -> Component {
+        match &settings.of {
+            Of::Process(process) => {
+                Component::Process(Box::new(attaching(process, settings, on, rerouted)))
+            }
+            Of::Inside(inside) => {
+                Component::Inside(Arc::clone(inside), RuntimeConditions::starting())
+            }
+        }
+    }
+
+    /// Whether a process hangs, told on `management` from here on.
+    async fn hangs_told(&self, management: &Running, spawn: &Arc<dyn Spawn>) {
+        if let Component::Process(attach) = self {
+            hangs::told(management, &attach.hangs(), spawn).await;
+        }
+    }
+
+    fn conditions(&self) -> RuntimeConditions {
+        match self {
+            Component::Process(attach) => attach.runtime_conditions(),
+            Component::Inside(_, conditions) => conditions.clone(),
+        }
+    }
+
+    /// Put into `registry`, once a process is there.
+    async fn registered(
+        self,
+        registry: &mut Registry,
+        tables: PostgresTables,
+    ) -> Result<(Host, Beside), Report> {
+        match self {
+            Component::Process(attach) => {
+                let host = attach.start().await.map_err(report)?;
+                host.register(registry).map_err(report)?;
+                Ok((host, Box::new(|_, _| Box::pin(std::future::pending()))))
+            }
+            Component::Inside(inside, _) => {
+                Ok((Host::none(), inside.register(registry, tables).await?))
+            }
+        }
+    }
 }
 
 /// The two ports.
@@ -111,16 +169,20 @@ enum Ending {
 /// # Errors
 ///
 /// Why it cannot run, or run on. All that it can wait for, it waits for.
-pub async fn run(settings: Settings, telemetry: Option<Telemetry>) -> Result<(), Report> {
+pub async fn run(
+    settings: Settings,
+    telemetry: Option<Telemetry>,
+    time: Arc<dyn Time>,
+) -> Result<(), Report> {
     let mut terminated = std::pin::pin!(angzarr_component_serve::terminated().map_err(report)?);
     let drained = signal(SignalKind::user_defined1()).map_err(|error| AppError::system(&error));
     let mut drained = drained.map_err(report)?;
     let on = On {
         spawn: Arc::new(TokioSpawn::current()),
-        time: Arc::new(TokioTime::new()),
+        time,
     };
     let (rerouted, mut refused) = mpsc::unbounded_channel();
-    let attach = with_upcaster(&settings, attaching(&settings, &on, rerouted));
+    let component = Component::of(&settings, &on, rerouted);
     let is_drained = drained_port(&settings).await?;
     // The two ports last: nothing after them ends the program but by a stop.
     let mut opened = Opened {
@@ -129,32 +191,29 @@ pub async fn run(settings: Settings, telemetry: Option<Telemetry>) -> Result<(),
         sending: None,
     };
     let unnamed = opened.sends_named(telemetry);
-    let ports = ports(&settings, &on, &attach).await?;
-    hangs::told(&ports.management, &attach.hangs(), &on.spawn).await;
+    let ports = ports(&settings, &on, &component.conditions()).await?;
+    component.hangs_told(&ports.management, &on.spawn).await;
     let mut coordinator = None;
+    let mut is_called = false;
     let mut ending = tokio::select! {
         biased;
         () = &mut terminated => Ending::Terminated,
         _ = drained.recv() => Ending::Drained,
         Some(refused) = refused.recv() => Ending::Failed(refused),
         Err(failed) = async {
-            let started = started(&settings, &on, (attach, unnamed), &mut opened).await?;
-            served(&ports, &coordinator.insert(started).app, &on)?;
+            let started = started(&settings, &on, (component, unnamed), &mut opened).await?;
+            let app = Arc::clone(&started.app);
+            is_called = started.is_called;
+            served(&ports, coordinator.insert(started.app), &on)?;
+            (started.beside)(app.into(), Arc::clone(&on.time)).await;
             std::future::pending::<Result<(), Report>>().await
         } => Ending::Failed(failed),
     };
-    let is_called = coordinator.as_ref().is_some_and(|on| on.is_called);
     if is_called && matches!(ending, Ending::Drained) {
         ending = still_called(&*on.time, &mut terminated).await;
     }
     let within = settings.stop_within;
-    stopped(
-        coordinator.as_ref().map(|on| &on.app),
-        ports,
-        opened,
-        (within, &*on.time),
-    )
-    .await;
+    stopped(coordinator.as_ref(), ports, opened, (within, &*on.time)).await;
     match ending {
         Ending::Terminated => Ok(()),
         Ending::Failed(why) => Err(why),
@@ -187,9 +246,14 @@ async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report
 
 /// The business process about to be attached to. One that comes back declared
 /// otherwise (another input or output, or a reactor that is idempotent no more) is a release that only a new start takes, which is told to `rerouted`.
-fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Report>) -> Attach {
-    let attach = Host::attach_any(settings.place.clone(), on.time.clone());
-    attach
+fn attaching(
+    process: &Process,
+    settings: &Settings,
+    on: &On,
+    rerouted: mpsc::UnboundedSender<Report>,
+) -> Attach {
+    let attach = Host::attach_any(process.place.clone(), on.time.clone());
+    with_upcaster(process, attach)
         .spawn_on(Arc::clone(&on.spawn))
         .call_within(settings.logic_within)
         .observed_by(Arc::new(move |_, event| {
@@ -201,19 +265,23 @@ fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Repor
         }))
 }
 
-/// `attach`, and the component's upcaster, where the settings name one.
-fn with_upcaster(settings: &Settings, attach: Attach) -> Attach {
-    match &settings.upcaster {
+/// `attach`, and the component's upcaster, if it has one.
+fn with_upcaster(process: &Process, attach: Attach) -> Attach {
+    match &process.upcaster {
         Some(place) => attach.upcaster(place.clone()),
         None => attach,
     }
 }
 
 /// The two ports bound: alive from here on, and not ready.
-async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, Report> {
+async fn ports(
+    settings: &Settings,
+    on: &On,
+    conditions: &RuntimeConditions,
+) -> Result<Ports, Report> {
     let server = |at| {
         Server::builder(Arc::clone(&on.spawn), on.time.clone())
-            .runtime(attach.runtime_conditions())
+            .runtime(conditions.clone())
             .listen(Listener::tcp(at))
     };
     let halves = angzarr_coordinator::Coordinator::new(NotYet, NoReads, Trusted);
@@ -272,19 +340,22 @@ fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
     }
 }
 
-/// The application of the component that the business process says it is, started, once
-/// the process and the database are there.
+/// The application of what is coordinated, started, once the database is there, and the
+/// business process, which says what component it is.
 async fn started(
     settings: &Settings,
     on: &On,
-    (attach, telemetry): (Attach, Option<Telemetry>),
+    (component, telemetry): (Component, Option<Telemetry>),
     opened: &mut Opened,
 ) -> Result<Started, Report> {
     let store = store::opened(&opened.pool, on.time.clone()).await?;
-    let host = attach.start().await.map_err(report)?;
     let mut registry = Registry::new();
-    host.register(&mut registry).map_err(report)?;
-    let descriptor = registry.descriptors()[0].clone();
+    let conditions = component.conditions();
+    let is_inside = matches!(component, Component::Inside(..));
+    let tables = store::tables(&opened.pool, on.time.clone());
+    let (host, beside) = component.registered(&mut registry, tables).await?;
+    let descriptor = registry.descriptors().first().cloned();
+    let descriptor = descriptor.ok_or_else(|| report(AppError::NothingInside))?;
     let inputs = inputs(&descriptor);
     if let Some(telemetry) = telemetry {
         // An aggregate's service, by which the others find it too (src/addresses.rs).
@@ -294,11 +365,11 @@ async fn started(
         };
         opened.sends(telemetry, &name);
     }
-    if let Some(inputs) = inputs {
+    if inputs.is_some() || is_inside {
         let addresses = settings.addresses.clone();
         let at = move |aggregate: &str| addresses.of(aggregate);
         let elsewhere = Elsewhere::at(at, on.time.clone());
-        for aggregate in inputs {
+        for aggregate in inputs.unwrap_or_default() {
             let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
             remote.map_err(report)?;
         }
@@ -306,6 +377,7 @@ async fn started(
     }
     let builder = App::builder(store, registry, on.time.clone())
         .host(host)
+        .conditions(conditions)
         .spawn_on(Arc::clone(&on.spawn))
         .logic_within(settings.logic_within);
     let builder = handling_from(builder, settings, &descriptor)?;
@@ -331,6 +403,7 @@ async fn started(
     Ok(Started {
         app: Arc::new(app),
         is_called: inputs.is_none(),
+        beside,
     })
 }
 

@@ -56,8 +56,30 @@
 # half a minute, as one that cannot start is, the program is restarted too, which had no
 # work without it.
 #
-# Not served yet: an ingester and the scheduler.
+# Not served yet: an ingester.
 components: {}
+
+# true: the application has alarms. A policy sets one ("tell this order when 15 minutes
+# are over"), and the aggregate is told by a fact; the README says how both are written.
+# They are kept by a pod of their own, agg-scheduler, which this adds, with nothing else to
+# say. Its database, its own alone, is in the Secret agg-scheduler-store that you make, as
+# a component's. Its image is angzarr-scheduler-pod, from where the coordinator's comes and
+# of the same tag. An application that runs already gets it with `--set migrate=true` too.
+#
+# There is one copy of it, and a release ends it before it starts the next. For those
+# seconds, up to stopSeconds more if a target is away, no alarm goes off and none is set:
+# what came due meanwhile, and the commands that set alarms, go on once the new one is
+# there. Two copies are not safe. An alarm that went off in one that then ends, before its
+# target was told, is told only at the next start of a copy, or with the target's next
+# alarm. Kubernetes itself has two for a moment as a pod is deleted or its node drained:
+# if a target was away then, restart the Deployment afterwards. The WARN line "stopped
+# with events that wait yet" of the pod that ended says that something was left.
+#
+# Nothing here can tell that an application sets alarms and this is false: a component says
+# which messages it sends, and not to whom. Its policy then waits with the first alarm of
+# each stream, and goes on once there is a scheduler. The log of that policy's coordinator
+# has an ERROR line meanwhile at each try, with `aggregate=scheduler`.
+scheduler: false
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # A component's database, its own alone: the Secret <component>-store, as
@@ -144,7 +166,10 @@ coordinator:
   # which holds the component up meanwhile, and wait until the write-ahead log, its
   # archive and the older backups have been replaced. A plain VACUUM may leave some.
   delete: false
-  # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one.
+  # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one. In the log a
+  # line of the program's own is from `angzarr_coordinator_app::...`; the alert that its
+  # connection to the broker is away, from `angzarr_bus_nats::connection` for NATS and
+  # `angzarr_coordinator::connection` for RabbitMQ.
   env: []
   resources:
     requests:

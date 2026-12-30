@@ -39,8 +39,8 @@ for features in server server,delete; do
         --package angzarr-store-postgres --features "$features"
 done
 gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
-    --package angzarr-scheduler --package angzarr-scheduler-app \
-    --features angzarr-scheduler/server,angzarr-scheduler-app/server
+    --package angzarr-scheduler --package angzarr-scheduler-app --package angzarr-scheduler-pod \
+    --features angzarr-scheduler/server,angzarr-scheduler-app/server,angzarr-scheduler-pod/server
 gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
     --package angzarr-embedded --features angzarr-embedded/server \
     -E 'test(over_postgres)'

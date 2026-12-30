@@ -7,7 +7,7 @@
 # Why: a program that wants root, a writable root or a library the base lacks
 # starts nowhere but in a cluster to say so, minutes later and in a pod's log.
 #
-# The coordinator's images, alone: it is alive with nothing around it, drains by its
+# The coordinator's images and the scheduler's, alone: each is alive with nothing around it, drains by its
 # own subcommand, and stops when told.
 #
 #   scripts/deploy-images-test.sh <engine> <tag> <component>...
@@ -58,7 +58,8 @@ stops() {
     "$engine" rm "$run" > /dev/null
 }
 
-for program in coordinator coordinator-delete; do
+for program in coordinator coordinator-delete scheduler-pod; do
+    binary=angzarr-${program%-delete}
     image=ghcr.io/angzarr-io/angzarr-$program:$tag
     not_root_and_no_shell "$image"
     as_in_a_pod --env ANGZARR_SOCKET=/run/angzarr/component/component.sock \
@@ -69,7 +70,7 @@ for program in coordinator coordinator-delete; do
         sleep 0.1
     done
     [ "${alive:-}" = 1 ] || { "$engine" logs "$run" >&2; fail "$image does not wait for its database"; }
-    "$engine" exec "$run" /usr/local/bin/angzarr-coordinator drain || fail "$image does not drain"
+    "$engine" exec "$run" "/usr/local/bin/$binary" drain || fail "$image does not drain"
     "$engine" logs "$run" 2>&1 | grep -q drained || fail "$image has not drained"
     stops "$image"
     echo "$image: waits for what is away, drains, stops when told"

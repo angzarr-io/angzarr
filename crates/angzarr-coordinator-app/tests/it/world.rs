@@ -12,9 +12,10 @@ use angzarr_embedded::Register;
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use test_dir::TestDir;
 
+use crate::COORDINATOR;
 use crate::callers::{Callers, fed, given};
 use crate::ports::free;
-use crate::program::{COORDINATOR, Lines, Program, health, until};
+use crate::program::{Lines, Program, health, until};
 
 /// The components of every test's shop: each its name, and its program's.
 const COMPONENTS: [(&str, &str); 4] = [

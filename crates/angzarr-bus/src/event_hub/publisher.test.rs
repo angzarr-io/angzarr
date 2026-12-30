@@ -1053,7 +1053,7 @@ fn a_stop_ends_the_start_the_look_and_every_task() {
     copy.run();
     let stopped = copy.pool.spawn_watched(copy.publisher.stop());
     copy.pool.run_until_stalled();
-    assert_eq!(stopped.take(), Some(()));
+    assert_eq!(stopped.take(), Some(0), "it had not come to know of any");
     assert_eq!(copy.pool.live(), 0);
     assert_eq!(world.waiting(1), [0]);
 }

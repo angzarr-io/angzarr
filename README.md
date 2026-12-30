@@ -25,7 +25,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 | core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-bus-rabbitmq`, `-store-remote`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS, RabbitMQ, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
-| scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
+| scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, the program that has them in a pod of their own, and the test-only application that runs them |
 | build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | the one call of a build script that generates a crate's code from its protos (`angzarr_build::generate`), the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
@@ -33,8 +33,8 @@ and filesystem seams, a test's scratch directory) is [rust-support](https://gith
 a git dependency pinned by full commit in the root `Cargo.toml`.
 
 `tools/archlint` checks architecture rules (`just archlint`): the layers of the
-router's crates (`archlint.toml`), that nothing depends on the scheduler
-(`archlint-scheduler.toml`) or on a broker's adapter (`archlint-bus-nats.toml`), the
+router's crates (`archlint.toml`), that nothing depends on the scheduler but
+the program that is its pod (`archlint-scheduler.toml`) or on a broker's adapter (`archlint-bus-nats.toml`), the
 test-only crates that run them aside, that embedded and the sidecar are leaves on one
 core that names no database, broker or transport (`archlint-layers.toml`), and that no
 crate reads a clock or starts a timer of its own (`archlint-time.toml`). The specification (protos and features) is the
@@ -63,6 +63,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded` | the in-process runtime (kernel) |
 | `angzarr-component-serve` | serves one component, or its upcaster, from a business program of its own, to the coordinator beside it |
 | `angzarr-component-serve-app` | test-only: the example shop, whose five components, and two upcasters, are a program each |
+| `angzarr-component-serve-deadline-app` | test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-app` | starts an application written in Rust, with the usual choices made |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
@@ -71,6 +72,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-scheduler` | alarms for an application: the scheduler aggregate, its list, its clock and its delivery |
 | `angzarr-scheduler-app` | test-only: an application with alarms, the policy that sets them and the tests that run it |
 | `angzarr-scheduler-shop-app` | test-only: the aggregates of that application, which take the scheduler's fact |
+| `angzarr-scheduler-pod` | the `angzarr-scheduler-pod` program: the alarms of a distributed application, in a pod of their own |
 | `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |
 | `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
 | `angzarr-scenario-tags` | test-only: the scenario tags of a spec tier, and the check that each still holds |
@@ -157,6 +159,12 @@ NetworkPolicy closes the ports.
 coordinator. Before you hold one with a debugger, set `restartHung: false` for its component
 (`deploy/chart/values.yaml`).
 
+**Alarms are switched on by one value**, `scheduler: true`, which adds a pod of their own,
+`agg-scheduler`. Make its database and the Secret `agg-scheduler-store` first, and upgrade
+an application that runs already with `migrate=true`. How a policy sets an alarm, and an
+aggregate takes it, is in [the scheduler's page](docs/intent/scheduler/scheduler-design.md),
+and is the same in one program and in many.
+
 **What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
 the files of the tables, in the write-ahead log, in the log's archive and in backups. A
 plain `VACUUM` may leave some of them. To be rid of them, run this on the component's
@@ -178,7 +186,6 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 - *Serve an ingester.* The program that serves a component refuses one. It refuses an
   aggregate too that brings its upcaster within its own program: an upcaster is a program
   beside it, `upcaster:` in the chart.
-- *Alarms.* The scheduler cannot run in it.
 - *Tell a subscriber what another copy recorded.* With `replicas` above 1 for an
   aggregate, one hears only what the copy that it reached has recorded. Keep one copy of
   an aggregate that has subscribers, or read as well. Handlers miss nothing: they hear by

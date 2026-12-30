@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+// The shop's policy that sets alarms.
+package shop.deadline.v1;
+
+import "io/angzarr/scheduler/v1/scheduler.proto";
+import "io/angzarr/v1/options.proto";
+import "shop/v1/shop.proto";
+
+// An order that is to be paid by an instant is told once that is reached.
+message Deadline {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-deadline"
+    policy: {}
+  };
+  message Follows {
+    shop.v1.PaymentAwaited payment_awaited = 1;
+  }
+  message Sends {
+    io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1;
+  }
+}

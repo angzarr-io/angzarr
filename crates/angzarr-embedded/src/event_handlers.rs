@@ -29,6 +29,7 @@
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -50,6 +51,7 @@ use futures_util::FutureExt as _;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::feeds::Keeping;
 use super::handle::Kernel;
+use super::log;
 use super::misconfigured::Misconfigured;
 use super::outbox_measures::Measured;
 use super::publish::{Publishing, PUBLISHER};
@@ -100,7 +102,7 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 
     /// [`Hub::stop`]. Whoever asks waits for the one end, and finishes it where
     /// another was dropped at it.
-    fn stop(&self) -> BoxFuture<'static, ()>;
+    fn stop(&self) -> BoxFuture<'static, usize>;
 }
 
 /// A handler, and the hub that runs it.
@@ -137,8 +139,8 @@ struct Running<S: Store + Delete + DeadLetterStore + 'static> {
 /// Where `H` is.
 pub(crate) enum State<H> {
     Runs(H),
-    /// Its end, once it is stopped.
-    Ends(Shared<BoxFuture<'static, ()>>),
+    /// Its end, once it is stopped: on how many streams it left something.
+    Ends(Shared<BoxFuture<'static, usize>>),
 }
 
 impl<S: Store + Delete + DeadLetterStore + 'static> Running<S> {
@@ -233,7 +235,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Runs for Running<S> {
         self.cutting.fire();
     }
 
-    fn stop(&self) -> BoxFuture<'static, ()> {
+    fn stop(&self) -> BoxFuture<'static, usize> {
         stopped(&self.hub, |on| Box::pin(on.hub.stop()))
     }
 }
@@ -253,10 +255,10 @@ pub(crate) fn asked_of<H, T>(
 /// What runs in `state` stopped by `stop`, if it runs yet: its end, as of [`Runs::stop`].
 pub(crate) fn stopped<H>(
     state: &Mutex<State<H>>,
-    stop: impl FnOnce(H) -> BoxFuture<'static, ()>,
-) -> BoxFuture<'static, ()> {
+    stop: impl FnOnce(H) -> BoxFuture<'static, usize>,
+) -> BoxFuture<'static, usize> {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    let ends = match std::mem::replace(&mut *state, State::Ends(now(()).shared())) {
+    let ends = match std::mem::replace(&mut *state, State::Ends(now(0).shared())) {
         State::Runs(on) => stop(on).shared(),
         State::Ends(ends) => ends,
     };
@@ -367,6 +369,10 @@ pub struct EventHandlers {
     /// What they have yet to do, for a collection of measures.
     measured: Option<Measured>,
     time: Arc<dyn Time>,
+    /// The store, by the host's name for it.
+    store: String,
+    /// The log has what a stop left ([`log::left_at_stop`]).
+    told: AtomicBool,
 }
 
 impl EventHandlers {
@@ -482,6 +488,8 @@ impl EventHandlers {
             disconnect,
             disconnected,
             time,
+            store: store.name().to_string(),
+            told: AtomicBool::new(false),
         }
     }
 
@@ -509,6 +517,8 @@ impl EventHandlers {
     /// more is begun where `within` is zero. A step whose logic blocks its thread
     /// is cut off once that comes back.
     ///
+    /// What it leaves is in the log, in one line ([`crate::log`]) `[proposed]`.
+    ///
     /// Dropped before its end, it is finished by the next; two at once end
     /// together.
     pub async fn shutdown(&self, within: impl Into<TimeLimit>) {
@@ -520,8 +530,14 @@ impl EventHandlers {
         }
         // Whatever ended the wait, what runs now had its time.
         self.running.iter().for_each(|(_, runs)| runs.cut());
-        for (_, runs) in &self.running {
-            runs.stop().await;
+        let (mut streams, mut handlers) = (0, Vec::new());
+        for (name, runs) in &self.running {
+            let left = runs.stop().await;
+            streams += left;
+            handlers.extend((left > 0).then_some(name.as_str()));
+        }
+        if streams > 0 && !self.told.swap(true, Ordering::Relaxed) {
+            log::left_at_stop(&self.store, streams, &handlers.join(", "));
         }
         self.disconnected.clone().await;
         if let Some(measured) = &self.measured {

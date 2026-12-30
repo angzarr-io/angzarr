@@ -7,7 +7,9 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_ports::migrate::Migrations as _;
 use angzarr_embedded::{Backoff, SignedDuration, StoreError, Time};
 use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
-use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
+use angzarr_store_postgres::{
+    PostgresConnections, PostgresSchema, PostgresStore, PostgresTables, Settings,
+};
 use coded_diagnostic::Report;
 
 use crate::error::{AppError, Told};
@@ -49,7 +51,7 @@ async fn asked<T>(
                 tracing::warn!(why = %Told(&why), "the database is waited for");
             }
             Err(StoreError::MigrationsPending { pending }) => {
-                return Err(Report::of(&AppError::MigrationsPending { pending }));
+                return Err(Report::of(&AppError::migrations_pending(pending)));
             }
             Err(error) => return Err(Report::of(&error)),
         }
@@ -63,6 +65,11 @@ pub async fn opened(pool: &PgPool, time: Arc<dyn Time>) -> Result<Arc<PostgresSt
     let connections = PostgresConnections::new(pool.clone(), Arc::clone(&time));
     let open = async || PostgresStore::open(connections.clone(), Settings::default()).await;
     asked(&*time, open).await.map(Arc::new)
+}
+
+/// Tables of a component's own in the database of `pool`.
+pub fn tables(pool: &PgPool, time: Arc<dyn Time>) -> PostgresTables {
+    PostgresTables::on(PostgresConnections::new(pool.clone(), time))
 }
 
 /// `pool` closed, or left as it is `within` that time: a connection whose database does

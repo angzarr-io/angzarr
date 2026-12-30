@@ -5,7 +5,7 @@
 use angzarr_embedded::v1::RuntimeCondition;
 
 use crate::callers::says;
-use crate::program::{health, until};
+use crate::program::{Program, health, until};
 use crate::world::{Broker, World};
 
 const COMPONENT: &str = "angzarr-component-liveness";
@@ -50,19 +50,25 @@ async fn whoever_runs_a_program_that_hangs_is_told_which() {
     .await;
     told(true, true, true).await;
 
-    world.process("order").hangs(true);
+    hangs(world.process("order"), true);
     told(false, true, false).await;
-    world.process("order").hangs(false);
+    hangs(world.process("order"), false);
     told(true, true, true).await;
     world.callers.orders(1, "lamp", 1).await;
 
-    upcaster.hangs(true);
+    hangs(&upcaster, true);
     told(true, false, true).await;
     assert_eq!(says(at, away).await, Some(true));
     world.callers.orders(2, "lamp", 1).await;
-    upcaster.hangs(false);
+    hangs(&upcaster, false);
     told(true, true, true).await;
     assert_eq!(world.reserved("lamp", 2).await, [1, 1]);
     drop(upcaster);
     world.close().await;
+}
+
+/// `program` held by the system where it stands, or, not `held`, going on: it answers
+/// nothing and its connections stay open, as those of a program that hangs.
+fn hangs(program: &Program, held: bool) {
+    program.signalled(if held { libc::SIGSTOP } else { libc::SIGCONT });
 }

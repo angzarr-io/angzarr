@@ -36,16 +36,16 @@ FROM builder AS dependencies
 COPY --from=manifests /src/ ./
 RUN cargo fetch --locked
 
-# ---- The example shop (crates/angzarr-component-serve-app): its programs.
+# ---- The example shop (crates/angzarr-component-serve-app, and -deadline-app): its programs.
 FROM dependencies AS shop-deps
-RUN cargo build --release --locked --package angzarr-component-serve-app --bins
+RUN cargo build --release --locked --package angzarr-component-serve-app --package angzarr-component-serve-deadline-app --bins
 
 FROM shop-deps AS shop-build
 COPY . .
 # Newer than the empty files that were compiled in their place, or cargo would take
 # those for them.
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
+    && cargo build --release --locked --offline --package angzarr-component-serve-app --package angzarr-component-serve-deadline-app --bins
 
 # ---- The coordinator (crates/angzarr-coordinator-app), one program for every kind.
 # With COORDINATOR_FEATURES=delete it deletes streams for good, on request: that image has
@@ -60,6 +60,15 @@ COPY . .
 RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked --offline --package angzarr-coordinator-app --bins --features "$COORDINATOR_FEATURES"
 
+# ---- The scheduler (crates/angzarr-scheduler-pod): a coordinator with it inside.
+FROM dependencies AS scheduler-deps
+RUN cargo build --release --locked --package angzarr-scheduler-pod --bins
+
+FROM scheduler-deps AS scheduler-build
+COPY . .
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --release --locked --offline --package angzarr-scheduler-pod --bins
+
 # ---- What a program runs on: glibc, libgcc and the certificates, and no shell.
 # The user is a number, by which Kubernetes sees that it is not root.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
@@ -68,6 +77,10 @@ USER 65532:65532
 FROM runtime AS coordinator
 COPY --from=coordinator-build /src/target/release/angzarr-coordinator /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/angzarr-coordinator"]
+
+FROM runtime AS scheduler-pod
+COPY --from=scheduler-build /src/target/release/angzarr-scheduler-pod /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/angzarr-scheduler-pod"]
 
 FROM runtime AS shop-agg-order
 COPY --from=shop-build /src/target/release/agg-order /usr/local/bin/
@@ -80,6 +93,10 @@ ENTRYPOINT ["/usr/local/bin/agg-order-upcaster"]
 FROM runtime AS shop-agg-stock
 COPY --from=shop-build /src/target/release/agg-stock /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/agg-stock"]
+
+FROM runtime AS shop-policy-order-deadline
+COPY --from=shop-build /src/target/release/policy-order-deadline /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/policy-order-deadline"]
 
 FROM runtime AS shop-policy-order-stock
 COPY --from=shop-build /src/target/release/policy-order-stock /usr/local/bin/

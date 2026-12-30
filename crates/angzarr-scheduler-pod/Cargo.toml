@@ -1,0 +1,49 @@
+[package]
+name = "angzarr-scheduler-pod"
+version = "0.1.0"
+description = "The program `angzarr-scheduler-pod`: the alarms of a distributed application, angzarr-scheduler's components with the coordinator around them, in one program."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+# `server`: the program's tests (tests/it), over Postgres, off by default so that `just
+# test` needs no container engine; `just test-postgres` starts one and turns it on.
+[features]
+server = []
+
+[dependencies]
+# The coordinator's program, which the scheduler's components are inside.
+angzarr-coordinator-app = { path = "../angzarr-coordinator-app" }
+# The components, and their clock.
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+# The registry that they are put into, and the stop that a clock is run until.
+angzarr-embedded = { path = "../angzarr-embedded" }
+# An error of theirs as the program tells it.
+coded-diagnostic.workspace = true
+# The clock's alerts, which the program writes to its log.
+tracing.workspace = true
+
+[dev-dependencies]
+# The application that alarms go to, served to the program under test over gRPC: its
+# aggregates, the policy that sets an order's alarm, and its streams in memory.
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
+angzarr-scheduler-app = { path = "../angzarr-scheduler-app" }
+angzarr-scheduler-shop-app = { path = "../angzarr-scheduler-shop-app" }
+# The scheduler's stream read as a client reads it.
+angzarr-store-remote = { path = "../angzarr-store-remote" }
+# A database of a test's own.
+angzarr-store-postgres = { path = "../angzarr-store-postgres" }
+# The programs that a test starts and stops (angzarr-coordinator-app's tests/it).
+libc.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+tonic-health = "0.14"
+
+[lints]
+workspace = true

@@ -547,6 +547,15 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// The runtime's conditions, those of the host in place of new ones
+    /// ([`RuntimeConditions::starting`]): for a server that is bound, and says that the
+    /// application starts, before its store is there to build one of. After
+    /// [`AppBuilder::host`], which brings those of a process attached to.
+    pub fn conditions(mut self, conditions: RuntimeConditions) -> AppBuilder<R> {
+        self.conditions = conditions;
+        self
+    }
+
     /// The runtime's own conditions (decision 14.164), shared: what the
     /// host hands its server's health before it binds
     /// (angzarr-coordinator-grpc's `Server::runtime`), so the runtime's
