@@ -35,7 +35,9 @@
 //! With the dead letter the ingester forgets the fact's id, and at no other end of it. A
 //! running ingester does so in the stream's turn: a fact that is on its way to its aggregate
 //! once more is waited for, and one that is recorded then is not thrown out. Another
-//! copy's try is not seen.
+//! copy's try is not seen. It takes two writes. Cut off between them it is an error, and the
+//! ingester is past the fact; what waits behind that is sent once the dead letter is thrown out
+//! again or put back, or at the look for what waits.
 //!
 //! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
 //! and no operator's act.
@@ -59,6 +61,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use crate::error::cover_text;
+use crate::event_handlers::Runs;
 use crate::handle::catch_up::{ended, stopped};
 use crate::log;
 use crate::route::spec_coded;
@@ -69,7 +72,7 @@ use crate::{
 };
 use angzarr_ports::buffer::fact_of;
 use angzarr_ports::trace::Untraced;
-use angzarr_ports::{FailedEvent, Mark, Pending, Write};
+use angzarr_ports::{FailedEvent, Mark, Pending, Touched, Write};
 use tracing::Instrument as _;
 
 /// How many dead letters a page holds unless fewer are asked for, and at most: each
@@ -283,6 +286,12 @@ where
     store.discard(letter.id, true).await.map_err(unavailable)
 }
 
+/// An ingester that `runs`, past a fact whose dead letter is there still, goes on with what
+/// waits on `stream`: the throw-out that had it go past was cut off, and told nobody.
+fn goes_on(runs: &dyn Runs, stream: &Cover) {
+    runs.told(Touched::at(stream.clone(), 0));
+}
+
 /// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
 pub(crate) async fn on(
     store: &impl DeadLetterStore,
@@ -402,6 +411,9 @@ impl Kernel {
         let Some(runs) = runs else {
             return given_up(store, &letter).await;
         };
+        if letter.behind {
+            goes_on(&*runs, &letter.stream);
+        }
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
         let sequence = letter.event.plain_sequence();
         let asks = self.memory().gives_up(letter);
@@ -565,6 +577,9 @@ where
             };
         };
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
+        if letter.behind && letter.kind == ComponentKind::Ingester {
+            goes_on(&*runs, &letter.stream);
+        }
         let past = letter.sequence + 1;
         let turned = loop {
             let Some(asked) = runs.put_back(&stream, letter.sequence) else {
