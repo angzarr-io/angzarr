@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::EventPage;
 use angzarr_ports::buffer::{
-    forgotten_at_once, key_of, numbered, slice, unknown, FactKey, Ids, Line, Place, TakeIn, TakenIn,
+    forgotten_at_once, id_of, numbered, slice, unknown, Ids, Line, Place, TakeIn, TakenIn,
 };
 use angzarr_ports::import::ImportPlan;
 use angzarr_ports::{
@@ -128,26 +128,21 @@ fn facts_of(line: StreamRef<'_>, from: u64, to: Option<u64>) -> SelectStatement 
 }
 
 /// A `seen_facts` row's key.
-const SEEN: [SeenFacts; 3] = [SeenFacts::Domain, SeenFacts::Type, SeenFacts::FactId];
+const SEEN: [SeenFacts; 2] = [SeenFacts::Domain, SeenFacts::FactId];
 
-/// `known`, a row for each, unless `ingester` knows it. Rows `(type, fact_id)`: those that
+/// `known`, a row for each, unless `ingester` knows it. Rows `(fact_id)`: those that
 /// were new.
-fn learn_facts<'k>(
-    ingester: &str,
-    known: impl Iterator<Item = &'k FactKey>,
-    at: Timestamp,
-) -> Built {
+fn learn_facts<'k>(ingester: &str, known: impl Iterator<Item = &'k Uuid>, at: Timestamp) -> Built {
     let mut insert = Query::insert()
         .into_table(SeenFacts::Table)
         .columns(SEEN.into_iter().chain([SeenFacts::SeenAt]))
         .on_conflict(OnConflict::columns(SEEN).do_nothing().to_owned())
-        .returning(Query::returning().columns([SeenFacts::Type, SeenFacts::FactId]))
+        .returning(Query::returning().column(SeenFacts::FactId))
         .to_owned();
     for fact in known {
-        let values: [SimpleExpr; 4] = [
+        let values: [SimpleExpr; 3] = [
             ingester.into(),
-            fact.type_name.as_str().into(),
-            fact.id.as_bytes().to_vec().into(),
+            fact.as_bytes().to_vec().into(),
             rows::nanos(at).into(),
         ];
         insert.values(values)?;
@@ -156,19 +151,14 @@ fn learn_facts<'k>(
 }
 
 /// The `seen_facts` rows of `ingester`'s that are one of `known`.
-fn seen_of(ingester: &str, known: &[FactKey]) -> Condition {
-    let one = |fact: &FactKey| {
-        Cond::all()
-            .add(Expr::col(SeenFacts::Type).eq(fact.type_name.as_str()))
-            .add(Expr::col(SeenFacts::FactId).eq(fact.id.as_bytes().to_vec()))
-    };
-    let any = known.iter().map(one).fold(Cond::any(), Condition::add);
+fn seen_of(ingester: &str, known: &[Uuid]) -> Condition {
+    let ids = known.iter().map(|id| id.as_bytes().to_vec());
     Cond::all()
         .add(Expr::col(SeenFacts::Domain).eq(ingester))
-        .add(any)
+        .add(Expr::col(SeenFacts::FactId).is_in(ids))
 }
 
-fn forget_facts(ingester: &str, known: &[FactKey]) -> DeleteStatement {
+fn forget_facts(ingester: &str, known: &[Uuid]) -> DeleteStatement {
     Query::delete()
         .from_table(SeenFacts::Table)
         .cond_where(seen_of(ingester, known))
@@ -193,7 +183,7 @@ fn forget_old(ingester: &str, before: Timestamp, limit: usize) -> DeleteStatemen
         .to_owned()
 }
 
-/// Rows `(domain, type, fact_id, seen_at)`: what every ingester knows, in order.
+/// Rows `(domain, fact_id, seen_at)`: what every ingester knows, in order.
 fn export_facts_seen() -> SelectStatement {
     Query::select()
         .columns(SEEN)
@@ -290,23 +280,23 @@ async fn put<S: Session + ?Sized>(
     Ok(())
 }
 
-/// The keys of `lines` that `ingester` did not know, and now does, and some that are old gone.
+/// The ids of `lines` that `ingester` did not know, and now does, and some that are old gone.
 /// They are asked for in one order, whoever hands them in, or two could wait for each other.
 async fn learn<S: Session + ?Sized>(
     on: &mut S,
     ingester: &str,
     lines: &[Line<'_>],
     ids: Ids,
-) -> Result<BTreeSet<FactKey>, StoreError> {
+) -> Result<BTreeSet<Uuid>, StoreError> {
     let facts = lines.iter().flat_map(|line| line.facts);
-    let known: BTreeSet<FactKey> = facts.filter_map(key_of).collect();
-    let known: Vec<FactKey> = known.into_iter().collect();
+    let known: BTreeSet<Uuid> = facts.filter_map(id_of).collect();
+    let known: Vec<Uuid> = known.into_iter().collect();
     let mut new = BTreeSet::new();
     for chunk in known.chunks(INSERT_CHUNK) {
         let learnt = learn_facts(ingester, chunk.iter(), ids.at);
         let learnt = learnt.map_err(S::Dialect::unbuildable)?;
         for row in on.rows(learnt).await? {
-            new.insert(fact_key(&row, 0).map_err(S::Dialect::unavailable)?);
+            new.insert(fact_id(&row, 0).map_err(S::Dialect::unavailable)?);
         }
     }
     if let (Some(before), false) = (ids.forget_before, new.is_empty()) {
@@ -316,13 +306,8 @@ async fn learn<S: Session + ?Sized>(
     Ok(new)
 }
 
-/// The key in columns `at` and the one after it.
-fn fact_key(row: &impl Stored, at: usize) -> Result<FactKey, sqlx::Error> {
-    let id = Uuid::from_slice(&row.bytes(at + 1)?);
-    Ok(FactKey {
-        type_name: row.text(at)?,
-        id: id.map_err(|e| sqlx::Error::Decode(e.into()))?,
-    })
+fn fact_id(row: &impl Stored, at: usize) -> Result<Uuid, sqlx::Error> {
+    Uuid::from_slice(&row.bytes(at)?).map_err(|e| sqlx::Error::Decode(e.into()))
 }
 
 /// That `ingester` knows the fact in `event`, a stored page, no more; nothing, of a page
@@ -336,7 +321,7 @@ pub(crate) async fn forget<S: Session + ?Sized>(
     ingester: &str,
     event: &[u8],
 ) -> Result<(), StoreError> {
-    let known = EventPage::decode(event).ok().as_ref().and_then(key_of);
+    let known = EventPage::decode(event).ok().as_ref().and_then(id_of);
     match known {
         Some(known) => on.execute(forget_facts(ingester, &[known])).await.map(drop),
         None => Ok(()),
@@ -364,7 +349,7 @@ pub async fn take_in<S: Session + ?Sized>(
         });
     };
     let mut new = learn(on, ingester, lines, ids).await?;
-    let learnt: Vec<FactKey> = new.iter().cloned().collect();
+    let learnt: Vec<Uuid> = new.iter().copied().collect();
     let (facts, outcomes) = unknown(lines, &mut new);
     let mut own: Vec<_> = (lines.iter().zip(&facts).enumerate())
         .map(|(at, (line, facts))| {
@@ -373,7 +358,7 @@ pub async fn take_in<S: Session + ?Sized>(
         })
         .filter(|(_, line)| place.is_some() || !line.facts.is_empty())
         .collect();
-    // In one order, as the keys are.
+    // In one order, as the ids are.
     own.sort_by_key(|(_, line)| line.stream);
     let mut saved = Vec::with_capacity(own.len());
     for (at, line) in own {
@@ -467,8 +452,8 @@ pub(crate) async fn export_seen<S: Session + ?Sized>(
         let row: &_ = row;
         Ok(ExportRow::SeenFact(SeenFact {
             ingester: Stored::text(row, 0)?,
-            fact: fact_key(row, 1)?,
-            at: rows::instant(Stored::number(row, 3)?),
+            fact: fact_id(row, 1)?,
+            at: rows::instant(Stored::number(row, 2)?),
         }))
     };
     let seen: Result<Vec<_>, _> = rows.iter().map(seen).collect();

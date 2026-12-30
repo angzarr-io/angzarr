@@ -203,6 +203,17 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
     assert!(unkeyed.as_coded().is_none());
 }
 
+/// Why: a generated client's failure is what a component answered or the client refused
+/// itself, coded already. Were it none of a coordinator's answers, whoever tells failures
+/// apart by [`KernelError::as_coded`](super::KernelError::as_coded) would find no reason in
+/// any of an ingester's.
+#[test]
+fn a_failure_that_was_coded_already_is_answered_as_it_is() {
+    let coded = angzarr_proto::CodedError::unhandled();
+    let error = super::KernelError::Router(coded.clone());
+    assert_eq!(error.as_coded(), Some(coded));
+}
+
 /// Every kernel error the spec keys, on `stream`, with the status its key
 /// travels with.
 fn spec_keyed(

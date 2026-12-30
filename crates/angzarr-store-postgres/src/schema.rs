@@ -36,7 +36,7 @@ pub(crate) const MADE: [&str; 27] = [
     "outbox(hearer domain edition root sequence recorded_at)",
     "positions(domain edition root handler next starts start_until)",
     "runtime_state(kind domain edition root component since)",
-    "seen_facts(domain type fact_id seen_at)",
+    "seen_facts(domain fact_id seen_at)",
     "snapshots(domain edition root snapshot wire payload_format)",
     "store_identity(id identity)",
     "wire_stamp(id newest)",

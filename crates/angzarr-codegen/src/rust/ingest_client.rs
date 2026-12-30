@@ -84,7 +84,8 @@ pub(super) fn items(
             }
 
             /// The same client, each of its calls given up after `limit`: 30 seconds
-            /// until given.
+            /// until given. What it handed in may be saved all the same: send it again with
+            /// the same id.
             pub fn within(self, limit: impl Into<#root::TimeLimit>) -> Self {
                 #name(self.0.within(limit))
             }

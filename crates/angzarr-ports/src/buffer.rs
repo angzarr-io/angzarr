@@ -11,9 +11,10 @@
 //! ([`crate::outbox::step`]): sent, with the position that moves past it; failed, into its
 //! dead letter, the only copy from then on.
 //!
-//! **What came in is known for a while** (`ingesters.md` §3): the [`FactKey`] of each fact is
-//! written with it and outlives it, never with any of its content. A fact whose key the
-//! ingester has is not taken in again, whichever line it is for. The key goes with age
+//! **What came in is known for a while** (`ingesters.md` §3): the id of each fact is
+//! written with it and outlives it, never with any of its content. A fact whose id the
+//! ingester has is not taken in again, whichever line it is for and whatever its type, for an
+//! aggregate knows a repeat by the id alone too. The id goes with age
 //! ([`Ids`]), and with the fact's dead letter when that is thrown out
 //! ([`DeadLetterStore::discard`](crate::DeadLetterStore::discard)).
 
@@ -60,24 +61,16 @@ pub struct Place<'a> {
     pub through: &'a [u8],
 }
 
-/// What an ingester knows a fact by: its type, by full name, and its id. Two facts of two
-/// types from one record may share the record's id.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct FactKey {
-    pub type_name: String,
-    pub id: Uuid,
-}
-
-/// The time that facts are taken in at, and how old a key may get, by the caller's clock.
+/// The time that facts are taken in at, and how old an id may get, by the caller's clock.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Ids {
     pub at: Timestamp,
-    /// The ingester's keys of before this go, a few in each write that adds one, the oldest
-    /// first. None: every key is kept for ever.
+    /// The ingester's ids of before this go, a few in each write that adds one, the oldest
+    /// first. None: every id is kept for ever.
     pub forget_before: Option<Timestamp>,
 }
 
-/// How many old keys go in a write that adds `added`: more than it adds, or they would never
+/// How many old ids go in a write that adds `added`: more than it adds, or they would never
 /// be gone, and few enough that no ingester waits for them.
 pub fn forgotten_at_once(added: usize) -> usize {
     2 * added + 64
@@ -91,7 +84,7 @@ pub enum TakenIn {
         /// Each line that got any, with its new facts, as a write says of a stream's events.
         touched: Vec<Touched>,
         /// Of each fact, line by line as they were handed in: `Applied`, it was taken in now,
-        /// or `Duplicate`, its key was known, or came before in the same call.
+        /// or `Duplicate`, its id was known, or came before in the same call.
         outcomes: Vec<DeliveryOutcome>,
     },
     /// Nothing is: the feed stands elsewhere, or nothing was ever taken in.
@@ -107,8 +100,8 @@ pub trait Buffer: MaybeSend + MaybeSync {
     /// still stands at [`Place::held`]. Of two copies that hand in at one place, one has
     /// [`TakenIn::Moved`].
     ///
-    /// The key of each fact is saved in that write too. A fact whose key the ingester has is
-    /// left out, and the feed's place moves on all the same: of two calls with one key at one
+    /// The id of each fact is saved in that write too. A fact whose id the ingester has is
+    /// left out, and the feed's place moves on all the same: of two calls with one id at one
     /// moment, one takes the fact in. A fact without an id is always new.
     fn take_in(
         &self,
@@ -248,26 +241,20 @@ pub fn fact_of(page: &EventPage) -> Option<RejectedFact> {
     RejectedFact::decode(&event.value[..]).ok()
 }
 
-/// What the ingester knows the fact in `page` by; none, if it has no id.
-pub fn key_of(page: &EventPage) -> Option<FactKey> {
-    let fact = fact_of(page)?.fact?.page?;
-    let type_url = fact.payload.unwrap_or_default().type_url;
-    let type_name = type_url.rsplit('/').next().unwrap_or_default();
-    Some(FactKey {
-        type_name: type_name.to_string(),
-        id: Uuid::try_from(&fact.fact_id?).ok()?,
-    })
+/// The id of the fact in `page`; none, if it has none.
+pub fn id_of(page: &EventPage) -> Option<Uuid> {
+    Uuid::try_from(&fact_of(page)?.fact?.page?.fact_id?).ok()
 }
 
 /// What `lines` hold that is `new`, each line's facts by themselves, and what became of each
-/// fact. A key is taken out of `new` by the first fact that has it.
+/// fact. An id is taken out of `new` by the first fact that has it.
 pub fn unknown(
     lines: &[Line<'_>],
-    new: &mut BTreeSet<FactKey>,
+    new: &mut BTreeSet<Uuid>,
 ) -> (Vec<Vec<EventPage>>, Vec<DeliveryOutcome>) {
     let mut outcomes = Vec::new();
     let mut is_new = |fact: &&EventPage| {
-        let new = key_of(fact).is_none_or(|key| new.remove(&key));
+        let new = id_of(fact).is_none_or(|id| new.remove(&id));
         outcomes.push(match new {
             true => DeliveryOutcome::Applied,
             false => DeliveryOutcome::Duplicate,

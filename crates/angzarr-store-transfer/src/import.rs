@@ -9,7 +9,6 @@ use std::io::BufRead;
 use angzarr_ports::angzarr_proto::v1::{
     ComponentKind, Cover, DiagnosticList, EventPage, Snapshot, Uuid,
 };
-use angzarr_ports::buffer::FactKey;
 use angzarr_ports::{
     Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, SeenFact,
     StoredInstant, StreamRef, Suspended, Suspension, Timestamp, Why,
@@ -352,10 +351,7 @@ impl<'p> Decoder<'p> {
                 let id = angzarr_ports::Uuid::try_from(&id);
                 ImportRow::SeenFact(SeenFact {
                     ingester: s.ingester.clone(),
-                    fact: FactKey {
-                        type_name: s.type_name.clone(),
-                        id: id.map_err(|e| unparsable(line, e.to_string()))?,
-                    },
+                    fact: id.map_err(|e| unparsable(line, e.to_string()))?,
                     at: self.instant(&s.at, line)?,
                 })
             }

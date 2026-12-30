@@ -142,7 +142,7 @@ each dead letter as it was, and keeps the last id given. Why each failed becomes
 
 Migration 0030 adds the ingesters' buffer (angzarr-ports' `Buffer`): `feeds`, a row for
 each line that ever got a fact, with the number of its next one and where its feed stands,
-`buffered_facts`, the facts that wait to be sent, and `seen_facts`, the type and the id of
+`buffered_facts`, the facts that wait to be sent, and `seen_facts`, the id of
 each fact that came in. All begin empty.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as

@@ -29,9 +29,9 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Hearer,
-    Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef, Touched,
-    Uuid, Why, Write, Written,
+    Backoff, BoxFuture, Cause, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower,
+    Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef,
+    Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -529,6 +529,8 @@ pub(crate) struct Ledger {
     pub(crate) untraced: bool,
     /// Nobody tells the other copies of what is saved for it.
     pub(crate) looked_after: bool,
+    /// Where it waits on the ledger of this root cannot be read.
+    pub(crate) hidden: Mutex<Option<u8>>,
 }
 
 /// The aggregate the handler does not read.
@@ -570,6 +572,7 @@ impl Ledger {
             one_a_call: false,
             untraced: false,
             looked_after: false,
+            hidden: Mutex::default(),
         }
     }
 
@@ -896,6 +899,13 @@ impl Handler for Ledger {
         stream: &'a StreamKey,
     ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
         Box::pin(async move {
+            if locked(&self.hidden).is_some_and(|root| *stream.cover() == ledger(root)) {
+                let cause = Cause::new("bus-test-damaged-row", []);
+                return Err(StoreError::dead_letter_unreadable(
+                    stream.cover().clone(),
+                    cause,
+                ));
+            }
             let (handler, stream) = (COMPONENT, stream.at());
             let stands = self.disk.position(PositionKey { handler, stream }).await?;
             Ok(Some(stands))

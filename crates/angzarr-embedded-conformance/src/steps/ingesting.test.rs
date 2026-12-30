@@ -23,9 +23,9 @@ use angzarr_embedded::v1::{
     component_descriptor, AngzarrDeadLetter, AngzarrReason, ComponentDescriptor, DeliveryOutcome,
     IngesterDescriptor, ReferenceBook, RejectedFact,
 };
-use angzarr_embedded::{IngesterCalls, Kernel, Registry, Settings, StoreError, Which};
+use angzarr_embedded::{Kernel, Registry, Settings, StoreError, Which};
 use angzarr_proto_transport_distributed::v1::{
-    FeedCursor, IngestRequest, IngestService as _, PositionRequest,
+    FeedCursor, IngestRequest, IngestService, PositionRequest,
 };
 use file_system::{Fs as _, Mode, Perms, Rooted};
 
@@ -67,6 +67,8 @@ pub(crate) struct Ingesting {
     /// The proto that declares one, and why no code was generated from it, if none was.
     declared: String,
     generated: Option<Result<(), String>>,
+    /// The account that the scenario's transfer credits.
+    credited: String,
     /// Where the aggregate hangs, if it does.
     hold: Option<Arc<Hold>>,
 }
@@ -150,7 +152,7 @@ fn request(w: &Coordinator, facts: Vec<ReferenceBook>, through: &str) -> IngestR
     }
 }
 
-async fn ingest(calls: IngesterCalls, request: IngestRequest) -> Told {
+async fn ingest(calls: impl IngestService, request: IngestRequest) -> Told {
     let answer = calls.ingest(&request, Deadline::NONE).await?;
     Ok(answer.outcomes().collect())
 }
@@ -163,7 +165,7 @@ impl IngesterClient for Program {
 }
 
 /// Its coordinator, in the scenario's App.
-fn calls(w: &mut Coordinator) -> IngesterCalls {
+fn calls(w: &mut Coordinator) -> impl IngestService + use<> {
     let name = w.apps.ingesting.name.clone();
     let app = Arc::clone(&w.started().app);
     app.ingester(&name).expect("an ingester")
@@ -533,31 +535,47 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2594
     given(
-        r#"^a transfer "tr_7" that gives one fact that an account was debited and one that another was credited, both with the id "tr_7"$"#,
-        |w, _| {
+        r#"^a transfer "tr_7" that gives one fact that account "acc-1" was debited and one that account "([\w-]+)" was credited$"#,
+        |w, c| {
+            w.apps.ingesting.credited = c.text(0).to_string();
             for fact in ["AccountDebited", "AccountCredited"] {
                 has_ingester(w, "PaymentFeed", ("payment", fact));
             }
             done()
         },
     ),
-    when(r#"^"PaymentFeed" hands them in together$"#, |w, _| {
-        let [from, to] = ["acc-1", "acc-2"].map(|account| w.cover("payment", account));
-        let facts = vec![
-            w.fact(&from, "AccountDebited", "tr_7"),
-            w.fact(&to, "AccountCredited", "tr_7"),
-        ];
-        hands_in(w, facts, "tr_7");
-        done()
-    }),
-    then(
-        r"^both are recorded, each in its own account's stream$",
+    when(
+        r#"^"PaymentFeed" hands them in one after the other, both with the id "tr_7"$"#,
         |w, _| {
-            assert_eq!(w.apps.ingesting.answered(), [DeliveryOutcome::Applied; 2]);
+            let from = w.cover("payment", "acc-1");
+            let debit = w.fact(&from, "AccountDebited", "tr_7");
+            hands_in(w, vec![debit], "tr_7 debit");
+            credits(w, "tr_7");
+            done()
+        },
+    ),
+    then(
+        r"^it is told that the first was taken in and the second was there already, and only the debit is recorded$",
+        |w, _| {
+            let [Ok(first), Ok(second)] = &w.apps.ingesting.told[..] else {
+                panic!("two answers: {:?}", w.apps.ingesting.told);
+            };
+            let told = [&first[..], &second[..]];
             assert_eq!(
-                ["acc-1", "acc-2"].map(|account| recorded(w, account)),
-                [1, 1]
+                told,
+                [[DeliveryOutcome::Applied], [DeliveryOutcome::Duplicate]]
             );
+            assert_eq!([1, 2].map(|n| recorded(w, &format!("acc-{n}"))), [1, 0]);
+            done()
+        },
+    ),
+    then(
+        r"^once it hands the credit in with an id of its own, that is recorded too$",
+        |w, _| {
+            credits(w, "tr_7:to");
+            assert_eq!(w.apps.ingesting.answered(), [DeliveryOutcome::Applied]);
+            let both = [1, 2].map(|n| recorded(w, &format!("acc-{n}")));
+            assert_eq!(both.iter().sum::<usize>(), 2, "{both:?}");
             done()
         },
     ),
@@ -863,6 +881,42 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2595
+    given(
+        r#"^an ingester whose source is a webhook, and dead letter 41 of "PaymentFeed" holds the fact of "pi_1", on which aggregate "payment" fails, and payment "pi_2" of the same account waits behind it$"#,
+        |w, _| {
+            w.apps.ingesting.is_webhook = true;
+            fails_on(w, "acc-1");
+            let facts = ["pi_1", "pi_2"].map(|id| settled(w, id, "acc-1"));
+            hands_in(w, facts.to_vec(), "");
+            let letter = the_letter(w);
+            holds(w, &letter, ("payment", "acc-1"));
+            w.dlq.numbered(41, letter.id);
+            w.business("payment").turns_away(None);
+            assert_eq!(recorded(w, "acc-1"), 0);
+            done()
+        },
+    ),
+    then(
+        r#"^"pi_1" is in no dead letter and is never recorded, and "pi_2" is recorded$"#,
+        |w, _| {
+            assert_eq!(w.dlq.thrown_out, Some(Ok(())));
+            w.quiet();
+            assert_eq!(w.letters(), []);
+            assert_eq!(recorded(w, "acc-1"), 1);
+            let last = w.business("payment").delivered().pop();
+            let last = format!("{:?}", last.expect("sent"));
+            assert!(last.contains("pi_2"), "{last}");
+            done()
+        },
+    ),
+    then(r#"^"pi_1" may be handed in again$"#, |w, _| {
+        let facts = vec![settled(w, "pi_1", "acc-1")];
+        hands_in(w, facts, "");
+        assert_eq!(w.apps.ingesting.answered(), [DeliveryOutcome::Applied]);
+        assert_eq!(recorded(w, "acc-1"), 2);
+        done()
+    }),
     // C-2593
     given(
         r#"^the fact of "pi_3" was for an account's stream that was ended, and is in a dead letter of "PaymentFeed"$"#,
@@ -1012,6 +1066,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 fn holds_name(bytes: &[u8]) -> bool {
     let name = PAYEE.as_bytes();
     bytes.windows(name.len()).any(|seen| seen == name)
+}
+
+/// The transfer's credit handed in, known by `id`.
+fn credits(w: &mut Coordinator, id: &str) {
+    let account = w.apps.ingesting.credited.clone();
+    let account = w.cover("payment", &account);
+    let credit = w.fact(&account, "AccountCredited", id);
+    hands_in(w, vec![credit], id);
 }
 
 /// An operator throws out the one dead letter.

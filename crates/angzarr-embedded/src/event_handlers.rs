@@ -57,6 +57,7 @@ use super::outbox_measures::Measured;
 use super::publish::{Publishing, PUBLISHER};
 use super::settings::Settings;
 use super::sources::Sources;
+use super::taken_by_none;
 use super::trace_steps;
 
 /// How many streams one handler works on at once.
@@ -466,7 +467,13 @@ impl EventHandlers {
         };
         let connections = (running.iter()).flat_map(|(name, runs)| keeping.of(name, runs));
         let connections = connections.map(|kept| spawned(on.spawn, kept));
-        let disconnected = join_all(connections.collect::<Vec<_>>()).map(drop);
+        let mut beside: Vec<_> = connections.collect();
+        if !kernel.registry().catalog().ingesters().is_empty() {
+            let tells = taken_by_none::tell(kernel.clone(), Arc::clone(store));
+            let tells = first(Box::pin(tells), Box::pin(stop.fired()));
+            beside.push(spawned(on.spawn, Box::pin(tells)));
+        }
+        let disconnected = join_all(beside).map(drop);
         let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
         let disconnected = disconnected.shared();
         if let Some(publishing) = Publishing::of(kernel, store, on) {

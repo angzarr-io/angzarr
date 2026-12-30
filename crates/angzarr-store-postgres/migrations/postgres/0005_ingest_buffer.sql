@@ -31,17 +31,16 @@ CREATE TABLE buffered_facts (
     PRIMARY KEY (domain, edition, root, sequence)
 );
 
--- What an ingester knows of the facts that came in: a fact's type, by full name, and its id,
+-- What an ingester knows of the facts that came in: the id of each, whatever its type,
 -- and nothing of its content. Written with the fact, and there after it is sent. `seen_at`
 -- is when it was taken in, in nanoseconds since the epoch by the host's clock: the oldest go,
 -- by the index. Of two calls that hand in one fact, the later waits for the row here, and
 -- finds it known.
 CREATE TABLE seen_facts (
     domain TEXT COLLATE "C" NOT NULL,
-    type TEXT COLLATE "C" NOT NULL,
     fact_id BYTEA NOT NULL,
     seen_at BIGINT NOT NULL,
-    PRIMARY KEY (domain, type, fact_id)
+    PRIMARY KEY (domain, fact_id)
 );
 CREATE INDEX seen_facts_by_age ON seen_facts (domain, seen_at);
 

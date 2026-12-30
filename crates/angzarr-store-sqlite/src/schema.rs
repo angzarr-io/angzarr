@@ -121,7 +121,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 13] = [
         "runtime_state",
         &["kind", "domain", "edition", "root", "component", "since"],
     ),
-    ("seen_facts", &["domain", "type", "fact_id", "seen_at"]),
+    ("seen_facts", &["domain", "fact_id", "seen_at"]),
     (
         "snapshots",
         &["domain", "edition", "root", "snapshot", "wire"],

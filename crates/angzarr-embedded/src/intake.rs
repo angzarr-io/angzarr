@@ -17,8 +17,9 @@ use crate::markup::{decode_message, DomainMessage};
 
 /// An ingester's coordinator for its author's own tests, which its generated client is
 /// made over: it takes in what is handed in, and keeps where each feed stands, in memory.
-/// Nothing is sent on. It knows a fact by its type and its id: one that it has taken in
-/// already is answered DUPLICATE, whichever stream it names, and not taken in again.
+/// Nothing is sent on. It knows a fact by its id alone: one that it has taken in
+/// already is answered DUPLICATE, whatever its type and whichever stream it names, and not
+/// taken in again.
 ///
 /// ```
 /// use angzarr_embedded::testing::Intake;
@@ -38,8 +39,8 @@ pub struct Intake(Arc<Mutex<Taken>>);
 struct Taken {
     positions: BTreeMap<String, FeedCursor>,
     facts: Vec<ReferenceBook>,
-    /// The type and the id of each of `facts`.
-    known: BTreeSet<(String, Vec<u8>)>,
+    /// The id of each of `facts`.
+    known: BTreeSet<Vec<u8>>,
     away: bool,
 }
 
@@ -171,14 +172,14 @@ impl Taken {
     }
 }
 
-/// The type and the id that the fact of `page` is known by.
-fn known_by(page: &FactPage) -> Option<(String, Vec<u8>)> {
+/// The id that the fact of `page` is known by.
+fn known_by(page: &FactPage) -> Option<Vec<u8>> {
     let said = match &page.provenance {
         Some(Provenance::External(origin)) => Some(external_fact_id(&origin.external_id)),
         _ => None,
     };
     let id: Uuid = page.fact_id.clone().or(said)?;
-    Some((page.payload.as_ref()?.type_url.clone(), id.value.to_vec()))
+    Some(id.value.to_vec())
 }
 
 impl IngestService for Intake {

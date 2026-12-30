@@ -211,8 +211,8 @@ fn nothing_is_read_or_confirmed_while_the_coordinator_is_away() {
 
 /// Why (C-2590, C-2594; ruling 785): a source may tell a record again for another stream,
 /// where its aggregate cannot know it, and the author must be able to hear of it: it is
-/// Ok, for the source may forget the record, and the feed must get past it. Two facts of
-/// two types are two, though one record gave them one id.
+/// Ok, for the source may forget the record, and the feed must get past it. Another type
+/// makes it no other fact: an aggregate would drop the second, and nobody would hear of it.
 #[test]
 fn a_repeat_is_said_to_be_one_whichever_stream_it_names_and_moves_the_feed_on() {
     let intake = Intake::new();
@@ -230,6 +230,9 @@ fn a_repeat_is_said_to_be_one_whichever_stream_it_names_and_moves_the_feed_on() 
 
     let hand_in = client(&intake).hand_in().to(payment());
     let another = block_on_ready(hand_in.fact(Opened("p1"), "pi_1"));
+    assert_eq!(another.unwrap(), DeliveryOutcome::Duplicate);
+    let hand_in = client(&intake).hand_in().to(payment());
+    let another = block_on_ready(hand_in.fact(Opened("p1"), "pi_1:opened"));
     assert_eq!(another.unwrap(), DeliveryOutcome::Applied);
 }
 

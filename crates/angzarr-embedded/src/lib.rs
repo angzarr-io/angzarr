@@ -160,6 +160,7 @@ mod store;
 mod stream;
 mod suspension;
 mod sync;
+mod taken_by_none;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod trace_steps;
@@ -304,7 +305,6 @@ pub use handle::{
     DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
-pub use ingesters::IngesterCalls;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};

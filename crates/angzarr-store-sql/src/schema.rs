@@ -113,7 +113,6 @@ pub enum BufferedFacts {
 pub enum SeenFacts {
     Table,
     Domain,
-    Type,
     FactId,
     SeenAt,
 }

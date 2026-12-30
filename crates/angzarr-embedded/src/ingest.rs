@@ -61,7 +61,8 @@ impl IngestClient {
     }
 
     /// The same client, each of its calls given up after `limit`: 30 seconds until
-    /// given.
+    /// given. Whoever answers the calls gives them up. What was handed in may be saved all
+    /// the same: send it again with the same id.
     pub fn within(self, limit: impl Into<TimeLimit>) -> IngestClient {
         let limit = limit.into();
         IngestClient { limit, ..self }
@@ -297,8 +298,9 @@ impl HandIn<'_> {
     /// type marks. Refused here, while the source still has the record, if the id is
     /// empty, or there is none and those parts are all empty.
     ///
-    /// APPLIED, it is saved; DUPLICATE, the ingester has taken in one of its type with
-    /// this id before, whichever stream it names now, and only the place is saved.
+    /// APPLIED, it is saved; DUPLICATE, the ingester has taken in one with
+    /// this id before, whatever its type and whichever stream it names now, and only the
+    /// place is saved.
     pub async fn fact<M: DomainMessage>(
         self,
         message: M,

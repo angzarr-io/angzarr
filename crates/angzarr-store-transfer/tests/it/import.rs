@@ -9,7 +9,6 @@ use angzarr_ports::angzarr_proto::v1::{
     meta_event, Cover, EventMeta, EventPage, FactOrigin, MetaEvent, Sequence, Snapshot, StreamEnded,
 };
 use angzarr_ports::angzarr_proto::Any;
-use angzarr_ports::buffer::FactKey;
 use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
@@ -231,10 +230,7 @@ async fn a_moved_store_has_its_ingesters_places_and_the_facts_that_wait() {
         line(None, 3, 1),
         ImportRow::SeenFact(SeenFact {
             ingester: "feeder".to_string(),
-            fact: FactKey {
-                type_name: "bank.v1.RecordDebited".to_string(),
-                id: uuid(7),
-            },
+            fact: uuid(7),
             at: Timestamp::constant(5, 6),
         }),
     ];

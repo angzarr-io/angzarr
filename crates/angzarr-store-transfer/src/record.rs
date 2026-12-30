@@ -126,14 +126,12 @@ pub struct FactRecord {
     pub fact: Value,
 }
 
-/// That an ingester knows a fact, by its type's full name and its id (a `UUID` in proto3
+/// That an ingester knows a fact, by its id (a `UUID` in proto3
 /// JSON), and since when (`Timestamp`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeenFactRecord {
     pub ingester: String,
-    #[serde(rename = "type")]
-    pub type_name: String,
     pub id: Value,
     pub at: Value,
 }

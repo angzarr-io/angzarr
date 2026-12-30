@@ -35,37 +35,6 @@ use super::route::{spec_coded, verdict};
 use super::wire::WireError;
 use super::{DiagnosticToWire as _, WireTime};
 
-/// The calls of one ingester's program, answered by its coordinator in this process. A clone
-/// is the same coordinator.
-#[derive(Clone)]
-pub struct IngesterCalls(Arc<dyn IngestService>);
-
-impl IngesterCalls {
-    /// `calls` as an ingester's coordinator: a host's, which hands them on to
-    /// [`Kernel::ingester`]'s.
-    pub fn new(calls: impl IngestService + 'static) -> IngesterCalls {
-        IngesterCalls(Arc::new(calls))
-    }
-}
-
-impl IngestService for IngesterCalls {
-    fn position<'a>(
-        &'a self,
-        request: &'a PositionRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<PositionResponse, CodedError>> {
-        self.0.position(request, deadline)
-    }
-
-    fn ingest<'a>(
-        &'a self,
-        request: &'a IngestRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<IngestResponse, CodedError>> {
-        self.0.ingest(request, deadline)
-    }
-}
-
 impl Kernel {
     /// What the program of the ingester registered as `name` hands its facts in to, taken in
     /// by `store`. They are sent on by the handlers that this kernel started over it
@@ -75,7 +44,11 @@ impl Kernel {
     /// # Errors
     ///
     /// [`Misconfigured::UnknownComponent`] where no ingester is registered so.
-    pub fn ingester<S>(&self, store: &Arc<S>, name: &str) -> Result<IngesterCalls, Misconfigured>
+    pub fn ingester<S>(
+        &self,
+        store: &Arc<S>,
+        name: &str,
+    ) -> Result<impl IngestService + Clone + use<S>, Misconfigured>
     where
         S: Store + Buffer + 'static,
     {
@@ -83,12 +56,12 @@ impl Kernel {
         let sends = sends.ok_or_else(|| Misconfigured::UnknownComponent {
             component: name.to_string(),
         })?;
-        Ok(IngesterCalls::new(TakesIn {
+        Ok(TakesIn {
             kernel: self.clone(),
             store: Arc::clone(store),
             name: name.to_string(),
             sends,
-        }))
+        })
     }
 }
 
@@ -98,6 +71,17 @@ struct TakesIn<S> {
     store: Arc<S>,
     name: String,
     sends: Vec<String>,
+}
+
+impl<S> Clone for TakesIn<S> {
+    fn clone(&self) -> Self {
+        TakesIn {
+            kernel: self.kernel.clone(),
+            store: Arc::clone(&self.store),
+            name: self.name.clone(),
+            sends: self.sends.clone(),
+        }
+    }
 }
 
 /// The facts of one line of a call, and which of the call's they are.

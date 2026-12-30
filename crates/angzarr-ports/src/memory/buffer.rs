@@ -5,11 +5,10 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventPage};
 
-use crate::buffer::{
-    forgotten_at_once, key_of, numbered, unknown, FactKey, Ids, Line, TakeIn, TakenIn,
-};
+use crate::buffer::{forgotten_at_once, id_of, numbered, unknown, Ids, Line, TakeIn, TakenIn};
 use crate::notify::Touched;
 use crate::outbox::Entries;
 use crate::store::{ExportRow, SeenFact};
@@ -31,7 +30,7 @@ pub(super) struct Buffered {
     feeds: BTreeMap<Key, Feed>,
     facts: BTreeMap<Key, BTreeMap<u64, EventPage>>,
     /// What each ingester knows, and since when.
-    seen: BTreeMap<(String, FactKey), Timestamp>,
+    seen: BTreeMap<(String, Uuid), Timestamp>,
 }
 
 impl Buffered {
@@ -63,12 +62,12 @@ impl Buffered {
         }
     }
 
-    /// The keys of `lines` that were not known, and now are; and some that are old go.
-    fn learn(&mut self, lines: &[Line<'_>], ids: Ids) -> BTreeSet<FactKey> {
+    /// The ids of `lines` that were not known, and now are; and some that are old go.
+    fn learn(&mut self, lines: &[Line<'_>], ids: Ids) -> BTreeSet<Uuid> {
         let mut new = BTreeSet::new();
         for line in lines {
-            for known in line.facts.iter().filter_map(key_of) {
-                let place = (line.stream.aggregate.to_string(), known.clone());
+            for known in line.facts.iter().filter_map(id_of) {
+                let place = (line.stream.aggregate.to_string(), known);
                 if let Entry::Vacant(place) = self.seen.entry(place) {
                     place.insert(ids.at);
                     new.insert(known);
@@ -89,12 +88,12 @@ impl Buffered {
     }
 
     /// `ingester` knows `fact` no more.
-    pub(super) fn forget(&mut self, ingester: &str, fact: FactKey) {
+    pub(super) fn forget(&mut self, ingester: &str, fact: Uuid) {
         self.seen.remove(&(ingester.to_string(), fact));
     }
 
     pub(super) fn put_seen(&mut self, seen: &SeenFact) {
-        let place = (seen.ingester.clone(), seen.fact.clone());
+        let place = (seen.ingester.clone(), seen.fact);
         self.seen.insert(place, seen.at);
     }
 
@@ -103,7 +102,7 @@ impl Buffered {
         self.seen.iter().map(|((ingester, fact), at)| {
             ExportRow::SeenFact(SeenFact {
                 ingester: ingester.clone(),
-                fact: fact.clone(),
+                fact: *fact,
                 at: *at,
             })
         })

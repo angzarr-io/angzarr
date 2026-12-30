@@ -358,13 +358,15 @@ impl KernelError {
         Some(super::route::spec_coded(key, flat_args(self)))
     }
 
-    /// The store's and the upcaster sidecar's failures, which the
+    /// What another component answered, or a client of this one's own, coded already; and
+    /// the store's and the upcaster sidecar's failures, which the
     /// coordinator answers under its own keys: their own codes are
     /// angzarr-ports' and the kernel's, a level below the condition the
     /// coordinator reports.
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
         match self {
             KernelError::Store(error) => Some(error.coded()),
+            KernelError::Router(coded) => Some(coded.clone()),
             KernelError::Upcast {
                 stream,
                 error: error @ UpcastError::Unavailable { .. },

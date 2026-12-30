@@ -148,7 +148,7 @@ async fn old_ids_go_a_few_at_a_time() {
     run(
         &path,
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) \
-         INSERT INTO seen_facts SELECT 'feeder', 't', randomblob(16), i FROM n",
+         INSERT INTO seen_facts SELECT 'feeder', randomblob(16), i FROM n",
     )
     .await;
     let ids = Ids {

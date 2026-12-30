@@ -307,6 +307,30 @@ impl Known {
         self.is_rooted.then(|| quote!(.naming(&message)?))
     }
 
+    /// What an ingester's `send` warns of, the likeliest mistake first.
+    fn warning(self) -> TokenStream {
+        let parts = self.is_marked.then(|| {
+            quote! {
+                /// - **Without an id**, two facts for one stream that are alike in the marked
+                ///   parts count as one, whatever their other fields hold.
+            }
+        });
+        quote! {
+            /// **WARNING: an id names one fact among all that this ingester hands in.**
+            /// Another under a known id is dropped, and only `Duplicate` says so:
+            /// - **Two feeds that both count from 1**: put the feed's name before the number,
+            ///   `"nl:1"` and `"de:1"`.
+            /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+            ///   `"tr_7:to"`.
+            /// - **A correction**: it needs an id of its own.
+            #parts
+            ///
+            /// The ids are kept for 30 days unless the host says otherwise, one that names a
+            /// person too. A repeat after that is sent again, and only an aggregate that has
+            /// recorded it in this stream still knows it.
+        }
+    }
+
     /// What `send` says of the id.
     fn doc(self) -> &'static str {
         match self.is_marked {
@@ -511,20 +535,20 @@ fn send(component: &Component, input: &Input, called: &Called) -> TokenStream {
 fn hand_in(known: Known) -> TokenStream {
     let root = root();
     let (id, naming, doc) = (known.id(), known.naming(), known.doc());
+    let warning = known.warning();
     quote! {
         #[doc = #doc]
         /// Once it is `Ok` the source may forget the record, and the place of its feed is
         /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
-        /// it after that. `Duplicate`: the ingester has taken in one of this type with this
-        /// id before, whichever stream it names now, and it is not recorded again.
+        /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+        /// whatever its type and whichever stream it names now, and this one is not recorded.
         ///
-        /// **WARNING: two facts of this type from one record need two ids.** With one id
-        /// the second is taken for a repeat and never recorded. Facts of two types may
-        /// share an id.
+        #warning
         ///
         /// A field that it must have and that nobody gave is an error naming it, and
-        /// nothing is saved. After any other error it may have been: of a feed, ask for the
-        /// feed again; else sending again under the same id is safe.
+        /// nothing is saved. After any other error it may have been, as after a call given
+        /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+        /// feed, ask for the feed again; else send again with the same id.
         pub async fn send(
             self,
             id: #id,

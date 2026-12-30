@@ -86,14 +86,14 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, discard_unopened, end_unopened, known_edition,
     list_dead_letters, put_back_unopened, resume_unopened, CatchUp, CatchUpBehind, CatchUpError,
-    DeadLetterStore, EventStore, Failure, Handled, IngesterCalls, Kernel, KernelError,
-    Misconfigured, Observed, PutBack, Registry, Scope, Settings, StateCache, StoreError, StreamRef,
-    Suspension, Time, TimeLimit, Which,
+    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Observed,
+    PutBack, Registry, Scope, Settings, StateCache, StoreError, StreamRef, Suspension, Time,
+    TimeLimit, Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
+    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse, IngestService,
     ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use coded_diagnostic::Report;
@@ -439,7 +439,8 @@ impl<R: Stores> App<R> {
     /// ([`Kernel::ingester`]), in the store of `key`: the ingester's client is made with
     /// it. Each call passes the door, as a client's does: the ingester has room for as many
     /// ([`AppBuilder::calls_at_once`](crate::AppBuilder::calls_at_once)), and once the
-    /// application stops, nothing more is taken in.
+    /// application stops, nothing more is taken in. A call that is not answered by its
+    /// deadline is given up; what it handed in may be saved all the same.
     ///
     /// # Errors
     ///
@@ -448,7 +449,7 @@ impl<R: Stores> App<R> {
         self: &Arc<Self>,
         key: &R::Key,
         name: &str,
-    ) -> Result<IngesterCalls, Misconfigured>
+    ) -> Result<impl IngestService + Clone + use<R>, Misconfigured>
     where
         R: 'static,
         R::Key: 'static,
@@ -1036,7 +1037,10 @@ impl<R: Stores<Key = ()>> App<R> {
     }
 
     /// [`App::ingester_in`] the one store.
-    pub fn ingester(self: &Arc<Self>, name: &str) -> Result<IngesterCalls, Misconfigured>
+    pub fn ingester(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<impl IngestService + Clone + use<R>, Misconfigured>
     where
         R: 'static,
     {

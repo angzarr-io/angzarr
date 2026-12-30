@@ -272,7 +272,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// what could not be read; `failures` how many attempts failed in a row
     /// before this one, and the tries of this one. Told once an attempt, an operator's
     /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
-    /// here.
+    /// here. Told too of a stream that is looked after and cannot be read
+    /// ([`Handler::waits_at`]), as many attempts as can be having failed.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
     }

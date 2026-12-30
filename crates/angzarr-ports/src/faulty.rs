@@ -241,10 +241,10 @@ impl<S> Default for Script<S> {
 }
 
 /// `written`, once `late` has ended.
-async fn late_after(
-    written: Result<Written, StoreError>,
+async fn late_after<T>(
+    written: Result<T, StoreError>,
     late: Option<crate::BoxFuture<'static, ()>>,
-) -> Result<Written, StoreError> {
+) -> Result<T, StoreError> {
     if let Some(until) = late {
         until.await;
     }
@@ -356,7 +356,8 @@ impl<S> FaultyStore<S> {
         });
     }
 
-    /// The next write is answered once `until` has ended, and lands before: whoever
+    /// The next write, or next call of a [`Buffer`] that takes facts in or says where a
+    /// feed stands, is answered once `until` has ended, and lands before: whoever
     /// is told of a commit may be done with it before its writer goes on.
     pub fn answer_late(&self, until: impl std::future::Future<Output = ()> + Send + 'static) {
         self.script().late = Some(Box::pin(until));
@@ -603,8 +604,9 @@ impl<S: EventStore> FaultyStore<S> {
 impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
     async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
         self.interleave(At::TakeIn);
+        let late = self.script().late.take();
         let lost = judged(self.next_fault(), Cover::default(), 0)?;
-        let taken = self.inner.take_in(taking, ids).await?;
+        let taken = late_after(self.inner.take_in(taking, ids).await, late).await?;
         match lost {
             true => Err(unavailable()),
             false => Ok(taken),
@@ -612,10 +614,11 @@ impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
     }
 
     async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        let late = self.script().late.take();
         if let Some(error) = self.read_fails() {
             return Err(error);
         }
-        self.inner.feed_place(line).await
+        late_after(self.inner.feed_place(line).await, late).await
     }
 
     async fn buffered_facts(

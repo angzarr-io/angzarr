@@ -135,6 +135,11 @@
 //!   ([`SUBSCRIPTION`]), the store ([`STORE_NAME`]) and why ([`REASON`], [`ERROR`]);
 //!   at warn for the few quick tries to make it again, and at error from then on.
 //!
+//! - the facts that wait for an aggregate that the program does not have, nor knows to be
+//!   elsewhere, or that takes them no more (angzarr-project's `ingesters.md` §5): at warn
+//!   under [`BUS`], once at a start, naming the ingester ([`SUBSCRIPTION`]), the store
+//!   ([`STORE_NAME`]), the aggregate (`aggregate`) and how many wait for it (`waiting`).
+//!
 //! - an event that raised an alert since what it needs was away, and waits no more
 //!   (`angzarr_bus::Report::Released`; BUS-AWAY-002), whatever the host's report
 //!   callback does with it: at info under [`BUS`], naming the handler
@@ -221,7 +226,8 @@ pub const CONTENTION: &str = "angzarr_embedded::contention";
 /// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of what an event handler tells: of an event that failed or no longer
-/// waits, that it is suspended, and of a dead letter put back by its age.
+/// waits, that it is suspended, of a dead letter put back by its age, and of facts that
+/// nobody takes.
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of an operator's act.
 pub const ACTS: &str = "angzarr_embedded::acts";
@@ -1033,6 +1039,21 @@ pub(crate) fn measures_unread(store: &str, failure: &StoreError) {
         reason = %failure.code(),
         error = %failure,
         "the measures of what waits for the handlers cannot be read: the last ones are told for an hour",
+    );
+}
+
+/// `waiting` facts of `ingester`'s, in the store that the host names `store`, are for
+/// `aggregate`, which nobody here has, or which takes them no more: at warn under [`BUS`],
+/// once at each start.
+pub(crate) fn taken_by_none(store: &str, ingester: &str, (aggregate, waiting): (&str, u64)) {
+    tracing::warn!(
+        target: BUS,
+        parent: None,
+        subscription = %ingester,
+        store = %store,
+        aggregate = %aggregate,
+        waiting,
+        "facts wait for an aggregate that is neither in this program nor known to be elsewhere, or takes them no more: bring it back",
     );
 }
 

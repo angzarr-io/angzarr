@@ -5,15 +5,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::buffer::Buffer as _;
+use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_embedded::v1::{component_descriptor::Kind, fact_page, ReferenceBook};
 use angzarr_embedded::v1::{ComponentDescriptor, FactOrigin, FactPage};
 use angzarr_embedded::v1::{DeliveryOutcome, FactDescriptor, IngesterDescriptor};
-use angzarr_embedded::{IngesterCalls, Misconfigured, Registry};
+use angzarr_embedded::{Misconfigured, Registry, Timestamp};
 use angzarr_proto_transport_distributed::v1::{
-    FeedCursor, IngestRequest, IngestService as _, PositionRequest,
+    FeedCursor, IngestRequest, IngestService, PositionRequest,
 };
 
 use super::super::app::tests::fixtures::{any, cover, decided, descriptor, MET, VERSION};
@@ -132,12 +134,83 @@ async fn an_ingester_of_the_application_hands_in_through_its_door() {
     assert_eq!(asked.key, "ANGZARR_REASON_COMPONENT_STOPPED");
 }
 
-async fn stands(calls: &IngesterCalls) -> Result<String, CodedError> {
+async fn stands(calls: &impl IngestService) -> Result<String, CodedError> {
     let feed = "payments-0".to_string();
     let asked = PositionRequest { feed };
     let answer = calls.position(&asked, Deadline::NONE).await;
     let at = answer?.position.unwrap_or_default().cursor;
     Ok(String::from_utf8(at.to_vec()).expect("text"))
+}
+
+/// `call` answered though its store never does, once `clock` has reached the call's `limit`
+/// and `begun` has ended.
+async fn given_up<T: std::fmt::Debug>(
+    call: impl std::future::Future<Output = Result<T, CodedError>>,
+    (clock, limit): (&ManualClock, Duration),
+    begun: impl std::future::Future<Output = ()>,
+) -> String {
+    let ends = clock.elapsed() + limit;
+    let time_passes = async {
+        begun.await;
+        while !clock.wakes().contains(&ends) {
+            tokio::task::yield_now().await;
+        }
+        clock.advance_ending(limit);
+    };
+    let both = async { tokio::join!(call, time_passes) };
+    let answered = tokio::time::timeout(SAFETY_NET, both).await;
+    let (answer, ()) = answered.expect("it is given up");
+    answer.expect_err("nobody answered").key
+}
+
+/// Why: whoever stops waiting must hear of it in one program too, for nothing stands between
+/// that would give the call up: a webhook would hang with its store. The fact may be saved
+/// all the same, and sent again with the same id it is known.
+#[tokio::test]
+async fn a_call_is_given_up_at_its_limit_and_may_be_made_again_with_the_same_id() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    let clock = ManualClock::new();
+    let app = App::builder(Arc::clone(&store), registry(), Arc::clone(&clock));
+    let app = app.spawn_on(crate::counted::current()).start().await;
+    let app = Arc::new(app.expect("the app starts"));
+    let calls = app.ingester(INGESTER).expect("an ingester");
+    let hangs = || {
+        let (open, hangs) = tokio::sync::oneshot::channel::<()>();
+        store.answer_late(async move {
+            let _ = hangs.await;
+        });
+        open
+    };
+    let limit = Deadline::within(LIMIT);
+    let passed = CodedError::deadline_passed(Timestamp::UNIX_EPOCH).key;
+
+    let _asked = hangs();
+    let asked = PositionRequest {
+        feed: "payments-0".to_string(),
+    };
+    let asked = calls.position(&asked, limit);
+    let asked = given_up(asked, (&clock, LIMIT), std::future::ready(())).await;
+    assert_eq!(asked, passed);
+
+    let open = hangs();
+    let of_no_feed = IngestRequest {
+        feed: String::new(),
+        through: None,
+        ..settled(1, None)
+    };
+    let saved = async {
+        while store.inner().buffer_backlog(&[INGESTER]).await.unwrap()[0].entries == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let handed_in = calls.ingest(&of_no_feed, limit);
+    let handed_in = given_up(handed_in, (&clock, LIMIT), saved).await;
+    assert_eq!(handed_in, passed);
+    drop(open);
+    let again = calls.ingest(&of_no_feed, Deadline::NONE).await;
+    let again: Vec<_> = again.expect("answered").outcomes().collect();
+    assert_eq!(again, [DeliveryOutcome::Duplicate]);
 }
 
 /// Why: a name that no ingester has is a mistake of the host's, told as it wires the

@@ -303,7 +303,7 @@ const PINNED: [(&str, &str); 30] = [
     ),
     (
         "0030_ingest_buffer.sql",
-        "0355173f03191d878fadfab3d7efa57fc44fac51efe388b02d7147b3da670ec0e3035250153979f9f5f55992a69fbe01",
+        "588223b6a569cae36c5fb08f8e86a61eef68544a961a8095a349acc32fb60b32c37e6fdd45c443cf3d767a1817a4bbca",
     ),
 ];
 

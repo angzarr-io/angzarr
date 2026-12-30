@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::time::Timestamp;
+use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, Snapshot};
 
-use crate::buffer::FactKey;
 use crate::error::StoreError;
 use crate::outbox::Entries;
 use crate::runtime_store::{Suspended, Suspension};
@@ -194,7 +194,7 @@ struct Gathered {
     outbox: BTreeSet<Entry>,
     feeds: BTreeMap<Key, Feed>,
     facts: Facts,
-    seen_facts: BTreeMap<(String, FactKey), Timestamp>,
+    seen_facts: BTreeMap<(String, Uuid), Timestamp>,
     suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
 }
@@ -299,11 +299,10 @@ impl Gathered {
                 }
             }
             ImportRow::SeenFact(SeenFact { ingester, fact, at }) => {
-                let place = (ingester.clone(), fact.clone());
+                let place = (ingester.clone(), *fact);
                 if self.seen_facts.insert(place, *at).is_some() {
                     let of = Suspension::of_aggregate(ingester, ingester).scope();
-                    let place = format!("{} {}", fact.type_name, fact.id);
-                    return twice(&of, "seen-fact", &place);
+                    return twice(&of, "seen-fact", &fact.to_string());
                 }
             }
             ImportRow::Suspension(Suspended { suspension, since }) => {

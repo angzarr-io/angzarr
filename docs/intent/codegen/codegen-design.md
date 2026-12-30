@@ -105,8 +105,8 @@ An **ingester** has none. Its author writes any program, such as a web server or
 like, and angzarr calls nothing of it. The generator makes the client that it hands its facts in by, to its own coordinator: a function for each fact
 that the declaration names, in the form of an aggregate's client, and none for anything else. Done means saved, with the
 coordinator; the aggregate records it after that, so the answer holds no events. It says whether the fact was taken in or was known:
-the ingester keeps the ids that came in, for a while and by the fact's type, and a repeat is not recorded again, whichever stream it names now.
-**Two facts of one type from one record need two ids**: with one, the second is taken for a repeat. Two kinds of source:
+the ingester keeps the ids that came in, for a while, and a repeat is not recorded again, whichever stream it names now.
+**Two facts from one record need two ids**, whatever their types: with one, the second is taken for a repeat. Two kinds of source:
 - **One that keeps its own place**, as a webhook's sender does: `bank.record_paid(order).cents(100).send("t-1")`.
 - **One read by position** is a **feed**, asked for by its name, which says where it stands. The place that it moves on to is said
   before the fact, `statement.at(number).record_paid(order).cents(100).send("t-1")`, and both are saved, or neither.

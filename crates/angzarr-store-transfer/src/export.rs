@@ -172,7 +172,7 @@ fn row_at(row: &ExportRow) -> RowAt {
             return RowAt {
                 kind: "seen-fact",
                 stream: seen.ingester.clone(),
-                place: format!("{} {}", seen.fact.type_name, seen.fact.id),
+                place: seen.fact.to_string(),
             }
         }
         ExportRow::Suspension(Suspended { suspension, .. }) => {
@@ -296,8 +296,7 @@ impl<'p> Writer<'p> {
             }),
             ExportRow::SeenFact(seen) => Record::SeenFact(SeenFactRecord {
                 ingester: seen.ingester.clone(),
-                type_name: seen.fact.type_name.clone(),
-                id: self.json(&self.uuid, &Uuid::from(seen.fact.id).encode_to_vec(), &at)?,
+                id: self.json(&self.uuid, &Uuid::from(seen.fact).encode_to_vec(), &at)?,
                 at: self.json(
                     &self.timestamp,
                     &prost_types::Timestamp::of(seen.at).encode_to_vec(),

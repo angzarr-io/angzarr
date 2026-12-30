@@ -8,21 +8,23 @@ use std::time::Duration;
 
 use angzarr_ports::buffer::Buffer as _;
 use angzarr_ports::faulty::{At, Fault};
-use angzarr_ports::{BoxFuture, SignedDuration};
+use angzarr_ports::{BoxFuture, EventStore as _, Mark, Pending, SignedDuration, StreamRef, Write};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::DeliveryOutcome::{self, Applied, Duplicate};
+use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
-    FeedCursor, IngestRequest, IngestResponse, IngestService as _, PositionRequest,
+    FeedCursor, IngestRequest, IngestResponse, IngestService, PositionRequest,
 };
 
-use super::direct_tests::{message, Does, World, HOUR};
+use super::direct_tests::{message, Does, World, HOUR, SHARED};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::Clock;
+use crate::testing::{block_on_ready, Logged};
 use crate::toys::{cover, fact};
 use crate::v1::{component_descriptor, AngzarrReason, ComponentDescriptor, IngesterDescriptor};
 use crate::v1::{ReferenceBook, Uuid};
-use crate::{CodedError, IngesterCalls, Registry, Settings, Timestamp};
+use crate::{CodedError, Kernel, Registry, Settings, Timestamp};
 
 const INGESTER: &str = "ingester-payments";
 const FEED: &str = "payments-0";
@@ -36,7 +38,11 @@ fn with_ingester() -> Registry {
         name: INGESTER.to_string(),
         rules_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Ingester(IngesterDescriptor {
-            sends: vec![NOTE.to_string(), "test.order.v1.Note".to_string()],
+            sends: vec![
+                NOTE.to_string(),
+                "test.order.v1.Note".to_string(),
+                SHARED.to_string(),
+            ],
         })),
     };
     let added = registry.described_ingester(descriptor);
@@ -49,7 +55,7 @@ fn world() -> World {
     World::over(with_ingester(), 2, [])
 }
 
-fn calls(world: &World) -> IngesterCalls {
+fn calls(world: &World) -> impl IngestService {
     let calls = world.kernel.ingester(&world.store, INGESTER);
     calls.expect("an ingester")
 }
@@ -65,9 +71,17 @@ fn place(at: &str) -> Option<FeedCursor> {
     })
 }
 
+/// The fact of `value` that any aggregate takes.
+fn ring(value: u64) -> Any {
+    Any {
+        type_url: format!("/{SHARED}"),
+        value: value.to_be_bytes().to_vec().into(),
+    }
+}
+
 /// `facts` of `feed`, which stood at `from` and stands at `to` after them.
 async fn of_feed(
-    calls: &IngesterCalls,
+    calls: &impl IngestService,
     (feed, from, to): (&str, &str, &str),
     facts: impl IntoIterator<Item = ReferenceBook>,
 ) -> Result<Vec<DeliveryOutcome>, CodedError> {
@@ -82,7 +96,7 @@ async fn of_feed(
 
 /// `facts` of a source that keeps its own place.
 async fn of_none(
-    calls: &IngesterCalls,
+    calls: &impl IngestService,
     facts: impl IntoIterator<Item = ReferenceBook>,
 ) -> Result<Vec<DeliveryOutcome>, CodedError> {
     of_feed(calls, ("", "", ""), facts).await
@@ -92,7 +106,7 @@ fn outcomes(answer: IngestResponse) -> Vec<DeliveryOutcome> {
     answer.outcomes().collect()
 }
 
-async fn stands(calls: &IngesterCalls, feed: &str) -> String {
+async fn stands(calls: &impl IngestService, feed: &str) -> String {
     let feed = feed.to_string();
     let asked = PositionRequest { feed };
     let answer = calls.position(&asked, Deadline::NONE).await.expect("told");
@@ -278,19 +292,29 @@ async fn each_fact_is_answered_in_its_place() {
     assert_eq!(answered, [Applied, Duplicate, Applied, Duplicate, Applied]);
 }
 
-/// Why (C-2594): a transfer is a debit and a credit, both known by its id. Were one the
-/// other's repeat, half of the money would be lost with nothing but an answer to tell of it.
+/// Why (C-2594): an aggregate knows a repeat by its id alone. Were the second of two types
+/// taken in, its program would be told that it is saved, and its stream would drop it: half of
+/// a transfer lost in silence. So the program hears it, for one stream as for two; under an id
+/// of its own the second is recorded.
 #[tokio::test(start_paused = true)]
-async fn two_facts_of_two_types_from_one_record_are_both_recorded() {
-    let world = world();
-    let calls = calls(&world);
-    let live = world.started().await;
-    let credit = fact(cover("order", 1), message("order", "Note", 9), "tr_7");
-    let taken = of_none(&calls, [paid(7, 9, "tr_7"), credit]).await;
-    assert_eq!(taken.expect("taken in"), [Applied, Applied]);
-    live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [9]);
-    assert_eq!(world.recorded("order", 1), [9]);
+async fn an_id_names_one_fact_whatever_its_type() {
+    let fee = |n, id| fact(cover("stock", n), ring(8), id);
+    for n in [7, 8] {
+        for feed in [FEED, ""] {
+            let world = world();
+            let calls = calls(&world);
+            let live = world.started().await;
+            let taken = of_feed(&calls, (feed, "", "p1"), [paid(7, 9, "tr_7")]).await;
+            assert_eq!(taken.expect("taken in"), [Applied]);
+            let taken = of_feed(&calls, (feed, "p1", "p2"), [fee(n, "tr_7")]).await;
+            assert_eq!(taken.expect("confirmed"), [Duplicate], "{n} {feed}");
+            let taken = of_feed(&calls, (feed, "p2", "p3"), [fee(n, "tr_7:fee")]).await;
+            assert_eq!(taken.expect("taken in"), [Applied]);
+            live.quiet().await;
+            assert_eq!(reached(&world), [9, 8]);
+            assert_eq!(world.letters(), []);
+        }
+    }
 }
 
 /// The days that have passed.
@@ -496,6 +520,62 @@ fn another(first: &World) -> World {
     other
 }
 
+/// Why: a release leaves an aggregate out while facts wait for it. Nobody can record them then,
+/// nor end the streams that they are for, and all that an operator would see is an ingester
+/// that stands still. The start says it, with everything that waits counted, and nothing of
+/// what waits for an aggregate elsewhere, nor what the ingester went on past.
+#[tokio::test(start_paused = true)]
+async fn a_start_tells_of_the_facts_that_no_aggregate_takes_any_more() {
+    let logged = Logged::new();
+    let _logs = tracing::dispatcher::set_default(&logged.dispatch());
+    let mut world = world();
+    let calls = calls(&world);
+    let live = world.started().await;
+    for n in [7, 11] {
+        world.desk.answers(&cover("stock", n), [fails_for_good()]);
+    }
+    let ended = over(AngzarrReason::StreamEnded);
+    world.desk.answers(&cover("stock", 9), [ended]);
+    let facts = [paid(9, 9, "pi_9"), paid(11, 11, "pi_11")];
+    of_none(&calls, facts).await.expect("confirmed");
+    let elsewhere = fact(cover("order", 1), message("order", "Note", 3), "pi_3");
+    let facts = [paid(7, 1, "pi_1"), paid(8, 2, "pi_2"), elsewhere];
+    let taken = of_feed(&calls, (FEED, "", "p3"), facts).await;
+    taken.expect("confirmed");
+    live.quiet().await;
+    live.handlers.shutdown(Duration::ZERO).await;
+    // More lines than are read at once, and more facts on one than are.
+    let many = (0..150).map(|n| paid(1_000 + n, 1, &format!("many_{n}")));
+    of_none(&calls, many).await.expect("confirmed");
+    let long = (0..250).map(|n| paid(7, 1, &format!("long_{n}")));
+    of_feed(&calls, ("payments-1", "", "p1"), long)
+        .await
+        .expect("confirmed");
+    let nobody = || {
+        logged
+            .of(crate::log::BUS)
+            .into_iter()
+            .filter(|line| line.field("waiting").is_some())
+    };
+    assert_eq!(nobody().count(), 0, "each has its aggregate");
+
+    let mut registry = with_ingester();
+    let order = crate::Remote::new(crate::toys::Elsewhere);
+    registry.remote("order", order).expect("registered");
+    let kernel = Kernel::new(Settings::new(registry));
+    world.kernel = kernel;
+    let live = world.started().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let told: Vec<_> = nobody().collect();
+    let [told] = &told[..] else {
+        panic!("one line: {told:?}");
+    };
+    assert_eq!(told.level, tracing::Level::WARN);
+    let fields = ["subscription", "aggregate", "waiting"].map(|name| told.field(name));
+    assert_eq!(fields, [Some(INGESTER), Some("stock"), Some("403")]);
+    live.handlers.shutdown(Duration::ZERO).await;
+}
+
 /// Why (C-2514): one copy confirmed the record and is gone for good. Its source has
 /// forgotten it, and a feed that brings nothing more tells nobody of it.
 #[tokio::test(start_paused = true)]
@@ -646,6 +726,73 @@ async fn the_only_copy_of_a_fact_cannot_be_thrown_out() {
     let args = ["id", "component"].map(|name| &*refused.args[name]);
     assert_eq!(args, [&*id.to_string(), INGESTER]);
     assert_eq!(crate::toys::one_letter(world.store.inner()), before);
+}
+
+/// Why (C-2595, 753): where the source keeps its own place no feed waits, so an operator may
+/// give up a fact that nothing will ever record, say one that anybody posted to a webhook. It
+/// must not hold up for ever what came after it for its stream, nor its own id: it goes with
+/// what it was the only copy of, whether or not the ingester runs.
+#[tokio::test(start_paused = true)]
+async fn without_a_feed_a_fact_can_be_given_up_and_those_behind_it_go_on() {
+    for runs in [true, false] {
+        let world = world();
+        let calls = calls(&world);
+        let live = world.started().await;
+        world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+        let facts = [paid(7, 3, "pi_3"), paid(7, 4, "pi_4")];
+        of_none(&calls, facts).await.expect("confirmed");
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [0_u64; 0]);
+        let id = crate::toys::one_letter(world.store.inner()).id.0;
+        let id = i64::try_from(id).expect("an id");
+        if !runs {
+            live.handlers.shutdown(Duration::ZERO).await;
+        }
+        let thrown_out = world.kernel.discard_dead_letter(&*world.store, id).await;
+        thrown_out.expect("thrown out");
+        let live = match runs {
+            true => live,
+            false => world.started().await,
+        };
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [4], "runs: {runs}");
+        assert_eq!((world.letters(), waiting(&world).await), (vec![], 0));
+        let again = of_none(&calls, [paid(7, 3, "pi_3")]).await;
+        assert_eq!(again.expect("confirmed"), [Applied], "it is new again");
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [4, 3]);
+    }
+}
+
+/// Why: another copy of the ingester may have the fact recorded while an operator throws its
+/// dead letter out. He must not be told that he gave up what was recorded.
+#[tokio::test(start_paused = true)]
+async fn a_fact_that_another_copy_has_recorded_meanwhile_is_not_thrown_out() {
+    let world = world();
+    let calls = calls(&world);
+    let live = world.started().await;
+    world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+    let taken = of_none(&calls, [paid(7, 3, "pi_3")]).await;
+    taken.expect("confirmed");
+    live.quiet().await;
+    let letter = crate::toys::one_letter(world.store.inner());
+    let id = i64::try_from(letter.id.0).expect("an id");
+    world.store.before(At::Write, move |store| {
+        let line = StreamRef::try_from(&letter.stream).expect("a line");
+        let marks = [Mark {
+            stream: line,
+            expected: 0,
+            next: 1,
+        }];
+        let sent = Write {
+            pending: Pending::Buffer,
+            ..Write::marks(INGESTER, &marks)
+        };
+        block_on_ready(store.write(sent)).expect("sent by the other");
+    });
+    let gone = world.kernel.discard_dead_letter(&*world.store, id).await;
+    let not_found = AngzarrReason::DeadLetterNotFound.as_str_name();
+    assert_eq!(gone.expect_err("too late").key, not_found);
 }
 
 /// Why (C-2509, C-2593, 748, 750): no wait brings a stream back that is over, so the feed

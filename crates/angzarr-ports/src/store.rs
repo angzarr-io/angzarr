@@ -939,12 +939,12 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
 
 // ================================================================= export
 
-/// That `ingester` has the fact `fact` since `at` ([`crate::buffer`]): with none of the
+/// That `ingester` has the fact with the id `fact` since `at` ([`crate::buffer`]): with none of the
 /// fact's content.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SeenFact {
     pub ingester: String,
-    pub fact: crate::buffer::FactKey,
+    pub fact: Uuid,
     pub at: Timestamp,
 }
 
@@ -1015,7 +1015,7 @@ pub enum ExportRow {
 /// dead letter or a feed's. Within a stream: its pages by
 /// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler,
 /// then its entries in the outbox by hearer, each one's by sequence, then its feed's row and
-/// the facts that wait, by number. Then what the ingesters know, by ingester, type and id,
+/// the facts that wait, by number. Then what the ingesters know, by ingester and id,
 /// and the suspensions in
 /// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams

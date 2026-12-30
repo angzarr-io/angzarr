@@ -32,7 +32,7 @@ use prost::bytes::Bytes;
 use prost::Message;
 
 use crate::admission::{self, Facts, Halt, Landing, Need};
-use crate::buffer::{key_of, slice as buffer_slice, Buffer, Ids, TakeIn, TakenIn};
+use crate::buffer::{id_of, slice as buffer_slice, Buffer, Ids, TakeIn, TakenIn};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
@@ -1274,7 +1274,7 @@ impl DeadLetterStore for MemoryStore {
         let mut state = self.lock();
         let mut letters = state.data.dead_letters.iter();
         let found = letters.find(|(_, letter)| letter.id == id);
-        let found = found.map(|(at, letter)| (at.clone(), key_of(&letter.event)));
+        let found = found.map(|(at, letter)| (at.clone(), id_of(&letter.event)));
         let Some((at, known)) = found else {
             return Ok(false);
         };

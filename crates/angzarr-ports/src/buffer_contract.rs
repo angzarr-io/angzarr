@@ -7,9 +7,7 @@ use angzarr_proto::Any;
 
 use super::outbox::recorded;
 use super::{at, export_of, fails, futures_join, page, Exported, Fails};
-use crate::buffer::{
-    fact_of, fact_page, numbered, Buffer, FactKey, Ids, Line, Place, TakeIn, TakenIn,
-};
+use crate::buffer::{fact_of, fact_page, numbered, Buffer, Ids, Line, Place, TakeIn, TakenIn};
 use crate::error::StoreError;
 use crate::outbox::{Backlog, Hearer};
 use crate::runtime_store::Suspension;
@@ -550,8 +548,9 @@ where
 
 /// Why (C-2590, C-2594; ruling 785): a record that its source tells again would be recorded
 /// again wherever its stream is another, for no aggregate knows another's. It is known by
-/// its id and its type, and by its own ingester alone: two facts of one record are two, and
-/// what one ingester took in is new to the next. Its feed's place moves on, or the source would
+/// its id alone, whatever its type, as an aggregate knows it: were two types two facts, both
+/// would be confirmed, and the second be dropped in the stream that they share. Another
+/// ingester's are new to it. Its feed's place moves on, or the source would
 /// tell it for ever.
 pub async fn a_fact_that_is_known_is_confirmed_and_not_taken_in_again<S: Store + Buffer>(store: S) {
     let (s, other) = (line(FEED, 1), line(FEED, 2));
@@ -563,7 +562,9 @@ pub async fn a_fact_that_is_known_is_confirmed_and_not_taken_in_again<S: Store +
     assert_eq!(told(&store, other, &[one(1)], IDS).await, "D");
     assert_eq!(told(&store, other, &[one(4), one(4)], IDS).await, "AD");
     let two = [known(DEBITED, 5), known(CREDITED, 5)];
-    assert_eq!(told(&store, other, &two, IDS).await, "AA", "two types");
+    assert_eq!(told(&store, other, &two, IDS).await, "AD", "two types");
+    let other_type = [known(CREDITED, 1)];
+    assert_eq!(told(&store, s, &other_type, IDS).await, "D", "a type later");
     assert_eq!(told(&store, line(OTHER, 1), &[one(1)], IDS).await, "A");
     let feed = line(FEED, 3);
     let known = [one(1)];
@@ -654,7 +655,7 @@ where
     S: Store + Buffer,
 {
     for n in 1..9 {
-        let facts = [known(DEBITED, n), known(CREDITED, n)];
+        let facts = [known(DEBITED, n), known(CREDITED, 100 + n)];
         let turned = [facts[1].clone(), facts[0].clone()];
         let (one, two) = futures_join(
             told(&a, line(FEED, 1), &facts, IDS),
@@ -688,10 +689,7 @@ fn fact_rows(line: StreamRef<'_>, facts: &[EventPage]) -> Vec<ImportRow> {
 fn seen(n: u8) -> SeenFact {
     SeenFact {
         ingester: FEED.to_string(),
-        fact: FactKey {
-            type_name: DEBITED.to_string(),
-            id: Uuid::from_bytes([n; 16]),
-        },
+        fact: Uuid::from_bytes([n; 16]),
         at: at(u64::from(n)),
     }
 }
@@ -788,7 +786,7 @@ where
             StoreError::import_duplicate_row(
                 Suspension::of_aggregate(FEED, FEED).scope(),
                 "seen-fact",
-                "bank.v1.RecordDebited 07070707-0707-0707-0707-070707070707",
+                "07070707-0707-0707-0707-070707070707",
             ),
         ),
     ] {
