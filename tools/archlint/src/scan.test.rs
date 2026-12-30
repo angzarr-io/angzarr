@@ -20,11 +20,21 @@ fn known(names: &[&str]) -> BTreeMap<String, String> {
 
 /// Scans one library crate `app` (src/lib.rs) whose code may name `deps`.
 fn scan_lib(entries: &[(&str, &str)], deps: &[&str]) -> (Model, Vec<String>) {
+    scan_crate("app", entries, deps, Scope::Lib)
+}
+
+/// The same of a crate `name`, its code the library's or a test's.
+fn scan_crate(
+    name: &str,
+    entries: &[(&str, &str)],
+    deps: &[&str],
+    scope: Scope,
+) -> (Model, Vec<String>) {
     let mut s = Scanner::in_memory(PathBuf::from(WS), files(entries));
-    s.add_workspace_crate("app");
+    s.add_workspace_crate(name);
     let mut k = known(deps);
-    k.extend(known(&["app"]));
-    s.add_target("app", &Path::new(WS).join("src/lib.rs"), Scope::Lib, &k)
+    k.extend(known(&[name]));
+    s.add_target(name, &Path::new(WS).join("src/lib.rs"), scope, &k)
         .unwrap();
     s.finish()
 }
@@ -747,6 +757,116 @@ fn a_crate_that_names_the_scheduler_is_refused() {
     assert_eq!(broken("use angzarr_scheduler::register;"), 1);
     assert_eq!(broken("fn f() { angzarr_scheduler::scheduler_of(&t); }"), 1);
     assert_eq!(broken("mod angzarr_scheduler {} use std::fmt;"), 0);
+}
+
+/// A breach for each name that `archlint-layers.toml` denies: the rule, the crate it is
+/// planted in, and what that names.
+const LAYERS_BROKEN: &[(&str, &str, &str)] = &[
+    ("embedded-is-a-leaf", "angzarr_scheduler", "angzarr_app::App"),
+    ("the-sidecar-is-a-leaf", "angzarr_embedded_host", "angzarr_coordinator_app::run"),
+    ("the-core-knows-no-pod", "angzarr_embedded_serve", "angzarr_component_serve::serve"),
+    ("the-core-names-no-database", "angzarr_scheduler", "angzarr_store_postgres::PostgresTables"),
+    ("the-core-names-no-database", "angzarr_embedded_host", "angzarr_store_sqlite::SqliteStore"),
+    ("the-core-names-no-database", "angzarr_embedded_host", "sqlite_store_opener::open"),
+    ("the-core-names-no-database", "angzarr_embedded", "sqlx::query"),
+    ("sql-is-the-stores-and-the-alarm-list-s", "angzarr_embedded", "angzarr_store_sql::Session"),
+    ("sql-is-the-stores-and-the-alarm-list-s", "angzarr_reads", "sea_query::Query"),
+    ("a-broker-is-its-adapter-s", "angzarr_bus", "async_nats::Client"),
+    ("a-broker-is-its-adapter-s", "angzarr_embedded_host", "lapin::Connection"),
+    ("the-kernel-knows-no-transport", "angzarr_reads", "angzarr_coordinator_grpc::Listener"),
+    ("the-kernel-knows-no-transport", "angzarr_embedded", "angzarr_embedded_host::App"),
+    ("the-kernel-knows-no-transport", "angzarr_embedded", "angzarr_embedded_serve::Serve"),
+    (
+        "the-kernel-knows-no-transport",
+        "angzarr_embedded",
+        "angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient",
+    ),
+    (
+        "the-kernel-knows-no-transport",
+        "angzarr_coordinator",
+        "angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService",
+    ),
+    ("the-kernel-knows-no-transport", "angzarr_router", "angzarr_proto_transport_embedded::v1"),
+    ("the-kernel-knows-no-transport", "angzarr_embedded", "angzarr_store_remote::RemoteStore"),
+    ("the-kernel-knows-no-transport", "angzarr_bus", "hyper::Request"),
+    ("the-kernel-knows-no-transport", "angzarr_ports", "tonic::Status"),
+    ("the-sidecar-wires-and-decides-nothing", "angzarr_component_serve", "angzarr_coordinator_base::rules"),
+    ("the-sidecar-wires-and-decides-nothing", "angzarr_coordinator_app", "angzarr_router::Router"),
+    ("the-sidecar-wires-and-decides-nothing", "angzarr_coordinator_app", "angzarr_store_sqlite::SqliteStore"),
+    ("an-adapter-knows-its-port-alone", "angzarr_bus_nats", "angzarr_embedded::Kernel"),
+    ("an-adapter-knows-its-port-alone", "angzarr_store_postgres", "angzarr_embedded_host::App"),
+    ("an-adapter-knows-its-port-alone", "angzarr_otel", "angzarr_embedded_serve::Serve"),
+    ("an-adapter-knows-its-port-alone", "angzarr_store_sql", "angzarr_router::Router"),
+];
+
+/// The rules of the workspace's own `archlint-layers.toml` that a `line` in the library,
+/// or a test, of `planted_in` breaks.
+fn layers_broken(planted_in: &str, line: &str, scope: Scope) -> BTreeSet<String> {
+    let rules = include_str!("../../../archlint-layers.toml");
+    let rules = crate::rules::parse(rules).unwrap();
+    let named: Vec<&str> = LAYERS_BROKEN
+        .iter()
+        .map(|(_, _, path)| crate_of(path))
+        .collect();
+    let (model, _) = scan_crate(planted_in, &[("src/lib.rs", line)], &named, scope);
+    let broken = crate::rules::check(&rules, &model);
+    broken.iter().map(|one| one.rule.name.clone()).collect()
+}
+
+fn crate_of(path: &str) -> &str {
+    path.split("::").next().unwrap()
+}
+
+/// Why (rulings 756 to 758): what is done a second way for a pod is right in one form and
+/// wrong in the other, and a core that opened a database would be one application's. Each
+/// name that the layers deny is shown to be refused, so that one misspelled is found.
+#[test]
+fn a_crate_that_reaches_over_its_layer_is_refused() {
+    for (rule, planted_in, path) in LAYERS_BROKEN {
+        let broken = layers_broken(planted_in, &format!("use {path};"), Scope::Lib);
+        assert!(
+            broken.contains(*rule),
+            "{planted_in} names {path}: {broken:?}"
+        );
+    }
+    let rules = include_str!("../../../archlint-layers.toml");
+    for rule in crate::rules::parse(rules).unwrap().rules {
+        for denied in &rule.deny {
+            let refuses = |(of, _, path): &(&str, &str, &str)| {
+                *of == rule.name && crate::rules::matches(denied, path)
+            };
+            assert!(LAYERS_BROKEN.iter().any(refuses), "{}: {denied}", rule.name);
+        }
+    }
+}
+
+/// Why: a rule that refused what its layer is for would be excepted away. A leaf opens its
+/// database, a test opens the one that it runs over, and the kernel answers in the
+/// messages of the distributed transport. No test reaches up to a leaf.
+#[test]
+fn what_a_layer_is_for_is_let_through() {
+    let broken = |planted_in: &str, path: &str, scope: Scope| {
+        layers_broken(planted_in, &format!("use {path};"), scope).len()
+    };
+    let messages = "angzarr_proto_transport_distributed::v1::CatchUpRequest";
+    assert_eq!(
+        broken(
+            "angzarr_app",
+            "angzarr_store_sqlite::SqliteStore",
+            Scope::Lib
+        ),
+        0
+    );
+    assert_eq!(
+        broken("angzarr_coordinator_app", "lapin::Connection", Scope::Lib),
+        0
+    );
+    assert_eq!(broken("angzarr_embedded", messages, Scope::Lib), 0);
+    assert_eq!(broken("angzarr_scheduler", "sqlx::query", Scope::Test), 0);
+    assert_eq!(
+        broken("angzarr_embedded", "angzarr_app::App", Scope::Test),
+        1
+    );
 }
 
 /// Why: an alias made inside a function holds in that function alone. Taken for

@@ -1,0 +1,162 @@
+# One core, two leaves (rulings 756 to 758), checked by `just archlint` over every
+# crate and tool of the workspace. Embedded (angzarr-app) and the sidecar
+# (angzarr-coordinator-app) each open a database, and the sidecar a broker too, and
+# hand them to the one core, which names neither. The distributed form adds
+# transports, a store and packaging to the core, never a second way to do what the
+# core does.
+#
+# Who is excepted is a leaf, an adapter, or an application or a test that stands in
+# for one. A new crate is held to all of it from its first line, but for the kernel's
+# rule, the sidecar's and the adapters', which name whom they bind.
+#
+# Beside these: archlint-bus-nats.toml, that nothing but the sidecar knows a broker's
+# adapter, and archlint-scheduler.toml, that nothing depends on the scheduler (493).
+#
+# It does not see:
+# - what a crate hands on under a name of its own (`angzarr_embedded::CodedError`),
+#   which counts as that crate's;
+# - a call that is left out: a second way to do something breaks no rule here;
+# - which Cargo feature turns on which.
+#
+# tools/archlint's scan.test.rs shows every name denied here refusing a planted line.
+
+[[rule]]
+name = "embedded-is-a-leaf"
+why = "angzarr-app makes an application's choices and hands them to the core: only applications are built on it"
+from = ["**"]
+except = [
+    "angzarr_app::**",
+    "angzarr_build_buyin_app::**",
+    "angzarr_build_kinds_app::**",
+    "angzarr_build_reactors_app::**",
+    "angzarr_build_wiring_app::**",
+]
+deny = ["angzarr_app::**"]
+
+[[rule]]
+name = "the-sidecar-is-a-leaf"
+why = "angzarr-coordinator-app is a program that an operator runs: nothing is built on it"
+from = ["**"]
+except = ["angzarr_coordinator_app::**"]
+deny = ["angzarr_coordinator_app::**"]
+
+# Tests too: what the core promises, it is seen to do without a pod.
+[[rule]]
+name = "the-core-knows-no-pod"
+why = "the distributed form is layered on the core: only the sidecar and a business program in a pod know the way between the two"
+from = ["**"]
+except = [
+    "angzarr_component_serve::**",
+    "angzarr_component_serve_app::**",
+    "angzarr_coordinator_app::**",
+]
+deny = ["angzarr_component_serve::**"]
+
+# In product code. A test opens the databases that what it tests must run over: the
+# scheduler's both, for one.
+[[rule]]
+name = "the-core-names-no-database"
+why = "a leaf opens its database and hands it in: what the core does, it does over any store"
+from = ["**"]
+except = [
+    "angzarr_app::**",
+    "angzarr_coordinator_app::**",
+    "angzarr_store_postgres::**",
+    "angzarr_store_sql::**",
+    "angzarr_store_sqlite::**",
+    "sqlite_store_opener::**",
+]
+scope = "lib"
+deny = [
+    "angzarr_store_postgres::**",
+    "angzarr_store_sqlite::**",
+    "sqlite_store_opener::**",
+    "sqlx::**",
+]
+
+[[rule]]
+name = "sql-is-the-stores-and-the-alarm-list-s"
+why = "the core speaks to ports: SQL is the stores', and the scheduler's for its one table, in words that every database takes"
+from = ["**"]
+except = [
+    "angzarr_scheduler::**",
+    "angzarr_store_postgres::**",
+    "angzarr_store_sql::**",
+    "angzarr_store_sqlite::**",
+]
+scope = "lib"
+deny = ["angzarr_store_sql::**", "sea_query::**"]
+
+[[rule]]
+name = "a-broker-is-its-adapter-s"
+why = "the core publishes and hears by the ports of angzarr-bus: a client of a broker is its adapter's, and the sidecar's, which connects"
+from = ["**"]
+except = [
+    "angzarr_bus_nats::**",
+    "angzarr_bus_rabbitmq::**",
+    "angzarr_coordinator_app::**",
+]
+scope = "lib"
+deny = ["async_nats::**", "lapin::**"]
+
+# The messages of the distributed transport's package are free to it [proposed]: the
+# kernel answers an operator's calls in the messages that a remote one is answered
+# in, so nothing is converted. The calls themselves are not.
+#
+# angzarr-embedded-host is no part of the kernel: it reaches programs and other
+# coordinators over gRPC, on connections that a leaf gives it.
+[[rule]]
+name = "the-kernel-knows-no-transport"
+why = "how a command, an event or an answer travels is its caller's: the kernel runs in a browser, with nothing to connect to"
+from = [
+    "angzarr_bus::**",
+    "angzarr_coordinator::**",
+    "angzarr_coordinator_base::**",
+    "angzarr_embedded::**",
+    "angzarr_ports::**",
+    "angzarr_reads::**",
+    "angzarr_router::**",
+]
+scope = "lib"
+deny = [
+    "angzarr_coordinator_grpc::**",
+    "angzarr_embedded_host::**",
+    "angzarr_embedded_serve::**",
+    "angzarr_proto_transport_distributed::**::*_client::**",
+    "angzarr_proto_transport_distributed::**::*_server::**",
+    "angzarr_proto_transport_embedded::**",
+    "angzarr_store_remote::**",
+    "hyper::**",
+    "tonic::**",
+]
+
+[[rule]]
+name = "the-sidecar-wires-and-decides-nothing"
+why = "what the core does, the sidecar and a program in a pod ask of the core's `App`: a rule applied here would be a second way"
+from = ["angzarr_component_serve::**", "angzarr_coordinator_app::**"]
+scope = "lib"
+deny = [
+    "angzarr_coordinator_base::**",
+    "angzarr_router::**",
+    "angzarr_store_sqlite::**",
+]
+
+[[rule]]
+name = "an-adapter-knows-its-port-alone"
+why = "a store, a broker or a sender of measures carries, and decides nothing: it reaches no kernel, host, router or leaf"
+from = [
+    "angzarr_bus_nats::**",
+    "angzarr_bus_rabbitmq::**",
+    "angzarr_otel::**",
+    "angzarr_store_postgres::**",
+    "angzarr_store_remote::**",
+    "angzarr_store_sql::**",
+    "angzarr_store_sqlite::**",
+]
+scope = "lib"
+deny = [
+    "angzarr_embedded::**",
+    "angzarr_embedded_host::**",
+    "angzarr_embedded_serve::**",
+    "angzarr_router::**",
+]

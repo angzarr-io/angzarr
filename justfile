@@ -252,12 +252,15 @@ local-pins-checkout flag:
 # declared by more than one crate, over every crate; and that no product code
 # has a clock or a timer of its own (archlint-time.toml), over every crate; and
 # that nothing depends on the scheduler or on a broker's adapter, test-only crates
-# and, for the adapters, the coordinator program aside (archlint-scheduler.toml, archlint-bus-nats.toml), over every crate.
+# and, for the adapters, the coordinator program aside (archlint-scheduler.toml, archlint-bus-nats.toml), over every crate; and that embedded and
+# the sidecar are leaves on a core that names no database, broker or transport
+# (archlint-layers.toml).
 archlint:
     cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance
     cargo run -q -p archlint -- --rules archlint-time.toml
     cargo run -q -p archlint -- --rules archlint-scheduler.toml
     cargo run -q -p archlint -- --rules archlint-bus-nats.toml
+    cargo run -q -p archlint -- --rules archlint-layers.toml
     cargo metadata -q --no-deps --format-version 1 | jq -r '.packages[].name | "--package", .' | xargs cargo run -q -p archlint -- --duplicate-traits
 
 # Not in `lint` or `check` while the tree still violates it.
