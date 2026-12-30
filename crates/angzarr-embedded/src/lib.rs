@@ -98,7 +98,8 @@
 //! answered; a step that fails keeps
 //! every write before it and is reported, never the caller's, and what is
 //! owed is run by position when its stream's next event arrives, at the
-//! program's next start, or by a catch-up an operator triggers
+//! program's next start, by another copy where the store has several
+//! ([`Store::is_shared`]), or by a catch-up an operator triggers
 //! ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
 //! ([`Registry::described_projector`]), handed a stream's events in order. A reaction's trigger edge, which

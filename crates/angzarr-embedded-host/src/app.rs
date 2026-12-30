@@ -464,7 +464,8 @@ impl<R: Stores> App<R> {
     /// store of `key` ([`Kernel::resume`]): what an operator does once the
     /// handler that angzarr suspended is repaired. It hands the handler nothing;
     /// each stream goes on with its next event, at the program's next start, or
-    /// at [`App::catch_up`].
+    /// at [`App::catch_up`]; over a store that other copies use, by itself some
+    /// twenty seconds later.
     ///
     /// # Errors
     ///

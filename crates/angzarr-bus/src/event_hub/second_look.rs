@@ -1,5 +1,5 @@
 //! The second look: what a copy left that is gone for good, on a stream on which nothing more
-//! is recorded, is sent by another copy, without a lock and without a sign of life.
+//! is recorded, is sent or handled by another copy, without a lock and without a sign of life.
 //!
 //! Every ten seconds of the host's time each copy reads which streams wait, 256 of them. It
 //! looks at these twice, and goes on with the next 256 behind them; behind the last it begins

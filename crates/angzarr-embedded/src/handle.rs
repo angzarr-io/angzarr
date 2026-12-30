@@ -1374,11 +1374,11 @@ impl<'k> Run<'k> {
     }
 
     /// Whether a command of `turn`'s event may have been refused and compensated before.
-    /// Where this store has the event's stream too, that is wherever the event may have
-    /// been handled before. Where another process has it, a look is a call to that one,
-    /// which may be away: so only where this handler noted that it compensates
-    /// ([`Run::note`]), or where the event was read there, of which a store that was put
-    /// back from a backup knows nothing.
+    /// In a program that has its store to itself, that is wherever the event may have been
+    /// handled before. Otherwise another copy may be at the event too, or a look is a call
+    /// to the process that has the event's stream, which may be away: so only where this
+    /// handler noted that it compensates ([`Run::note`]), or where the event was read, of
+    /// which a store that was put back from a backup knows nothing.
     ///
     /// # Errors
     ///
@@ -1392,10 +1392,10 @@ impl<'k> Run<'k> {
         let Attempts {
             handler, stream, ..
         } = *turn.tries;
-        if !self.is_read_elsewhere(stream) {
+        if !self.is_noted(port, stream) {
             return Ok(turn.known.again);
         }
-        // One that the handler went on from was read there.
+        // One that the handler went on from was read where its stream is.
         let Some(stands) = turn.known.stands else {
             return Ok(true);
         };
@@ -1408,17 +1408,18 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// Whether another process has `stream`, and gives its events.
-    fn is_read_elsewhere(&self, stream: &Cover) -> bool {
+    /// Whether a compensation in `stream` is noted first: another process has that stream,
+    /// or other copies of this program are over its store and may be at the event too.
+    fn is_noted<S: Store>(&self, port: &StorePort<'_, S>, stream: &Cover) -> bool {
         let registry = self.kernel.registry();
-        registry.events_elsewhere(&stream.aggregate).is_some()
+        port.is_shared() || registry.events_elsewhere(&stream.aggregate).is_some()
     }
 
     /// A command of `turn`'s event was refused, and its compensation is about to go to the
-    /// event's stream, which another process has: that is noted first, in this handler's
-    /// own store, so that whoever is given the event again looks for it there
-    /// ([write-ahead intent]). Of an event that the handler went on from none is noted: it
-    /// is always read where its stream is.
+    /// event's stream: where another copy may be at the event ([`Run::is_noted`]), that is
+    /// noted first, in this handler's own store, so that whoever is given the event looks
+    /// for it in that stream ([write-ahead intent]). Of an event that the handler went on
+    /// from none is noted: it is always read where its stream is.
     ///
     /// # Errors
     ///
@@ -1435,8 +1436,8 @@ impl<'k> Run<'k> {
         let Attempts {
             handler, stream, ..
         } = *turn.tries;
-        let elsewhere = self.is_read_elsewhere(stream);
-        let Some(stands) = turn.known.stands.filter(|_| elsewhere) else {
+        let noted = self.is_noted(port, stream);
+        let Some(stands) = turn.known.stands.filter(|_| noted) else {
             return Ok(());
         };
         let mut tries = turn.tries.tries();

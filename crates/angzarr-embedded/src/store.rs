@@ -343,6 +343,11 @@ impl<S: Store> StorePort<'_, S> {
         self.store.read_snapshot(StreamRef::try_from(stream)?).await
     }
 
+    /// Whether other copies of the program may use the store.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.store.is_shared()
+    }
+
     /// Note that a compensation may be out for the event that `handler` stands at on
     /// `stream` ([`PositionStore::note_compensation`](angzarr_ports::PositionStore::note_compensation)).
     pub(crate) async fn note_compensation(
