@@ -515,4 +515,16 @@ impl<S: PositionStore + Send + Sync> PositionStore for AtDoor<S> {
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.store.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.store.note_compensation(key, position).await
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.store.is_compensation_noted(key).await
+    }
 }

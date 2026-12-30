@@ -466,6 +466,21 @@ impl angzarr_ports::PositionStore for Kept {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.events.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.events.note_compensation(key, position).await
+    }
+
+    async fn is_compensation_noted(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<bool, StoreError> {
+        self.events.is_compensation_noted(key).await
+    }
 }
 
 impl Export for Kept {

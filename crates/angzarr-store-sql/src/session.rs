@@ -332,6 +332,34 @@ pub trait Session: SqlRunner {
         }
     }
 
+    /// [`angzarr_ports::PositionStore::note_compensation`].
+    fn note_compensation(
+        &mut self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let noted = statements::note_compensation(key, position);
+            if self.insert(noted).await? == 1 {
+                return Ok(());
+            }
+            let stands = self.position(key).await?;
+            let moved = StoreError::position_moved;
+            Err(moved(key.handler, key.stream, position, stands))
+        }
+    }
+
+    fn is_compensation_noted(
+        &mut self,
+        key: PositionKey<'_>,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        async move {
+            let rows = self.rows(statements::compensates(key)).await?;
+            let noted = rows.first().map(|row| row.number(0)).transpose();
+            Ok(noted.map_err(Self::Dialect::unavailable)? == Some(1))
+        }
+    }
+
     /// `start` is not the one there: how long that one holds yet.
     fn start_left(
         &mut self,

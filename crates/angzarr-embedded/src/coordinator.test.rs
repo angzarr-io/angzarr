@@ -341,6 +341,21 @@ mod dedup {
         ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
         }
+
+        async fn note_compensation(
+            &self,
+            key: crate::PositionKey<'_>,
+            position: u64,
+        ) -> Result<(), crate::StoreError> {
+            self.store.note_compensation(key, position).await
+        }
+
+        async fn is_compensation_noted(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<bool, crate::StoreError> {
+            self.store.is_compensation_noted(key).await
+        }
     }
 
     #[test]
@@ -2327,6 +2342,21 @@ mod rules_version {
             start: angzarr_ports::Start<'_>,
         ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
+        }
+
+        async fn note_compensation(
+            &self,
+            key: crate::PositionKey<'_>,
+            position: u64,
+        ) -> Result<(), crate::StoreError> {
+            self.store.note_compensation(key, position).await
+        }
+
+        async fn is_compensation_noted(
+            &self,
+            key: crate::PositionKey<'_>,
+        ) -> Result<bool, crate::StoreError> {
+            self.store.is_compensation_noted(key).await
         }
     }
 

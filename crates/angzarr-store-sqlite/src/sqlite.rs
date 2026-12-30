@@ -992,6 +992,21 @@ impl PositionStore for SqliteStore {
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.conn.written(async |ex| ex.start(&start).await).await
     }
+
+    /// One statement in a write transaction.
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .written(async |ex| ex.note_compensation(key, position).await)
+            .await
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.conn.exec().await?.is_compensation_noted(key).await
+    }
 }
 
 #[cfg(feature = "purge")]

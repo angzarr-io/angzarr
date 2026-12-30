@@ -428,6 +428,20 @@ impl<S: PositionStore> PositionStore for Observed<S> {
         };
         self.landed(started, landed)
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        let noted = self.timed(OTHER, self.store.note_compensation(key, position));
+        self.landed(noted.await, Landed::Work)
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.asked(OTHER, self.store.is_compensation_noted(key))
+            .await
+    }
 }
 
 impl<S: ListStreams> ListStreams for Observed<S> {

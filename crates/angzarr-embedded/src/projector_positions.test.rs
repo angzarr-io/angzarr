@@ -414,6 +414,18 @@ impl PositionStore for Faulted {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.inner.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.inner.note_compensation(key, position).await
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.inner.is_compensation_noted(key).await
+    }
 }
 
 /// Its commits and what was processed are the store's underneath,

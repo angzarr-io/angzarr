@@ -204,7 +204,7 @@ pub fn handler_positions(handler: &str) -> SelectStatement {
 /// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
 /// stands at `mark.expected` (no row standing at 0): one row changed when
 /// it moved, none when the position is elsewhere (another instance moved
-/// it). A start there is over as it moves.
+/// it). A start there is over as it moves, and a compensation is noted no more.
 pub fn put_position(owner: &str, mark: &Mark<'_>) -> Built {
     let (aggregate, edition, root) = stream_key(mark.stream);
     let key = PositionKey {
@@ -225,6 +225,7 @@ pub fn put_position(owner: &str, mark: &Mark<'_>) -> Built {
     there.update_column(Positions::Next);
     if mark.moves() {
         there.value(Positions::StartUntil, None::<i64>);
+        there.value(Positions::Compensates, 0_i64);
     }
     Ok(Query::insert()
         .into_table(Positions::Table)
@@ -232,6 +233,43 @@ pub fn put_position(owner: &str, mark: &Mark<'_>) -> Built {
         .select_from(moved)?
         .on_conflict(there)
         .to_owned())
+}
+
+/// Note at `key` that a compensation may be out, only where its handler stands at
+/// `position` (no row standing at 0): one row changed when it is noted, none when the
+/// position is elsewhere.
+pub fn note_compensation(key: PositionKey<'_>, position: u64) -> Built {
+    let (aggregate, edition, root) = stream_key(key.stream);
+    let noted = Query::select()
+        .exprs([
+            Expr::val(aggregate),
+            Expr::val(edition),
+            Expr::val(root),
+            Expr::val(key.handler),
+            Expr::val(sequence_column(position)),
+            literal(1),
+        ])
+        .cond_where(Expr::expr(standing(key)).eq(sequence_column(position)))
+        .to_owned();
+    let there = OnConflict::columns(POSITION_KEY)
+        .update_column(Positions::Compensates)
+        .to_owned();
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(POSITION.into_iter().chain([Positions::Compensates]))
+        .select_from(noted)?
+        .on_conflict(there)
+        .to_owned())
+}
+
+/// Row `(compensates)`: 1 where a compensation is noted at `key`; no row, or 0, where
+/// none is.
+pub fn compensates(key: PositionKey<'_>) -> SelectStatement {
+    Query::select()
+        .column(Positions::Compensates)
+        .from(Positions::Table)
+        .cond_where(position_of(key))
+        .to_owned()
 }
 
 /// Row `(starts)`: `start` begun, only where its handler stands at its position (no

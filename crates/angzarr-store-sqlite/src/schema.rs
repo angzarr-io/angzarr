@@ -102,6 +102,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
             "next",
             "starts",
             "start_until",
+            "compensates",
         ],
     ),
     (

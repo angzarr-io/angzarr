@@ -96,12 +96,12 @@ async fn a_row_of_another_serialization_is_refused() {
              UPDATE events SET payload_format = 'json'; \
              INSERT INTO _sqlx_migrations \
              (version, description, success, checksum, execution_time) \
-             VALUES (5, 'json', true, '\\x00', 0)",
+             VALUES (6, 'json', true, '\\x00', 0)",
         )
         .await;
     let newer = StoreError::NewerThanBuild {
-        applied: 5,
-        build: 4,
+        applied: 6,
+        build: 5,
     };
     assert_eq!(refused(&database).await, newer);
     let late = append(&store, s, 1, &[page(1, 1)]).await;

@@ -96,6 +96,18 @@ impl PositionStore for RcStore {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.0.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.0.note_compensation(key, position).await
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.0.is_compensation_noted(key).await
+    }
 }
 
 /// The base section on a store that is not `Send`.

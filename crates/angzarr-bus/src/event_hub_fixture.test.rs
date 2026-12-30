@@ -439,6 +439,18 @@ impl PositionStore for Disk {
     ) -> Result<angzarr_ports::Begun, StoreError> {
         self.faulty.start(start).await
     }
+
+    async fn note_compensation(
+        &self,
+        key: PositionKey<'_>,
+        position: u64,
+    ) -> Result<(), StoreError> {
+        self.faulty.note_compensation(key, position).await
+    }
+
+    async fn is_compensation_noted(&self, key: PositionKey<'_>) -> Result<bool, StoreError> {
+        self.faulty.is_compensation_noted(key).await
+    }
 }
 
 /// A store that cannot be read for a moment.
