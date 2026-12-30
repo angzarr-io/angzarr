@@ -34,7 +34,9 @@
 //! The events of one delivery go out in one stream too, each once the one before it
 //! was answered, and it stays open between two of them ([`converse`], [`each`];
 //! section 9.1). Between two nothing is open at the service: a stream that ends there
-//! costs no event a try, and the next event goes out in a new one.
+//! costs no event a try, and the next event goes out in a new one. So it does after an
+//! answer too many, which fails nothing, for the event before it is handled: it is told of
+//! at warn, as the service's bug, in the log ([`tracing`]) of whoever calls.
 //!
 //! One that its client cancelled while the connection stands looks closed there:
 //! hyper says that it was cancelled, and tonic's `Streaming` of a request makes
@@ -216,7 +218,7 @@ where
     let begun = Begun::default();
     let goes_on = next.goes_on;
     let of = begun.clone();
-    let asked = move |request| conversed(request, next, rpc, of);
+    let asked = move |request| conversed(call, request, next, rpc, of);
     let answer = timed(time, deadline, Request::new(()), asked, {
         of_logic(call, begun)
     });
@@ -227,7 +229,10 @@ where
                 keep(open);
                 Ok(answer)
             }
-            false => Ok(Whole::of(answer, open.answers).closed(time).await),
+            false => {
+                closed(open.answers, call, time).await;
+                Ok(answer)
+            }
         }
     })
 }
@@ -235,6 +240,7 @@ where
 /// [`converse`]'s event sent and answered, and the stream it went in; `begun` says at
 /// the end whether it had begun to be sent.
 async fn conversed<Req, Resp, Asked>(
+    call: Call<'_>,
     mut request: Request<()>,
     next: Next<Req, Resp>,
     rpc: impl FnOnce(Request<Sending<Req>>) -> Asked,
@@ -245,7 +251,7 @@ where
     Asked: Future<Output = Result<Response<Streaming<Resp>>, Status>>,
 {
     if let Some(mut open) = next.open {
-        if open.stands().await {
+        if open.stands(call).await {
             let [_, event] = &next.opening;
             open.sender.send(event.clone(), &begun);
             open.sender.stays(next.goes_on);
@@ -289,14 +295,42 @@ async fn first<T>(stream: &mut Streaming<T>) -> Result<T, Status> {
 }
 
 impl<Req, Resp> Open<Req, Resp> {
-    /// Whether the stream still waits for its next event.
-    async fn stands(&mut self) -> bool {
-        std::future::poll_fn(|cx| {
-            let ended = Pin::new(&mut self.answers).poll_next(cx).is_ready();
-            Poll::Ready(!ended)
-        })
-        .await
+    /// Whether the stream still waits for its next event: it did not end, and nothing
+    /// came in it since the last answer.
+    async fn stands(&mut self, call: Call<'_>) -> bool {
+        let came = std::future::poll_fn(|cx| {
+            let next = Pin::new(&mut self.answers).poll_next(cx);
+            Poll::Ready(next)
+        });
+        let came = came.await;
+        if let Poll::Ready(Some(Ok(_))) = &came {
+            too_many(call);
+        }
+        came.is_pending()
     }
+}
+
+/// `answers` up to their end, or for a while, no event of `call` being left to answer.
+async fn closed<T>(mut answers: Streaming<T>, call: Call<'_>, time: &dyn Time) {
+    let rest = pin!(async {
+        if let Ok(Some(_)) = answers.message().await {
+            too_many(call);
+            while let Ok(Some(_)) = answers.message().await {}
+        }
+    });
+    for_a_while(rest, time).await;
+}
+
+/// `call` was answered once more than it was asked. No outcome tells of it: the events
+/// that it answered are handled.
+fn too_many(call: Call<'_>) {
+    tracing::warn!(
+        parent: None,
+        component = call.component,
+        call = call.path,
+        "the business logic answered with no event waiting for an answer: a bug of the logic's. \
+         The answer is not used, and the call is closed",
+    );
 }
 
 /// How business logic's `call` failed, by the status it came to, and by whether
@@ -477,14 +511,19 @@ impl<T> Whole<T> {
 
     /// The answer, once its call has ended, however it does, or has not for a while.
     async fn closed(mut self, time: &dyn Time) -> T {
-        let mut late = time.sleep(CLOSES_WITHIN);
-        std::future::poll_fn(|cx| match self.rest.as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(()),
-            Poll::Pending => late.as_mut().poll(cx),
-        })
-        .await;
+        for_a_while(self.rest.as_mut(), time).await;
         self.answer
     }
+}
+
+/// `rest` of a call, up to its end or for [`CLOSES_WITHIN`].
+async fn for_a_while(mut rest: Pin<&mut (impl Future<Output = ()> + ?Sized)>, time: &dyn Time) {
+    let mut late = time.sleep(CLOSES_WITHIN);
+    std::future::poll_fn(|cx| match rest.as_mut().poll(cx) {
+        Poll::Ready(()) => Poll::Ready(()),
+        Poll::Pending => late.as_mut().poll(cx),
+    })
+    .await;
 }
 
 /// The one message a call is answered with.

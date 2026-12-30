@@ -19,6 +19,9 @@ prost = "0.14"
 # `Status`: tonic's codegen only, so no transport or runtime is chosen for
 # the caller.
 tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+# An answer that no event waited for has no caller to be told, so it is a `tracing` event
+# (warn), as in angzarr-ports and for whatever subscriber the host installs.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).
 [lints]
