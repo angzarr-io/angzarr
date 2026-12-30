@@ -33,7 +33,7 @@ pub(crate) const REQUEST: &str = "0192f3a4-5b6c-7d8e-9f01-0000000000d1";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    // Every scenario here is one: the crate's tests build with `purge`.
+    // Every scenario here is one: the crate's tests build with `delete`.
     given(r"^the application is a delete build$", |_, _| done()),
     // C-1722
     given(

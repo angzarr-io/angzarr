@@ -219,7 +219,7 @@ fn a_stream_of_a_suspended_handler_leaves_nothing() {
     assert!(roots.roots.is_empty());
 }
 
-/// Why: a purge's tombstone stands for every event before it. Those that wait
+/// Why: a delete's tombstone stands for every event before it. Those that wait
 /// are deleted: given, a handler would do what it was told to forget.
 #[test]
 fn a_tombstone_takes_the_events_that_wait_before_it() {

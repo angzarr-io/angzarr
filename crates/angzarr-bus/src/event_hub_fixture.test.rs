@@ -166,7 +166,7 @@ impl Disk {
             .collect()
     }
 
-    /// The events at `sequences` of `stream` are gone, and no purge took them.
+    /// The events at `sequences` of `stream` are gone, and no delete took them.
     pub(crate) fn lose(&self, stream: &Cover, sequences: Range<u64>) {
         *locked(&self.lost) = Some((stream.clone(), sequences));
     }
@@ -254,7 +254,7 @@ impl Disk {
     pub(crate) fn delete(&self, root: u8) {
         let (stream, meta) = (key(root), Default::default());
         let deleted =
-            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta, &[]);
+            angzarr_ports::Delete::delete(self.plain(), stream.at(), self.head(root), &meta, &[]);
         now(deleted).expect("deleted");
         self.tell();
     }
@@ -756,7 +756,7 @@ impl Ledger {
             passes: false,
             behind: false,
         };
-        // Below it a purge may have left a gap.
+        // Below it a delete may have left a gap.
         let Some(mark) = book.mark(position) else {
             return Handled::Moved;
         };
@@ -777,7 +777,7 @@ impl Ledger {
 }
 
 /// The events of `book` run on from the handler's position, but over what a
-/// purge took: whatever a test is about, no event is given before one that the
+/// delete took: whatever a test is about, no event is given before one that the
 /// handler has not handled.
 fn runs_on(book: &Book) {
     let mut next = book.position;

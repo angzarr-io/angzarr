@@ -48,7 +48,7 @@ impl World {
     where
         S: crate::Store
             + angzarr_ports::DeadLetterStore
-            + angzarr_ports::Purge
+            + angzarr_ports::Delete
             + crate::CommitNotify
             + 'static,
     {
@@ -655,7 +655,7 @@ async fn a_catch_up_refused_or_with_nothing_to_do_is_logged_too() {
 /// Why (C-1548): a stream deleted while a handler was away leaves what the
 /// handler made of it. A backfill that passed over the streams with no event
 /// left would leave it there for good.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     let view = Scripted::default();

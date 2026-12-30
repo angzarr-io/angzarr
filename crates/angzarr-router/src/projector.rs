@@ -12,7 +12,7 @@
 //! aggregate never folds, though Finish still runs. There is no wildcard
 //! aggregate (decision 14.53): a projector lists every aggregate it reads.
 //!
-//! A TOMBSTONE ([`angzarr_ports::tombstone`], what a purge leaves of a
+//! A TOMBSTONE ([`angzarr_ports::tombstone`], what a delete leaves of a
 //! stream) puts the projection back to its default, as it does an
 //! aggregate's state: what the run folded before it is gone and the events
 //! after it are the projection's alone. It is then handed to the handler

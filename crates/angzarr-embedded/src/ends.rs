@@ -17,7 +17,7 @@ use angzarr_proto_transport_distributed::v1::{
 
 use super::deletes::{asked_by, last_of, named_in, recorded_after};
 use super::*;
-use crate::coordinator::{purged, unknown_aggregate};
+use crate::coordinator::{deleted, unknown_aggregate};
 use crate::event_handler::coded;
 use crate::sync;
 use crate::DiagnosticToWire as _;
@@ -43,7 +43,7 @@ impl Kernel {
     /// Nothing is recorded: a request that is wrong (INVALID_ARGUMENT, naming
     /// its field), a name of no handler of the aggregate's events, an aggregate
     /// that is not this process's, a deleted stream
-    /// (`ANGZARR_REASON_STREAM_PURGED`), and the store's own failure: then it is
+    /// (`ANGZARR_REASON_STREAM_DELETED`), and the store's own failure: then it is
     /// asked again, and finds the end if it was recorded after all.
     pub async fn end_stream<S: Store>(
         &self,
@@ -151,7 +151,7 @@ impl Kernel {
                 return Ok(None);
             };
             if tombstone::is(&last) {
-                return Err(purged(stream));
+                return Err(deleted(stream));
             }
             if is(&last) {
                 return Ok(Some(last));

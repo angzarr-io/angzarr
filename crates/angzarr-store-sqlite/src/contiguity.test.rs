@@ -167,29 +167,29 @@ async fn the_stores_own_writes_run_on_under_the_rule() {
     store.close().await.unwrap();
 }
 
-/// Why: a purge keeps its stream and closes it with a tombstone at the
+/// Why: a delete keeps its stream and closes it with a tombstone at the
 /// head (14.68), the stream then running on from it; the tombstone is a
 /// row like any other, so the database must take it at the head, and the
 /// stream's next write after it.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
-async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
-    use angzarr_ports::{tombstone, Purge};
+async fn a_deletes_tombstone_lands_at_the_head_and_the_stream_runs_on() {
+    use angzarr_ports::{tombstone, Delete};
     let path = database();
     let store = open(&path).await.unwrap();
     let s = main_stream("tasks", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 2), page(2, 3)])
         .await
         .unwrap();
-    assert_eq!(store.purge(s, 3, &Default::default(), &[]).await, Ok(3));
+    assert_eq!(store.delete(s, 3, &Default::default(), &[]).await, Ok(3));
     let after = store.read(s, 0, None).await.unwrap();
     assert_eq!(after.next_sequence, 4);
     assert!(after.pages.iter().all(tombstone::is), "{after:?}");
     assert_eq!(append(&store, s, 4, &[page(4, 4)]).await, Ok(5));
     assert_eq!(
-        store.purge(s, 5, &Default::default(), &[]).await,
+        store.delete(s, 5, &Default::default(), &[]).await,
         Ok(1),
-        "purged again past it"
+        "deleted again past it"
     );
     assert_eq!(store.read(s, 0, None).await.unwrap().next_sequence, 6);
     store.close().await.unwrap();

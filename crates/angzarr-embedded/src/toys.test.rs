@@ -1818,7 +1818,7 @@ pub fn record<D: Aggregate>(
 /// A store event handlers run over ([`crate::testing::Attended`]).
 pub trait Fed:
     Store
-    + angzarr_ports::Purge
+    + angzarr_ports::Delete
     + angzarr_ports::DeadLetterStore
     + angzarr_ports::Processed
     + crate::CommitNotify
@@ -1829,7 +1829,7 @@ pub trait Fed:
 
 impl<S> Fed for S where
     S: Store
-        + angzarr_ports::Purge
+        + angzarr_ports::Delete
         + angzarr_ports::DeadLetterStore
         + angzarr_ports::Processed
         + crate::CommitNotify
@@ -1983,7 +1983,7 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
 }
 
 /// `stream`, at `head`, deleted as a person asks `kernel` for it, the request's id 40.
-pub async fn deletes<S: Store + angzarr_ports::Purge>(
+pub async fn deletes<S: Store + angzarr_ports::Delete>(
     kernel: &crate::Kernel,
     store: &S,
     stream: &Cover,
@@ -2265,8 +2265,8 @@ pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome,
 pub mod prelude {
     pub use super::Declares as _;
     pub use super::{pages, position, slice, sref, streams, MemoryStore, Ready};
-    #[cfg(feature = "purge")]
-    pub use crate::Purge;
+    #[cfg(feature = "delete")]
+    pub use crate::Delete;
     pub use crate::{EventStore, PositionStore, SnapshotStore, Write};
 }
 

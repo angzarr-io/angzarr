@@ -101,7 +101,7 @@ fn a_fold_hands_each_event_in_order_with_its_place_and_its_metadata() {
     assert_eq!(folded, expected);
 }
 
-/// A tombstone (a purge's) puts the state back to the default before the
+/// A tombstone (a delete's) puts the state back to the default before the
 /// next event and lets the log run on from its sequence: the events before
 /// it are gone and business code never sees it.
 #[test]

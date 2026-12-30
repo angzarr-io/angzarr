@@ -428,7 +428,7 @@ fn a_follower_that_left_is_kept_by_nobody() {
     assert_eq!(counting.0.load(Ordering::SeqCst), 0, "nobody to wake");
 }
 
-/// Why: a purge deletes. An event that waits for a follower who has not taken it
+/// Why: a delete removes. An event that waits for a follower who has not taken it
 /// yet is among what it deletes: handed on all the same, it would be sent out
 /// after it was forgotten. The tombstone stands for it, and it leaves its room.
 #[test]

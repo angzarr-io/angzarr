@@ -452,7 +452,7 @@ impl Events<'_> {
 
     /// The stream was deleted before the handler was handed them.
     fn deleted(&self) -> Outcome {
-        Outcome::Failed(reason(&super::coordinator::purged(self.stream)))
+        Outcome::Failed(reason(&super::coordinator::deleted(self.stream)))
     }
 }
 

@@ -50,7 +50,7 @@ What angzarr promises those who build on it:
 \* Unless someone deliberately erases it:
 
 - **Sensitive data** *(planned)* that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data, and the unreadable remains are then deleted too; personal data is the leading case, not the only one. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
-- **A whole stream** that is no longer needed or wanted can be deleted, but only in a **delete build**, a build with the feature `purge`: by a person, or by a handler that declares that it sends deletes. In any other build a program with such a handler does not start.
+- **A whole stream** that is no longer needed or wanted can be deleted, but only in a **delete build**, a build with the feature `delete`: by a person, or by a handler that declares that it sends deletes. In any other build a program with such a handler does not start.
 - **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
 \*\* What a stop or a crash cuts off is still in the store, and is taken up as said above. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.

@@ -62,7 +62,7 @@ fn learn(need: Need<'_>, facts: &mut Facts) {
         Need::Length(_) => facts.length = Some(0),
         Need::Position(_) => facts.positions.push(0),
         Need::Standing(_) => facts.standing = Some(0),
-        Need::Purged(_) => facts.purged = Some(0),
+        Need::Deleted(_) => facts.deleted = Some(0),
     }
 }
 
@@ -72,7 +72,7 @@ fn of(need: Need<'_>) -> (&'static str, StreamRef<'_>) {
         Need::Length(stream) => ("length", stream),
         Need::Position(mark) => ("position", mark.stream),
         Need::Standing(failed) => ("standing", failed.stream),
-        Need::Purged(failed) => ("purged", failed.stream),
+        Need::Deleted(failed) => ("deleted", failed.stream),
     }
 }
 
@@ -130,7 +130,7 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
             ("position", own),
             ("position", trigger),
             ("standing", trigger),
-            ("purged", trigger),
+            ("deleted", trigger),
         ],
         "nothing is asked of the streams its marks name"
     );

@@ -78,7 +78,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1333
     // A build that deletes ends a stream by the same code, which asks the store
-    // for no delete; `just plain-purge` ends one in a build that deletes none.
+    // for no delete; `just plain-delete` ends one in a build that deletes none.
     given(r"^the application is not a delete build$", |_, _| done()),
     when(r#"^a person ends "player" "([\w-]+)"$"#, |w, c| {
         Box::pin(async move {

@@ -39,9 +39,9 @@ fmt-check:
 build:
     cargo build --locked -p angzarr-ports --all-features
 
-# Lint, test and build-tests run both flavours: `--all-features` is the `purge`
-# flavour (the purge capability on); the explicit feature list is the default
-# one (every purge refused, no code that removes history).
+# Lint, test and build-tests run both flavours: `--all-features` is the `delete`
+# flavour (the delete capability on); the explicit feature list is the default
+# one (every delete refused, no code that removes history).
 lint:
     cargo clippy --locked -p angzarr-ports --all-targets --all-features -- -D warnings
     cargo clippy --locked -p angzarr-ports --all-targets --features contract,memory,faulty -- -D warnings

@@ -18,10 +18,10 @@ use crate::v1::AngzarrReason;
 use crate::{CodedError, Letter, Why};
 
 const ENDED: &str = "ANGZARR_REASON_STREAM_ENDED";
-const PURGED: &str = "ANGZARR_REASON_STREAM_PURGED";
+const DELETED: &str = "ANGZARR_REASON_STREAM_DELETED";
 /// Stock streams: one that was ended, one that was deleted, and one that takes.
 const OF_ENDED: u128 = 7;
-const OF_PURGED: u128 = 8;
+const OF_DELETED: u128 = 8;
 const TAKES: u128 = 9;
 
 /// A world whose policy answers an order's event 10 with `answer`'s messages, two of
@@ -36,7 +36,7 @@ fn world(answer: impl Fn() -> Vec<cpb::Output> + Send + Sync + 'static) -> World
 }
 
 fn is_over(world: &World) {
-    for (n, reason) in [(OF_ENDED, ENDED), (OF_PURGED, PURGED)] {
+    for (n, reason) in [(OF_ENDED, ENDED), (OF_DELETED, DELETED)] {
         let over = Does::Fails(Code::FailedPrecondition, reason);
         world.desk.answers(&cover("stock", n), [over; 9]);
     }
@@ -105,7 +105,7 @@ async fn the_dead_letter_names_each_stream_that_was_over_once() {
     let world = world(|| {
         vec![
             does("stock", OF_ENDED, 1),
-            notes("stock", OF_PURGED, 2),
+            notes("stock", OF_DELETED, 2),
             notes("stock", OF_ENDED, 3),
             does("stock", TAKES, 4),
         ]
@@ -116,7 +116,7 @@ async fn the_dead_letter_names_each_stream_that_was_over_once() {
     let letter = crate::toys::one_letter(world.store.inner());
     let mut why = reasons(&letter);
     why.sort_unstable();
-    assert_eq!(why, [ENDED, PURGED]);
+    assert_eq!(why, [DELETED, ENDED]);
     assert_eq!((letter.behind, letter.failures), (true, 1));
     assert_eq!(
         (letter.passes, letter.counts),
@@ -283,7 +283,7 @@ fn a_call_that_runs_its_handlers_waits_for_what_follows_such_a_dead_letter() {
 /// Why (750, HANDLER-DELETE-001): the order is deleted just before the write that says how its event
 /// ended. The dead letter would keep what was deleted, for ever, for no position takes it.
 /// The delete comes next.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn an_event_deleted_meanwhile_leaves_no_dead_letter_behind() {
     let world = World::of([Rule::new((POLICY, "order"), |value, _| match value {
@@ -294,7 +294,7 @@ async fn an_event_deleted_meanwhile_leaves_no_dead_letter_behind() {
     let live = world.started().await;
     world.store.before_nth(At::Write, 2, |store| {
         let order = cover("order", 1);
-        let deleted = purge(store, &order, 1);
+        let deleted = delete(store, &order, 1);
         assert_eq!(deleted, Ok(1));
     });
     world.records("order", 1, 10).await;
@@ -309,17 +309,17 @@ async fn an_event_deleted_meanwhile_leaves_no_dead_letter_behind() {
     );
 }
 
-#[cfg(feature = "purge")]
-fn purge(
+#[cfg(feature = "delete")]
+fn delete(
     store: &angzarr_ports::memory::MemoryStore,
     stream: &crate::v1::Cover,
     at: u64,
 ) -> Result<u64, crate::StoreError> {
     use crate::toys::prelude::*;
-    use angzarr_ports::Purge as _;
+    use angzarr_ports::Delete as _;
     let meta = crate::v1::EventMeta::default();
     store
-        .purge(crate::toys::sref(stream), at, &meta, &[])
+        .delete(crate::toys::sref(stream), at, &meta, &[])
         .ready()
 }
 
@@ -381,7 +381,7 @@ async fn suspended(world: &World) {
 
 /// Why (C-1347, 750): a delete is held up by no dead letter, one that holds the stream
 /// or one behind its handler: both go with the events, and the handler has the delete.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_delete_reaches_a_handler_that_dead_letters_hold() {
     use super::direct_tests::GONE;
@@ -510,9 +510,9 @@ async fn one_that_goes_while_it_is_put_back_stays_gone() {
             let id = crate::toys::one_letter(store).id;
             assert_eq!(store.discard(id).ready(), Ok(true));
         },
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         |store| {
-            assert_eq!(purge(store, &cover("order", 1), 3), Ok(3));
+            assert_eq!(delete(store, &cover("order", 1), 3), Ok(3));
         },
     ];
     for goes in gone {

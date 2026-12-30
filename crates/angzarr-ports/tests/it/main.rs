@@ -4,12 +4,12 @@
 
 mod capabilities;
 mod contract;
+mod delete_feature;
 mod dyn_adapter;
 mod error;
 mod faulty;
 mod meta;
 mod migrate;
-mod purge_feature;
 mod runtime_store;
 mod send;
 mod shared_handles;

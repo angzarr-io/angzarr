@@ -119,7 +119,7 @@ pub fn step<'a>(write: &Write<'a>) -> Step<'a> {
     };
     let marks = (write.marks.iter()).map(|mark| own(mark.stream, 0..mark.next));
     let failed = write.failure.iter();
-    // The event's own: it stands past the position where a purge took those between.
+    // The event's own: it stands past the position where a delete took those between.
     let failed = failed.map(|one| (one.stream, one.event.plain_sequence()));
     let failed = failed.map(|(stream, at)| own(stream, at..at + 1));
     let taken = (write.taken.iter()).map(|(stream, events)| own(*stream, events.clone()));
@@ -137,7 +137,7 @@ pub fn step<'a>(write: &Write<'a>) -> Step<'a> {
     }
 }
 
-/// The entries that a purge's `tombstone` on `stream` has. Those of the events that it
+/// The entries that a delete's `tombstone` on `stream` has. Those of the events that it
 /// removes go, whoever they are for.
 pub fn of_tombstone<'a>(
     stream: StreamRef<'a>,

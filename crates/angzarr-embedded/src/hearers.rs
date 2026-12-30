@@ -5,7 +5,7 @@ use angzarr_ports::Hearer;
 
 use super::settings::Settings;
 
-/// The event handlers of an application, as a save or a purge names them.
+/// The event handlers of an application, as a save or a delete names them.
 #[derive(Clone, Copy)]
 pub(crate) struct OutboxHearers<'s> {
     settings: &'s Settings,

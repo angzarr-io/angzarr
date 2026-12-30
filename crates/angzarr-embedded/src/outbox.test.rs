@@ -758,7 +758,7 @@ async fn a_save_or_delete_that_nobody_knows_the_outcome_of_has_its_handlers_look
         // The store is still away as they look for the first time.
         let (away, meets) = (
             Arc::clone(&store),
-            if deletes { At::Purge } else { At::Write },
+            if deletes { At::Delete } else { At::Write },
         );
         store.before(meets, move |_| {
             away.fail([match lands {

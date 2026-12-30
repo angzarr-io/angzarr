@@ -142,7 +142,7 @@ pub trait Session: Send {
         statement: impl SqlStatement,
     ) -> impl Future<Output = Result<u64, StoreError>> + Send;
 
-    /// The store's followers learn `stream` was written to, or purged, in
+    /// The store's followers learn `stream` was written to, or deleted, in
     /// this transaction: the events `written`, the last at its head.
     fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]);
 
@@ -443,9 +443,9 @@ pub trait Session: Send {
                 Need::Standing(failed) => {
                     facts.standing = Some(self.position(at(owner, failed.stream)).await?);
                 }
-                Need::Purged(failed) => {
+                Need::Deleted(failed) => {
                     let last = self.last_tombstone(failed.stream).await?;
-                    facts.purged = Some(last.unwrap_or(0));
+                    facts.deleted = Some(last.unwrap_or(0));
                 }
             }
             Ok(())
@@ -654,7 +654,7 @@ pub trait Session: Send {
         }
     }
 
-    /// The sequence of `stream`'s latest tombstone, if a purge left one.
+    /// The sequence of `stream`'s latest tombstone, if a delete left one.
     fn last_tombstone(
         &mut self,
         stream: StreamRef<'_>,
@@ -809,10 +809,10 @@ pub trait Session: Send {
         }
     }
 
-    /// `stream` purged, `meta` on the tombstone it leaves, of which `hearers` have to hear,
+    /// `stream` deleted, `meta` on the tombstone it leaves, of which `hearers` have to hear,
     /// if it is at `expected`: how many events went.
-    #[cfg(feature = "purge")]
-    fn purge(
+    #[cfg(feature = "delete")]
+    fn delete(
         &mut self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -869,7 +869,7 @@ pub trait Session: Send {
             };
             self.execute(statements::delete_snapshot_of(stream)).await?;
             // The positions on it stay: they are its drivers' record of what
-            // their handlers processed, which a purge never touches (14.68).
+            // their handlers processed, which a delete never touches (14.68).
             if deleted > 0 {
                 self.touch(stream, &closed);
             }

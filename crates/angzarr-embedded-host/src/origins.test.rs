@@ -312,7 +312,7 @@ fn saying(error: StoreError, text: &str) -> Option<StoreError> {
         | E::WireNewerThanBuild { .. }
         | E::WireUnrecognised
         | E::WireUnknownVersion { .. }
-        | E::PurgeNotEnabled
+        | E::DeleteNotEnabled
         | E::SuspensionNotFound { .. } => return None,
         new => panic!("say here what this carries: {new:?}"),
     })

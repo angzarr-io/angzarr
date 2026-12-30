@@ -18,7 +18,7 @@
 //! | `follow` | [`RuntimeStore`], [`CommitNotify`], [`Store`] | a store |
 //! | `counted` | [`RuntimeStore`], [`DeadLetterStore`], [`Store`] | a store |
 //! | `counted_import` | [`RuntimeStore`], [`DeadLetterStore`], [`Import`], [`Store`] | a store |
-//! | `counted_purge` | [`RuntimeStore`], [`DeadLetterStore`], [`Purge`], [`Store`] | a store |
+//! | `counted_delete` | [`RuntimeStore`], [`DeadLetterStore`], [`Delete`], [`Store`] | a store |
 
 use angzarr_proto::uuid::Uuid;
 
@@ -29,7 +29,7 @@ use super::{
 use crate::error::StoreError;
 use crate::notify::CommitNotify;
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
-use crate::store::{DeadLetterStore, Export, Import, ImportRow, Purge, Store, Write};
+use crate::store::{DeadLetterStore, Delete, Export, Import, ImportRow, Store, Write};
 use crate::stream::StreamRef;
 
 /// Every check's name, in [`runtime_store_contract!`](crate::runtime_store_contract)'s
@@ -56,7 +56,7 @@ pub const CHECKS: &[&str] = &[
     "after_a_handlers_resume_only_newly_stopped_streams_count",
     "two_handles_at_the_last_stream_suspend_once",
     "an_imported_letter_counts_as_it_did",
-    "a_purged_stream_counts_no_more_and_lifts_nothing",
+    "a_deleted_stream_counts_no_more_and_lifts_nothing",
 ];
 
 /// Root `n`.
@@ -642,9 +642,9 @@ where
 /// Why (ruling 431b, C-1717, C-1905): a deleted stream is stopped no more, so
 /// it does not count; but a handler suspended stays so until somebody resumes it,
 /// however many of the streams that stopped it are deleted.
-pub async fn a_purged_stream_counts_no_more_and_lifts_nothing<S>(store: S)
+pub async fn a_deleted_stream_counts_no_more_and_lifts_nothing<S>(store: S)
 where
-    S: Store + Purge + DeadLetterStore + RuntimeStore,
+    S: Store + Delete + DeadLetterStore + RuntimeStore,
 {
     for n in [1, 2] {
         append(&store, main_stream("order", n), 0, &[page(0, 1)])
@@ -653,13 +653,13 @@ where
     }
     suspends(&store, "summary", &stops(1, 2)).await;
     store
-        .purge(main_stream("order", 1), 1, &super::deleting(), &[])
+        .delete(main_stream("order", 1), 1, &super::deleting(), &[])
         .await
         .unwrap();
     assert!(!suspends(&store, "summary", &stops(2, 2)).await, "1 of 2");
     assert!(suspends(&store, "summary", &stops(3, 2)).await, "2 of 2");
     store
-        .purge(main_stream("order", 2), 1, &super::deleting(), &[])
+        .delete(main_stream("order", 2), 1, &super::deleting(), &[])
         .await
         .unwrap();
     assert!(held(&store, "summary", main_stream("order", 3)).await);
@@ -722,9 +722,9 @@ macro_rules! runtime_store_contract {
             an_imported_letter_counts_as_it_did,
         );
     };
-    (counted_purge, $(#[$t:meta])+, $f:expr) => {
+    (counted_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::runtime_store_contract!(@each [$(#[$t])+], $f;
-            a_purged_stream_counts_no_more_and_lifts_nothing,
+            a_deleted_stream_counts_no_more_and_lifts_nothing,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

@@ -10,7 +10,7 @@
 #   angzarr-ports               `MaybeSend`/`MaybeSync`/`BoxFuture` (send.rs:
 #                               re-exports of angzarr-proto's, one definition
 #                               with the store ports'); the tests also build
-#                               a purge's tombstone with `tombstone::page`
+#                               a delete's tombstone with `tombstone::page`
 #   angzarr_router              the engine: dispatch, component model, rebuild
 #   angzarr_router_conformance  the harness: drives the engine's public API
 #   archlint                    tooling; no product crate depends on it

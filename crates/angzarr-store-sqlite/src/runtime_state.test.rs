@@ -77,11 +77,11 @@ mod counted_import {
     );
 }
 
-#[cfg(feature = "purge")]
-mod counted_purge {
+#[cfg(feature = "delete")]
+mod counted_delete {
     use super::*;
     angzarr_ports::runtime_store_contract!(
-        counted_purge,
+        counted_delete,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );

@@ -3,9 +3,9 @@
 # `not(feature = "X")` in a crate's tests, run in a build where X is off.
 #
 # `test` builds the whole workspace's tests at once, so the features every
-# dev-dependency turns on are on in it: `purge` in angzarr-ports
+# dev-dependency turns on are on in it: `delete` in angzarr-ports
 # (angzarr-store-remote's tests) and angzarr-store-sqlite (angzarr-embedded's
-# and -embedded-host's), so their tests of the plain build, the purge that is
+# and -embedded-host's), so their tests of the plain build, the delete that is
 # not enabled, are compiled out of it. This
 # runs the tests of every crate with such a test (scripts/feature-off.sh
 # `sites tests`), those crates alone, as `just test-pkg` does: their own

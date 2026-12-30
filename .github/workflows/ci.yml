@@ -54,7 +54,7 @@ jobs:
       - run: just build
       - run: just fmt-check
       - run: just lint
-      - run: just lint-purge
+      - run: just lint-delete
       - run: just archlint
       - run: just lint-deps
       - run: just router-no-grpc
@@ -62,7 +62,7 @@ jobs:
       # `test` fetches the pinned nats-server the NATS adapter's tests spawn
       # (into target/) itself, before it builds a test (`test_setup`).
       - run: just test
-      - run: just test-purge
+      - run: just test-delete
       - run: just selftest
       - name: The gates' logs
         if: failure()

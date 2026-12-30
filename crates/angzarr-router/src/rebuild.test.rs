@@ -782,7 +782,7 @@ fn a_panicking_codec_is_a_crash() {
     assert_eq!(err, CodedError::panicked());
 }
 
-// A tombstone (a purge's) only marks that the stream had events once: it
+// A tombstone (a delete's) only marks that the stream had events once: it
 // is no prior event, and what was folded before it is gone.
 #[test]
 fn a_stream_whose_last_page_is_a_tombstone_has_no_prior_events() {
@@ -830,7 +830,7 @@ fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
-    assert!(state.applied.is_empty(), "the snapshot predates the purge");
+    assert!(state.applied.is_empty(), "the snapshot predates the delete");
     assert!(!info.had_prior_events);
 }
 

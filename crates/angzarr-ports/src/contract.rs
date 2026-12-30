@@ -18,31 +18,31 @@
 //! | Section | Needs | Takes |
 //! |---|---|---|
 //! | `base` | [`Store`] | a store |
-//! | `purge` | [`Purge`] | a store |
-//! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
+//! | `delete` | [`Delete`] | a store |
+//! | `delete_not_enabled` | [`Delete`], a store built without its `delete` feature | a store |
 //! | `shared_handles` | [`Store`] | two handles |
 //! | `shared_handles_read` | [`ReadStore`] | two handles |
-//! | `shared_handles_read_purge` | [`ReadStore`], [`Purge`] | two handles |
+//! | `shared_handles_read_delete` | [`ReadStore`], [`Delete`] | two handles |
 //! | `shared_handles_watch` | [`Watch`] | two handles |
 //! | `shared_handles_notify` | [`CommitNotify`] | two handles |
 //! | `read_one_handle` | [`ReadStore`] | a store |
-//! | `read_one_handle_purge` | [`ReadStore`], [`Purge`] | a store |
+//! | `read_one_handle_delete` | [`ReadStore`], [`Delete`] | a store |
 //! | `watch` (one handle's token moves when it commits) | [`Watch`] | a store |
 //! | `notify` (a commit wakes a wait armed before it) | [`CommitNotify`] | a store |
 //! | `follow` (a commit is handed over as the streams it wrote) | [`CommitNotify`] | a store |
-//! | `follow_purge` | [`CommitNotify`], [`Purge`] | a store |
+//! | `follow_delete` | [`CommitNotify`], [`Delete`] | a store |
 //! | `follow_letters` | [`CommitNotify`], [`DeadLetterStore`] | a store |
 //! | `follow_import` | [`CommitNotify`], [`Import`] | a store |
 //! | `until_time` | [`ReadUntilTime`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
-//! | `list_streams_purge` | [`ListStreams`], [`Purge`] | a store |
+//! | `list_streams_delete` | [`ListStreams`], [`Delete`] | a store |
 //! | `processed` | [`Processed`] | a store |
-//! | `processed_purge` | [`Processed`], [`Purge`] | a store |
+//! | `processed_delete` | [`Processed`], [`Delete`] | a store |
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
-//! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
+//! | `dead_letters_delete` | [`DeadLetterStore`], [`Delete`] | a store |
 //! | `export` | [`Export`] | a store |
-//! | `export_purge` | [`Export`], [`Purge`] | a store |
+//! | `export_delete` | [`Export`], [`Delete`] | a store |
 //! | `shared_handles_export` | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`] | a store |
@@ -71,10 +71,10 @@
 //!
 //! **What a store with one handle is held to.** The same properties on ONE
 //! handle (or clones of it) are not the capability: `read_one_handle` and
-//! `read_one_handle_purge` check that a read unit keeps its moment (its
-//! reads, heads and snapshots, a stream purged after it began) while the same handle commits afterwards; `watch`
+//! `read_one_handle_delete` check that a read unit keeps its moment (its
+//! reads, heads and snapshots, a stream deleted after it began) while the same handle commits afterwards; `watch`
 //! checks that a handle's change token moves when that handle commits. They
-//! need the opt-in traits ([`ReadStore`], [`Purge`], [`Watch`]), so they are
+//! need the opt-in traits ([`ReadStore`], [`Delete`], [`Watch`]), so they are
 //! sections beside the bare base form, not in it (a store without those
 //! traits runs the base).
 //!
@@ -117,14 +117,14 @@ use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::{CommitNotify, Follower, Touched};
 use crate::runtime_store::Suspended;
-use crate::store::Purge;
+use crate::store::Delete;
 use crate::store::{
     Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
     ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use crate::tombstone;
 use crate::trace::{brought, TraceContext};
 
@@ -185,7 +185,7 @@ pub fn correlated(sequence: u64, n: u8, c: u8) -> EventPage {
     stamped(sequence, by_command(command(n)), c)
 }
 
-/// What a purge by a person's request `0xDE` stamps on the tombstone it leaves.
+/// What a delete by a person's request `0xDE` stamps on the tombstone it leaves.
 pub fn deleting() -> EventMeta {
     EventMeta {
         causation: Some(Causation::Request(RequestCause {
@@ -1354,20 +1354,20 @@ pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S,
     assert_eq!(next_of(&b, k).await, Ok(2));
 }
 
-// ------------------------------------------------------------ purge (opt-in)
+// ------------------------------------------------------------ delete (opt-in)
 
-/// A store built without its `purge` feature does not enable a purge: the
-/// port is visible and refuses. It answers [`StoreError::PurgeNotEnabled`]
+/// A store built without its `delete` feature does not enable a delete: the
+/// port is visible and refuses. It answers [`StoreError::DeleteNotEnabled`]
 /// at the stream's head, at a stale head and on a stream never written
 /// alike, and removes nothing: the stream reads as it did, with no
 /// tombstone, its snapshot and command ids stay, and no stream is made. The
 /// code that deletes history is compiled only with the feature.
 ///
 /// In every build of the suite: whether a store refuses is its own crate's
-/// feature, which may be off where this crate's `purge` is on.
-pub async fn a_purge_is_not_enabled_and_removes_nothing<S>(store: S)
+/// feature, which may be off where this crate's `delete` is on.
+pub async fn a_delete_is_not_enabled_and_removes_nothing<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let held = main_stream("account", 1);
     let never = main_stream("account", 2);
@@ -1383,8 +1383,8 @@ where
         (never, 0, "a stream never written"),
     ] {
         assert_eq!(
-            store.purge(stream, expected, &deleting(), &[]).await,
-            Err(StoreError::PurgeNotEnabled),
+            store.delete(stream, expected, &deleting(), &[]).await,
+            Err(StoreError::DeleteNotEnabled),
             "{what}"
         );
     }
@@ -1412,9 +1412,9 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
-/// `stream` as a purge leaves it with `closed` events removed: its events
-/// gone but for ONE tombstone at the sequence the purge found as the head,
+#[cfg(feature = "delete")]
+/// `stream` as a delete leaves it with `closed` events removed: its events
+/// gone but for ONE tombstone at the sequence the delete found as the head,
 /// with the meta of the delete,
 /// no snapshot, no command ids, and still listed.
 async fn assert_closed<S: Store>(store: &S, stream: StreamRef<'_>, at: u64, what: &str) {
@@ -1446,31 +1446,31 @@ async fn assert_closed<S: Store>(store: &S, stream: StreamRef<'_>, at: u64, what
     );
 }
 
-#[cfg(feature = "purge")]
-/// A purge deletes a stream's events, snapshot and command ids and keeps
+#[cfg(feature = "delete")]
+/// A delete removes a stream's events, snapshot and command ids and keeps
 /// the stream: it appends ONE tombstone ([`tombstone::StreamDeleted`]) at
-/// the next sequence, so a purged stream is listed and its last event is
-/// the tombstone. A purge of what holds nothing after the tombstone
+/// the next sequence, so a deleted stream is listed and its last event is
+/// the tombstone. A delete of what holds nothing after the tombstone
 /// removes nothing and appends nothing.
-pub async fn a_purge_deletes_a_streams_events_snapshot_and_command_ids<S>(store: S)
+pub async fn a_delete_deletes_a_streams_events_snapshot_and_command_ids<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
-    let purged = main_stream("account", 1);
+    let deleted = main_stream("account", 1);
     let kept = main_stream("account", 2);
-    for s in [purged, kept] {
+    for s in [deleted, kept] {
         append(&store, s, 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
         put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     }
     assert_eq!(
-        store.purge(purged, 2, &deleting(), &[]).await,
+        store.delete(deleted, 2, &deleting(), &[]).await,
         Ok(2),
         "its two events"
     );
-    assert_closed(&store, purged, 2, "purged").await;
-    assert_eq!(store.covers("account").await, Ok(covers(&[purged, kept])));
+    assert_closed(&store, deleted, 2, "deleted").await;
+    assert_eq!(store.covers("account").await, Ok(covers(&[deleted, kept])));
     assert_eq!(
         store.read(kept, 0, None).await.unwrap().pages,
         [page(0, 1), page(1, 2)],
@@ -1478,32 +1478,32 @@ where
     );
     assert_eq!(store.read_snapshot(kept).await, Ok(Some(snapshot(1, "v1"))));
     assert_eq!(
-        store.purge(purged, 3, &deleting(), &[]).await,
+        store.delete(deleted, 3, &deleting(), &[]).await,
         Ok(0),
         "nothing after the tombstone"
     );
-    assert_closed(&store, purged, 2, "purged again").await;
+    assert_closed(&store, deleted, 2, "deleted again").await;
     assert_eq!(
         store
-            .purge(main_stream("account", 3), 0, &deleting(), &[])
+            .delete(main_stream("account", 3), 0, &deleting(), &[])
             .await,
         Ok(0),
         "no stream"
     );
     assert_eq!(
         store.covers("account").await,
-        Ok(covers(&[purged, kept])),
-        "no stream made by a purge of none"
+        Ok(covers(&[deleted, kept])),
+        "no stream made by a delete of none"
     );
 }
 
-#[cfg(feature = "purge")]
-/// A purge never touches the positions on its stream: they are its
+#[cfg(feature = "delete")]
+/// A delete never touches the positions on its stream: they are its
 /// drivers' record of what their handlers processed, and the tombstone,
 /// at the sequence a position stands at, is the next thing they read.
-pub async fn a_purge_keeps_the_streams_positions<S>(store: S)
+pub async fn a_delete_keeps_the_streams_positions<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
     let kept = main_stream("account", 2);
@@ -1511,7 +1511,7 @@ where
     put(&store, key("a", s), 1).await.unwrap();
     put(&store, key("b", s), 1).await.unwrap();
     put(&store, key("a", kept), 4).await.unwrap();
-    store.purge(s, 1, &deleting(), &[]).await.unwrap();
+    store.delete(s, 1, &deleting(), &[]).await.unwrap();
     assert_eq!(next_of(&store, key("a", s)).await, Ok(1));
     assert_eq!(next_of(&store, key("b", s)).await, Ok(1));
     assert_eq!(
@@ -1526,14 +1526,14 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
-pub async fn a_purge_deletes_a_snapshot_with_no_events<S>(store: S)
+#[cfg(feature = "delete")]
+pub async fn a_delete_deletes_a_snapshot_with_no_events<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
     put_snapshot(&store, s, &snapshot(4, "v1")).await.unwrap();
-    assert_eq!(store.purge(s, 0, &deleting(), &[]).await, Ok(0));
+    assert_eq!(store.delete(s, 0, &deleting(), &[]).await, Ok(0));
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     assert_eq!(
         store.read(s, 0, None).await.unwrap().next_sequence,
@@ -1542,23 +1542,23 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Sequence numbers never restart: a write continues after the tombstone,
-/// a writer that raced the purge is refused, and a reader across the purge
+/// a writer that raced the delete is refused, and a reader across the delete
 /// folds the tombstone, then the new events.
-pub async fn a_purged_stream_continues_after_its_tombstone<S>(store: S)
+pub async fn a_deleted_stream_continues_after_its_tombstone<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(s, 2, &deleting(), &[]).await.unwrap();
+    store.delete(s, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(
         append(&store, s, 2, &[page(2, 2)]).await,
         Err(conflict(s, 2, 3)),
-        "a stale writer that raced the purge"
+        "a stale writer that raced the delete"
     );
     assert_closed(&store, s, 2, "after the refused append").await;
     assert_eq!(
@@ -1587,23 +1587,23 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
-/// A second purge removes the events written after the last tombstone and
+#[cfg(feature = "delete")]
+/// A second delete removes the events written after the last tombstone and
 /// appends a new tombstone after them; the old tombstone stays.
-pub async fn a_second_purge_keeps_the_first_tombstone<S>(store: S)
+pub async fn a_second_delete_keeps_the_first_tombstone<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(s, 2, &deleting(), &[]).await.unwrap();
+    store.delete(s, 2, &deleting(), &[]).await.unwrap();
     append(&store, s, 3, &[page(3, 2), page(4, 2)])
         .await
         .unwrap();
     assert_eq!(
-        store.purge(s, 5, &deleting(), &[]).await,
+        store.delete(s, 5, &deleting(), &[]).await,
         Ok(2),
         "the events after it"
     );
@@ -1620,7 +1620,7 @@ where
         "both tombstones, nothing between"
     );
     assert_eq!(
-        store.purge(s, 6, &deleting(), &[]).await,
+        store.delete(s, 6, &deleting(), &[]).await,
         Ok(0),
         "nothing after the last"
     );
@@ -1632,11 +1632,11 @@ where
     );
 }
 
-// ------------------------------------------- purge's expected head (14.43)
+// ------------------------------------------- delete's expected head (14.43)
 
-#[cfg(feature = "purge")]
-/// `s` whole as `purge_fixture` wrote it: nothing a refused purge touched.
-async fn assert_unpurged<S: Store>(store: &S, s: StreamRef<'_>, what: &str) {
+#[cfg(feature = "delete")]
+/// `s` whole as `delete_fixture` wrote it: nothing a refused delete touched.
+async fn assert_undeleted<S: Store>(store: &S, s: StreamRef<'_>, what: &str) {
     let slice = store.read(s, 0, None).await.unwrap();
     assert_eq!(
         (slice.next_sequence, slice.pages),
@@ -1662,9 +1662,9 @@ async fn assert_unpurged<S: Store>(store: &S, s: StreamRef<'_>, what: &str) {
     assert!(listed.contains(&s.to_cover()), "{what}: covers {listed:?}");
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// `s` with two events, a snapshot and a handler's position on it.
-async fn purge_fixture<S: Store>(store: &S, s: StreamRef<'_>) {
+async fn delete_fixture<S: Store>(store: &S, s: StreamRef<'_>) {
     append(store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
@@ -1672,22 +1672,22 @@ async fn purge_fixture<S: Store>(store: &S, s: StreamRef<'_>) {
     put(store, key("a", s), 2).await.unwrap();
 }
 
-#[cfg(feature = "purge")]
-/// 14.43: a purge at the head its caller read deletes the stream's events
+#[cfg(feature = "delete")]
+/// 14.43: a delete at the head its caller read deletes the stream's events
 /// and leaves its tombstone; the positions on it stay.
-pub async fn a_purge_at_the_streams_head_removes_it<S>(store: S)
+pub async fn a_delete_at_the_streams_head_removes_it<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
-    purge_fixture(&store, s).await;
+    delete_fixture(&store, s).await;
     let read = store.read(s, 0, None).await.unwrap().next_sequence;
     assert_eq!(
-        store.purge(s, read, &deleting(), &[]).await,
+        store.delete(s, read, &deleting(), &[]).await,
         Ok(2),
         "at the head it read"
     );
-    assert_closed(&store, s, 2, "purged at its head").await;
+    assert_closed(&store, s, 2, "deleted at its head").await;
     assert_eq!(
         next_of(&store, key("a", s)).await,
         Ok(2),
@@ -1695,42 +1695,42 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
-/// 14.43: a purge at any head but the stream's is refused as a conflict
+#[cfg(feature = "delete")]
+/// 14.43: a delete at any head but the stream's is refused as a conflict
 /// (re-read, decide again), and removes nothing. The race it closes: a
 /// prune read the stream, then an event landed on it (the task re-created
-/// under its id), then the prune's purge.
-pub async fn a_purge_at_a_stale_head_is_a_conflict_and_removes_nothing<S>(store: S)
+/// under its id), then the prune's delete.
+pub async fn a_delete_at_a_stale_head_is_a_conflict_and_removes_nothing<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
-    purge_fixture(&store, s).await;
+    delete_fixture(&store, s).await;
     assert_eq!(
-        store.purge(s, 1, &deleting(), &[]).await,
+        store.delete(s, 1, &deleting(), &[]).await,
         Err(conflict(s, 1, 2)),
         "below the head"
     );
-    assert_unpurged(&store, s, "after a purge below the head").await;
+    assert_undeleted(&store, s, "after a delete below the head").await;
     assert_eq!(
-        store.purge(s, 3, &deleting(), &[]).await,
+        store.delete(s, 3, &deleting(), &[]).await,
         Err(conflict(s, 3, 2)),
         "above the head"
     );
-    assert_unpurged(&store, s, "after a purge above the head").await;
+    assert_undeleted(&store, s, "after a delete above the head").await;
     assert_eq!(
-        store.purge(s, 0, &deleting(), &[]).await,
+        store.delete(s, 0, &deleting(), &[]).await,
         Err(conflict(s, 0, 2)),
         "at 0, as if absent"
     );
-    assert_unpurged(&store, s, "after a purge at 0").await;
+    assert_undeleted(&store, s, "after a delete at 0").await;
 
     let read = store.read(s, 0, None).await.unwrap().next_sequence;
     append(&store, s, 2, &[page(2, 3)]).await.unwrap();
     assert_eq!(
-        store.purge(s, read, &deleting(), &[]).await,
+        store.delete(s, read, &deleting(), &[]).await,
         Err(conflict(s, 2, 3)),
-        "an event landed after the purger read"
+        "an event landed after the deleter read"
     );
     assert_eq!(
         store.read(s, 0, None).await.unwrap().pages,
@@ -1740,62 +1740,62 @@ where
     assert_eq!(next_of(&store, key("a", s)).await, Ok(2), "its position");
 }
 
-#[cfg(feature = "purge")]
-/// 14.43: an absent stream is at 0. A purge at 0 removes what it still
+#[cfg(feature = "delete")]
+/// 14.43: an absent stream is at 0. A delete at 0 removes what it still
 /// holds and answers 0; one at more is a conflict, which is how the second
-/// of two racing purges of one read learns the first got there.
-pub async fn a_purge_of_an_absent_stream_is_at_zero<S>(store: S)
+/// of two racing deletes of one read learns the first got there.
+pub async fn a_delete_of_an_absent_stream_is_at_zero<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let absent = main_stream("account", 9);
     assert_eq!(
-        store.purge(absent, 0, &deleting(), &[]).await,
+        store.delete(absent, 0, &deleting(), &[]).await,
         Ok(0),
         "never written"
     );
     assert_eq!(
-        store.purge(absent, 2, &deleting(), &[]).await,
+        store.delete(absent, 2, &deleting(), &[]).await,
         Err(conflict(absent, 2, 0)),
         "never written, a head expected"
     );
 
     let s = main_stream("account", 1);
-    purge_fixture(&store, s).await;
+    delete_fixture(&store, s).await;
     let first = store.read(s, 0, None).await.unwrap().next_sequence;
     let second = store.read(s, 0, None).await.unwrap().next_sequence;
     assert_eq!(
-        store.purge(s, first, &deleting(), &[]).await,
+        store.delete(s, first, &deleting(), &[]).await,
         Ok(2),
-        "the first purger"
+        "the first deleter"
     );
     assert_eq!(
-        store.purge(s, second, &deleting(), &[]).await,
+        store.delete(s, second, &deleting(), &[]).await,
         Err(conflict(s, 2, 3)),
         "the second, racing on the same read"
     );
     assert_eq!(
-        store.purge(s, 3, &deleting(), &[]).await,
+        store.delete(s, 3, &deleting(), &[]).await,
         Ok(0),
         "re-read: nothing left"
     );
-    assert_closed(&store, s, 2, "purged once").await;
+    assert_closed(&store, s, 2, "deleted once").await;
 }
 
-#[cfg(feature = "purge")]
-/// 14.43: a purge never takes the positions on its stream, refused or
+#[cfg(feature = "delete")]
+/// 14.43: a delete never takes the positions on its stream, refused or
 /// landed: every handler stays where it was.
-pub async fn a_purge_never_takes_the_positions_on_its_stream<S>(store: S)
+pub async fn a_delete_never_takes_the_positions_on_its_stream<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let s = main_stream("account", 1);
     let kept = main_stream("account", 2);
-    purge_fixture(&store, s).await;
+    delete_fixture(&store, s).await;
     put(&store, key("b", s), 1).await.unwrap();
     put(&store, key("a", kept), 4).await.unwrap();
     assert_eq!(
-        store.purge(s, 1, &deleting(), &[]).await,
+        store.delete(s, 1, &deleting(), &[]).await,
         Err(conflict(s, 1, 2))
     );
     assert_eq!(
@@ -1804,16 +1804,16 @@ where
             next_of(&store, key("b", s)).await
         ),
         (Ok(2), Ok(1)),
-        "a refused purge keeps them"
+        "a refused delete keeps them"
     );
-    assert_eq!(store.purge(s, 2, &deleting(), &[]).await, Ok(2));
+    assert_eq!(store.delete(s, 2, &deleting(), &[]).await, Ok(2));
     assert_eq!(
         (
             next_of(&store, key("a", s)).await,
             next_of(&store, key("b", s)).await
         ),
         (Ok(2), Ok(1)),
-        "a purge that lands keeps them"
+        "a delete that lands keeps them"
     );
     assert_eq!(
         next_of(&store, key("a", kept)).await,
@@ -1822,12 +1822,12 @@ where
     );
 }
 
-#[cfg(feature = "purge")]
-/// Why: main and an edition may hold the same root. A purge of one is
+#[cfg(feature = "delete")]
+/// Why: main and an edition may hold the same root. A delete of one is
 /// guarded by its own head and takes none of the other's events.
-pub async fn a_purge_is_of_one_editions_stream<S>(store: S)
+pub async fn a_delete_is_of_one_editions_stream<S>(store: S)
 where
-    S: Store + Purge,
+    S: Store + Delete,
 {
     let main = main_stream("account", 1);
     let what_if = edition_stream("account", 1, "what-if");
@@ -1835,11 +1835,11 @@ where
     append(&store, main, 0, &mains).await.unwrap();
     append(&store, what_if, 0, &[page(0, 2)]).await.unwrap();
     assert_eq!(
-        store.purge(what_if, 2, &deleting(), &[]).await,
+        store.delete(what_if, 2, &deleting(), &[]).await,
         Err(conflict(what_if, 2, 1)),
         "main's head is not its own"
     );
-    assert_eq!(store.purge(what_if, 1, &deleting(), &[]).await, Ok(1));
+    assert_eq!(store.delete(what_if, 1, &deleting(), &[]).await, Ok(1));
     assert_eq!(store.read(main, 0, None).await.unwrap().pages, mains);
 }
 
@@ -1915,48 +1915,48 @@ where
     a_read_unit_sees_the_store_as_it_began_between(&store, &store).await;
 }
 
-#[cfg(feature = "purge")]
-async fn a_read_unit_keeps_a_stream_purged_after_it_began_between<S>(reader: &S, writer: &S)
+#[cfg(feature = "delete")]
+async fn a_read_unit_keeps_a_stream_deleted_after_it_began_between<S>(reader: &S, writer: &S)
 where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
-    let purged = main_stream("account", 1);
+    let deleted = main_stream("account", 1);
     let kept = main_stream("account", 2);
-    append(writer, purged, 0, &[page(0, 1), page(1, 2)])
+    append(writer, deleted, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
     append(writer, kept, 0, &[page(0, 3)]).await.unwrap();
     let mut reads = reader.begin_read().await.unwrap();
     let listed = reads.covers("account").await.unwrap();
-    assert_eq!(listed, covers(&[purged, kept]));
-    assert_eq!(writer.purge(purged, 2, &deleting(), &[]).await, Ok(2));
-    let slice = reads.read(purged, 0, None).await.unwrap();
+    assert_eq!(listed, covers(&[deleted, kept]));
+    assert_eq!(writer.delete(deleted, 2, &deleting(), &[]).await, Ok(2));
+    let slice = reads.read(deleted, 0, None).await.unwrap();
     assert_eq!(slice.pages, [page(0, 1), page(1, 2)], "whole, as it began");
     assert_eq!(reads.covers("account").await, Ok(listed), "listed still");
     drop(reads);
     let mut later = reader.begin_read().await.unwrap();
-    assert_eq!(later.covers("account").await, Ok(covers(&[purged, kept])));
+    assert_eq!(later.covers("account").await, Ok(covers(&[deleted, kept])));
     assert_eq!(
-        later.read(purged, 0, None).await.unwrap().pages,
+        later.read(deleted, 0, None).await.unwrap().pages,
         [tombstone::page(2, deleting())],
         "a later unit reads its tombstone"
     );
 }
 
-#[cfg(feature = "purge")]
-pub async fn a_read_unit_keeps_a_stream_purged_after_it_began<S>((reader, writer): (S, S))
+#[cfg(feature = "delete")]
+pub async fn a_read_unit_keeps_a_stream_deleted_after_it_began<S>((reader, writer): (S, S))
 where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
-    a_read_unit_keeps_a_stream_purged_after_it_began_between(&reader, &writer).await;
+    a_read_unit_keeps_a_stream_deleted_after_it_began_between(&reader, &writer).await;
 }
 
-#[cfg(feature = "purge")]
-pub async fn a_read_unit_keeps_a_stream_purged_after_it_began_through_one_handle<S>(store: S)
+#[cfg(feature = "delete")]
+pub async fn a_read_unit_keeps_a_stream_deleted_after_it_began_through_one_handle<S>(store: S)
 where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
-    a_read_unit_keeps_a_stream_purged_after_it_began_between(&store, &store).await;
+    a_read_unit_keeps_a_stream_deleted_after_it_began_between(&store, &store).await;
 }
 
 /// A read unit's head and snapshot are its moment's, like its reads: a
@@ -2006,14 +2006,14 @@ where
     a_read_unit_heads_and_snapshots_as_it_began_between(&store, &store).await;
 }
 
-#[cfg(feature = "purge")]
-/// A stream purged after a read unit began keeps, through the unit, its
+#[cfg(feature = "delete")]
+/// A stream deleted after a read unit began keeps, through the unit, its
 /// head and its snapshot as well as its pages.
-async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_between<S>(
+async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_between<S>(
     reader: &S,
     writer: &S,
 ) where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
     let s = main_stream("account", 1);
     append(writer, s, 0, &[page(0, 1), page(1, 2)])
@@ -2021,7 +2021,7 @@ async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_beg
         .unwrap();
     put_snapshot(writer, s, &snapshot(1, "v1")).await.unwrap();
     let mut reads = reader.begin_read().await.unwrap();
-    assert_eq!(writer.purge(s, 2, &deleting(), &[]).await, Ok(2));
+    assert_eq!(writer.delete(s, 2, &deleting(), &[]).await, Ok(2));
     let head = reads.head(s).await.unwrap();
     assert_eq!(
         (head.next_sequence, head.last_recorded_at),
@@ -2034,27 +2034,27 @@ async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_beg
     assert_eq!(later.read_snapshot(s).await, Ok(None));
 }
 
-#[cfg(feature = "purge")]
-pub async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began<S>(
+#[cfg(feature = "delete")]
+pub async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began<S>(
     (reader, writer): (S, S),
 ) where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
-    a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_between(
+    a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_between(
         &reader, &writer,
     )
     .await;
 }
 
-#[cfg(feature = "purge")]
-pub async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_through_one_handle<
+#[cfg(feature = "delete")]
+pub async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_through_one_handle<
     S,
 >(
     store: S,
 ) where
-    S: Store + ReadStore + Purge,
+    S: Store + ReadStore + Delete,
 {
-    a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_between(
+    a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_between(
         &store, &store,
     )
     .await;
@@ -2370,56 +2370,56 @@ where
     assert_handed(&mut follower, &[], "a position-only write");
 }
 
-/// Why: the store writes a purge's tombstone itself; no aggregate does.
-/// Were only commands' writes handed over, every handler of a purged stream
-/// would go on holding what it was told to forget: a purged stream may get
-/// no other event. A purge that deleted nothing wrote nothing, and wakes
+/// Why: the store writes a delete's tombstone itself; no aggregate does.
+/// Were only commands' writes handed over, every handler of a deleted stream
+/// would go on holding what it was told to forget: a deleted stream may get
+/// no other event. A delete that deleted nothing wrote nothing, and wakes
 /// nobody.
-pub async fn a_purge_is_handed_over<S>(store: S)
+pub async fn a_delete_is_handed_over<S>(store: S)
 where
-    S: Store + CommitNotify + Purge,
+    S: Store + CommitNotify + Delete,
 {
     let main = main_stream("account", 1);
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
     let mut follower = store.follow();
-    store.purge(main, 2, &deleting(), &[]).await.unwrap();
+    store.delete(main, 2, &deleting(), &[]).await.unwrap();
     assert_handed(
         &mut follower,
         &[(main, 2..3)],
-        "a purge, past its tombstone",
+        "a delete, past its tombstone",
     );
-    assert_eq!(store.purge(main, 3, &deleting(), &[]).await, Ok(0));
-    assert_handed(&mut follower, &[], "a purge that deleted no event");
+    assert_eq!(store.delete(main, 3, &deleting(), &[]).await, Ok(0));
+    assert_handed(&mut follower, &[], "a delete that deleted no event");
 }
 
-/// Why (ruling 442): a purge's tombstone that is not the one stored is no delete
+/// Why (ruling 442): a delete's tombstone that is not the one stored is no delete
 /// to the handler it comes to.
-pub async fn a_purges_tombstone_is_handed_as_it_is_stored<S>(store: S)
+pub async fn a_deletes_tombstone_is_handed_as_it_is_stored<S>(store: S)
 where
-    S: Store + CommitNotify + Purge,
+    S: Store + CommitNotify + Delete,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut follower = store.follow();
-    store.purge(s, 1, &deleting(), &[]).await.unwrap();
-    assert_handed_as_stored(&mut follower, (&store, s), "a purge").await;
+    store.delete(s, 1, &deleting(), &[]).await.unwrap();
+    assert_handed_as_stored(&mut follower, (&store, s), "a delete").await;
 }
 
 /// Why (MANAGE-TRACE-001): a delete is an event of its stream as any other, and what
 /// every handler makes of it follows from the request that asked for it.
-pub async fn a_purges_trace_comes_beside_its_tombstone<S>(store: S)
+pub async fn a_deletes_trace_comes_beside_its_tombstone<S>(store: S)
 where
-    S: Store + CommitNotify + Purge,
+    S: Store + CommitNotify + Delete,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut follower = store.follow();
     let deleting = deleting();
-    let purge = std::pin::pin!(store.purge(s, 1, &deleting, &[]));
-    brought(Some(a_trace()), purge).await.unwrap();
-    let told = handed(&mut follower, "a purge in a trace");
+    let delete = std::pin::pin!(store.delete(s, 1, &deleting, &[]));
+    brought(Some(a_trace()), delete).await.unwrap();
+    let told = handed(&mut follower, "a delete in a trace");
     assert_eq!(told[0].causes.of(1), Some(&a_trace()));
 }
 
@@ -2611,10 +2611,10 @@ where
 /// are asked for or its own, and the streams around it are. The store holds it
 /// still (`covers`), with the mark that the delete left. A stream written after
 /// its tombstone is no deleted one, and one with two events is told from it.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub async fn list_streams_leaves_out_a_deleted_stream<S>(store: S)
 where
-    S: Store + ListStreams + Purge,
+    S: Store + ListStreams + Delete,
 {
     let streams = [1, 2, 3, 4].map(|root| main_stream("account", root));
     let [before, deleted, after, written] = streams;
@@ -2624,7 +2624,7 @@ where
             .unwrap();
     }
     for s in [deleted, written] {
-        store.purge(s, 2, &deleting(), &[]).await.unwrap();
+        store.delete(s, 2, &deleting(), &[]).await.unwrap();
     }
     append(&store, written, 3, &[page(3, 1)]).await.unwrap();
     let listed = vec![
@@ -2675,26 +2675,26 @@ where
     assert_eq!(store.processed("nobody").await, Ok(vec![]));
 }
 
-#[cfg(feature = "purge")]
-/// A handler's record of a stream outlives the stream's purge (the stream
+#[cfg(feature = "delete")]
+/// A handler's record of a stream outlives the stream's delete (the stream
 /// is kept, with its tombstone); forgotten (its position
 /// put back to 0), it is out of the record.
-pub async fn a_handlers_record_outlives_a_purge_until_forgotten<S>(store: S)
+pub async fn a_handlers_record_outlives_a_delete_until_forgotten<S>(store: S)
 where
-    S: Store + Purge + Processed,
+    S: Store + Delete + Processed,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
     put(&store, key("h", s), 2).await.unwrap();
-    store.purge(s, 2, &deleting(), &[]).await.unwrap();
+    store.delete(s, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(s.to_cover(), 2)]));
     let kept = store.covers("account").await.unwrap();
     assert_eq!(
         heads_of(&store, &kept).await,
         [(s.to_cover(), 3)],
-        "the store holds it still, its head past the tombstone: a purged \
+        "the store holds it still, its head past the tombstone: a deleted \
          stream is destroyed, not gone"
     );
     put(&store, key("h", s), 0).await.unwrap();
@@ -3136,12 +3136,12 @@ pub async fn a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_ev
     assert_eq!(every_letter(&store).await, []);
 }
 
-#[cfg(feature = "purge")]
-/// Why (C-1811, C-1347): a purge deletes what a stream held, and a dead letter
-/// holds an event of it whole. A refused purge deletes nothing.
-pub async fn a_purge_takes_the_letters_on_its_stream<S>(store: S)
+#[cfg(feature = "delete")]
+/// Why (C-1811, C-1347): a delete removes what a stream held, and a dead letter
+/// holds an event of it whole. A refused delete removes nothing.
+pub async fn a_delete_takes_the_letters_on_its_stream<S>(store: S)
 where
-    S: Store + Purge + DeadLetterStore,
+    S: Store + Delete + DeadLetterStore,
 {
     let (s, kept) = (main_stream("order", 1), main_stream("order", 2));
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
@@ -3151,23 +3151,23 @@ where
             .unwrap();
     }
     assert_eq!(
-        store.purge(s, 0, &deleting(), &[]).await,
+        store.delete(s, 0, &deleting(), &[]).await,
         Err(conflict(s, 0, 1))
     );
-    assert_eq!(every_letter(&store).await.len(), 3, "a refused purge");
-    store.purge(s, 1, &deleting(), &[]).await.unwrap();
+    assert_eq!(every_letter(&store).await.len(), 3, "a refused delete");
+    store.delete(s, 1, &deleting(), &[]).await.unwrap();
     let left = every_letter(&store).await;
     let on: Vec<_> = left.iter().map(|letter| &letter.stream).collect();
     assert_eq!(on, [&kept.to_cover()]);
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Why (C-1811): the event of a dead letter behind its handler is the stream's as any
-/// other is: a purge takes both kinds, and a try of it that fails after the purge brings
+/// other is: a delete takes both kinds, and a try of it that fails after the delete brings
 /// no byte of it back.
-pub async fn a_purge_takes_the_letters_behind_a_handler_too<S>(store: S)
+pub async fn a_delete_takes_the_letters_behind_a_handler_too<S>(store: S)
 where
-    S: Store + Purge + DeadLetterStore,
+    S: Store + Delete + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
     let pages = [page(0, 1), page(1, 1), page(2, 1)];
@@ -3179,7 +3179,7 @@ where
         .await
         .unwrap();
     assert_eq!(told(&store).await.len(), 3);
-    store.purge(k.stream, 3, &deleting(), &[]).await.unwrap();
+    store.delete(k.stream, 3, &deleting(), &[]).await.unwrap();
     assert_eq!(told(&store).await, []);
     let again = fails(k.stream, 0, 1, 1).behind();
     let refused = put_failure(&store, k.handler, &again).await;
@@ -3188,18 +3188,18 @@ where
     assert_eq!(told(&store).await, []);
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Why (C-0881): a handler that failed on the delete itself has not erased its
 /// copies, and the dead letter that says so is the only trace of it: a deleted stream
 /// has no next event. A stream deleted again changes nothing, that dead letter among
 /// it, nor what was kept beside it.
-pub async fn a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete<S>(store: S)
+pub async fn a_delete_of_a_deleted_stream_keeps_the_letter_about_the_delete<S>(store: S)
 where
-    S: Store + Purge + DeadLetterStore,
+    S: Store + Delete + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
     append(&store, k.stream, 0, &[page(0, 1)]).await.unwrap();
-    store.purge(k.stream, 1, &deleting(), &[]).await.unwrap();
+    store.delete(k.stream, 1, &deleting(), &[]).await.unwrap();
     put(&store, k, 1).await.unwrap();
     let on_the_delete = Fails {
         event: tombstone::page(1, deleting()),
@@ -3212,7 +3212,7 @@ where
     let letters = every_letter(&store).await;
     assert_eq!(letters.len(), 1);
 
-    assert_eq!(store.purge(k.stream, 2, &deleting(), &[]).await, Ok(0));
+    assert_eq!(store.delete(k.stream, 2, &deleting(), &[]).await, Ok(0));
     assert_eq!(every_letter(&store).await, letters);
     let kept = Ok(Some(state));
     assert_eq!(store.read_snapshot(k.stream).await, kept);
@@ -3220,21 +3220,21 @@ where
     assert_eq!(pages, [tombstone::page(1, deleting())]);
 }
 
-#[cfg(feature = "purge")]
-/// Why (C-1811, C-1347): a purge may come while a handler is trying the event
+#[cfg(feature = "delete")]
+/// Why (C-1811, C-1347): a delete may come while a handler is trying the event
 /// it deletes. The failure written after it would bring the event's bytes
-/// back, in a dead letter no later purge has a reason to look for. The handler is
+/// back, in a dead letter no later delete has a reason to look for. The handler is
 /// told that the stream moved, and finds the tombstone. A tombstone it fails
-/// on is itself no deleted event, whatever a later purge deleted.
-pub async fn a_failure_on_an_event_purged_meanwhile_is_refused<S>(store: S)
+/// on is itself no deleted event, whatever a later delete removed.
+pub async fn a_failure_on_an_event_deleted_meanwhile_is_refused<S>(store: S)
 where
-    S: Store + Purge + DeadLetterStore,
+    S: Store + Delete + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
     append(&store, k.stream, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(k.stream, 2, &deleting(), &[]).await.unwrap();
+    store.delete(k.stream, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(
         put_failure(&store, k.handler, &fails(k.stream, 0, 3, 1)).await,
         Err(StoreError::position_moved(k.handler, k.stream, 0, 2))
@@ -3247,7 +3247,7 @@ where
         ..fails(k.stream, 2, 1, 1)
     };
     append(&store, k.stream, 3, &[page(3, 1)]).await.unwrap();
-    store.purge(k.stream, 4, &deleting(), &[]).await.unwrap();
+    store.delete(k.stream, 4, &deleting(), &[]).await.unwrap();
     put_failure(&store, k.handler, &on_tombstone).await.unwrap();
     assert_eq!(
         every_letter(&store).await[0].event,
@@ -4349,9 +4349,9 @@ where
     );
 }
 
-/// I4: a purged stream lands as purges leave it: one from its
+/// I4: a deleted stream lands as deletes leave it: one from its
 /// tombstone, one with an earlier tombstone and the hole between; a later write continues after the tombstone.
-pub async fn an_import_takes_a_purged_stream_as_purges_leave_it<S>(store: S)
+pub async fn an_import_takes_a_deleted_stream_as_deletes_leave_it<S>(store: S)
 where
     S: Store + Import,
 {
@@ -4364,7 +4364,7 @@ where
     ];
     let mut rows = page_rows(main, &mains);
     rows.extend(page_rows(what_if, &own));
-    imported(&store, &rows, "purged streams").await;
+    imported(&store, &rows, "deleted streams").await;
     assert_eq!(pages_read(&store, main).await, mains);
     assert_eq!(store.head(main).await.unwrap().next_sequence, 7);
     assert_eq!(pages_read(&store, what_if).await, own);
@@ -4376,7 +4376,7 @@ where
     );
 }
 
-/// I5: the purge's allowance is a hole below the latest tombstone, never
+/// I5: the delete's allowance is a hole below the latest tombstone, never
 /// one above it.
 pub async fn an_import_refuses_a_hole_above_the_latest_tombstone<S>(store: S)
 where
@@ -4610,10 +4610,10 @@ pub const SHARED_HANDLES: &[&str] = &[
     "a_commit_through_another_handle_wakes_a_wait",
     "a_read_unit_sees_the_store_as_it_began",
     "a_read_unit_heads_and_snapshots_as_it_began",
-    #[cfg(feature = "purge")]
-    "a_read_unit_keeps_a_stream_purged_after_it_began",
-    #[cfg(feature = "purge")]
-    "a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began",
+    #[cfg(feature = "delete")]
+    "a_read_unit_keeps_a_stream_deleted_after_it_began",
+    #[cfg(feature = "delete")]
+    "a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began",
     "export_is_one_moment_while_a_writer_writes",
 ];
 
@@ -4688,10 +4688,10 @@ macro_rules! store_contract {
             a_read_unit_heads_and_snapshots_as_it_began,
         );
     };
-    (shared_handles_read_purge, $(#[$t:meta])+, $f:expr) => {
+    (shared_handles_read_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_read_unit_keeps_a_stream_purged_after_it_began,
-            a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began,
+            a_read_unit_keeps_a_stream_deleted_after_it_began,
+            a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began,
         );
     };
     (shared_handles_watch, $(#[$t:meta])+, $f:expr) => {
@@ -4704,23 +4704,23 @@ macro_rules! store_contract {
             a_commit_through_another_handle_wakes_a_wait,
         );
     };
-    (purge_not_enabled, $(#[$t:meta])+, $f:expr) => {
+    (delete_not_enabled, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_is_not_enabled_and_removes_nothing,
+            a_delete_is_not_enabled_and_removes_nothing,
         );
     };
-    (purge, $(#[$t:meta])+, $f:expr) => {
+    (delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_deletes_a_streams_events_snapshot_and_command_ids,
-            a_purge_keeps_the_streams_positions,
-            a_purge_deletes_a_snapshot_with_no_events,
-            a_purged_stream_continues_after_its_tombstone,
-            a_second_purge_keeps_the_first_tombstone,
-            a_purge_at_the_streams_head_removes_it,
-            a_purge_at_a_stale_head_is_a_conflict_and_removes_nothing,
-            a_purge_of_an_absent_stream_is_at_zero,
-            a_purge_never_takes_the_positions_on_its_stream,
-            a_purge_is_of_one_editions_stream,
+            a_delete_deletes_a_streams_events_snapshot_and_command_ids,
+            a_delete_keeps_the_streams_positions,
+            a_delete_deletes_a_snapshot_with_no_events,
+            a_deleted_stream_continues_after_its_tombstone,
+            a_second_delete_keeps_the_first_tombstone,
+            a_delete_at_the_streams_head_removes_it,
+            a_delete_at_a_stale_head_is_a_conflict_and_removes_nothing,
+            a_delete_of_an_absent_stream_is_at_zero,
+            a_delete_never_takes_the_positions_on_its_stream,
+            a_delete_is_of_one_editions_stream,
         );
     };
     (read_one_handle, $(#[$t:meta])+, $f:expr) => {
@@ -4730,10 +4730,10 @@ macro_rules! store_contract {
             a_read_unit_reads_a_stream_by_its_whole_key,
         );
     };
-    (read_one_handle_purge, $(#[$t:meta])+, $f:expr) => {
+    (read_one_handle_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_read_unit_keeps_a_stream_purged_after_it_began_through_one_handle,
-            a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_through_one_handle,
+            a_read_unit_keeps_a_stream_deleted_after_it_began_through_one_handle,
+            a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_through_one_handle,
         );
     };
     (watch, $(#[$t:meta])+, $f:expr) => {
@@ -4756,11 +4756,11 @@ macro_rules! store_contract {
             a_position_saved_is_handed_to_nobody,
         );
     };
-    (follow_purge, $(#[$t:meta])+, $f:expr) => {
+    (follow_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_is_handed_over,
-            a_purges_tombstone_is_handed_as_it_is_stored,
-            a_purges_trace_comes_beside_its_tombstone,
+            a_delete_is_handed_over,
+            a_deletes_tombstone_is_handed_as_it_is_stored,
+            a_deletes_trace_comes_beside_its_tombstone,
         );
     };
     (follow_letters, $(#[$t:meta])+, $f:expr) => {
@@ -4785,7 +4785,7 @@ macro_rules! store_contract {
             list_streams_answers_each_streams_head,
         );
     };
-    (list_streams_purge, $(#[$t:meta])+, $f:expr) => {
+    (list_streams_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             list_streams_leaves_out_a_deleted_stream,
         );
@@ -4795,9 +4795,9 @@ macro_rules! store_contract {
             processed_is_a_handlers_record_in_stream_order,
         );
     };
-    (processed_purge, $(#[$t:meta])+, $f:expr) => {
+    (processed_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_handlers_record_outlives_a_purge_until_forgotten,
+            a_handlers_record_outlives_a_delete_until_forgotten,
         );
     };
     (dead_letters, $(#[$t:meta])+, $f:expr) => {
@@ -4828,12 +4828,12 @@ macro_rules! store_contract {
             a_letter_kept_counted_and_gone_change_the_change_token,
         );
     };
-    (dead_letters_purge, $(#[$t:meta])+, $f:expr) => {
+    (dead_letters_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_takes_the_letters_on_its_stream,
-            a_purge_takes_the_letters_behind_a_handler_too,
-            a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
-            a_failure_on_an_event_purged_meanwhile_is_refused,
+            a_delete_takes_the_letters_on_its_stream,
+            a_delete_takes_the_letters_behind_a_handler_too,
+            a_delete_of_a_deleted_stream_keeps_the_letter_about_the_delete,
+            a_failure_on_an_event_deleted_meanwhile_is_refused,
         );
     };
     (export, $(#[$t:meta])+, $f:expr) => {
@@ -4845,9 +4845,9 @@ macro_rules! store_contract {
             an_event_waits_for_those_alone_who_follow_its_aggregate,
         );
     };
-    (export_purge, $(#[$t:meta])+, $f:expr) => {
+    (export_delete, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_takes_every_entry_of_its_events_and_the_tombstone_has_its_own,
+            a_delete_takes_every_entry_of_its_events_and_the_tombstone_has_its_own,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {
@@ -4877,7 +4877,7 @@ macro_rules! store_contract {
             an_import_refuses_a_snapshot_past_its_streams_head,
             an_import_lands_whole_or_not_at_all,
             an_import_keeps_each_pages_sequence_and_meta,
-            an_import_takes_a_purged_stream_as_purges_leave_it,
+            an_import_takes_a_deleted_stream_as_deletes_leave_it,
             an_import_refuses_a_hole_above_the_latest_tombstone,
             an_imported_position_reads_back_and_a_handler_resumes_from_it,
             an_imported_snapshot_reads_back,
