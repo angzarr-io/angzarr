@@ -179,6 +179,81 @@ mod deleted {
         assert_eq!(pages(&store, &cover("account", 9)), []);
     }
 
+    /// Why (C-2575, ruling 774): what a component recorded that was taken out must not stay
+    /// for ever. But nothing here has its aggregate's name, so a name that was mistyped
+    /// must not read as a stream that is gone. A handler's delete, here or in another
+    /// process, names the aggregate of a component: there it is a mistake.
+    #[test]
+    fn a_stream_of_an_aggregate_that_nobody_has_any_more_is_deleted_if_it_is_there() {
+        let (store, _) = kept(|settings| settings);
+        let now = Kernel::new(Settings::new(Arc::new(crate::Registry::new())));
+        let stream = cover("account", 1);
+        let before = pages(&store, &stream);
+        let of = |stream| DeleteStreamRequest {
+            stream: Some(stream),
+            ..asks(7)
+        };
+        let from_a_handler = DeleteStreamRequest {
+            produced: Some(crate::v1::Produced {
+                causation: Some(crate::v1::EventRef {
+                    stream: Some(cover("order", 4)),
+                    sequence: Some(Sequence::at(6)),
+                }),
+                component: "closing".to_string(),
+                depth: 4,
+            }),
+            ..asks(7)
+        };
+        for wrong in [
+            of(cover("acount", 1)),
+            of(cover("account", 9)),
+            from_a_handler,
+        ] {
+            let refused = now.delete_stream(&store, &wrong).ready();
+            let refused = refused.expect_err("nobody has it");
+            let unknown = "angzarr-embedded-malformed-unknown-aggregate";
+            assert_eq!(
+                (refused.code, &*refused.key),
+                (Code::InvalidArgument, unknown)
+            );
+            assert_eq!(pages(&store, &stream), before);
+        }
+
+        let answered = |request: &DeleteStreamRequest| {
+            let answer = now.delete_stream(&store, request).ready();
+            answer.expect("answered").outcome.expect("an outcome")
+        };
+        let elsewhere = DeleteStreamRequest {
+            expected_sequence: Some(Sequence::at(1)),
+            ..asks(7)
+        };
+        assert!(matches!(answered(&elsewhere), Outcome::MovedOn(_)));
+        for _ in 0..2 {
+            assert!(matches!(answered(&asks(7)), Outcome::Deleted(_)));
+            assert!(matches!(&pages(&store, &stream)[..], [mark] if tombstone::is(mark)));
+        }
+    }
+
+    /// Why (C-2576): an aggregate that moved to another process is not given up. A store
+    /// that two share, or that is from before the move, still holds its streams here.
+    #[test]
+    fn a_stream_of_an_aggregate_that_another_process_has_is_not_deleted_here() {
+        let (store, _) = kept(|settings| settings);
+        let mut moved = crate::Registry::new();
+        let there = crate::Remote::new(crate::toys::Elsewhere);
+        moved.remote("account", there).unwrap();
+        let kernel = Kernel::new(Settings::new(Arc::new(moved)));
+        let before = pages(&store, &cover("account", 1));
+        let refused = kernel.delete_stream(&store, &asks(7)).ready();
+        let refused = refused.expect_err("its owner is elsewhere");
+        let unknown = "angzarr-embedded-malformed-unknown-aggregate";
+        assert_eq!(
+            (refused.code, &*refused.key),
+            (Code::InvalidArgument, unknown)
+        );
+        assert_eq!(pages(&store, &cover("account", 1)), before);
+    }
+
     /// Why (C-1903): who looks for a stream that is gone finds in the log that
     /// it was deleted on request, and what every other request came to.
     #[test]

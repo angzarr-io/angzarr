@@ -10,12 +10,14 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, S
 use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventRef, Uuid};
-use angzarr_embedded::{Registry, Timestamp};
+use angzarr_embedded::{Registry, Remote, Timestamp};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Client;
 use angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
 use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome as DeleteOutcome;
 use angzarr_proto_transport_distributed::v1::end_stream_response::Outcome as EndOutcome;
@@ -34,8 +36,8 @@ use tonic::transport::{Channel, Endpoint};
 
 use super::serve_admin;
 use crate::served::tests::{
-    app_on, command, cover, descriptor_of, summary_descriptor, table_app, Table, TableApp, SEAT,
-    SUMMARY,
+    app_on, command, cover, descriptor_of, summary_descriptor, table_app, Table, TableApp,
+    AGGREGATE, SEAT, SUMMARY,
 };
 
 type Admin = ReadinessAdminServiceClient<Channel>;
@@ -166,6 +168,39 @@ async fn a_stream_is_deleted_by_a_call() {
     let refused = admin.delete_stream(unnamed).await.expect_err("no stream");
     let refused = from_status(&refused);
     assert_eq!(refused.code, Code::InvalidArgument);
+}
+
+/// Why (C-2576): the operator of an application whose store still holds what an
+/// aggregate recorded before it moved must not delete there what lives elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_of_an_aggregate_that_moved_away_is_not_deleted_by_a_call() {
+    let store = MemoryStore::new();
+    let before = table_app(store.clone()).await;
+    seated(&before, 1).await;
+    // Nobody listens there: nothing is asked of it.
+    let there = Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+    let there = CommandHandlerCoordinatorServiceClient::new(there);
+    let there = Client::new(AGGREGATE, there, Arc::new(TokioTime::new()));
+    let mut moved = Registry::new();
+    moved.remote(AGGREGATE, Remote::new(there)).unwrap();
+    let (_running, channel) = administered(&app_on(store, moved).await).await;
+    let request = DeleteStreamRequest {
+        stream: Some(cover(1)),
+        request_id: Some(Uuid::from_bytes([7; 16])),
+        ..DeleteStreamRequest::default()
+    };
+    let mut admin = StreamAdminServiceClient::new(channel);
+    let refused = admin.delete_stream(request).await;
+    let refused = from_status(&refused.expect_err("its owner is elsewhere"));
+    let unknown = "angzarr-embedded-malformed-unknown-aggregate";
+    assert_eq!(
+        (refused.code, &*refused.key),
+        (Code::InvalidArgument, unknown)
+    );
+    let kept = before.events(&cover(1)).await.expect("read");
+    assert!(!kept
+        .iter()
+        .any(angzarr_embedded::angzarr_ports::tombstone::is));
 }
 
 /// Why (C-1064, C-1537): an operator has one stream ended by its request, on the
