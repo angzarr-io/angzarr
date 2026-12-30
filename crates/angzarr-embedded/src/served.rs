@@ -5,6 +5,7 @@
 //! event once every message is answered.
 
 use super::*;
+use crate::on_heap::on_heap;
 use crate::open_calls::Step;
 use crate::Timestamp;
 
@@ -46,7 +47,7 @@ impl Kernel {
         let calls = self.memory().hearers(policy.name(), source, page);
         run.hearers = Hearers::of(calls, (policy.name(), page.plain_sequence()));
         let due = run.orders(turn).await?;
-        let reacted = run.deliver(&mut port, turn, due).await?;
+        let reacted = on_heap(|| run.deliver(&mut port, turn, due)).await?;
         run.tell_untaken(turn);
         Ok(reacted)
     }
