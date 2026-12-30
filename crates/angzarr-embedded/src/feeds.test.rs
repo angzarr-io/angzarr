@@ -749,6 +749,78 @@ async fn a_delete_elsewhere_wipes_what_is_kept_here_of_the_stream() {
     }
 }
 
+/// The banks' store as another process gives it: the list of its streams names no
+/// deleted one (C-1220).
+struct Listing(Arc<FaultyStore<MemoryStore>>);
+
+impl EventRead for Listing {
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.0.read(stream, from, to).await
+    }
+
+    async fn head(&self, _: StreamRef<'_>) -> Result<Head, StoreError> {
+        unreachable!("a listing of its whole aggregate, for each stream")
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        let mut named = Vec::new();
+        for cover in self.0.covers(aggregate).await? {
+            let pages = self.0.read(StreamRef::try_from(&cover)?, 0, None).await?;
+            if !(pages.pages.last()).is_some_and(angzarr_ports::tombstone::is) {
+                named.push(cover);
+            }
+        }
+        Ok(named)
+    }
+}
+
+/// Why (MANAGE-BACKFILL, STORE-DELETE-001): the broker lost the word of a delete, or kept
+/// it for less time than the handler was away. A deleted stream has no next event to show
+/// the gap, so only the operator's backfill is left to find it. Until it does, the deleted
+/// event stays in a dead letter here, though the handler has no position on the stream; or
+/// the handler, which has one and no dead letter, keeps what it made of the event.
+#[tokio::test(start_paused = true)]
+async fn a_backfill_of_all_finds_a_stream_that_was_deleted_elsewhere() {
+    let whole = [None, Some("bank".to_string())];
+    let cases = whole.map(|aggregate| [(aggregate.clone(), true), (aggregate, false)]);
+    for (aggregate, fails) in cases.into_iter().flatten() {
+        let broker = Broker::default();
+        let there = there(&broker);
+        let events = Listing(Arc::clone(&there.store));
+        let rule = if fails { failing() } else { noting() };
+        let here = here_reading(events, 0, &there, &broker, rule);
+        let (banks, live) = (there.started().await, here.started().await);
+        there.records("bank", 3, 10).await;
+        banks.quiet().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        live.quiet().await;
+        let kept = || {
+            let letters = here.letters();
+            let sequences = letters.iter().map(|letter| letter.event.plain_sequence());
+            (stands_at(&here, 3), sequences.collect::<Vec<_>>())
+        };
+        let before = if fails { (0, vec![0]) } else { (1, vec![]) };
+        assert_eq!(kept(), before, "of the event");
+        // Nothing brings the word of the delete.
+        banks.crash().await;
+        deleted(&there, 3).await;
+
+        let behind = crate::toys::Scope::Behind(wire::CatchUpBehind { aggregate });
+        let caught = here.kernel.catch_up(&*here.store, POLICY, behind);
+        let caught = crate::testing::to_end(caught).await.expect("answered");
+        let found: Vec<_> = caught.iter().map(|one| one.cover.clone()).collect();
+        assert_eq!(found, [Some(cover("bank", 3))]);
+        // What it fails on now is the delete, which has nothing of the event.
+        let after = if fails { (1, vec![1]) } else { (2, vec![]) };
+        assert_eq!(kept(), after, "of the delete");
+    }
+}
+
 /// Why (ruling 682, STORE-DELETE-001): a dead letter of an event that the handler went on
 /// past has the event in it as any other has, and no position that moves takes it. It goes
 /// with the word of the delete, though the handler is suspended and handed nothing.

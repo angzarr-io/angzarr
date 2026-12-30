@@ -42,7 +42,7 @@ use std::fmt;
 use std::ops::Deref;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{EventRead, Processed, StreamRef};
+use angzarr_ports::{DeadLetterStore, EventRead, Processed, StreamRef};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
@@ -50,6 +50,7 @@ use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
+use crate::dead_letters;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
 use crate::sources::Sources;
@@ -210,33 +211,52 @@ fn key(cover: &Cover) -> Key {
     )
 }
 
+/// Each stream that `store` has something of `handler`'s on, and the handler's position
+/// there: 0 where it has none but a dead letter, as after a failure at the first event.
+async fn known(
+    store: &(impl Processed + DeadLetterStore),
+    handler: &str,
+) -> Result<BTreeMap<Key, (Cover, u64)>, StoreError> {
+    let processed = store.processed(handler).await?.into_iter();
+    let mut known: BTreeMap<_, _> = processed.map(|one| (key(&one.0), one)).collect();
+    for letter in dead_letters::every(store, Some(handler), None).await? {
+        let on = letter.stream;
+        known.entry(key(&on)).or_insert((on, 0));
+    }
+    Ok(known)
+}
+
 impl Kernel {
     /// The streams of `component`'s sources (only `aggregate`'s, when named)
     /// whose head is past its position, in the store's order: a deleted one
-    /// too, for the handler is owed the mark that the delete left. Reads the handler's
-    /// positions once, and of each stream no more than says so.
-    async fn behind<S: EventRead + Processed>(
+    /// too, for the handler is owed the mark that the delete left. A source elsewhere
+    /// lists no deleted stream, so what `store` itself has of the handler's is asked
+    /// after as well ([`known`]). Reads that once, and of each stream no more than says
+    /// where it ends.
+    async fn behind<S: EventRead + Processed + DeadLetterStore>(
         &self,
         store: &S,
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<Cover>, CatchUpError> {
         let sources = self.sources_read(component, aggregate)?;
-        let processed = store.processed(component).await.map_err(unavailable)?;
-        let positions: BTreeMap<Key, u64> = (processed.iter())
-            .map(|(cover, position)| (key(cover), *position))
-            .collect();
-        let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
+        let mut known = known(store, component).await.map_err(unavailable)?;
         let mut behind = Vec::new();
         let events = Sources::new(store, self);
         for source in &sources {
-            for cover in EventRead::covers(&events, source)
-                .await
-                .map_err(unavailable)?
-            {
+            let listed = EventRead::covers(&events, source).await;
+            let mut streams = Vec::new();
+            for cover in listed.map_err(unavailable)? {
+                let at = known.remove(&key(&cover)).map_or(0, |(_, at)| at);
+                streams.push((cover, at));
+            }
+            let unlisted = known
+                .values()
+                .filter(|(cover, _)| cover.aggregate == *source);
+            streams.extend(unlisted.cloned());
+            for (cover, at) in streams {
                 let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
-                let goes_past = events.goes_past(stream, at(&cover)).await;
-                if goes_past.map_err(unavailable)? {
+                if events.goes_past(stream, at).await.map_err(unavailable)? {
                     behind.push(cover);
                 }
             }
@@ -261,7 +281,7 @@ impl Kernel {
     ) -> Result<CatchUp<P>, CatchUpError>
     where
         P: Deref,
-        P::Target: Store + Processed + Sized,
+        P::Target: Store + Processed + DeadLetterStore + Sized,
     {
         let scope = scope.into();
         let mut act = log::Act::asked(
@@ -299,7 +319,7 @@ impl Kernel {
         scope: Option<Scope>,
     ) -> Result<Vec<Cover>, CatchUpError>
     where
-        S: EventRead + Processed,
+        S: EventRead + Processed + DeadLetterStore,
     {
         self.handler_named(component)?;
         match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {

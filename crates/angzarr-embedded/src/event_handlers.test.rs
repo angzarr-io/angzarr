@@ -453,7 +453,8 @@ async fn a_catch_up_takes_the_streams_own_turn() {
 async fn asked<P>(world: &World, store: P) -> Result<crate::CatchUp<P>, crate::CatchUpError>
 where
     P: std::ops::Deref,
-    P::Target: crate::Store + crate::ListStreams + crate::Processed + Sized,
+    P::Target:
+        crate::Store + crate::ListStreams + crate::Processed + crate::DeadLetterStore + Sized,
 {
     let scope = crate::toys::every_behind();
     world.kernel.catch_up(store, PROJECTOR, scope).await
