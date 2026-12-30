@@ -23,7 +23,7 @@ and *(planned)* mean stands there too.
 |---|---|---|---|
 | **[Policy](../../prior-art.md#policy)** | one aggregate | messages | nothing |
 | **Reactor** | one aggregate | messages | nothing |
-| **[Projector](../../prior-art.md#materialized-view)** | one aggregate or more | that it is done; or what to publish | its read model, which it keeps itself; or nothing |
+| **[Projector](../../prior-art.md#materialized-view)** | one aggregate or more | that it is done; or what to publish *(planned)* | its read model, which it keeps itself; or nothing |
 
 **One aggregate, or several.** Each aggregate is a domain. What joins several is an integration aggregate (below), so a policy
 or a reactor that follows two is refused. A projector may follow several, since it decides nothing. No order is promised
@@ -40,7 +40,7 @@ sequence: sequences are for control, not data (Aggregates). The target decides o
 root is found before any of the answer is sent. A message that its target cannot read or does not know is the
 handler's error too, not a refusal; what other targets took stands. A policy may send
 to any stream, the one whose event it answers included. While an application runs, angzarr does not look for messages that go
-round in circles, it only counts; the generator is to warn of circles *(planned)* (Code generation, *When a declaration is wrong*).
+round in circles, it only counts; `angzarr lint app` warns of circles (Code generation, *When a declaration is wrong*).
 
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
 is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
@@ -169,8 +169,11 @@ position is saved after its answer, so an event can come twice, but never go mis
 sequence with its rows, in one transaction, and writes only if the sequence saved for the stream is lower than the event's. So an event given twice changes nothing,
 and neither does a slow copy that comes late *(planned)*. The sequence must outlive the rows: were it removed with them at a delete, a slow copy could write one again. A caller who waits for it is told only that it is done.
 
-**Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
-publisher that the platform supplies. It is best that a projector keeps a model or publishes, not both: a model made anew then never sends out
+**Publishing** *(planned)* is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
+publisher that the platform supplies. **Today what a projector answers for publishing goes nowhere**: no coordinator hands it on, and nothing says so.
+Until this is built, the projector's own code writes such messages to where the others read: a table, a file or a queue.
+
+It is best that a projector keeps a model or publishes, not both: a model made anew then never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
 
 **One event at a time, or several.** A projector written on the generated functions works on one event at a time, whatever its store allows.

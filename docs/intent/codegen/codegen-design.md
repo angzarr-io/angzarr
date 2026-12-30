@@ -80,7 +80,8 @@ A message nested more than about 100 deep, which only one of a type that contain
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
 a list whose entries name their parent.
 
-A projector may answer messages to publish, and nobody has to declare what it publishes.
+A projector may answer messages to publish, and nobody has to declare what it publishes. They go nowhere today: publishing is *(planned)*
+([Handlers, *Reading a projector*](../handlers/handlers-design.md#reading-a-projector)).
 
 An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
 registers a function for each old type with the client library, and that function's shape gives exactly one message,
@@ -176,7 +177,7 @@ build, or, in a language not checked before it runs, is refused when it is given
 
 The marked field holds either the root itself or, if it is text, a **business key** from which the root is computed. It
 is computed alike everywhere, and for good: another result would start a second stream for the same thing. A business
-key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
+key must not be sensitive data: a root made from an email address points to its owner in every event, forever, and no
 shred reaches it. It is in every trace too (Management, *Traces*). This page and that one warn of it; angzarr checks nothing, and refuses nothing.
 
 **Times and durations.** A field that holds an instant or a duration has the type that the language's best library for time gives
@@ -292,9 +293,9 @@ application shows, such as one name used by two separately built components, is 
 
 Refused are, among others: a nested message in a component's declaration that is none of the fixed words; in a
 command, fact or event, one that is none of them and that no field uses; an event that commands of two aggregates emit; and
-a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning *(planned)*.
+a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning.
 
-A declaration that works, but is seldom meant, is generated with a warning *(planned)*: a command that can never be refused (is it a
+A declaration that works, but is seldom meant, is generated, and `angzarr lint app` warns of it: a command that can never be refused (is it a
 fact?), a ring of handlers that feed each other, or an aggregate that takes and records nothing. A ring may be meant, as
 in a game, so it is no error.
 
@@ -303,12 +304,12 @@ It is small: only what is the same in every generated file, or what a caller of 
 
 - **It computes a root** from an aggregate and a business key.
 - **It writes a cover, or an event, as text, and reads it back** *(planned)*, with one function that refuses any other spelling.
-- **It reads a failed call** *(planned)*: what went wrong, by its stable name, whether sending the same message again may help, and
+- **It reads a failed call**: what went wrong, by its stable name; and *(planned)* whether sending the same message again may help, and
   whether it may have been recorded.
 - **It holds the type `Sealed`.** *(planned)*
 - **In Rust, it gives up a call after 30 seconds**, unless the client, or the one call, says otherwise.
 
-**What the caller hands it** *(planned)* is a connection, set up as the caller likes. The library
+**What the caller hands it** is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
 **An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
@@ -340,10 +341,10 @@ version** covers it all, so one number means one contract in every language.
 `[open]`: how the generator reaches an author without Rust, and under which name Python imports angzarr's own messages,
 whose first folder, `io`, is Python's own.
 
-## A new project *(planned)*
+## A new project
 One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
 a small program that starts. A project in another language gets instead the program that serves its components, and the
-file that sets up the program angzarr supplies. It has no Rust in it. The project names the version of the generator that
+file that sets up the program angzarr supplies *(planned)*. It has no Rust in it. The project names the version of the generator that
 wrote it, for everything it takes from angzarr.
 
 Starter files are the author's at once. A second command writes them for one component that the author names, and
@@ -370,7 +371,7 @@ or the start, says is missing.
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten delete, end or shred *(planned)* fails when it is first needed | A build error; pass it over | A copy that was not erased is never overlooked. The cost: its author learns so only then, and one that has nothing to do must say so. |
 | Another language's project gets a file for the supplied program *(planned)* | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
-| Starter files are written once, by a command *(planned)* | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
+| Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
 
 ## Relies on
