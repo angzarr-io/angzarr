@@ -1,5 +1,5 @@
 //! A person's request that a stream is deleted (`Kernel::delete_stream`): what
-//! it answers and leaves (C-1722, C-2281), what its mark carries (C-2280, each an
+//! it answers and leaves (C-1722, C-2281, C-2575), what its mark carries (C-2280, each an
 //! end's too), and what a caller who waits for a handler is told of one (C-1550); and that of a handler in another process (C-2313).
 
 use std::sync::Arc;
@@ -96,6 +96,86 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert!(!is_gone(w, &w.cover("player", c.text(4))));
             // Since the When began.
             assert_eq!(w.business("player").delivered(), []);
+            done()
+        },
+    ),
+    // C-2575
+    given(
+        r#"^the application is a delete build, and has given up its aggregate "(\w+)", which a projector "(\w+)" still follows$"#,
+        |w, c| {
+            w.aggregates.remove(c.text(0)).expect("it had it");
+            let projected = crate::tests::processed::Projected {
+                aggregates: vec![c.arg(0)],
+                ..Default::default()
+            };
+            w.projectors.insert(c.arg(1), projected);
+            w.caught.inline = true;
+            done()
+        },
+    ),
+    given(
+        r#"^"table" "([\w-]+)" (holds events|was deleted, and "(\w+)" was told)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let table = w.cover("table", c.text(0));
+                assert_eq!(w.pages(&table).len(), 3, "the Background's");
+                if c.text(1) != "holds events" {
+                    asks(w, &by_a_person(table)).await;
+                    let books = std::mem::take(&mut *locked(&w.projectors[c.text(2)].books));
+                    assert_eq!(books.len(), 1, "told");
+                }
+            })
+        },
+    ),
+    when(
+        r#"^a person asks for "(\w+)" "([\w-]+)" to be deleted$"#,
+        |w, c| {
+            let request = by_a_person(w.cover(c.text(0), c.text(1)));
+            Box::pin(async move { asks(w, &request).await })
+        },
+    ),
+    then(r"^the call answers that it is deleted$", |w, _| {
+        let answered = w.deleted.clone().expect("asked").expect("answered");
+        assert!(matches!(answered.outcome, Some(Outcome::Deleted(_))));
+        done()
+    }),
+    then(
+        r#"^the call fails INVALID_ARGUMENT, naming the aggregate "(\w+)" as unknown$"#,
+        |w, c| {
+            let refused = ended_streams::refused(w);
+            assert_eq!(refused.code, Code::InvalidArgument);
+            assert_eq!(refused.key, "angzarr-embedded-malformed-unknown-aggregate");
+            let names = |value: &String| value == c.text(0);
+            assert!(refused.args.values().any(names), "{refused:?}");
+            done()
+        },
+    ),
+    then(
+        r#"^"table" "([\w-]+)" holds no event, and "(\w+)" is handed the delete, and that alone$"#,
+        |w, c| {
+            let table = w.cover("table", c.text(0));
+            assert!(is_gone(w, &table));
+            let books = locked(&w.projectors[c.text(1)].books).clone();
+            let [book] = &books[..] else {
+                panic!("the delete alone: {books:?}");
+            };
+            assert_eq!(book.cover.as_ref(), Some(&table));
+            let handed: Vec<_> = book.pages.iter().filter_map(page_event).map(bare).collect();
+            assert_eq!(handed, ["StreamDeleted"]);
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is written, and "(\w+)" is handed nothing$"#,
+        |w, c| {
+            // The Background's three events, or the mark that was put after them.
+            let table = w.cover("table", "t-1");
+            let held: Vec<u64> = w.pages(&table).iter().map(|p| p.plain_sequence()).collect();
+            match is_gone(w, &table) {
+                true => assert_eq!(held, [3]),
+                false => assert_eq!(held, [0, 1, 2]),
+            }
+            assert_eq!(*locked(&w.projectors[c.text(0)].books), []);
             done()
         },
     ),
@@ -289,6 +369,15 @@ fn from_elsewhere(depth: u32) -> Produced {
         }),
         component: "CustomerClosure".to_string(),
         depth,
+    }
+}
+
+/// The request of a person that `stream` is deleted.
+fn by_a_person(stream: Cover) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(stream),
+        request_id: Some(root(REQUEST)),
+        ..DeleteStreamRequest::default()
     }
 }
 

@@ -47,6 +47,10 @@ impl Kernel {
     /// event as any other to who follows the stream. An operator's act, told in one line
     /// of the log (`crate::log::ACTS`).
     ///
+    /// The aggregate may be one that the application has given up, which no component has,
+    /// here or elsewhere: its stream is deleted as any other if `store` has it, and a
+    /// projector that still follows it is told. No handler deletes such a stream.
+    ///
     /// **Enabled by the `purge` feature, visible in every build.** Without the feature a
     /// stream that holds events keeps them, and the call says so
     /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`): the code that removes history is not
@@ -56,8 +60,8 @@ impl Kernel {
     ///
     /// Nothing is removed: a request that is wrong (INVALID_ARGUMENT, naming
     /// its field), one that names handlers to wait for (UNIMPLEMENTED), an
-    /// aggregate that is not this process's, `ANGZARR_REASON_PURGE_NOT_ENABLED`,
-    /// and the store's own failure.
+    /// aggregate that nobody has, of which `store` has no such stream,
+    /// `ANGZARR_REASON_PURGE_NOT_ENABLED`, and the store's own failure.
     pub async fn delete_stream<S: Store + Purge>(
         &self,
         store: &S,
@@ -89,8 +93,10 @@ impl Kernel {
         request: &DeleteStreamRequest,
     ) -> Result<Outcome, CodedError> {
         let (stream, id) = checked(request)?;
-        if self.registry().handler(&stream.aggregate).is_none() {
-            return Err(coded(&unknown_aggregate(&stream.aggregate)));
+        let unknown = || coded(&unknown_aggregate(&stream.aggregate));
+        let is_owned = self.registry().handler(&stream.aggregate).is_some();
+        if !is_owned && request.produced.is_some() {
+            return Err(unknown());
         }
         let expected = request.expected_sequence.map(|expected| expected.sequence);
         let correlation = request.correlation_id.as_ref();
@@ -101,7 +107,12 @@ impl Kernel {
         let now = self.time().now();
         let mut port = self.port(store);
         let deleted = self.deleted(&mut port, (stream, expected), (cause, now));
-        deleted.await.map_err(|error| coded(&error))
+        match deleted.await.map_err(|error| coded(&error))? {
+            // Only a stream that is there tells an aggregate that was given up from a name
+            // that nobody ever had.
+            Outcome::NoSuchStream(_) if !is_owned => Err(unknown()),
+            outcome => Ok(outcome),
+        }
     }
 
     /// `stream` deleted, its mark carrying `cause`'s meta: already, too, if it
