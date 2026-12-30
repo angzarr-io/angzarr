@@ -47,7 +47,7 @@ The nearest others. The first three are event-sourced and run logic in any langu
 
 <a id="ours-editions"></a>**Editions** *(planned)* may be a second thing of our own: a what-if in the same store, where a stream leaves the real history at one point and the application's own logic works out what follows, over many aggregates. The idea itself is known as a [parallel model](#parallel-model), and databases have branches of data. We found none that carries a branch on through the running application's own handlers, with stand-ins for the outside. We are less sure here, and nothing of it is built.
 
-**What is not built yet.** The embedded form runs, with logic in Rust, and so does the distributed form for every kind of component, over NATS or RabbitMQ, for tests or a closed network. Logic in other languages at the same level, child processes as designed, encrypted links and a check of who calls, the command bus, the ready-made program for a whole application, sensitive values and editions are planned. So the claim above is about a design, part of which is still to be shown.
+**What is not built yet.** The embedded form runs, with logic in Rust, and so does the distributed form for every kind of component, over NATS or RabbitMQ, for tests or a closed network. Logic in other languages at the same level, encrypted links and a check of who calls, the ready-made program for a whole application, sensitive values and editions are planned. So the claim above is about a design, part of which is still to be shown.
 
 ## Patterns
 
