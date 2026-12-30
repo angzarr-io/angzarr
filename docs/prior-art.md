@@ -9,26 +9,26 @@ Three words are used with care. **Taken**: we took it from there. **Alike**: the
 [What is ours](#what-is-ours) | [Patterns](#patterns) | [Systems](#systems) | [Specifications and standards](#specifications-and-standards) | [Reading](#reading)
 
 ## What is ours
-No single part of angzarr is new. Two things that might seem so are not:
+**What angzarr is:** a CQRS and event-sourcing system for Kubernetes. Its parts are robustly connected: whatever was away catches up, each stream in order. What has to be removed can be removed. Messages are Protobuf, which is fast and the same in every language. Services such as Lambda, Cloud Run or Azure's may follow *(potential)*.
+
+No single part of that is new, and others have several of them together. Two things that might seem ours are not:
 
 | Not new | Who had it |
 |---|---|
 | <a id="polyglot"></a>**Business logic in any language, behind an event-sourcing runtime that calls it over gRPC** | [Cloudstate](#cloudstate) defined such a protocol, with user code in several languages behind one proxy. [Chief of State](#chief-of-state) calls a write-side handler with a command or an event and the state before it, in any language. [Kalix](#kalix), [Spawn](#spawn) and [Chronicle](#chronicle) are others |
 | <a id="location-transparency"></a>**One interface, called directly when it is near and over the network when it is far** (location transparency) | [COM](#com) does it across languages: a call in one process reaches the object itself, any other goes through a proxy. [Akka](#akka) has it for actors, [Service Weaver](#service-weaver) for components of one Go program, [Axon](#axon) for its command bus, and [WebAssembly components](#wasm-components) across languages |
 
-**What we believe is ours is the two together, for event sourcing:**
+**What we believe is ours is having all of this without a runtime of angzarr's own:**
 
-- Every kind of business logic (aggregate, policy, projector, reactor, upcaster) implements **one gRPC contract**, in any language.
-- angzarr is a **library with its store in a file**, inside one program with no server beside it, and also runs **distributed**, each component beside a coordinator of its own. The same contract, the same rules and the same bus code serve both.
-- In one program, logic in the same process is called directly, and between Rust components a message is **handed over as the object it is**, without bytes. Logic elsewhere is sent bytes. Both kinds can be mixed in one application, and neither can tell.
-
-**And it brings no runtime of its own along.** angzarr is native code. A Rust application is one program with nothing beside it, and a component in another language brings its own language's runtime and no second one. That is a purpose, not a detail: nobody who writes in Python or Go should have to carry .NET, the JVM or Erlang because their framework does.
+- **Each component runs beside a small native coordinator.** There is no central angzarr server, and nobody who writes in Python or Go has to carry .NET, the JVM or Erlang because their framework does. That is a purpose, not a detail. What an application needs besides is a database and a broker.
+- **Every kind of business logic** (aggregate, policy, projector, reactor, upcaster) implements **one gRPC contract**, in any language.
+- **The same code runs in a single program too**, with its store in a file and nothing beside it. That makes for an easy beginning. It is also a form of its own, for a local application that runs on one machine and wants what CQRS and event sourcing give. The contract, the rules and the bus code are the same in both.
 
 The nearest others. The first three are event-sourced and run logic in any language, and Chronicle is the nearest:
 
 | | Event-sourced | Logic in any language | Inside the application's program | Distributed | Brings along | What else differs |
 |---|---|---|---|---|---|---|
-| [Chronicle](#chronicle) | **yes**: an event-sourcing database and runtime | yes, by a client library for each | for .NET applications only: a [package](https://www.nuget.org/packages/Cratis.Chronicle.InProcess) hosts the kernel in the process; its [present guide](https://www.cratis.io/chronicle/get-started/choose-hosting-model.md) describes a server | yes | [**.NET and Orleans**](https://github.com/Cratis/Chronicle#readme), whatever the application's language, and a storage provider | The client connects to the kernel; our coordinator calls the logic |
+| [Chronicle](#chronicle) | **yes**: an event-sourcing database and runtime | yes, by a client library for each | for .NET applications only: a [package](https://www.nuget.org/packages/Cratis.Chronicle.InProcess) hosts the kernel in the process; its [present guide](https://www.cratis.io/chronicle/get-started/choose-hosting-model.md) describes a server | yes | [**.NET and Orleans**](https://github.com/Cratis/Chronicle#readme), whatever the application's language, and a storage provider | The client connects to the kernel; our coordinator calls the logic. It is ahead of us in removing: it [encrypts personal values with a key for each person](https://github.com/Cratis/Chronicle#readme), and can erase the key. Ours is planned |
 | [Chief of State](#chief-of-state) | **yes** | yes, over gRPC | no: a server | yes | the JVM ([its build](https://github.com/chief-of-state/chief-of-state/blob/master/build.sbt)) and PostgreSQL | One command handler and its read sides; no other kinds of component |
 | [Cloudstate](#cloudstate) | **yes**, as one of its kinds of state | yes, over gRPC | no: a proxy beside the logic | yes | a proxy built on Akka, on the JVM or [compiled to native code](https://github.com/cloudstateio/cloudstate/blob/master/build.sbt) | No longer developed |
 | [Orisun](#orisun) | an event store | yes, over gRPC | yes, in Go programs | yes | nothing in Go; a server otherwise | It keeps events, and does not drive business logic |
