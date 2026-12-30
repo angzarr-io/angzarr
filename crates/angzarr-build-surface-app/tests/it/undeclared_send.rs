@@ -207,6 +207,18 @@ fn a_built_message_that_is_not_sent_does_not_compile() {
     );
 }
 
+/// Why: a chain ends in `send()`, which reads like an act. Outputs that nobody answers with
+/// send nothing, and the message would be lost without a word.
+#[test]
+fn outputs_that_nobody_answers_with_are_told_of() {
+    let dropped = "let first: Outputs<ShipmentBookerSends> = Outputs::new();\n    \
+                   first.reserve_stock(stock).booking(booking).send();\n    \
+                   Outputs::new().record_booking(order).booking(booking).send()";
+    let dropped = format!("#![deny(unused_must_use)]\n{}", booking(dropped));
+    let dropped = compile(&dropped).expect("the first is lost");
+    assert!(dropped.contains("nothing is sent of"), "{dropped}");
+}
+
 /// Why: the difference between the two forms, which the generated text and the page tell the
 /// author: the compiler finds a field that a whole message lacks, and not one that nobody
 /// gave to a built one. That one is found as it is sent (`built.test.rs`).

@@ -418,7 +418,7 @@ pub trait Takes<MessageT> {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is no id that this message is sent under",
     label = "not an id of this message",
-    note = "a command's is a UUID; a fact's is its sender's name for it, a `&str`, and `None` \
+    note = "a command's is a UUID; a fact's is its sender's name for it, a text, and `None` \
             only where its type marks the parts of its id"
 )]
 pub trait IdFor<IdT> {
@@ -441,6 +441,18 @@ impl<T: AsRef<str> + ?Sized> IdFor<String> for &T {
 impl<T: AsRef<str> + ?Sized> IdFor<FactName> for &T {
     fn id(self) -> FactName {
         FactName(Some(self.as_ref().to_string()))
+    }
+}
+
+impl IdFor<String> for String {
+    fn id(self) -> String {
+        self
+    }
+}
+
+impl IdFor<FactName> for String {
+    fn id(self) -> FactName {
+        self.into()
     }
 }
 

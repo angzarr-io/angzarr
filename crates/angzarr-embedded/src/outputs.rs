@@ -246,6 +246,7 @@ impl IntoBug for RootError {
 /// What a policy's reaction sends, in order, each to the root of its
 /// stream; built by value, so a reaction is a pure function of its event.
 /// `M` is the policy's generated marker ([`Sends`]).
+#[must_use = "nothing is sent of outputs that no reaction answers"]
 pub struct Outputs<M> {
     sent: Vec<Sent>,
     /// The first message that cannot be sent, if any.

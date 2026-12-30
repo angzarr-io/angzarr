@@ -39,18 +39,25 @@ fn a_whole_message_answers_as_a_built_one() {
 
 /// Why (307, 308): a fact is known by its sender's name for it, and only one whose author
 /// marked the parts of its id goes without; a command's id is a UUID. A wrong one would be
-/// found by the first repeat, which is done twice.
+/// found by the first repeat, which is done twice. A name is a text, borrowed or owned.
 #[test]
 fn a_whole_message_takes_the_id_that_its_type_asks_for() {
     let sale =
         "RecordSale { market: \"m\".to_string(), day: \"d\".to_string(), till: 1, cents: 5 }";
-    for id in ["None", "\"till-7\""] {
+    for id in [
+        "None",
+        "\"till-7\"",
+        "format!(\"till-{}\", 7)",
+        "&format!(\"till-{}\", 7)",
+    ] {
         assert_eq!(
             calling(&format!("market.send({sale}, {id}).await?;")),
             None,
             "{id}"
         );
     }
+    let owned = format!("wallet.send_to(at, {GIFT}, format!(\"gift-{{}}\", 1)).await?;");
+    assert_eq!(calling(&owned), None);
     let none = calling(&format!("wallet.send_to(at, {GIFT}, None).await?;"));
     let none = none.expect("a gift marks none");
     assert!(
