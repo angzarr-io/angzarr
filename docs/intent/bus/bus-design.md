@@ -313,7 +313,8 @@ Between processes it is the same, and no broker is part of it.
 ## Stops and crashes
 
 **An orderly stop.** The bus takes nothing more of a broker, and gives back what no handler has begun, for the next copy to have at once; RabbitMQ
-passes it on when what this copy is at is done `[proposed]`. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
+passes it on when what this copy is at is done `[proposed]`. An event that another copy is at, or that waits because what its handler needs is away, is left to the broker too: it has the event, and brings it to
+whoever is there `[proposed]`. If only this program knows of the event, as in one that sends to no broker, nobody else would try it, so it is tried on. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
 
 **What they cut off goes on by itself**: at the program's next start, or with the stream's next event if that
 comes first. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker, for alarms, and for a delete or an end.

@@ -470,17 +470,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
     }
 
-    /// What runs next on `stream`, whose turn `ended` so: nothing, where another copy is at
-    /// it and this one leaves.
-    fn outcome(&self, stream: &StreamKey, ended: &Ended) -> Outcome {
-        let is_elsewhere = matches!(
-            ended,
-            Ended::Away {
-                elsewhere: true,
-                ..
-            }
-        );
-        match is_elsewhere && locked(&self.mail).leaves_to_another(stream) {
+    /// What runs next on `stream`, owed up to `head`, whose turn `ended` so: nothing, where
+    /// another copy is at it, or is to be brought it, and this one leaves.
+    fn outcome(&self, stream: &StreamKey, head: u64, ended: &Ended) -> Outcome {
+        let mut mail = locked(&self.mail);
+        let is_anothers = match ended {
+            Ended::Away { elsewhere, .. } => *elsewhere || mail.is_brought(stream, head),
+            _ => false,
+        };
+        match is_anothers && mail.leaves_to_another(stream) {
             true => Outcome::Parked,
             false => ended.outcome(),
         }
@@ -581,12 +579,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
     }
 
-    /// [`begin`](Self::begin) for what `stream` is owed; none, where that is another
-    /// copy's by now.
-    fn begin_owed<'a>(&'a self, stream: &'a StreamKey) -> Option<Turn<'a, H>> {
+    /// [`begin`](Self::begin) for what `stream` is owed, up to `head`; none, where that is
+    /// another copy's by now.
+    fn begin_owed<'a>(&'a self, stream: &'a StreamKey, head: u64) -> Option<Turn<'a, H>> {
         let turn = self.begin(stream);
         // Asked once it is begun: from then on it is not left.
-        let is_left = locked(&self.mail).has_left(stream);
+        let is_left = locked(&self.mail).is_left(stream, head);
         (!is_left).then_some(turn)
     }
 
@@ -631,7 +629,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
         }
     }
 
-    /// What another copy has is waited for no longer ([`Hub::leave`](super::Hub::leave)).
+    /// What another copy has, or the broker, is waited for no longer
+    /// ([`Hub::leave`](super::Hub::leave)).
     fn ends_hold(&self, touched: &Touched) -> bool {
         let stream = StreamKey::try_from(&touched.stream);
         stream.is_ok_and(|stream| locked(&self.mail).has_left(&stream))
@@ -642,7 +641,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            let Some(mut turn) = self.begin_owed(&stream) else {
+            let Some(mut turn) = self.begin_owed(&stream, behind.head) else {
                 return Outcome::Parked;
             };
             let task = Task {
@@ -654,7 +653,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 cancellation: Cancellation::default(),
             };
             let (ended, _) = self.turn(&stream, &task).await;
-            self.outcome(&stream, turn.ended.insert(ended))
+            self.outcome(&stream, task.told, turn.ended.insert(ended))
         })
     }
 
@@ -716,7 +715,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 }
                 _ => false,
             };
-            let outcome = (!as_it_was).then(|| self.outcome(&stream, ended));
+            let outcome = (!as_it_was).then(|| self.outcome(&stream, task.told, ended));
             let is_past = answer.is_none() && matches!(turned, Turned::To { .. });
             let behind = match request.goes_on && is_past {
                 true => {

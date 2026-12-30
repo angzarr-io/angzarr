@@ -8,7 +8,7 @@ use std::ops::Deref;
 
 use angzarr_bus::event_hub::StreamKey;
 use angzarr_ports::{
-    DynEventRead, EventRead, Head, MaybeSend, MaybeSync, Slice, StoreError, StreamRef,
+    tombstone, DynEventRead, EventRead, Head, MaybeSend, MaybeSync, Slice, StoreError, StreamRef,
 };
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventPage, Sequence, Uuid};
@@ -150,12 +150,12 @@ pub(crate) async fn readable(
 }
 
 /// Whether `events` has one in `stream`, from sequence `at` on, that an input with
-/// one of `ids` produced.
+/// one of `ids` produced; or a delete, which would have taken it.
 ///
 /// # Errors
 ///
 /// The source's, on a read; and that an event cannot be given, for it may be the one.
-pub(crate) async fn any_caused_by(
+pub(crate) async fn any_caused_by_or_deleted(
     events: &dyn DynEventRead,
     (stream, mut at): (&StreamKey, u64),
     ids: &[Uuid],
@@ -167,7 +167,8 @@ pub(crate) async fn any_caused_by(
             // None yet, or a delete took these: its mark is further on.
             read = all_told(events, stream.at(), at, None).await?;
         }
-        if read.pages.iter().any(|page| is_caused_by(page, ids)) {
+        let found = |page: &EventPage| is_caused_by(page, ids) || tombstone::is(page);
+        if read.pages.iter().any(found) {
             return Ok(true);
         }
         // Told of without its content: read alone, it is given by now, or says why not.

@@ -13,8 +13,8 @@ use std::time::Duration;
 use angzarr_ports::{SignedDuration, StoreError};
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
-use super::{Answer, Brought, Feed, Notice};
+use super::fixture::{elsewhere, failure, key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
+use super::{Answer, Brought, Feed, Handled, Notice};
 use crate::component::local_pool::locked;
 use crate::component::Deadline;
 
@@ -295,36 +295,99 @@ fn a_copy_that_leaves_its_broker_goes_on_with_what_the_store_tells_of() {
 /// other holds the stream for as long as that one may take at most, a minute of a reactor.
 /// Told to stop, the other waited for it, though it had nothing to do: in the cluster a
 /// release took its pod's whole time. The event is the first one's, or, if that dies, of
-/// whoever is there after. It is so whether the copy finds that before it leaves or as it
-/// does, and is so for that alone: what is held for a failure is waited for as before.
+/// whoever is there after. So it is where what the handler needs is away: the broker was
+/// asked for the event again, and brings it to whoever is there. It is so whether the copy
+/// finds that before it leaves or as it does.
 #[test]
-fn a_copy_that_leaves_waits_for_nothing_that_another_is_at() {
+fn a_copy_that_leaves_waits_for_nothing_that_the_broker_has() {
     const A_MINUTE: i64 = 60_000;
-    for (is_elsewhere, after) in [(true, false), (true, true), (false, false)] {
+    for (nth, after) in (0..3).flat_map(|nth| [(nth, false), (nth, true)]) {
         let mut world = World::new();
         let broker = Broker::new(&world.disk);
         let hub = world.start_fed(1);
         let _attached = world.attach(&hub, &broker);
+        let finds = match nth {
+            0 => elsewhere(A_MINUTE),
+            1 => Handled::NeedAway(failure("target-away"), 1),
+            _ => Handled::Away(failure("logic-away"), 1),
+        };
         let (open, gate) = futures_channel::oneshot::channel();
-        world.ledger.next_on(
-            1,
-            match (is_elsewhere, after) {
-                (true, true) => Does::WaitsAndIsElsewhere(gate, A_MINUTE),
-                (true, false) => Does::Elsewhere(A_MINUTE),
-                (false, _) => Does::Away("target-away"),
-            },
-        );
+        let mut open = Some(open);
+        world.ledger.next_on(1, Does::WaitsAndFinds(gate, finds));
+        if !after {
+            open.take();
+        }
         published(&world, &broker, 1, 1);
         world.run();
         hub.leave();
         world.run();
-        let _ = open.send(());
+        drop(open);
         let quiet = world.pool.spawn_watched(hub.quiet());
         world.run();
-        let case = format!("elsewhere: {is_elsewhere}, found after: {after}");
-        assert_eq!(quiet.take().is_some(), is_elsewhere, "{case}");
+        let case = format!("case {nth}, found after: {after}");
+        assert!(quiet.take().is_some(), "{case}");
+        assert!(
+            matches!(broker.answers()[..], [(0, Answer::Again(_))]),
+            "{case}"
+        );
         world.pass(SECOND);
-        assert_eq!(world.disk.position(1), u64::from(!is_elsewhere), "{case}");
+        assert_eq!(world.disk.position(1), 0, "{case}: not begun again");
+    }
+}
+
+/// Why: in an outage many streams wait, and each longer than it is held, until the handler has
+/// room for it. The broker brought the event's message to another copy meanwhile, so it does not
+/// come here again. That says nothing against it: whoever has it has it to handle.
+#[test]
+fn a_copy_that_leaves_knows_long_after_that_the_broker_has_an_event() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    (0..9).for_each(|_| world.ledger.next_on(1, Does::NeedAway("target-away")));
+    published(&world, &broker, 1, 1);
+    world.run();
+    let gate = world.ledger.waits_on(2);
+    published(&world, &broker, 2, 1);
+    world.run();
+    world.pass(SECOND * 3600);
+    drop(gate);
+    world.run();
+    assert!(world.ledger.books_of(1).len() > 1, "tried again since");
+    assert_eq!(world.disk.position(2), 1);
+
+    hub.leave();
+    let quiet = world.pool.spawn_watched(hub.quiet());
+    world.run();
+    assert!(quiet.take().is_some(), "it is left to the broker");
+    assert_eq!(world.disk.position(1), 0);
+}
+
+/// Why: what no broker has nobody else is told of, so a copy that is to stop goes on trying
+/// it: an event that only a commit told of, though the broker brought the one before it, and
+/// everything of a hub that no broker feeds.
+#[test]
+fn a_copy_that_leaves_goes_on_with_what_it_holds_and_no_broker_has() {
+    for (is_fed, brought) in [(true, 1), (true, 0), (false, 0)] {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start(1);
+        let _attached = is_fed.then(|| world.attach(&hub, &broker));
+        // Still so when it is tried once more as it leaves.
+        (0..3).for_each(|_| world.ledger.next_on(1, Does::NeedAway("target-away")));
+        published(&world, &broker, 1, brought);
+        world.run();
+        world.disk.commit(1, 1);
+        world.run();
+        hub.leave();
+        world.run();
+        let quiet = world.pool.spawn_watched(hub.quiet());
+        world.run();
+        let case = format!("fed: {is_fed}, brought: {brought}");
+        assert!(quiet.take().is_none(), "{case}: it is waited for");
+        (0..100).for_each(|_| world.pass(SECOND));
+        assert_eq!(world.disk.position(1), brought + 1, "{case}");
+        assert!(quiet.take().is_some(), "{case}");
     }
 }
 

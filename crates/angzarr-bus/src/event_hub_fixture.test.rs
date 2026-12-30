@@ -472,7 +472,7 @@ pub(crate) fn unreadable() -> StoreError {
 }
 
 /// Another copy is at work, for `left` milliseconds yet.
-fn elsewhere(left: i64) -> Handled<u64> {
+pub(crate) fn elsewhere(left: i64) -> Handled<u64> {
     Handled::Elsewhere(failure("elsewhere"), SignedDuration::from_millis(left))
 }
 
@@ -501,9 +501,8 @@ pub(crate) enum Does {
     WaitsInTheWrite(oneshot::Receiver<()>),
     /// It waits for the test, then gives the event up under this code.
     WaitsAndGivesUp(oneshot::Receiver<()>, &'static str),
-    /// It waits for the test, then finds another copy at work, for so many milliseconds
-    /// yet.
-    WaitsAndIsElsewhere(oneshot::Receiver<()>, i64),
+    /// It waits for the test, then comes to this.
+    WaitsAndFinds(oneshot::Receiver<()>, Handled<u64>),
     /// It gives the event up under this code, and waits for the test once the
     /// write of its letter has begun.
     GivesUpInTheWrite(oneshot::Receiver<()>, &'static str),
@@ -779,9 +778,9 @@ impl Ledger {
                 let _ = gate.await;
                 self.given_up(book, code, None).await
             }
-            Some(Does::WaitsAndIsElsewhere(gate, left)) => {
+            Some(Does::WaitsAndFinds(gate, found)) => {
                 let _ = gate.await;
-                elsewhere(left)
+                found
             }
         }
     }
