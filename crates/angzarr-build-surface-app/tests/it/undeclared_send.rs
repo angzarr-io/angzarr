@@ -361,6 +361,40 @@ fn an_ingester_hands_in_only_what_its_proto_lists() {
     );
 }
 
+/// Why (the owner's "struct there too"): a fact is handed in whole by the same words as from a
+/// policy, beside a feed's place and without one. What is not listed, an id that is none and
+/// another aggregate's root fail the build as they do of a built one.
+#[test]
+fn a_whole_fact_is_handed_in_as_a_built_one_is() {
+    let whole = "bank.send_to(order.clone(), RecordPaid { cents: 1 }, &format!(\"t-{}\", 1)).await?;\n    \
+                 let mut statement = bank.feed(\"statement\").await?;\n    \
+                 let _: angzarr_build_surface_app::angzarr_embedded::v1::DeliveryOutcome = \
+                 statement.at(1_u64).send_to(order.clone(), RecordPaid { cents: 1 }, \"t-2\").await?;\n    \
+                 spawned(async move { bank.send_to(order, RecordPaid { cents: 1 }, \"t-3\").await });\n    \
+                 Ok(())";
+    assert_eq!(ingesting(whole), None);
+    let of = "angzarr_build_surface_app::domain::surface::v1::";
+    let unlisted = format!("`{of}BankFeedClient` does not list `{of}RecordLabel` in its `sends`");
+    for (call, said) in [
+        ("send_to(order, RecordLabel {}, \"t-1\")", unlisted.as_str()),
+        ("send(RecordPaid { cents: 1 }, \"t-1\")", "Rooted"),
+        (
+            "send_to(order, RecordPaid { cents: 1 }, None)",
+            "no id that this message is sent under",
+        ),
+        (
+            "send_to(StockRoot::of(order.uuid().clone()), RecordPaid { cents: 1 }, \"t-1\")",
+            "OrderRoot",
+        ),
+    ] {
+        for by in ["bank", "bank.feed(\"statement\").await?.at(1_u64)"] {
+            let error = ingesting(&format!("{by}.{call}.await?;\n    Ok(())"));
+            let error = error.unwrap_or_else(|| panic!("{by}.{call} compiles"));
+            assert!(error.contains(said), "{by}.{call}: {error}");
+        }
+    }
+}
+
 /// Why (decision 308): a payment sent without the bank's id for it could not be told from
 /// its repeat, and its author would learn that from the coordinator, in production.
 #[test]

@@ -318,6 +318,18 @@ impl HandIn<'_> {
     }
 }
 
+/// A generated `<Ingester>Client`, and one fact that its `sends` lists.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not list `{FactT}` in its `sends`",
+    label = "not declared in its `sends`",
+    note = "add `{FactT}` to its `sends` in its .proto"
+)]
+pub trait HandsIn<FactT> {
+    /// What it is known by: its sender's name for it, a `String`, or a
+    /// [`FactName`] where its type marks the parts of its id.
+    type Id: Into<FactName>;
+}
+
 /// A place in a feed, as its source counts it: a number, or a text or bytes that only
 /// the source reads.
 pub trait FeedPosition: Clone + MaybeSend + MaybeSync {

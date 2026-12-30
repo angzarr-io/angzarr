@@ -188,6 +188,29 @@ fn a_fact_named_as_a_function_of_the_client_is_refused() {
     assert_eq!(layer, Err(CodegenError::Proto(taken)));
 }
 
+/// Why (ruling 534): the client hands in a whole fact by functions of its own. One of their
+/// name keeps its name, and only its builder is not there; the layer says so.
+#[test]
+fn a_fact_named_as_a_function_that_sends_is_handed_in_whole() {
+    for (fact, function) in [
+        ("Send", "send"),
+        ("SendTo", "send_to"),
+        ("SendToAny", "send_to_any"),
+    ] {
+        let source = source(SENDS).replace("RecordSettled", fact);
+        let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+        let layer = markup_domain(&set, &[FILE], WIRE).unwrap().remove(0).source;
+        let client = &layer[layer.find("impl PaymentsFeedClient {").unwrap()..];
+        assert!(
+            client.contains(&format!("pub async fn {function}<")),
+            "{client}"
+        );
+        assert!(!client.contains(&format!("pub fn {function}(")), "{client}");
+        let said = format!("`settling.v1.{fact}` has no `{function}` of its own");
+        assert!(client.contains(&said), "{client}");
+    }
+}
+
 /// Why (component-options.md section 7): a fact that any aggregate may take says nothing
 /// of whose stream it is for, so its sender does, by a root; and its call is made where
 /// it is declared, for no aggregate there has one.

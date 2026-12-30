@@ -762,7 +762,7 @@ pub use super::client::{
 };
 
 /// What a generated client of an ingester is made of: see [`ingest`](super::ingest).
-pub use super::ingest::{Feed, FeedPosition, HandIn, IngestClient, IngesterClient};
+pub use super::ingest::{Feed, FeedPosition, HandIn, HandsIn, IngestClient, IngesterClient};
 pub use angzarr_proto_transport_distributed::v1::IngestService;
 
 /// What a generated policy's reaction answers, and what generated code

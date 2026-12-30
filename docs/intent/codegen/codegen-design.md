@@ -222,10 +222,12 @@ the compiler finds both. Use it where a policy copies many fields, or a message 
 Outputs::new().send_to(stock, ReserveStock { item, quantity: 2 })
 order.send_to(root, PlaceOrder { item, quantity: 2 }, id).await?
 Ok(Some(RecordShortage { left }))
+bank.send_to(order, RecordPaid { cents: 100 }, "t-1").await?
+statement.at(number).send_to(order, RecordPaid { cents: 100 }, "t-1").await?
 ```
 
 `send` is for a message that marks the field that names its stream, `send_to` for one that marks none, and
-`send_to_any` for a handler's fact that any aggregate may take. The id, the options and the answer are those of the
+`send_to_any` for a handler's or an ingester's fact that any aggregate may take. The id, the options and the answer are those of the
 builder.
 
 **The message and its sending are two objects.** The builder holds the message's fields alone. What a caller says about
