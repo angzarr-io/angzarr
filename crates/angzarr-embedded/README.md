@@ -54,7 +54,8 @@ bank.record_paid(order).cents(100).send("nl:1").await?; // Ok: it is saved
 
 An id names one fact among all that the ingester hands in; what else to know of it is said
 at the generated `send`. In its author's tests `testing::Intake` stands for the
-application.
+application. In a pod of its own the program makes the same client over
+`angzarr_component_serve::coordinator`.
 
 ## The model
 
