@@ -1271,9 +1271,12 @@ async fn is_new(w: &mut Coordinator) {
 }
 
 /// `span` passes, and then the broker brings what waits once more, which it is asked to
-/// bring again.
+/// bring again. A little time goes on passing until then, a tenth of `span` at most: two
+/// events that are brought at once wait for each other by this clock.
 fn brought_again_after(w: &mut Coordinator, span: Duration) {
-    w.hosted().clock.advance(span);
+    let clock = Arc::clone(&w.hosted().clock);
+    clock.advance(span);
+    let latest = clock.elapsed() + span / 10;
     let noted = Arc::clone(&w.apart().noted);
     let again = || {
         let noted = locked(&noted);
@@ -1283,7 +1286,12 @@ fn brought_again_after(w: &mut Coordinator, span: Duration) {
             .count()
     };
     let before = again();
-    until("the broker brings it again", || again() > before);
+    until("the broker brings it again", || {
+        if clock.elapsed() < latest {
+            clock.advance(Duration::from_millis(5));
+        }
+        again() > before
+    });
 }
 
 async fn delivered(w: &mut Coordinator, name: String) {
