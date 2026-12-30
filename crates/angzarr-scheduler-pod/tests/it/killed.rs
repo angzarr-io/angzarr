@@ -64,6 +64,48 @@ async fn a_crash_between_firing_and_telling_tells_at_the_next_start() {
     assert!(pod.runs());
 }
 
+/// Why: a release in the order that the chart gives it, the old copy ended before the new
+/// one starts. The payment is away all the while, so the old copy leaves alarms that went
+/// off and were not told of. No clock finds those due again: the new copy's start does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_ends_the_old_copy_first_tells_of_every_alarm_once() {
+    let database = database().await;
+    let [old, new] = [Place::on(&database), Place::on(&database)];
+    let shop = Shop::with_alarms_at(old.at).await;
+    shop.door.lets(Lets::Nothing);
+    let lines = Lines::default();
+    let pod = old.program(&shop, &lines).await;
+    for name in ["one", "two", "three"] {
+        old.sets(name, LONG_AGO).await;
+    }
+    until("all three go off", async || {
+        let records = old.records("payment").await;
+        let fired = records.iter().filter(|event| *event == "AlarmFired");
+        (fired.count() == 3).then_some(())
+    })
+    .await;
+    assert!(pod.terminated().await.success());
+    until("it says what it left", async || {
+        let said = lines.all();
+        let mut left = said
+            .iter()
+            .filter(|line| line.contains("stopped with events"));
+        left.next().map(|line| {
+            assert!(line.contains("policy-scheduler-delivery"), "{line}");
+            assert_eq!(left.next(), None, "once");
+        })
+    })
+    .await;
+
+    let _pod = new.program(&shop, &Lines::default()).await;
+    shop.is_told(0).await;
+    shop.door.lets(Lets::All);
+    shop.is_told(3).await;
+    // Its own events come in order, so by the fourth alarm all of the others are over.
+    new.sets("four", LONG_AGO).await;
+    shop.is_told(4).await;
+}
+
 /// Why: an operator who forgets the update of the database is told what to do, by the
 /// name of the program that he started.
 #[tokio::test(flavor = "multi_thread")]

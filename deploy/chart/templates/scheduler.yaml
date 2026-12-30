@@ -15,11 +15,11 @@ spec:
   selector:
     matchLabels:
       {{- include "angzarr.selector" $at | nindent 6 }}
+  # The old pod has ended before the new one starts. An alarm that went off in a pod, and
+  # that its target was not told of, waits for the next start of one: a pod that stands
+  # already does not look for it.
   strategy:
-    rollingUpdate:
-      # The new pod is ready before the old one ends. Two at once tell of an alarm once.
-      maxUnavailable: 0
-      maxSurge: 1
+    type: Recreate
   template:
     metadata:
       labels:

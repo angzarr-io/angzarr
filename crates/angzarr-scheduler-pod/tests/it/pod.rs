@@ -55,6 +55,8 @@ fn on(database: &str) -> BTreeMap<String, String> {
             "ANGZARR_EVENT_BUS_URL".to_string(),
             "nats://127.0.0.1:1".to_string(),
         ),
+        // It takes all of it, with a broker that is nowhere.
+        ("ANGZARR_STOP_WITHIN".to_string(), "1s".to_string()),
     ])
 }
 

@@ -87,9 +87,9 @@ async fn an_alarm_waits_for_an_aggregate_that_is_away() {
     shop.is_told(2).await;
 }
 
-/// Why (760): two copies run while a release takes over, or for good. Both find an alarm
-/// due, and the payment is told once; and what was set through a copy that is then killed
-/// is not lost with it, although no broker told the other.
+/// Why (760): two copies run for a moment as a node is drained. Both find an alarm due, and
+/// the payment is told once; and an alarm that is on the list by the time that its copy is
+/// killed goes off through the other, although no broker told that one.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_copies_tell_of_an_alarm_once_and_either_stands_in_for_the_other() {
     let database = database().await;
@@ -120,4 +120,40 @@ async fn two_copies_tell_of_an_alarm_once_and_either_stands_in_for_the_other() {
     assert_eq!(new.records("payment").await, [both, both].concat());
     new.sets("three", time.now()).await;
     shop.is_told(3).await;
+}
+
+/// Why: the limit of two copies, as the scheduler's page states it, and the reason for the
+/// order of the chart's release. An alarm goes off through the one copy, which ends before
+/// the payment is told. The other looked before that at what waited, and looks no more:
+/// it has all of its own work done, minutes pass, and the payment has heard nothing. The
+/// next start tells it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_copy_leaves_waits_for_a_start_though_another_copy_stands() {
+    let database = database().await;
+    let [old, new, next] = [(); 3].map(|()| Place::on(&database));
+    let shop = Shop::with_alarms_at(new.at).await;
+    let time = Arc::new(ManualTime::default());
+    let ends = old.on_time(&shop, time.clone()).await;
+    let _stands = new.on_time(&shop, time.clone()).await;
+    shop.door.lets(Lets::Nothing);
+    old.sets("one", time.now()).await;
+    until("it goes off", async || {
+        (new.records("payment").await == ["AlarmArmed", "AlarmFired"]).then_some(())
+    })
+    .await;
+    lists(&database, 0).await;
+    ends.killed();
+
+    shop.door.lets(Lets::All);
+    shop.is_to_pay_by(time.now()).await;
+    passes(&time, "the order is cancelled", async || {
+        shop.events("order").await == ["OrderPlaced", "OrderCancelled"]
+    })
+    .await;
+    let minutes = time.now() + Duration::from_secs(10 * 60);
+    passes(&time, "minutes are over", async || time.now() > minutes).await;
+    shop.is_told(0).await;
+
+    let _next = next.on_time(&shop, time.clone()).await;
+    shop.is_told(1).await;
 }
