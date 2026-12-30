@@ -36,7 +36,7 @@ use super::DiagnosticToWire as _;
 )]
 pub trait Sends<C> {}
 
-/// What no policy sends. Every generated [`Sends`] marker sends it too.
+/// What nobody sends. Every generated [`Sends`] marker, and every client, sends it too.
 pub enum Unsendable {}
 
 /// A command or fact type: whether its destination records it as a fact

@@ -145,6 +145,22 @@ pub(super) fn items(
 
         #(#calls)*
 
+        // Of a client of one message, another is refused by this trait's words, not as a
+        // mismatch.
+        impl #root::markup::Takes<#root::markup::Unsendable> for #name {
+            type Stream = #root::markup::ByField;
+            type Id = #root::v1::Uuid;
+            type Answer = #root::markup::Unsendable;
+
+            async fn sent(
+                _: #root::markup::Call,
+                never: #root::markup::Unsendable,
+                _: #root::SendOptions<Self::Id>,
+            ) -> Result<Self::Answer, #root::KernelError> {
+                match never {}
+            }
+        }
+
         #outputs
     }
 }
