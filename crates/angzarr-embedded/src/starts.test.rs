@@ -720,6 +720,38 @@ async fn an_act_without_an_answer_is_tried_by_nobody_while_it_may_go_on() {
     }
 }
 
+/// Why (HANDLER-ACT-002): the program ends, and drops the act while the handler still
+/// runs. The carrier may have been told of the booking. Taken for logic that was given
+/// nothing, the start would be closed, and another copy would ask at once and book again.
+#[tokio::test(start_paused = true)]
+async fn an_act_that_is_dropped_half_way_keeps_its_start() {
+    let before: fn(Arc<Notify>) -> Act = Act::Waits;
+    let after: fn(Arc<Notify>) -> Act = Act::BooksThenWaits;
+    for act in [before, after] {
+        let world = World::with(1).await;
+        let (_never, waits) = gate(act);
+        world.outside.next_acts([waits]);
+        let logic = Program::default();
+        let of_its_own = Arc::new(logic.clone());
+        let one = world.copy(1, |set| set.spawn_on(of_its_own).logic_within(secs(30)));
+        let two = world.copy(2, |set| set);
+        one.brought(0).await;
+        logic.ends();
+        settled().await;
+        let waits = Outcome::Held { alert: false };
+        assert_eq!(one.told(), [Outcome::Tried, waits], "for its start");
+        assert_eq!(letters(&world.store), []);
+        one.dies();
+        two.brought_for(0, HOLDS - secs(2)).await;
+        assert_eq!(world.outside.asked(), [1], "the start stands");
+
+        two.brought_for(0, secs(10)).await;
+        assert_eq!(world.outside.asked(), [1, 2], "asked again");
+        assert_eq!(world.outside.bookings().len(), 1);
+        assert_eq!((world.position(), world.recorded()), (1, 1));
+    }
+}
+
 /// Why: the tries of an event are counted though each is a step of its own: an effect
 /// that never answers would be tried for good, 70 seconds apart. With the last its dead
 /// letter is kept at once.
