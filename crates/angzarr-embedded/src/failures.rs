@@ -9,6 +9,7 @@ use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use crate::attempts::Before;
 use crate::event_handlers::Runs;
 use crate::sync::Listening;
+use crate::{CodedError, Letter};
 
 /// What a runtime holds about its components in memory, never in its
 /// store (decision 14.165), so a restart starts with an empty one: which event
@@ -38,6 +39,31 @@ pub struct RuntimeMemory {
     alerts: Arc<Alerts>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
+    /// The facts that operators throw out now, each waiting for its stream's turn.
+    thrown_out: Mutex<Vec<Weak<ThrownOut>>>,
+}
+
+/// An ingester's dead letter that an operator throws out, in its stream's turn, and what came
+/// of it.
+pub(crate) struct ThrownOut {
+    letter: Letter,
+    done: Mutex<Option<Result<bool, CodedError>>>,
+}
+
+impl ThrownOut {
+    pub(crate) fn letter(&self) -> &Letter {
+        &self.letter
+    }
+
+    /// Its turn has come, and this came of it: whether it was there.
+    pub(crate) fn ends(&self, gone: Result<bool, CodedError>) {
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(gone);
+    }
+
+    /// What came of it, once its turn has come.
+    pub(crate) fn done(&self) -> Option<Result<bool, CodedError>> {
+        (self.done.lock().unwrap_or_else(PoisonError::into_inner)).clone()
+    }
 }
 
 /// The alerts raised of events that wait. Shared by itself: whoever takes an alert back needs
@@ -162,6 +188,26 @@ impl RuntimeMemory {
     pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
         let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
         on_tasks.get(handler)?.upgrade()
+    }
+
+    /// An operator throws `letter` out, for as long as he holds this.
+    pub(crate) fn gives_up(&self, letter: Letter) -> Arc<ThrownOut> {
+        let done = Mutex::default();
+        let asked = Arc::new(ThrownOut { letter, done });
+        let mut all = (self.thrown_out.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.strong_count() > 0);
+        all.push(Arc::downgrade(&asked));
+        asked
+    }
+
+    /// A dead letter of `handler` on `stream` that an operator throws out and that is there
+    /// still, as far as is known.
+    pub(crate) fn thrown_out(&self, handler: &str, stream: &Cover) -> Option<Arc<ThrownOut>> {
+        let all = (self.thrown_out.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.iter().filter_map(Weak::upgrade).find(|one| {
+            let its = (&*one.letter.handler, &one.letter.stream);
+            its == (handler, stream) && one.done().is_none()
+        })
     }
 
     /// `handler`'s connection `nth` is up, or down.

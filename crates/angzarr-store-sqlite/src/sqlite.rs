@@ -1125,8 +1125,10 @@ impl DeadLetterStore for SqliteStore {
     }
 
     /// One delete, by the key.
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
-        self.conn.written(async |ex| ex.discard(id).await).await
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
+        self.conn
+            .written(async |ex| ex.discard(id, forgets).await)
+            .await
     }
 }
 

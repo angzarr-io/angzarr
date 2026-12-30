@@ -1107,7 +1107,7 @@ async fn an_event_left_behind_that_another_copy_has_handled_is_left_alone() {
     let (world, _, two) = with_one_left_behind().await;
     let id = letters(&world.store)[0].id;
     two.store.before(At::Start, move |store| {
-        let taken = Box::pin(angzarr_ports::DeadLetterStore::discard(store, id));
+        let taken = Box::pin(angzarr_ports::DeadLetterStore::discard(store, id, false));
         assert_eq!(futures_util::FutureExt::now_or_never(taken), Some(Ok(true)));
     });
     two.hub.put_back(&key(), 1).await.expect("answered");

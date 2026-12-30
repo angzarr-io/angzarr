@@ -382,8 +382,8 @@ impl<R: Stores> App<R> {
         open.kernel.put_back(store, which).await
     }
 
-    /// The dead letter `id` in the store of `key` thrown out, and nothing with it
-    /// ([`Kernel::discard_dead_letter`]).
+    /// The dead letter `id` in the store of `key` thrown out, and nothing with it but, of an
+    /// ingester's without a feed, its fact ([`Kernel::discard_dead_letter`]).
     pub async fn discard_dead_letter_in(&self, key: &R::Key, id: i64) -> Result<(), CodedError>
     where
         R::Store: DeadLetterStore,

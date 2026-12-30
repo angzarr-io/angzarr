@@ -828,10 +828,10 @@ impl DeadLetterStore for PostgresStore {
     }
 
     /// Alone with the dead letters, as whatever else takes one.
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         let locks = Locks::shared().and(Locks::DEAD_LETTERS, true);
         self.conn
-            .written(locks, async |ex| ex.discard(id).await)
+            .written(locks, async |ex| ex.discard(id, forgets).await)
             .await
     }
 }

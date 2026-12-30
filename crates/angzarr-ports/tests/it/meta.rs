@@ -584,7 +584,7 @@ impl Broken {
                 _ => false,
             };
             if gone {
-                self.inner.discard(letter.id).await?;
+                self.inner.discard(letter.id, true).await?;
             }
         }
         Ok(())
@@ -1641,19 +1641,19 @@ impl DeadLetterStore for Broken {
         })
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         let kept = self.inner.letters(None, None, None, usize::MAX).await?;
         match (self.bug, kept.iter().find(|letter| letter.id == id)) {
             (Bug::DiscardIsANoOp, found) => return Ok(found.is_some()),
             (Bug::DiscardTakesTheStreams, Some(found)) => {
                 for other in kept.iter().filter(|one| one.stream == found.stream) {
-                    self.inner.discard(other.id).await?;
+                    self.inner.discard(other.id, true).await?;
                 }
                 return Ok(true);
             }
             _ => {}
         }
-        self.inner.discard(id).await
+        self.inner.discard(id, forgets).await
     }
 }
 

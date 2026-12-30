@@ -21,7 +21,9 @@ use super::{dead_letters, log};
 const PAGE: usize = 100;
 
 /// Tells of what waits in `store` for an aggregate that takes it no more: one line for each
-/// ingester and aggregate, at warn. A store that cannot be read has its other readers say so.
+/// ingester and aggregate, at warn. What cannot be read is not counted, and the look
+/// ([`Handler::waits_at`](angzarr_bus::event_hub::Handler::waits_at)) tells of it: a line, or
+/// a page of dead letters. A store that is away has its other readers say so.
 pub(crate) async fn tell<S>(kernel: Kernel, store: Arc<S>)
 where
     S: Store + DeadLetterStore + Buffer,
@@ -56,7 +58,9 @@ impl<S: Store + DeadLetterStore + Buffer> Waiting<'_, S> {
         let mut after = None;
         loop {
             let letters = self.store.letters(Some(self.ingester), None, after, PAGE);
-            let letters = letters.await?;
+            let Ok(letters) = letters.await else {
+                break;
+            };
             after = letters.last().map(|last| last.id);
             // One that its ingester went on past waits for nothing.
             let held = letters.iter().filter(|letter| !letter.behind);
@@ -70,7 +74,8 @@ impl<S: Store + DeadLetterStore + Buffer> Waiting<'_, S> {
             let after = last.as_ref().map(StreamRef::try_from).transpose()?;
             let open = self.store.open_lines(self.ingester, after, PAGE).await?;
             for (line, head) in &open {
-                self.count_on(StreamRef::try_from(line)?, *head).await?;
+                // Its error is that line's; one of the store's meets the next listing too.
+                let _ = self.count_on(StreamRef::try_from(line)?, *head).await;
             }
             let is_last = open.len() < PAGE;
             last = open.into_iter().next_back().map(|(line, _)| line);

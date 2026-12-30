@@ -49,6 +49,8 @@ enum Bug {
     NeverForgets,
     /// The fact of a dead letter that is thrown out is known on.
     ThrownOutIsKnown,
+    /// The fact of a dead letter that went for it was recorded is known no more.
+    RecordedIsNew,
     // ---- how it leaves
     /// What was sent stays.
     SentStays,
@@ -481,9 +483,10 @@ impl DeadLetterStore for Holed {
         self.inner.next_passing(after).await
     }
 
-    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+    async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
         let letters = self.inner.letters(None, None, None, 99).await?;
-        let gone = self.inner.discard(id).await?;
+        let forgets = forgets || self.is(Bug::RecordedIsNew);
+        let gone = self.inner.discard(id, forgets).await?;
         let thrown_out = letters.iter().find(|letter| letter.id == id);
         if let (true, Some(letter)) = (self.is(Bug::ThrownOutIsKnown), thrown_out) {
             let line = [Line {
@@ -600,7 +603,8 @@ fn the_checks_of_what_is_known_catch_a_repeat_taken_in_and_a_new_one_refused() {
     catches!(
         a_fact_whose_dead_letter_is_thrown_out_is_new_again,
         holed,
-        ThrownOutIsKnown
+        ThrownOutIsKnown,
+        RecordedIsNew
     );
     catches!(
         two_copies_handing_in_one_fact_take_it_in_once,

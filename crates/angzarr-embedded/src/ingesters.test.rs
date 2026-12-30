@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use angzarr_ports::buffer::Buffer as _;
 use angzarr_ports::faulty::{At, Fault};
+use angzarr_ports::RuntimeStore as _;
 use angzarr_ports::{BoxFuture, EventStore as _, Mark, Pending, SignedDuration, StreamRef, Write};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::DeliveryOutcome::{self, Applied, Duplicate};
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
     FeedCursor, IngestRequest, IngestResponse, IngestService, PositionRequest,
 };
@@ -23,8 +25,8 @@ use crate::event_handler::tests::Clock;
 use crate::testing::{block_on_ready, Logged};
 use crate::toys::{cover, fact};
 use crate::v1::{component_descriptor, AngzarrReason, ComponentDescriptor, IngesterDescriptor};
-use crate::v1::{ReferenceBook, Uuid};
-use crate::{CodedError, Kernel, Registry, Settings, Timestamp};
+use crate::v1::{EventPage, ReferenceBook, Uuid};
+use crate::{CodedError, Kernel, Registry, Settings, StoreError, Timestamp};
 
 const INGESTER: &str = "ingester-payments";
 const FEED: &str = "payments-0";
@@ -596,6 +598,82 @@ async fn a_start_tells_of_the_facts_that_no_aggregate_takes_any_more() {
     live.handlers.shutdown(Duration::ZERO).await;
 }
 
+/// The ingester's dead letter of `event`, at which it stands on `line`, kept.
+async fn leaves_a_letter(store: &impl crate::Store, line: StreamRef<'_>, event: &EventPage) {
+    let why = angzarr_ports::LetterFailure {
+        at: Timestamp::UNIX_EPOCH,
+        why: angzarr_ports::Why::Reasons(crate::v1::DiagnosticList {
+            items: vec![CodedError::panicked().diagnostic()],
+        }),
+    };
+    let write = Write {
+        pending: Pending::Buffer,
+        failure: Some(angzarr_ports::FailedEvent {
+            stream: line,
+            position: event.plain_sequence(),
+            behind: false,
+            handler_kind: crate::v1::ComponentKind::Ingester,
+            event,
+            tries: std::num::NonZeroU32::MIN,
+            first: &why,
+            latest: &why,
+            counts: None,
+            passes: false,
+        }),
+        ..Write::by(INGESTER)
+    };
+    store.write(write).await.expect("a dead letter");
+}
+
+/// Why: one damaged row must not silence what is said of all the others. The look tells of the
+/// row itself.
+#[tokio::test]
+async fn a_line_that_cannot_be_read_is_not_counted_and_the_others_are() {
+    use angzarr_store_sqlite::sqlx::{self, Connection as _};
+    const DAMAGED: [&str; 2] = [
+        "UPDATE buffered_facts SET page = x'ffffff' WHERE root = (SELECT min(root) FROM buffered_facts)",
+        "UPDATE dead_letters SET event = x'ffffff'",
+    ];
+    let logged = Logged::new();
+    let _logs = tracing::dispatcher::set_default(&logged.dispatch());
+    let path = test_dir::TestFile::new(
+        concat!(env!("CARGO_PKG_NAME"), "-taken-by-none"),
+        "state.db",
+    );
+    let options = Default::default();
+    let open = angzarr_store_sqlite::connect::to_write(&path, &options);
+    let store = angzarr_store_sqlite::SqliteStore::over(open.await.expect("open"));
+    let store = Arc::new(store);
+    let mut registry = with_ingester();
+    let stock = crate::Remote::new(crate::toys::Elsewhere);
+    registry.remote("stock", stock).expect("registered");
+    let had = Kernel::new(Settings::new(registry));
+    let calls = had.ingester(&store, INGESTER).expect("an ingester");
+    let kernel = Kernel::new(Settings::new(with_ingester()));
+    let facts = (1..=4).map(|n| paid(n, 1, &format!("pi_{n}")));
+    of_none(&calls, facts).await.expect("confirmed");
+    // One of them waits in its dead letter alone.
+    let open = angzarr_ports::buffer::Buffer::open_lines(&*store, INGESTER, None, 9).await;
+    let (line, _) = open.expect("read").pop().expect("four lines");
+    let line = StreamRef::try_from(&line).expect("a line");
+    let fact = store.buffered_facts(line, 0, None).await.expect("read");
+    leaves_a_letter(&store, line, &fact.pages[0]).await;
+
+    let mut waiting = Vec::new();
+    for damage in [None, Some(DAMAGED[0]), Some(DAMAGED[1])] {
+        if let Some(damage) = damage {
+            let at = format!("sqlite://{}", path.display());
+            let mut on = sqlx::SqliteConnection::connect(&at).await.expect("open");
+            let hit = sqlx::query(damage).execute(&mut on).await.expect("damaged");
+            assert_eq!(hit.rows_affected(), 1);
+        }
+        crate::taken_by_none::tell(kernel.clone(), Arc::clone(&store)).await;
+        let said = logged.of(crate::log::BUS).pop().expect("a line");
+        waiting.push(said.field("waiting").map(str::to_string));
+    }
+    assert_eq!(waiting, ["4", "3", "2"].map(|n| Some(n.to_string())));
+}
+
 /// Why (C-2514): one copy confirmed the record and is gone for good. Its source has
 /// forgotten it, and a feed that brings nothing more tells nobody of it.
 #[tokio::test(start_paused = true)]
@@ -782,6 +860,193 @@ async fn without_a_feed_a_fact_can_be_given_up_and_those_behind_it_go_on() {
         live.quiet().await;
         assert_eq!(world.recorded("stock", 7), [4, 3]);
     }
+}
+
+/// The one dead letter's id, as an operator names it.
+#[track_caller]
+fn letter_id(world: &World) -> i64 {
+    let letter = crate::toys::one_letter(world.store.inner());
+    i64::try_from(letter.id.0).expect("an id")
+}
+
+/// The one dead letter put back, and what came of it.
+async fn put_back(world: &World, id: i64) -> Outcome {
+    let store = &*world.store;
+    let back = world.kernel.put_back(store, Some(Which::Id(id))).await;
+    let told = back.expect("there").next().await.expect("one");
+    told.expect("handed out").outcome.expect("an outcome")
+}
+
+/// The dead letter `id` thrown out, cut off between the two writes that it takes.
+async fn cut_off(world: &World, id: i64) {
+    let away = || {
+        Some(StoreError::transient(angzarr_ports::Cause::new(
+            "toy-away",
+            [],
+        )))
+    };
+    let before = world.desk.all_reached();
+    world.store.refuse_writes(away());
+    let cut = world.kernel.discard_dead_letter(&*world.store, id).await;
+    cut.expect_err("nor does the first");
+    world.store.refuse_writes(None);
+    assert!(!the_letter(world).1, "the ingester stands at it");
+
+    let store = Arc::clone(&world.store);
+    world
+        .store
+        .before(At::Discard, move |_| store.refuse_writes(away()));
+    let cut = world.kernel.discard_dead_letter(&*world.store, id).await;
+    cut.expect_err("the second write does not land");
+    assert_eq!(world.desk.all_reached(), before, "it is not sent for that");
+    world.store.refuse_writes(None);
+    assert!(the_letter(world).1, "the ingester went on past it");
+}
+
+/// Why (C-2595): the throw-out takes two writes. Cut off between them, the dead letter is there
+/// still, and an operator may as well put it back. Then its fact is recorded, and the source
+/// that tells it again must hear that it is there: were its id forgotten, a corrected one
+/// under it would be dropped in silence, or recorded beside the first in another stream.
+#[tokio::test(start_paused = true)]
+async fn a_throw_out_that_was_cut_off_and_put_back_leaves_the_fact_known() {
+    let world = world();
+    let calls = calls(&world);
+    let live = world.started().await;
+    world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+    let taken = of_none(&calls, [paid(7, 3, "pi_3")]).await;
+    taken.expect("confirmed");
+    live.quiet().await;
+    let id = letter_id(&world);
+    cut_off(&world, id).await;
+
+    let handled = put_back(&world, id).await;
+    assert_eq!(handled, Outcome::Handled(Default::default()));
+    assert_eq!(world.recorded("stock", 7), [3]);
+    assert_eq!(world.letters(), []);
+    let again = of_none(&calls, [paid(8, 5, "pi_3")]).await;
+    assert_eq!(again.expect("confirmed"), [Duplicate]);
+    live.quiet().await;
+}
+
+/// What has a fact given again whose dead letter is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Again {
+    PutBack,
+    /// Put back too, a throw-out before having been cut off.
+    PutBackOnceCut,
+    /// The next fact of its stream comes in.
+    Next,
+}
+
+/// Why (C-2595): an operator throws a dead letter out while its fact is on its way to the
+/// aggregate once more, put back or before its stream's next fact. If it is recorded then,
+/// he must not be told that it was given up, nor the source that its id is new. If it fails
+/// again it is given up as he asked. So the throw-out waits for its stream's turn.
+#[tokio::test(start_paused = true)]
+async fn a_throw_out_waits_for_the_try_that_is_under_way() {
+    for (by, fails) in [
+        (Again::PutBack, false),
+        (Again::PutBack, true),
+        (Again::PutBackOnceCut, false),
+        (Again::PutBackOnceCut, true),
+        (Again::Next, false),
+        (Again::Next, true),
+    ] {
+        let of = format!("{by:?}, fails: {fails}");
+        let world = world();
+        let calls = calls(&world);
+        let live = world.started().await;
+        world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+        let taken = of_none(&calls, [paid(7, 3, "pi_3")]).await;
+        taken.expect("confirmed");
+        live.quiet().await;
+        let id = letter_id(&world);
+        if by == Again::PutBackOnceCut {
+            cut_off(&world, id).await;
+        }
+
+        let then = if fails { fails_for_good() } else { Does::Takes };
+        world.desk.answers(&cover("stock", 7), [Does::Meets, then]);
+        let again = async {
+            match by {
+                Again::PutBack | Again::PutBackOnceCut => drop(put_back(&world, id).await),
+                Again::Next => {
+                    let next = of_none(&calls, [paid(7, 4, "pi_4")]).await;
+                    next.expect("confirmed");
+                }
+            }
+        };
+        let is_under_way = || async {
+            while world.desk.reached(&cover("stock", 7)).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let thrown_out = async {
+            is_under_way().await;
+            world.kernel.discard_dead_letter(&*world.store, id).await
+        };
+        // The clock moves once the throw-out has gone as far as it can.
+        let goes_on = async {
+            is_under_way().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            world.desk.meets().await;
+        };
+        let ((), thrown_out, ()) = tokio::join!(again, thrown_out, goes_on);
+        live.quiet().await;
+
+        let mut recorded = match fails {
+            true => {
+                thrown_out.expect(&of);
+                vec![]
+            }
+            false => {
+                let refused = thrown_out.expect_err(&of);
+                let not_found = AngzarrReason::DeadLetterNotFound.as_str_name();
+                assert_eq!(refused.key, not_found, "{of}");
+                vec![3]
+            }
+        };
+        recorded.extend((by == Again::Next).then_some(4));
+        assert_eq!(world.recorded("stock", 7), recorded, "{of}");
+        assert_eq!(world.letters(), [], "{of}");
+        let known = of_none(&calls, [paid(8, 5, "pi_3")]).await;
+        let expected = if fails { Applied } else { Duplicate };
+        assert_eq!(known.expect("confirmed"), [expected], "{of}");
+        live.quiet().await;
+    }
+}
+
+/// Why: 128 bad facts suspend the ingester, and an operator throws them out before he resumes
+/// it. Nothing is handed out then, and the throw-out must do without.
+#[tokio::test(start_paused = true)]
+async fn of_a_suspended_ingester_a_fact_can_be_given_up() {
+    let world = world();
+    let calls = calls(&world);
+    let live = world.started().await;
+    world.desk.answers(&cover("stock", 7), [fails_for_good()]);
+    let facts = [paid(7, 3, "pi_3"), paid(7, 4, "pi_4")];
+    of_none(&calls, facts).await.expect("confirmed");
+    live.quiet().await;
+    let suspended = angzarr_ports::Suspended {
+        suspension: angzarr_ports::Suspension::of_handler(INGESTER),
+        since: Timestamp::UNIX_EPOCH,
+    };
+    let put = world.store.inner().suspend(&suspended).await;
+    put.expect("suspended");
+    let id = letter_id(&world);
+    let thrown_out = world.kernel.discard_dead_letter(&*world.store, id).await;
+    thrown_out.expect("thrown out");
+    live.quiet().await;
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.recorded("stock", 7), [0_u64; 0]);
+    let again = of_none(&calls, [paid(8, 5, "pi_3")]).await;
+    assert_eq!(again.expect("confirmed"), [Applied], "it is new again");
+    let lift = world.store.inner().resume_suspension(&suspended.suspension);
+    lift.await.expect("resumed");
+    drop(live);
+    let live = world.started().await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [4]);
 }
 
 /// Why: another copy of the ingester may have the fact recorded while an operator throws its

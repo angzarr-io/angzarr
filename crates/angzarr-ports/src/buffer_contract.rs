@@ -629,7 +629,8 @@ pub async fn what_is_known_goes_once_it_is_old<S: Store + Buffer>(store: S) {
 }
 
 /// Why (C-2593): whoever throws a fact's dead letter out has the source send the record again,
-/// corrected; it would be told that it is there already, and lost. Until then it is.
+/// corrected; it would be told that it is there already, and lost. Until then it is, and
+/// after its dead letter went for it was recorded: it would be recorded once more.
 pub async fn a_fact_whose_dead_letter_is_thrown_out_is_new_again<S>(store: S)
 where
     S: Store + Buffer + DeadLetterStore,
@@ -641,11 +642,13 @@ where
         event: numbered(&facts, 0)[0].clone(),
         ..fails(s, 0, 1, 1)
     };
-    refused(&store, FEED, &failed).await;
-    assert_eq!(told(&store, other, &facts, IDS).await, "DD");
-    let letters = store.letters(Some(FEED), None, None, 9).await.unwrap();
-    assert_eq!(store.discard(letters[0].id).await, Ok(true));
-    assert_eq!(told(&store, other, &facts, IDS).await, "AD");
+    for (forgets, then) in [(false, "DD"), (true, "AD")] {
+        refused(&store, FEED, &failed).await;
+        assert_eq!(told(&store, other, &facts, IDS).await, "DD");
+        let letters = store.letters(Some(FEED), None, None, 9).await.unwrap();
+        assert_eq!(store.discard(letters[0].id, forgets).await, Ok(true));
+        assert_eq!(told(&store, other, &facts, IDS).await, then, "{forgets}");
+    }
 }
 
 /// Why (C-2591): a webhook's sender that waits too long sends again while the first is still

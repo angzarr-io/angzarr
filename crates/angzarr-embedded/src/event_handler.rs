@@ -792,10 +792,29 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     async fn forgiven(&self, stream: &StreamKey, sequence: u64) -> Result<bool, KernelError> {
         let failed = |error| on_write(self.name(), stream.cover(), error);
         match self.letter_behind(stream, sequence).await {
-            Ok(Some(letter)) => self.store.discard(letter.id).await.map_err(failed),
+            Ok(Some(letter)) => self.store.discard(letter.id, false).await.map_err(failed),
             Ok(None) => Ok(false),
             Err(error) => Err(failed(error)),
         }
+    }
+
+    /// The dead letter on `stream` that an operator throws out, of the event at `sequence` or,
+    /// with none, of any, taken now that it is the stream's turn: whether it was there. None
+    /// where nobody throws one out.
+    async fn thrown_out(
+        &self,
+        stream: &StreamKey,
+        sequence: Option<u64>,
+    ) -> Option<Result<bool, CodedError>> {
+        let asked = (self.kernel.memory()).thrown_out(self.name(), stream.cover())?;
+        let letter = asked.letter();
+        if sequence.is_some_and(|at| at != letter.event.plain_sequence()) {
+            return None;
+        }
+        let gone = dead_letters::given_up(&*self.store, letter).await;
+        asked.ends(gone.clone());
+        (self.kernel.memory()).forget_tried(self.name(), stream.cover());
+        Some(gone)
     }
 
     /// `stream` was deleted at `sequence`, by another program perhaps, and its events may
@@ -807,7 +826,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         let on = (self.name(), stream.at());
         let is_before = |one: &Letter| one.event.plain_sequence() < sequence;
         while let Some(letter) = dead_letters::on(&*self.store, on, is_before).await? {
-            self.store.discard(letter.id).await?;
+            self.store.discard(letter.id, false).await?;
         }
         Ok(())
     }
@@ -1039,6 +1058,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
             if held {
                 self.deliveries.over(stream.cover());
                 self.kernel.measured_by().suspended(self.name(), true);
+                // Nothing else is done in this turn.
+                self.thrown_out(stream, None).await;
             }
             Ok(held)
         })
@@ -1112,6 +1133,18 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
                 };
             }
             book.begun();
+            let at = Some(sequence_of(&book));
+            if let Some(gone) = self.thrown_out(&book.stream, at).await {
+                return match gone {
+                    Ok(true) => Handled::To {
+                        next: book.next(),
+                        answer: Answered::Nothing,
+                    },
+                    Ok(false) => Handled::Moved,
+                    // Nobody asked for the fact to be tried.
+                    Err(error) => Handled::Stopped(error),
+                };
+            }
             if let Some(held) = self.held_by_a_call(&book, page) {
                 return held;
             }

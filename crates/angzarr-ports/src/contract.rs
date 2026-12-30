@@ -3347,7 +3347,7 @@ where
     let k = key("summary", main_stream("order", 1));
     goes_on(&store, k, fails(k.stream, 0, 1, 1), 1).await;
     goes_on(&store, k, fails(k.stream, 1, 1, 1), 2).await;
-    assert_eq!(store.discard(LetterId(1)).await, Ok(true));
+    assert_eq!(store.discard(LetterId(1), true).await, Ok(true));
     let again = fails(k.stream, 0, 1, 5).behind();
     let refused = StoreError::position_moved(k.handler, k.stream, 0, 2);
     let answer = put_failure(&store, k.handler, &again).await;
@@ -3393,13 +3393,17 @@ where
     let ids = || async { Vec::from_iter(told(&store).await.iter().map(|one| one.0)) };
     assert_eq!(ids().await, [1, 2, 3]);
     for (id, left) in [(2, vec![1, 3]), (1, vec![3])] {
-        assert_eq!(store.discard(LetterId(id)).await, Ok(true));
+        assert_eq!(store.discard(LetterId(id), true).await, Ok(true));
         assert_eq!(ids().await, left);
-        assert_eq!(store.discard(LetterId(id)).await, Ok(false), "gone already");
+        assert_eq!(
+            store.discard(LetterId(id), true).await,
+            Ok(false),
+            "gone already"
+        );
         assert_eq!(ids().await, left);
     }
     assert_eq!(store.position(k).await, Ok(1));
-    assert_eq!(store.discard(LetterId(3)).await, Ok(true));
+    assert_eq!(store.discard(LetterId(3), true).await, Ok(true));
     put_failure(&store, k.handler, &fails(k.stream, 1, 1, 1))
         .await
         .unwrap();
@@ -3614,7 +3618,7 @@ where
         .unwrap();
     seen.push(steady(&store, "another").await);
     let id = every_letter(&store).await[0].id;
-    assert_eq!(store.discard(id).await, Ok(true));
+    assert_eq!(store.discard(id, true).await, Ok(true));
     seen.push(steady(&store, "thrown out").await);
     for (i, token) in seen.iter().enumerate() {
         assert!(
