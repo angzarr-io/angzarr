@@ -15,10 +15,10 @@
 //!   same component is not asked about the same stream meanwhile
 //!   ([`Watch::still_runs`]).
 //!
-//! A call that the host's executor drops has not failed: its program ends, and the tasks of
-//! a program end one after another. It is told of as logic that does not run
-//! ([`NOT_RUNNING`]), so no event is given up for it, and what it was at is given again at
-//! the next start.
+//! A call that the host's executor drops has not crashed: its program ends, and the tasks
+//! of a program end one after another. Dropped before it began, the logic was given
+//! nothing: it does not run ([`NOT_RUNNING`]), which is no try of an event. Dropped later,
+//! it broke off ([`BROKEN_OFF`]), which is one: what it was at may be half done.
 //!
 //! The step in a trace that the call is made in is held open by it for as long as it
 //! runs, and that one alone, where traces are handed on: what stands above it is known
@@ -34,12 +34,13 @@
 //! spawned.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Spawn, Time};
-use angzarr_proto::unreachable::NOT_RUNNING;
+use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use futures_channel::oneshot;
@@ -168,6 +169,12 @@ where
     }
     // Made first: the limit counts from here.
     let limit = watch.time.sleep(watch.limit);
+    let begun = Arc::new(AtomicBool::new(false));
+    let begins = Arc::clone(&begun);
+    let call = move || {
+        begins.store(true, Ordering::SeqCst);
+        call()
+    };
     let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(caught(call).in_current_span()))));
     let (answer, answered) = oneshot::channel();
     let running = Arc::new(());
@@ -184,7 +191,13 @@ where
     match ended {
         Some(Ok(answered)) => answered,
         // The host's executor dropped the call: it goes on no more.
-        Some(Err(oneshot::Canceled)) => Err(unanswered(watch.component, stream, NOT_RUNNING)),
+        Some(Err(oneshot::Canceled)) => {
+            let cause = match begun.load(Ordering::SeqCst) {
+                true => BROKEN_OFF,
+                false => NOT_RUNNING,
+            };
+            Err(unanswered(watch.component, stream, cause))
+        }
         None if crashed => Err(CodedError::panicked()),
         None => Err(late(watch.component, stream)),
     }
