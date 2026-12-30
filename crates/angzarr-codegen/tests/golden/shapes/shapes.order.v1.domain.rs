@@ -497,14 +497,18 @@ pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
-/// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field; `send_to` with
-/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none; `send_to_any` with a
-/// root of any aggregate for a fact that any may take; `delete` with
-/// the root of the stream to delete. Each compiles only for what the
-/// policy's `sends` lists.
+/// What a policy's reaction returns, built by value. A message is built by the
+/// function of its name, which its aggregate's `<Aggregate>Outputs` has, with a
+/// root of that aggregate (`AggregateRoot`: `of` a UUID, or `natural` from a key)
+/// where no field of it names its stream: a step for each field, then `send()`.
+/// A fact that any aggregate may take has its own `<Fact>Outputs`, and the root
+/// says for whom it is. A message that is there whole goes by `send`, `send_to`
+/// and `send_to_any`. `delete` takes the root of the stream to delete. Each
+/// compiles only for what the policy's `sends` lists.
 pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
+/// What `refused` builds its compensation with, as `Outputs` does a message: the
+/// function of a fact is on the followed aggregate's `<Aggregate>Compensations`.
+pub use ::angzarr_embedded::markup::Compensation;
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -591,6 +595,12 @@ impl ::angzarr_embedded::Unwritten for Bug {
 impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
     fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
         Bug::new("event-unreadable").arg("cause", cause)
+    }
+}
+/// A compensation without a field that it must have: a bug that names both.
+impl ::core::convert::From<::angzarr_embedded::WireError> for Bug {
+    fn from(cause: ::angzarr_embedded::WireError) -> Bug {
+        Bug::new("field-missing").arg("cause", cause)
     }
 }
 /// A command handler's bug, as it fails: `Failed::Bug`, or
@@ -836,6 +846,99 @@ impl OrderClient {
     pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
         OrderClient(calls.into())
     }
+    /// Sends `message`, whole, under `id`, to the stream that its own field names. A
+    /// command's id is a UUID; a fact's is its sender's name for it, and may be `None`
+    /// where the type marks the parts of it. The answer is that of the function named
+    /// after the message, which builds it field by field. Here the compiler finds a
+    /// field that nobody gave, and one that is added to the message later.
+    pub async fn send<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<
+            MessageT,
+            Stream = ::angzarr_embedded::markup::ByField,
+        >,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_with(message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with<MessageT, IdT>(
+        &self,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<
+            MessageT,
+            Stream = ::angzarr_embedded::markup::ByField,
+        >,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(self.0.call(), message, options.id_for())
+            .await
+    }
+    /// As `send`, of a message that has no field to name its stream: to `root`.
+    pub async fn send_to<MessageT, IdT>(
+        &self,
+        root: OrderRoot,
+        message: MessageT,
+        id: IdT,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<
+            MessageT,
+            Stream = ::angzarr_embedded::markup::ByRoot,
+        >,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        self.send_to_with(root, message, ::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send_to`, with what else `options` says about the sending.
+    pub async fn send_to_with<MessageT, IdT>(
+        &self,
+        root: OrderRoot,
+        message: MessageT,
+        options: ::angzarr_embedded::SendOptions<IdT>,
+    ) -> Result<
+        <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Answer,
+        ::angzarr_embedded::KernelError,
+    >
+    where
+        Self: ::angzarr_embedded::markup::Takes<
+            MessageT,
+            Stream = ::angzarr_embedded::markup::ByRoot,
+        >,
+        IdT: ::angzarr_embedded::markup::IdFor<
+            <Self as ::angzarr_embedded::markup::Takes<MessageT>>::Id,
+        >,
+    {
+        let call = self.0.call().to(root);
+        <Self as ::angzarr_embedded::markup::Takes<
+            MessageT,
+        >>::sent(call, message, options.id_for())
+            .await
+    }
     /// The command `PlaceOrder`.
     pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
         PlaceOrderCall {
@@ -856,10 +959,22 @@ pub type PlaceOrderAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<OrderEvent>,
     OrderRefused,
 >;
-/// A call of `PlaceOrder`: a step for each field, then `send` or `send_with`.
+impl ::angzarr_embedded::markup::Takes<PlaceOrder> for OrderClient {
+    type Stream = ::angzarr_embedded::markup::ByRoot;
+    type Id = ::angzarr_embedded::v1::Uuid;
+    type Answer = PlaceOrderAnswer;
+    async fn sent(
+        call: ::angzarr_embedded::markup::Call,
+        message: PlaceOrder,
+        options: ::angzarr_embedded::SendOptions<Self::Id>,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        call.command(message, options).await
+    }
+}
+/// A call of `PlaceOrder`: a step for each field, then a client's `send` or `send_with`, or a policy's `send`.
 #[must_use = "a call does nothing until it is sent"]
-pub struct PlaceOrderCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct PlaceOrderCall<ToT = ::angzarr_embedded::markup::Call> {
+    call: ToT,
     items: Vec<crate::domain::catalog::Item>,
     order: Option<::angzarr_embedded::v1::Uuid>,
     customer: Option<CustomerId>,
@@ -874,7 +989,7 @@ pub struct PlaceOrderCall {
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl PlaceOrderCall {
+impl<ToT> PlaceOrderCall<ToT> {
     pub fn items(mut self, value: Vec<crate::domain::catalog::Item>) -> Self {
         self.items = value;
         self
@@ -910,23 +1025,12 @@ impl PlaceOrderCall {
         self.pace = Some(value);
         self
     }
-    /// Sends it, decided once under `id`.
-    /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within the client's limit, 30
-    /// seconds unless it says otherwise, is a failure that says so: sending again
-    /// under the same id is safe.
-    pub async fn send(
-        self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
-    }
-    /// As `send`, with what else `options` says about the sending.
-    pub async fn send_with(
-        self,
-        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
-    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
-        let message = PlaceOrder {
+}
+impl<ToT> ::angzarr_embedded::markup::Filled for PlaceOrderCall<ToT> {
+    type To = ToT;
+    type Message = PlaceOrder;
+    fn filled(self) -> (ToT, Result<PlaceOrder, ::angzarr_embedded::WireError>) {
+        let message = (|| Ok(PlaceOrder {
             items: self.items,
             order: ::angzarr_embedded::markup::required(
                 "shapes.order.v1.PlaceOrder",
@@ -951,8 +1055,93 @@ impl PlaceOrderCall {
                 "pace",
                 self.pace,
             )?,
-        };
-        self.call.command(message, options).await
+        }))();
+        (self.call, message)
+    }
+}
+impl PlaceOrderCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        let (call, message) = ::angzarr_embedded::markup::Filled::filled(self);
+        <OrderClient as ::angzarr_embedded::markup::Takes<
+            PlaceOrder,
+        >>::sent(call, message?, options.id_into())
+            .await
+    }
+}
+/// What a policy or a reactor sends `orders`: a function for each message that it
+/// takes, on the `Outputs` of one whose `sends` lists it.
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+pub trait OrderOutputs<MarkerT>: Sized {
+    /// The command `PlaceOrder`, to `root`: a step for each field, then `send()`.
+    ///
+    /// The compiler does not find a field that nobody gave, nor one that is added to
+    /// the message later. One that it must have is found as this runs: nothing is sent,
+    /// and the event is a dead letter that names it. Of one that may be left out, of a
+    /// list and of a map nobody says so: a test that compares the whole message finds
+    /// it. `send_to(root, PlaceOrder { .. })` names every field, so there the compiler
+    /// finds both.
+    fn place_order(
+        self,
+        root: OrderRoot,
+    ) -> PlaceOrderCall<(::angzarr_embedded::markup::Outputs<MarkerT>, OrderRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<PlaceOrder>;
+}
+impl<MarkerT> OrderOutputs<MarkerT> for ::angzarr_embedded::markup::Outputs<MarkerT> {
+    fn place_order(
+        self,
+        root: OrderRoot,
+    ) -> PlaceOrderCall<(::angzarr_embedded::markup::Outputs<MarkerT>, OrderRoot)>
+    where
+        MarkerT: ::angzarr_embedded::markup::Sends<PlaceOrder>,
+    {
+        PlaceOrderCall {
+            call: (self, root),
+            items: ::std::default::Default::default(),
+            order: ::std::default::Default::default(),
+            customer: ::std::default::Default::default(),
+            related: ::std::default::Default::default(),
+            wait: ::std::default::Default::default(),
+            grace: ::std::default::Default::default(),
+            payment: ::std::default::Default::default(),
+            pace: ::std::default::Default::default(),
+        }
+    }
+}
+impl<MarkerT> PlaceOrderCall<(::angzarr_embedded::markup::Outputs<MarkerT>, OrderRoot)>
+where
+    MarkerT: ::angzarr_embedded::markup::Sends<PlaceOrder>,
+{
+    /// These outputs and the message. Its id is angzarr's, the same each time that the
+    /// event is handled.
+    pub fn send(self) -> ::angzarr_embedded::markup::Outputs<MarkerT> {
+        let ((outputs, root), message) = ::angzarr_embedded::markup::Filled::filled(
+            self,
+        );
+        ::angzarr_embedded::markup::sent(
+            outputs,
+            message,
+            |outputs, message| outputs.send_to(root, message),
+        )
     }
 }
 /// The prost settings this layer is generated for, checked against

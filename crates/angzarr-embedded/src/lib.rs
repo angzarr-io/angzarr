@@ -387,6 +387,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),
     }));
+    samples.push(Box::new(markup::RootError::Missing(WireError::Missing {
+        message: "toy.wallet.v1.Hold",
+        field: "cents",
+    })));
     samples.push(Box::new(markup::AnswerUnwritten {
         at: "src/default_wallet.rs:12",
     }));

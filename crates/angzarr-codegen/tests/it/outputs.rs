@@ -141,8 +141,9 @@ fn test_what_the_compiler_does_not_find_is_said_at_the_function() {
 
 /// Why (ruling 534): `Outputs` has functions of its own, which a message of such a name
 /// would never be reached beside. No name is taken from its author for that: the message
-/// is sent whole as ever, its client is as any other's, and only its builder for a policy
-/// is not there. The layer says so by name.
+/// is sent whole as ever, and only its builder for a policy is not there. A client has
+/// functions that send a whole message too, and is dealt with alike. The layer says so by
+/// name.
 #[test]
 fn test_a_message_named_as_a_function_of_the_outputs_has_no_builder_there() {
     for (message, function) in [
@@ -157,8 +158,15 @@ fn test_a_message_named_as_a_function_of_the_outputs_has_no_builder_there() {
         let outputs = declared(&shop, "ShelfOutputs");
         assert!(!outputs.contains(&format!("fn {function}(")), "{outputs}");
         assert!(outputs.contains("fn fill("), "{outputs}");
-        let client = format!("pub fn {function}(&self, root: ShelfRoot)");
-        assert!(shop.contains(&client), "{shop}");
+        let client = shop.contains(&format!("pub fn {function}(&self, root: ShelfRoot)"));
+        let without = squash(&format!("`{message}` has no `{function}` of its own"));
+        let without = squash(&shop.replace("///", "")).contains(&without);
+        let is_the_clients = ["send", "send_to"].contains(&function);
+        assert_eq!(
+            (client, without),
+            (!is_the_clients, is_the_clients),
+            "{shop}"
+        );
         let at = shop.find("pub trait ShelfOutputs<").unwrap();
         let head = &shop[..at];
         let head = &head[head.rfind("\n}").unwrap_or(0)..];

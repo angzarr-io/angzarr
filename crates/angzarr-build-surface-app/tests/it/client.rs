@@ -6,7 +6,7 @@ use crate::compiled::compile;
 
 /// `body` in an async function of an application, with a client of each
 /// aggregate, an id and a limit at hand.
-fn calling(body: &str) -> Option<String> {
+pub(crate) fn calling(body: &str) -> Option<String> {
     compile(&format!(
         "use std::time::Duration;\n\
          use angzarr_build_surface_app::angzarr_embedded::v1::Uuid;\n\

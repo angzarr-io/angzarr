@@ -3,8 +3,10 @@
 //! Schedule is recorded back on the approval, its compensation a fact of the
 //! other crate's aggregate.
 
-use angzarr_build_wiring_approvals_app::domain::{ApprovalRequested, RecordScheduleRefused};
-use angzarr_build_wiring_scheduler_app::domain::{Schedule, SchedulerRoot};
+use angzarr_build_wiring_approvals_app::domain::{
+    ApprovalRequested, ApprovalsCompensations as _, RecordScheduleRefused,
+};
+use angzarr_build_wiring_scheduler_app::domain::{SchedulerOutputs as _, SchedulerRoot};
 
 use crate::domain::*;
 
@@ -18,7 +20,7 @@ impl ApprovalsSchedulerPolicy for DefaultApprovalsSchedulerPolicy {
         ctx: &PolicyContext,
     ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
         let scheduler = SchedulerRoot::of(ctx.source_root().clone());
-        Ok(Outputs::new().send_to(scheduler, Schedule { slot: event.slot }))
+        Ok(Outputs::new().schedule(scheduler).slot(event.slot).send())
     }
 
     fn refused(
@@ -28,8 +30,9 @@ impl ApprovalsSchedulerPolicy for DefaultApprovalsSchedulerPolicy {
         _ctx: &Refused,
     ) -> Result<Option<RecordScheduleRefused>, Bug> {
         let ApprovalsSchedulerPolicyRefusal::ScheduleRefused(refused) = refusal;
-        Ok(Some(RecordScheduleRefused {
-            reason: refused.reason,
-        }))
+        Ok(Compensation::new()
+            .record_schedule_refused()
+            .reason(refused.reason)
+            .send()?)
     }
 }

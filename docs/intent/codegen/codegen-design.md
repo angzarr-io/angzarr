@@ -176,13 +176,47 @@ limit. In a language without named arguments, such as Rust, the function gives a
 builder: one step for each field, then the sending. A field that is missing is an error that names it, and nothing is
 sent.
 
+**What a policy or a reactor sends is built the same way**: a function for each message of the target, a step for each
+field, then the sending. It takes no id, which angzarr makes, and its answer is not waited for: it gives back the
+outputs, so several messages are one chain. A compensation is built so too, and names no stream.
+
+```rust
+Outputs::new().reserve_stock(stock).item(&event.item).quantity(2).send()
+order.place_order(root).item("lamp").quantity(2).send(id).await?
+Ok(Compensation::new().record_shortage().left(refused.left).send()?)
+```
+
+A message that the handler's declaration does not list, or a root of another aggregate, does not build. Nor does a
+chain without its last `send()`.
+
+**What the builder gives up.** In Rust the compiler does not find a field that nobody gave, nor one that was added to the
+message later:
+
+- One that must have a value is found when the code runs. A caller gets an error; in a handler nothing is sent, and the
+  event becomes a dead letter that names the message and the field.
+- One that may be left out, a list or a map is **found by nobody**. Compare whole messages in a policy's tests.
+
+**A message may also be sent whole**, in every place where one is sent, and in one chain with those that are built. Then
+the compiler finds both. Use it where a policy copies many fields, or a message grows often:
+
+```rust
+Outputs::new().send_to(stock, ReserveStock { item, quantity: 2 })
+order.send_to(root, PlaceOrder { item, quantity: 2 }, id).await?
+Ok(Some(RecordShortage { left }))
+```
+
+`send` is for a message that marks the field that names its stream, `send_to` for one that marks none, and
+`send_to_any` for a handler's fact that any aggregate may take. The id, the options and the answer are those of the
+builder.
+
 **The message and its sending are two objects.** The builder holds the message's fields alone. What a caller says about
 the sending is in a second one, the same for every message: the id and the time limit, and, if he wants them, a
 sequence for a command, a correlation and the handlers to wait for. Where the id and the limit are all, he gives them
 directly.
 
 **A name that the generated code has itself** is refused, with an error that names the author's field, message or event:
-nothing is renamed silently.
+nothing is renamed silently. One exception: a message named like a function that sends (`Send`), or, for a handler, like
+another function of its outputs (`Delete`), only has no builder there. It is sent whole, and the generated text says so.
 
 **We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
 same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as
@@ -293,6 +327,7 @@ or the start, says is missing.
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A clashing name is refused | An underscore after it | The author sees his own names everywhere. The cost: he renames a field that another language would have allowed. |
+| A message is built, or sent whole, in every place alike | One form alone; a builder that counts its fields as it is compiled | The builder reads alike in every language; the whole message keeps the compiler's check. The cost: two forms to know, and a field that the usual one does not miss. |
 | Inputs that record the same share one type of answer, but for a command with several refusals | A type for each input | One function answers both. The cost: an event added to one input parts the types, and such a function no longer builds. |
 | The build reads a folder, and finds other crates' definitions by itself | A list of files, and a table of where each package's types are | Nothing is said twice, or forgotten. The cost: a Rust crate that hands on its definitions needs a `links` key, by which Cargo refuses two versions of it in one program, and the crate that names their types must depend on it directly. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |

@@ -18,7 +18,7 @@ impl WalletBuyInPolicy for DefaultWalletBuyInPolicy {
         let buy_in = BuyInRoot::of(Uuid {
             value: event.buy_in.clone().into(),
         });
-        Ok(Outputs::new().send_to(buy_in, RecordHeld { cents: event.cents }))
+        Ok(Outputs::new().record_held(buy_in).cents(event.cents).send())
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<WalletBuyInPolicySends>, Bug> {

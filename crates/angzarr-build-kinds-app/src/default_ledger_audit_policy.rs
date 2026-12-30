@@ -16,7 +16,7 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         ctx: &PolicyContext,
     ) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
         let audit = AuditRoot::of(ctx.source_root().clone());
-        Ok(Outputs::new().send_to(audit, RunAudit {}))
+        Ok(Outputs::new().run_audit(audit).send())
     }
 
     /// A refused RunAudit is compensated with the ledger's Arrived; the refusal, the choice of RunAudit's two types, is printed as
@@ -28,7 +28,7 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         _ctx: &Refused,
     ) -> Result<Option<Arrived>, Bug> {
         println!("audit refused: {refusal:?}");
-        Ok(Some(Arrived {}))
+        Ok(Compensation::new().arrived().send()?)
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {

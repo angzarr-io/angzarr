@@ -91,6 +91,11 @@ mod closing;
 #[path = "harness.test.rs"]
 mod harness;
 
+// A message that a policy builds, against the same one sent whole.
+#[cfg(test)]
+#[path = "built.test.rs"]
+mod built;
+
 // The generated clients, to an application of this program and of another.
 #[cfg(test)]
 #[path = "client.test.rs"]

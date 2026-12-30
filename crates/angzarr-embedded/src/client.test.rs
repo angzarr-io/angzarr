@@ -480,6 +480,7 @@ fn a_refusal_that_cannot_be_read_is_an_error_naming_it() {
 fn a_field_that_nobody_gave_is_named() {
     assert_eq!(required("toy.shop.v1.Buy", "sku", Some(1)).unwrap(), 1);
     let missing = required::<i64>("toy.shop.v1.Buy", "sku", None).unwrap_err();
+    let missing = KernelError::from(missing);
     let (code, key, args, _) = told(&missing);
     assert_eq!(
         (code, &*key),

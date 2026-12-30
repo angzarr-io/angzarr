@@ -60,8 +60,8 @@
 //!   a policy's answers ([`policy_answer`]); a projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
-//! - [`Client`], [`Call`], [`required`] and [`Refusals`]: what a generated
-//!   client of an aggregate calls with, over the coordinator of another program
+//! - [`Client`], [`Call`], [`Filled`], [`Takes`], [`IdFor`], [`required`] and [`Refusals`]:
+//!   what a generated client of an aggregate calls with, over the coordinator of another program
 //!   or of this one, and reads the answer by.
 //!
 //! Every component here assumes nothing about distribution: the same generated
@@ -755,13 +755,15 @@ pub use angzarr_router::cpb::Output;
 
 /// What a generated client of an aggregate calls with: see
 /// [`client`](super::client).
-pub use super::client::{required, Call, Client, Refusals};
+pub use super::client::{
+    required, ByField, ByRoot, Call, Client, FactName, Filled, IdFor, Refusals, Takes,
+};
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
-    natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
-    Sends, SharedFact, Unrooted, Unsendable,
+    natural_root, sent, uuid_root, AggregateRoot, Compensation, Continuation, Outputs, RootError,
+    Rooted, Sendable, Sends, SharedFact, Unrooted, Unsendable,
 };
 /// What an aggregate's generated `fold` calls.
 pub use super::stream::fold;
@@ -1735,7 +1737,7 @@ where
 /// A policy's event handler's answer as [`Policy::on_event`] returns it:
 /// its outputs, as handled (`Some`); or its error as a [`Bug`]
 /// ([`IntoBug`]), retried first when it is retryable, or a root
-/// field that names no stream ([`RootError`]).
+/// field that names no stream or a field that nobody gave ([`RootError`]).
 pub fn policy_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
 ) -> Result<Option<Vec<cpb::Output>>, Bug> {

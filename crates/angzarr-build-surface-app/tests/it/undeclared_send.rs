@@ -224,6 +224,48 @@ fn a_policy_whose_command_can_be_refused_does_not_compile_without_its_callback()
     assert_eq!(compile(&policy(callback)), None);
 }
 
+/// Why (518 and the owner's "one interface"): a compensation is built as any other message
+/// is, one fact or none, and `refused` keeps its answer, so that a whole one stays valid. A
+/// fact that `sends` does not list fails the build, and so does one that is not sent.
+#[test]
+fn a_compensation_is_built_or_whole() {
+    let refused = |answer: &str| {
+        compile(&policy(&format!(
+            "fn refused(&self, _: BuyInWalletPolicyCommand, _: BuyInWalletPolicyRefusal, \
+             _: &Refused) -> Result<Option<HoldLost>, Bug> {{ {answer} }}"
+        )))
+    };
+    for valid in [
+        "Ok(Compensation::new().hold_lost().short(1).send()?)",
+        "Ok(Some(HoldLost { short: 1 }))",
+    ] {
+        assert_eq!(refused(valid), None, "{valid}");
+    }
+    let other = refused("Ok(Compensation::new().payout().cents(1).send()?)");
+    let other = other.expect("a payout is no compensation of it");
+    assert!(
+        other.contains("HoldLost") && other.contains("Payout"),
+        "{other}"
+    );
+    let unsent = refused("Ok(Compensation::new().hold_lost().short(1))");
+    assert!(unsent.expect("it is not sent").contains("HoldLostCall"));
+}
+
+/// Why: a reactor that may compensate with one of several facts, in its act or in the
+/// verdict before it, builds each of them the same way.
+#[test]
+fn a_reactors_compensation_is_built_in_its_verdict_too() {
+    let verdict = "async fn refused_verdict(&self, _: ShipmentBookerCommand, \
+                   _: ShipmentBookerRefusal, _: &ReactorContext) \
+                   -> Result<Verdict<Option<ShipmentBookerCompensation>>, Bug> \
+                   { Ok(Verdict::Skip(Compensation::new().record_stock_short().booking(\"b\").send()?)) }";
+    let functions = BOOKER.map(|(name, function)| match name {
+        "refused_verdict" => verdict,
+        _ => function,
+    });
+    assert_eq!(compile(&reactor("ShipmentBooker", &functions)), None);
+}
+
 /// A reactor of `interface` with `functions`.
 fn reactor(interface: &str, functions: &[&str]) -> String {
     let functions = functions.join("\n    ");
