@@ -315,7 +315,8 @@ not work with this one.
 - **[Architecture](https://angzarr.io/architecture)** — Core concepts, binaries, data flow
 - **[Getting Started](https://angzarr.io/getting-started)** — Installation, first domain
 - **[Components](https://angzarr.io/components)** — Aggregates, policies, projectors, reactors
-- **[What works today](https://angzarr.io/status)** — What is built, what is planned, how to get it
+- **[High-level design](docs/high-level-design.md)** — How angzarr works; what is wanted but not built is marked *(planned)*
+- **[What we give up](docs/what-we-give-up.md)** — What the design costs
 
 
 ## Licence
