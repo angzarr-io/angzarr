@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use angzarr_yaml::variables::{part, Settings, Taken, VariableError};
+use angzarr_yaml::variables::{Settings, Taken, VariableError};
 use angzarr_yaml::versioned::{LoadError, LoadProblem};
 use angzarr_yaml::Value;
 use coded_diagnostic::Report;
@@ -28,8 +28,8 @@ pub struct InProgram {
     pub components: Vec<(String, ComponentKindConfig)>,
     /// The application's aggregates, by name: what `store.snapshots.aggregate` may have. A
     /// component need not have its aggregate's name. `None` while they are not known: a
-    /// variable of any is taken then, and it is known whether it is one's once the
-    /// config is read again with them.
+    /// variable that may be one's changes nothing then ([`undecided`]), whatever it holds,
+    /// until the config is read again with them.
     pub aggregates: Option<Vec<String>>,
 }
 
@@ -75,12 +75,9 @@ impl HostConfig {
         if !listed(&document) && !here.components.is_empty() {
             *document.entry("component") = Value::Seq(here.entries());
         }
-        let aggregates = match &here.aggregates {
-            Some(known) => known.clone(),
-            None => aggregates(&document, variables),
-        };
+        let aggregates = here.aggregates.as_deref().unwrap_or_default();
         let taken = settings()
-            .over(&mut document, variables, &aggregates)
+            .over(&mut document, variables, aggregates)
             .map_err(Unread::Variable)?;
         match angzarr_yaml::from_value(&document) {
             Ok(config) => Ok((config, taken)),
@@ -118,12 +115,29 @@ pub fn strange(taken: &Taken, here: &InProgram) -> Vec<String> {
         let of = between(OF_AGGREGATE, "<name>", key);
         of.is_some_and(|of| aggregates.is_some_and(|all| !all.iter().any(|one| one == of)))
     };
+    let undecided = undecided(taken, here);
     let unknown = taken.unknown().iter();
-    let unknown = unknown.filter(|variable| !known(variable)).cloned();
+    let unknown = unknown.filter(|variable| !known(variable) && !undecided.contains(variable));
+    let unknown = unknown.cloned();
     let given = taken.set().filter(|given| nobodys(&given.key));
     unknown
         .chain(given.map(|given| given.variable.clone()))
         .collect()
+}
+
+/// The variables that are an aggregate's setting or nobody's, for a program that is `here`
+/// and whose aggregates are not known yet: none, once they are.
+pub fn undecided(taken: &Taken, here: &InProgram) -> Vec<String> {
+    let listed = settings().listed().into_iter();
+    let mut named = listed.filter(|setting| setting.key == OF_AGGREGATE);
+    let (Some(setting), None) = (named.next(), &here.aggregates) else {
+        return Vec::new();
+    };
+    let of_one = |variable: &&String| {
+        let name = between(&setting.variable, "<NAME>", variable);
+        name.is_some_and(|name| !name.is_empty())
+    };
+    taken.unknown().iter().filter(of_one).cloned().collect()
 }
 
 impl InProgram {
@@ -148,26 +162,6 @@ impl InProgram {
 fn between<'a>(pattern: &str, hole: &str, text: &'a str) -> Option<&'a str> {
     let (before, after) = pattern.split_once(hole)?;
     text.strip_prefix(before)?.strip_suffix(after)
-}
-
-/// Aggregates that `variables` would be of, by a name that each could have. One that
-/// `document` has there is left out: that is its name.
-fn aggregates(document: &Value, variables: &BTreeMap<OsString, OsString>) -> Vec<String> {
-    let listed = settings().listed().into_iter();
-    let mut named = listed.filter(|setting| setting.key == OF_AGGREGATE);
-    let Some(setting) = named.next() else {
-        return Vec::new();
-    };
-    let has = document.get("store").and_then(|at| at.get("snapshots"));
-    let has = has.and_then(|at| at.get("aggregate")?.as_map());
-    let has = has.unwrap_or_default();
-    let has: Vec<String> = has.iter().map(|(name, _)| part(name)).collect();
-    let of = |variable: &OsString| {
-        let name = between(&setting.variable, "<NAME>", variable.to_str()?)?;
-        let new = !name.is_empty() && !has.iter().any(|one| one == name);
-        new.then(|| name.to_ascii_lowercase())
-    };
-    variables.keys().filter_map(of).collect()
 }
 
 #[cfg(test)]

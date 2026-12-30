@@ -1,13 +1,15 @@
 use super::*;
 
+/// Those of `settings`: of each its key and its variable, and what that held, which
+/// nothing here is told.
 fn given(settings: &[(&str, &str, &str)]) -> Origins {
-    let given = settings.iter().map(|(key, variable, held)| Given {
+    let given = settings.iter().map(|(key, variable, _)| Given {
         key: key.to_string(),
         variable: variable.to_string(),
-        held: vec![held.to_string()],
     });
     Origins {
         given: given.collect(),
+        ..Origins::default()
     }
 }
 
@@ -46,73 +48,227 @@ fn an_error_that_no_variable_is_about_stays_as_it_is() {
     assert_eq!(told(&Origins::default(), &error), None);
 }
 
-/// Why: a value reaches an error as text, within another text, as a number, in a cause of
-/// a cause, or beside it; from none of them may it reach a log.
+/// Why: an operator needs the system's own reason most of all, and a setting as short as
+/// `1`, `3` or a component's name is part of many texts that it has nothing to do with.
 #[test]
-fn what_a_variable_held_is_shown_nowhere_in_the_error() {
+fn a_short_value_leaves_whatever_else_the_error_says_as_it_is() {
     let origins = given(&[
-        ("component.player.launch", "LAUNCH", "s3cret"),
-        ("supervision.handshake_timeout_ms", "TIMEOUT", "73519"),
-        ("supervision.call_timeout_ms", "CALL", "8"),
+        ("component.player.env.DEBUG", "V_DEBUG", "1"),
+        ("component.player.env.LEVEL", "V_LEVEL", "3"),
+        ("component.player.env.USER", "V_USER", "player"),
+        ("supervision.handshake_timeout_ms", "V_TIMEOUT", "3"),
     ]);
+    let spawn = HostError::Spawn {
+        aggregate: player(),
+        program: "player-1".to_string(),
+        kind: "PermissionDenied".to_string(),
+        ext_err_txt: "Permission denied (os error 13)".to_string(),
+    };
+    let (variables, cause) = told(&origins, &spawn).expect("told");
+    assert_eq!(variables, "V_DEBUG, V_LEVEL, V_USER");
+    assert_eq!(cause, spawn.to_string());
+
     let exited = HostError::ExitedEarly {
         component: player(),
         status: "3".to_string(),
     };
-    let beside = Report::of(&exited).arg("said", "a s3cret, twice s3cret");
-    let not_serving = HostError::NotServing {
+    let (_, cause) = told(&origins, &exited).expect("told");
+    assert_eq!(cause, exited.to_string());
+
+    let not_serving = |timeout_ms| HostError::NotServing {
         component: player(),
         status: "none".to_string(),
-        timeout_ms: 73519,
-        exited: Some(beside),
+        timeout_ms,
+        exited: Some(Report::of(&exited)),
     };
-    let (variables, _) = told(&origins, &not_serving).expect("told");
-    assert_eq!(variables, "LAUNCH, TIMEOUT");
-    let shown = format!("{0:?} {0}", origins.told(not_serving));
-    assert!(shown.contains("$TIMEOUT"), "{shown}");
-    assert!(shown.contains("status 3"), "the rest is told: {shown}");
-    assert!(
-        !shown.contains("s3cret") && !shown.contains("73519"),
-        "{shown}"
-    );
-
-    let cause = Report::new("x").arg("cause", Arg::nested(&Report::new("y").arg("at", "s3cret")));
-    let cause = cause.arg("all", Arg::list(&[Report::new("z").arg("n", 8_u64)]));
-    let describe = HostError::Describe {
-        aggregate: player(),
-        grpc_code: 13,
+    let HostError::ByVariable { cause, .. } = origins.told(not_serving(3)) else {
+        panic!("told");
+    };
+    let shown = HostError::ByVariable {
+        variables: String::new(),
         cause,
     };
-    let (_, cause) = told(&origins, &describe).expect("told");
+    let shown = format!("{shown:?}");
+    assert!(shown.contains("$V_TIMEOUT"), "the setting's own: {shown}");
+    assert!(shown.contains("status 3"), "the child's: {shown}");
+}
+
+/// Why: a path or a program may be a secret in the wrong place, and no log may have it.
+/// Whichever argument is made of a setting is told by the variable, also in a cause, and
+/// also where it was placed or is a part of it, which no comparison would find.
+#[test]
+fn an_argument_that_is_made_of_a_variables_value_has_the_variables_name() {
+    let of = |setting: &str| format!("component.player.{setting}");
+    let text = |text: &str| text.to_string();
+    let store = |cause: Report| HostError::Store {
+        store: text("/s3cret/x.db"),
+        cause: Report::new("outer").arg("cause", Arg::nested(&cause)),
+    };
+    let rows = [
+        (
+            of("launch"),
+            HostError::Spawn {
+                aggregate: player(),
+                program: text("s3cret"),
+                kind: text("NotFound"),
+                ext_err_txt: text("No such file"),
+            },
+            vec!["NotFound", "No such file"],
+        ),
+        (
+            of("language"),
+            HostError::NoLaunch {
+                aggregate: player(),
+                language: text("s3cret"),
+            },
+            vec!["player"],
+        ),
+        (
+            of("language"),
+            HostError::UnknownLanguage {
+                component: player(),
+                language: text("s3cret"),
+                loaded: text("rust"),
+            },
+            vec!["rust"],
+        ),
+        (
+            of("kind"),
+            HostError::NotExposable {
+                aggregate: player(),
+                kind: text("s3cret"),
+            },
+            vec!["player"],
+        ),
+        (
+            of("kind"),
+            HostError::NotRegistered {
+                aggregate: player(),
+                kind: text("s3cret"),
+            },
+            vec!["player"],
+        ),
+        (
+            of("upcasts"),
+            HostError::UpcastsUnregistered {
+                component: player(),
+                aggregate: text("s3cret"),
+            },
+            vec![],
+        ),
+        (
+            text("supervision.socket_dir"),
+            HostError::SocketDirTooLong {
+                dir: text("/s3cret"),
+                max_bytes: 71,
+            },
+            vec!["71"],
+        ),
+        (
+            text("store.path"),
+            store(Report::new("x").arg("path", "/s3cret").arg("errno", 13_u64)),
+            vec!["13"],
+        ),
+        (
+            text("store.path"),
+            store(Report::new("x").arg("backup", "/s3cret/x.db.old")),
+            vec![],
+        ),
+    ];
+    for (key, error, kept) in rows {
+        let (variables, cause) = told(&given(&[(&key, "V", "s3cret")]), &error).expect(&key);
+        assert_eq!(variables, "V", "{key}");
+        assert!(cause.contains("$V") && !cause.contains("s3cret"), "{cause}");
+        for kept in kept {
+            assert!(cause.contains(kept), "{kept}: {cause}");
+        }
+        let other = given(&[
+            ("component.player.env.A", "V", "x"),
+            ("store.in_memory", "W", "x"),
+        ]);
+        if let Some((_, cause)) = told(&other, &error) {
+            assert_eq!(cause, error.to_string(), "the file gave it");
+        }
+    }
+}
+
+/// Why: another program's text is told word for word, since it is the reason that the
+/// operator needs. Only where it names the very path that is hidden beside it does it go,
+/// and then the whole of it.
+#[test]
+fn a_text_from_outside_goes_whole_where_it_names_the_hidden_path_and_stays_whole_else() {
+    let origins = given(&[("store.path", "V", "x")]);
+    let store = |said: &str| HostError::Store {
+        store: "/s3cret/x.db".to_string(),
+        cause: Report::new("x")
+            .arg("path", "/s3cret/x.db-wal")
+            .arg("ext_err_txt", said),
+    };
+    let (_, cause) = told(&origins, &store("cannot open /s3cret/x.db-wal: 14")).expect("told");
     assert!(
-        cause.contains("$LAUNCH") && cause.contains("$CALL"),
+        !cause.contains("s3cret") && !cause.contains("14"),
         "{cause}"
     );
-    assert!(cause.contains("13") && !cause.contains("s3cret"), "{cause}");
+    let (_, cause) = told(&origins, &store("disk full (13)")).expect("told");
+    assert!(cause.contains("disk full (13)"), "{cause}");
+    // `/` is in every path, and `1` in many a text.
+    for program in ["/", "1"] {
+        let spawn = HostError::Spawn {
+            aggregate: player(),
+            program: program.to_string(),
+            kind: "Other".to_string(),
+            ext_err_txt: "in /etc (os error 13)".to_string(),
+        };
+        let origins = given(&[("component.player.launch", "V", program)]);
+        let (_, cause) = told(&origins, &spawn).expect("told");
+        assert!(cause.contains("in /etc (os error 13)"), "{cause}");
+    }
 }
 
-/// Why: a path is shown where it was placed, or the folder of it alone.
+/// Why: a store in memory has no path, and its name is no variable's.
 #[test]
-fn a_part_of_a_path_that_a_variable_held_is_hidden_too() {
-    assert!(shows("/a/b.db-wal", "/a/b.db"));
-    assert!(shows("/a", "/a/b.db"));
-    assert!(!shows("/", "/a/b.db"), "of every path");
-    assert!(!shows("a", "/a/b.db"), "a word");
-    assert!(!shows("anything", ""));
+fn a_store_in_memory_is_not_told_by_a_path() {
+    let origins = Origins {
+        in_memory: true,
+        ..given(&[("store.path", "V", "x"), ("store.in_memory", "W", "true")])
+    };
+    let error = HostError::Store {
+        store: "memory".to_string(),
+        cause: Report::new("x"),
+    };
+    let (variables, cause) = told(&origins, &error).expect("told");
+    assert_eq!(variables, "W");
+    assert_eq!(cause, error.to_string());
 }
 
-/// Why: the registry refuses an upcaster by the aggregate that it named, not by its entry.
+/// Why: the registry refuses an upcaster by the aggregate that it named, not by its entry;
+/// and a refusal of something else that has that name is not the upcaster's.
 #[test]
-fn a_refusal_of_the_registry_is_told_by_the_variable_whose_value_it_shows() {
-    let cause = angzarr_embedded::Misconfigured::UpcasterUnknownAggregate {
-        aggregate: "tabel".to_string(),
-    };
-    let refused = HostError::Register {
-        cause: Report::of(&cause),
-    };
-    for (held, about) in [("tabel", true), ("table", false)] {
-        let origins = given(&[("component.up.upcasts", "UPCASTS", held)]);
-        assert_eq!(told(&origins, &refused).is_some(), about, "{held}");
+fn a_refusal_of_the_registry_is_told_by_the_variable_of_the_upcaster_it_is_about() {
+    use angzarr_embedded::Misconfigured as M;
+    let table = || "table".to_string();
+    let unknown = M::UpcasterUnknownAggregate { aggregate: table() };
+    let twice = M::DuplicateComponent { component: table() };
+    for (upcasts, cause, about) in [
+        ("table", &unknown, true),
+        ("wallet", &unknown, false),
+        ("table", &twice, false),
+    ] {
+        let refused = HostError::Register {
+            cause: Report::of(cause),
+        };
+        let origins = Origins {
+            upcasts: BTreeMap::from([("up".to_string(), upcasts.to_string())]),
+            ..given(&[("component.up.upcasts", "UPCASTS", upcasts)])
+        };
+        let told = told(&origins, &refused);
+        assert_eq!(told.is_some(), about, "{upcasts}: {told:?}");
+        if let Some((_, cause)) = told {
+            assert!(
+                cause.contains("$UPCASTS") && !cause.contains("table"),
+                "{cause}"
+            );
+        }
     }
 }
 

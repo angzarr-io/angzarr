@@ -101,23 +101,13 @@ pub struct Taken {
     unknown: Vec<String>,
 }
 
-/// A setting that a variable gave.
-#[derive(Clone, PartialEq, Eq)]
+/// A setting that a variable gave: not what that held, which may be a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Given {
     /// Its key in the document, an entry on the way by its name: `component.player.dir`.
     pub key: String,
     /// The variable.
     pub variable: String,
-    /// What the variable held, a list's items each: for whoever must keep it out of an
-    /// error, never to be shown.
-    pub held: Vec<String>,
-}
-
-/// Without what it held, which may be a secret.
-impl fmt::Debug for Given {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} by {}", self.key, self.variable)
-    }
 }
 
 /// Settings that cannot be taken from variables.
@@ -287,7 +277,7 @@ impl Listed {
 
 /// `key` as a part of a variable's name: in upper case, with `_` for whatever no letter
 /// and no digit is.
-pub fn part(key: &str) -> String {
+fn part(key: &str) -> String {
     let upper = |c: char| match c.is_ascii_alphanumeric() {
         true => c.to_ascii_uppercase(),
         false => '_',
@@ -441,14 +431,6 @@ fn take(
         let given = Given {
             key,
             variable: variable.to_string(),
-            held: match value.as_seq() {
-                Some(items) => items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect(),
-                None => vec![text.to_string()],
-            },
         };
         *at = value;
         taken.set.push((place, given));

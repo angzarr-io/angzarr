@@ -346,31 +346,22 @@ fn a_setting_refused_later_is_told_by_its_variable() {
     assert_eq!(taken.refused_at("store.path", "text"), None);
 }
 
-/// Why: a caller that finds later that a setting is wrong must know which variable gave it,
-/// and what to keep out of the error; it may print the rest without a thought.
+/// Why: a caller that finds later that a setting is wrong must know which variable gave it;
+/// it may print all that it is told, since what the variable held may be a secret.
 #[test]
-fn what_a_variable_gave_is_known_by_its_key_and_not_printed() {
+fn what_a_variable_gave_is_known_by_its_key_and_its_value_is_not_told() {
     let document = "component:\n  - name: gift-card\n";
     let given = [
         ("SHOP_COMPONENT_GIFT_CARD_ENV_TOKEN", "secret"),
         ("SHOP_COMPONENT_GIFT_CARD_LAUNCH", "[run, secret]"),
     ];
     let (_, taken) = shop(document, &given).unwrap();
-    let set: Vec<_> = taken
-        .set()
-        .map(|g| (g.key.as_str(), g.held.join("|")))
-        .collect();
-    let keys = [
-        "component.gift-card.env.TOKEN",
-        "component.gift-card.launch",
+    let set = taken.set().map(|g| (g.key.as_str(), g.variable.as_str()));
+    let expected = [
+        ("component.gift-card.env.TOKEN", given[0].0),
+        ("component.gift-card.launch", given[1].0),
     ];
-    assert_eq!(
-        set,
-        [
-            (keys[0], "secret".to_string()),
-            (keys[1], "run|secret".to_string())
-        ]
-    );
+    assert_eq!(set.collect::<Vec<_>>(), expected);
     let shown = format!("{taken:?}");
     assert!(
         shown.contains(given[1].0) && !shown.contains("secret"),
