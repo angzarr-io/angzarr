@@ -7,7 +7,8 @@ An event-sourcing framework: an application's business logic, and everything aro
 You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
 
 - **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors and upcasters can also run as child processes, reached over gRPC.
-- **Planned**: other languages, and components spread over machines, each beside a coordinator of its own.
+- **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
+- **Planned**: other languages.
 
 Start with the [high-level design](docs/high-level-design.md). [What we give up](docs/what-we-give-up.md) says early whether angzarr fits, and [Prior art](docs/prior-art.md) which known patterns it uses.
 
@@ -174,8 +175,9 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 - *Wait for a handler.* A command with `HandleSync` is refused, since no handler runs in
   the aggregate's coordinator. Send it without, and read or subscribe to what the handler
   makes of it.
-- *Serve an ingester, or an aggregate with an upcaster.* The program that serves a
-  component refuses both.
+- *Serve an ingester.* The program that serves a component refuses one. It refuses an
+  aggregate too that brings its upcaster within its own program: an upcaster is a program
+  beside it, `upcaster:` in the chart.
 - *Alarms.* The scheduler cannot run in it.
 - *Tell a subscriber what another copy recorded.* With `replicas` above 1 for an
   aggregate, one hears only what the copy that it reached has recorded. Keep one copy of
@@ -261,14 +263,15 @@ tag. A crate that is later published gets `<crate>-vX.Y.Z` for it alone.
 
 ## The distributed runtime
 
-Components spread over machines, each beside a coordinator of its own, are
-planned ([Where it runs](docs/high-level-design.md#where-it-runs)). Parts of it
-are here already: the coordinators' gRPC server (`angzarr-coordinator-grpc`), the
+Components spread over machines, each beside a coordinator of its own
+([Where it runs](docs/high-level-design.md#where-it-runs)), run for tests or in a closed
+network ([what is not there yet](#images-chart-and-test-cluster)). Its parts are the
+coordinators' gRPC server (`angzarr-coordinator-grpc`), the
 adapters of NATS (`angzarr-bus-nats`) and RabbitMQ (`angzarr-bus-rabbitmq`) and the
 client that reads another program's store (`angzarr-store-remote`), by any of which an
 application's handlers follow the aggregates of another program
 (`AppBuilder::fed_by`), and what a business program's `main` calls to serve one
-component to its coordinator (`angzarr-component-serve`; an example of four such
+component to its coordinator (`angzarr-component-serve`; an example of such
 programs is `crates/angzarr-component-serve-app`), and the coordinator beside such a
 program (`angzarr-coordinator-app`), which keeps an aggregate's events in Postgres. An
 earlier runtime, on another design, is kept in the archive under the tag

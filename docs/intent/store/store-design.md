@@ -23,7 +23,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
-| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
+| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, an operator throws it out, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
@@ -31,7 +31,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 **One snapshot.** An older one never replaces a newer. A question about the past may begin with the
 snapshot if that is old enough, and else reads from the first event.
 
-**Where a handler's records are.** They are in the store of its own coordinator. In one program that is always the store with the events. A handler that is fed by another program *(planned)* has its records apart, and no entry in the outbox. So they are kept as given,
+**Where a handler's records are.** They are in the store of its own coordinator. In one program that is always the store with the events. A handler that is fed by another program has its records apart, and no entry in the outbox. So they are kept as given,
 and never compared with the events: a position may name a stream that this store has never seen. The cost: an older copy that is put back without them
 goes unnoticed.
 
@@ -50,7 +50,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
 | A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes. If only messages to streams that are over failed, the position moves past the event |
-| The broker has taken an event *(planned)* | That event's entry for the broker goes |
+| The broker has taken an event | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
 An entry in the outbox is keyed to its event, in a table of its own, and the database refuses an entry without its event. A delete takes the entries first,
@@ -75,7 +75,7 @@ whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) and
-Postgres are built. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies; running several copies is planned. Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
+Postgres are built. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies. Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache
@@ -104,7 +104,7 @@ The one that brings the outbox makes no entries for older events. So after it ev
 
 **Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
 found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
-- *angzarr's own program, on a shared database* *(planned)*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
+- *angzarr's own program, on a shared database*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
 - *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It should do so if its
   copies share a store, or the others stop at their next write `[proposed]`. So a release that changes the tables cannot be rolled out copy by copy on one Postgres store: from the update on, every copy of the release before is refused each write, commands included, until it is replaced.
@@ -196,7 +196,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 |---|---|---|
 | Every write checks the store's format | Check only at opening, and leave it to the platform that no old copy runs | An old program can never write its way into newer tables. The cost: one more condition in every write, and an old copy stops when the store is updated. |
 | Refuse a store that notes no format, and all that an unreleased build wrote | Guess the format; read it | Guessing is much code, and may guess wrong. The cost: what is in such a store can only be seen with the build that wrote it. |
-| On a shared database, an operator updates *(planned)* | angzarr's own program does it, with a warning; or every change stays readable by the release before | Old copies may still be writing. The cost: a short interruption and a manual step at each release that changes the tables. |
+| On a shared database, an operator updates | angzarr's own program does it, with a warning; or every change stays readable by the release before | Old copies may still be writing. The cost: a short interruption and a manual step at each release that changes the tables. |
 | Deleting needs a special build | A setting | A setting can be wrong by accident; missing code cannot. The cost: two builds to test. |
 
 ## Relies on
