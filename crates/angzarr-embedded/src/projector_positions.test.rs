@@ -365,6 +365,45 @@ impl angzarr_ports::DeadLetterStore for Faulted {
     }
 }
 
+impl angzarr_ports::buffer::Buffer for Faulted {
+    async fn take_in(
+        &self,
+        taking: angzarr_ports::buffer::TakeIn<'_>,
+        ids: angzarr_ports::buffer::Ids,
+    ) -> Result<angzarr_ports::buffer::TakenIn, StoreError> {
+        self.inner.take_in(taking, ids).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.inner.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, StoreError> {
+        self.inner.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.inner.buffer_backlog(ingesters).await
+    }
+}
+
 impl SnapshotStore for Faulted {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.inner.read_snapshot(stream).await

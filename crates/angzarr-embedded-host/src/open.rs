@@ -94,7 +94,14 @@ impl Opening {
         put_back_after: Option<&PutBackAfter<S>>,
     ) -> Open<S>
     where
-        S: Store + Purge + DeadLetterStore + CommitNotify + Send + Sync + 'static,
+        S: Store
+            + Purge
+            + DeadLetterStore
+            + angzarr_embedded::angzarr_ports::buffer::Buffer
+            + CommitNotify
+            + Send
+            + Sync
+            + 'static,
     {
         let time = || Arc::clone(self.settings.time());
         let watch = self.watches.watch_of(name);

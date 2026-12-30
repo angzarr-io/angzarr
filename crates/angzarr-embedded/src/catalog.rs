@@ -570,6 +570,12 @@ impl Catalog {
         Ok(())
     }
 
+    /// The name of each ingester listed here, in registration order.
+    pub fn ingesters(&self) -> Vec<String> {
+        let ingesters = self.ingesters.read();
+        ingesters.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     /// What ingester `name` sends; `None` where none is listed so.
     pub(crate) fn sends_of(&self, name: &str) -> Option<Vec<String>> {
         let ingesters = self.ingesters.read();

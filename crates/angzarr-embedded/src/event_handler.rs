@@ -48,11 +48,12 @@ use angzarr_bus::event_hub::{
     positions_of, Book, Called, Handled, Handler, Missed, Positions, StreamKey, Turned,
 };
 use angzarr_bus::{Failed, Outcome, Report};
+use angzarr_ports::buffer::Buffer;
 use angzarr_ports::metrics::{DISCARDED, SKIPPED};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Letter, Mark, Purge,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Letter, Mark, Pending, Purge,
     SignedDuration, Time, Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
@@ -64,6 +65,7 @@ use futures_util::future::{select, Either};
 use tracing::Span;
 
 use super::attempts::{is_unmade, Attempts, Ended, Tried};
+use super::buffered::OfLines;
 use super::dead_letters;
 use super::disk_waits::{DiskWaits, Found};
 use super::error::{ended_by, fault_of_kernel, on_write, unreadable, KernelError};
@@ -125,13 +127,19 @@ pub struct EventHandler<S> {
 enum Receives {
     Projector(Projector),
     Reacts(PolicyEntry),
+    /// Nothing: it is an ingester's facts that are handed on, each sent as it was handed
+    /// in. The ingester is registered as this.
+    Ingester(String),
 }
 
 impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     /// Every event handler `kernel`'s registry holds, over `store`: each to
     /// be started on a hub of its own, under its [`name`](Self::name), with
     /// its [`positions`](Self::positions).
-    pub fn all(kernel: &Kernel, store: &Arc<S>) -> Vec<EventHandler<S>> {
+    pub fn all(kernel: &Kernel, store: &Arc<S>) -> Vec<EventHandler<S>>
+    where
+        S: Buffer,
+    {
         let registry = kernel.registry();
         let reacting = registry.all_policies().map(|policy| {
             let sources = policy.sources().to_vec();
@@ -141,11 +149,19 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             let projector = Receives::Projector(entry.handler.clone());
             (projector, entry.sources.clone())
         });
-        let all = reacting.chain(projecting);
+        let ingesting = registry.catalog().ingesters().into_iter();
+        let ingesting = ingesting.map(|name| (Receives::Ingester(name.clone()), vec![name]));
+        let all = reacting.chain(projecting).chain(ingesting);
         all.map(|(receives, sources)| {
-            let kept = positions_of(Arc::clone(store), receives.name());
+            let kept = match &receives {
+                Receives::Ingester(name) => Arc::new(OfLines {
+                    store: Arc::clone(store),
+                    name: name.clone(),
+                }) as Arc<dyn Positions>,
+                _ => positions_of(Arc::clone(store), receives.name()),
+            };
             let from = match &receives {
-                Receives::Projector(_) => None,
+                Receives::Projector(_) | Receives::Ingester(_) => None,
                 Receives::Reacts(policy) => kernel.settings().start_time(policy.name()),
             };
             let start =
@@ -201,6 +217,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             alone: (retry, time),
             ..self
         }
+    }
+
+    /// Whether what it is handed is an ingester's facts, from the buffer.
+    pub(crate) fn is_ingester(&self) -> bool {
+        matches!(self.receives, Receives::Ingester(_))
     }
 
     /// Its registered name.
@@ -404,6 +425,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 Ok(Reacted::Sent) => Ok(Answered::Nothing),
                 Err(ended) => Err(ended),
             },
+            Receives::Ingester(_) => {
+                let sent = self.kernel.send_fact(&*self.store, page, &attempts);
+                Box::pin(sent).await.map(|()| Answered::Nothing)
+            }
         };
         // The one thing left of the step that did all else.
         let ended = match stepped {
@@ -497,7 +522,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     ) -> Handled<Answered> {
         let starts = match &self.receives {
             Receives::Reacts(policy) => policy.acts_once() && book.is_brokered(),
-            Receives::Projector(_) => false,
+            Receives::Projector(_) | Receives::Ingester(_) => false,
         };
         if !starts {
             return self.stepped((book, page), at, None).await;
@@ -822,6 +847,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             behind: false,
         };
         let write = Write {
+            pending: self.receives.pending(),
             failure: Some(failure),
             ..Write::by(self.name())
         };
@@ -877,6 +903,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             behind: true,
         };
         let write = Write {
+            pending: self.receives.pending(),
             marks: if book.is_behind() { &[] } else { &marks },
             failure: Some(failure),
             ..Write::by(self.name())
@@ -941,6 +968,7 @@ impl Receives {
         match self {
             Receives::Projector(projector) => projector.name(),
             Receives::Reacts(policy) => policy.name(),
+            Receives::Ingester(name) => name,
         }
     }
 
@@ -948,6 +976,15 @@ impl Receives {
         match self {
             Receives::Projector(_) => ComponentKind::Projector,
             Receives::Reacts(policy) => policy.kind,
+            Receives::Ingester(_) => ComponentKind::Ingester,
+        }
+    }
+
+    /// Where what waits for it is kept.
+    fn pending(&self) -> Pending {
+        match self {
+            Receives::Projector(_) | Receives::Reacts(_) => Pending::Outbox,
+            Receives::Ingester(_) => Pending::Buffer,
         }
     }
 }
@@ -1096,6 +1133,25 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         }
     }
 
+    /// An ingester's program hands in to one copy, which may be gone for good.
+    fn is_looked_after(&self) -> bool {
+        self.is_ingester()
+    }
+
+    fn waits_at<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        Box::pin(async move {
+            let on = (self.name(), stream.at());
+            let held = dead_letters::on(&*self.store, on, |one| !one.behind).await?;
+            match held {
+                Some(_) => Ok(None),
+                None => self.positions.position(stream).await.map(Some),
+            }
+        })
+    }
+
     /// Told once an outage, at the first.
     fn unlisted(&self, error: &StoreError, failures: u32) {
         if failures == 0 {
@@ -1108,6 +1164,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             if cause.code == LOST_EVENT {
                 damaged(conditions, self.store.name(), error);
             }
+        }
+        // Another copy sent the fact that was to be read ([`super::buffered`]).
+        let moved = matches!(error.first(), StoreError::PositionMoved { .. });
+        if moved && self.is_ingester() {
+            return at_work();
         }
         coded(&KernelError::Store(error.clone()))
     }

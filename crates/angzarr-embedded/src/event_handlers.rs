@@ -34,6 +34,7 @@ use std::time::Duration;
 
 use angzarr_bus::event_hub::{self, AnyFeed, Called, Events, Hub, Parts, Positions, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
+use angzarr_ports::buffer::Buffer;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
@@ -47,6 +48,7 @@ use coded_diagnostic::Report as Cause;
 use futures_util::future::{join_all, Shared};
 use futures_util::FutureExt as _;
 
+use super::buffered::Buffered;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::feeds::Keeping;
 use super::handle::Kernel;
@@ -418,7 +420,7 @@ impl EventHandlers {
     /// handlers on one, a save wakes the later alone.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + 'static,
+        S: Store + Purge + DeadLetterStore + Buffer + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         let hears = Hears {
@@ -437,10 +439,11 @@ impl EventHandlers {
         hears: &Hears,
     ) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + 'static,
+        S: Store + Purge + DeadLetterStore + Buffer + 'static,
     {
         let events = Sources::new(Arc::clone(store), kernel);
         let events = Arc::new(Events::new(Arc::new(events)));
+        let facts = Arc::new(Events::new(Arc::new(Buffered(Arc::clone(store)))));
         let starting = Starting {
             kernel,
             on,
@@ -448,7 +451,10 @@ impl EventHandlers {
             hears,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
-        let handlers = handlers.map(|handler| starting.handler(handler, &events));
+        let handlers = handlers.map(|handler| match handler.is_ingester() {
+            true => starting.handler(handler, &facts),
+            false => starting.handler(handler, &events),
+        });
         let mut running: Vec<_> = handlers.collect();
         let (disconnect, stop) = angzarr_bus::stop();
         let keeping = Keeping {
@@ -469,7 +475,9 @@ impl EventHandlers {
                 Arc::new(publishing.runs(spawn, time, hears.woken))
             }));
         }
-        let names = running.iter().map(|(name, _)| name.clone()).collect();
+        let names = running.iter().map(|(name, _)| name.clone());
+        let ingesters = kernel.registry().catalog().ingesters();
+        let names = names.partition(|name| ingesters.contains(name));
         let settings = kernel.settings();
         let measures = (
             Arc::clone(settings.measured_by()),

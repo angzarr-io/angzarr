@@ -1820,6 +1820,7 @@ pub trait Fed:
     Store
     + angzarr_ports::Purge
     + angzarr_ports::DeadLetterStore
+    + angzarr_ports::buffer::Buffer
     + angzarr_ports::Processed
     + crate::CommitNotify
     + Clone
@@ -1831,6 +1832,7 @@ impl<S> Fed for S where
     S: Store
         + angzarr_ports::Purge
         + angzarr_ports::DeadLetterStore
+        + angzarr_ports::buffer::Buffer
         + angzarr_ports::Processed
         + crate::CommitNotify
         + Clone

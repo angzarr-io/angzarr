@@ -68,9 +68,15 @@ pub struct Settings {
     fed: Vec<FedBy>,
     window_cap: u64,
     suspend_after: NonZeroU32,
+    /// How long an ingester knows what came in ([`Settings::ingested_ids_within`]); none,
+    /// for ever.
+    ingested_ids: Option<SignedDuration>,
     metrics: Arc<dyn Metrics>,
     traces: Arc<dyn Traces>,
 }
+
+/// How long an ingester knows the id of a fact, unless its host says otherwise: 30 days.
+const INGESTED_IDS: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 impl Settings {
     /// Over `registry`, every other setting its default.
@@ -93,6 +99,7 @@ impl Settings {
             fed: Vec::new(),
             window_cap: DEFAULT_WINDOW_CAP,
             suspend_after: DEFAULT_SUSPEND_AFTER,
+            ingested_ids: Some(INGESTED_IDS),
             metrics: Arc::new(DefaultMetrics),
             traces: Arc::new(Untraced),
         }
@@ -252,6 +259,23 @@ impl Settings {
         self
     }
 
+    /// Has every ingester know what was handed in to it for `kept`, by the host's time: a
+    /// record that comes again within that is confirmed and not sent, whichever stream it
+    /// names then. 30 days until given. After that a repeat is sent again, and only the
+    /// stream that has the fact still knows it. An id is a row in the store, and may be
+    /// personal data: it stays for as long, also once the stream is deleted.
+    pub fn ingested_ids_within(mut self, kept: impl Into<TimeLimit>) -> Settings {
+        self.ingested_ids = Some(kept.into().into());
+        self
+    }
+
+    /// Has every ingester know what was handed in to it for ever, in place of
+    /// [`Settings::ingested_ids_within`].
+    pub fn ingested_ids_for_ever(mut self) -> Settings {
+        self.ingested_ids = None;
+        self
+    }
+
     /// Gives a call of business logic up once it has run for `limit`: an
     /// aggregate's, a policy's, a reactor's (its verdict and its effect
     /// together) or a projector's. Until given, it is waited for as long as it
@@ -396,6 +420,12 @@ impl Settings {
     /// ([`Settings::suspend_after`]).
     pub fn suspended_after(&self) -> NonZeroU32 {
         self.suspend_after
+    }
+
+    /// How long an ingester knows what came in; none, for ever
+    /// ([`Settings::ingested_ids_within`]).
+    pub(crate) fn ingested_ids_kept(&self) -> Option<SignedDuration> {
+        self.ingested_ids
     }
 
     /// How many hops a message may be from what began its chain

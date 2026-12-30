@@ -11,6 +11,10 @@
 //! nothing is looked for, and what was seen is forgotten: once it is back, whoever waited for it
 //! goes first. Away it is only while it cannot be reached, and a stream here still waits for it:
 //! one that is full, or refuses an event, is there, for the queue of one handler may be full alone.
+//!
+//! A publisher has it, and a handler whose events nobody tells the other copies of
+//! ([`Handler::is_looked_after`]). Its stream may be in hand here: told of once more, it is
+//! handed nothing twice, and what holds it goes on.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,8 +26,8 @@ use angzarr_proto::v1::Cover;
 use futures_channel::oneshot;
 
 use crate::component::Notices;
-use crate::event_hub::opening::{until, Waits, STREAMS};
-use crate::event_hub::StreamKey;
+use crate::event_hub::opening::{until, OfHandler, Waits, STREAMS};
+use crate::event_hub::{Handler, StreamKey};
 use crate::Stop;
 
 const EVERY: Duration = Duration::from_secs(10);
@@ -41,6 +45,24 @@ pub(super) trait Looked: Waits {
         &'a self,
         stream: &'a StreamKey,
     ) -> BoxFuture<'a, Result<Option<u64>, StoreError>>;
+}
+
+impl<H: Handler> Looked for OfHandler<H> {
+    /// What is away is so for an event or two, whose streams are held.
+    fn is_away(&self) -> bool {
+        false
+    }
+
+    fn has(&self, _: &StreamKey) -> bool {
+        false
+    }
+
+    fn lowest<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        self.handler.waits_at(stream)
+    }
 }
 
 /// See the module.

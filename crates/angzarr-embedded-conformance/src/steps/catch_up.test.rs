@@ -487,6 +487,45 @@ impl Purge for Yielding {
     }
 }
 
+impl angzarr_embedded::angzarr_ports::buffer::Buffer for Yielding {
+    async fn take_in(
+        &self,
+        taking: angzarr_embedded::angzarr_ports::buffer::TakeIn<'_>,
+        ids: angzarr_embedded::angzarr_ports::buffer::Ids,
+    ) -> Result<angzarr_embedded::angzarr_ports::buffer::TakenIn, StoreError> {
+        self.store.take_in(taking, ids).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_embedded::angzarr_ports::Slice, StoreError> {
+        self.store.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+        self.store.buffer_backlog(ingesters).await
+    }
+}
+
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
@@ -742,7 +781,12 @@ fn ends_the_call(w: &mut Coordinator) {
 /// runtime that this is called on.
 pub(crate) fn started<S>(kernel: &angzarr_embedded::Kernel, store: &Arc<S>) -> EventHandlers
 where
-    S: angzarr_embedded::Store + Purge + DeadLetterStore + CommitNotify + 'static,
+    S: angzarr_embedded::Store
+        + Purge
+        + DeadLetterStore
+        + angzarr_embedded::angzarr_ports::buffer::Buffer
+        + CommitNotify
+        + 'static,
 {
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),

@@ -291,6 +291,20 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// How long each ingester knows what was handed in to it
+    /// ([`Settings::ingested_ids_within`]): 30 days until given.
+    pub fn ingested_ids_within(mut self, kept: impl Into<TimeLimit>) -> AppBuilder<R> {
+        self.settings = self.settings.ingested_ids_within(kept);
+        self
+    }
+
+    /// Has every ingester know what was handed in to it for ever
+    /// ([`Settings::ingested_ids_for_ever`]).
+    pub fn ingested_ids_for_ever(mut self) -> AppBuilder<R> {
+        self.settings = self.settings.ingested_ids_for_ever();
+        self
+    }
+
     /// Puts each dead letter back by itself once its latest failure is `age` old
     /// (BUS-STUCK-005), as an operator does ([`App::put_back`]), again and again
     /// until its event is handled, which has the stream go on with what waits behind

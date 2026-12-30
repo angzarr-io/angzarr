@@ -106,12 +106,14 @@
 //!
 //! An ingester ([`Registry::described_ingester`], decision 14.224) is
 //! woken by an outside feed, never by these events: its program hands the
-//! records in as facts, each keyed by the record's own id.
+//! records in as facts, each keyed by the record's own id ([`Kernel::ingester`]).
+//! They are saved in its buffer and sent on from there, in the feed's order.
 
 mod aggregate;
 mod answer;
 mod attempts;
 mod book;
+mod buffered;
 mod catalog;
 mod check;
 mod client;
@@ -129,6 +131,7 @@ mod handle;
 mod hatch;
 mod hearers;
 mod ingest;
+mod ingesters;
 pub mod local;
 pub mod log;
 pub mod markup;
@@ -301,6 +304,7 @@ pub use handle::{
     DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
+pub use ingesters::IngesterCalls;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};

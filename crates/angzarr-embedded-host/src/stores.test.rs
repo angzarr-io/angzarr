@@ -167,6 +167,45 @@ impl angzarr_ports::Purge for Closable {
     }
 }
 
+impl angzarr_ports::buffer::Buffer for Closable {
+    async fn take_in(
+        &self,
+        taking: angzarr_ports::buffer::TakeIn<'_>,
+        ids: angzarr_ports::buffer::Ids,
+    ) -> Result<angzarr_ports::buffer::TakenIn, StoreError> {
+        self.store.take_in(taking, ids).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, StoreError> {
+        self.store.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.store.buffer_backlog(ingesters).await
+    }
+}
+
 impl EventStore for Closable {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         match self.closes() {

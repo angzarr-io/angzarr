@@ -36,6 +36,7 @@ async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
     S: crate::Store
         + angzarr_ports::DeadLetterStore
+        + angzarr_ports::buffer::Buffer
         + angzarr_ports::Purge
         + angzarr_ports::CommitNotify
         + Clone

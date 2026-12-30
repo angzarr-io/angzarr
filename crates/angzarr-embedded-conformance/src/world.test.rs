@@ -1235,6 +1235,7 @@ impl Coordinator {
         S: angzarr_embedded::Store
             + angzarr_embedded::Purge
             + angzarr_embedded::DeadLetterStore
+            + angzarr_embedded::angzarr_ports::buffer::Buffer
             + angzarr_embedded::CommitNotify
             + Clone
             + 'static,

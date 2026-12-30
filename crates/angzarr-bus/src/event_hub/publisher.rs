@@ -34,7 +34,6 @@
 //! [`Written::waiting`]: angzarr_ports::Written::waiting
 
 mod mail;
-mod second_look;
 mod sweep;
 
 use std::convert::Infallible;
@@ -48,10 +47,10 @@ use coded_diagnostic::Diagnostic;
 use futures_channel::oneshot;
 
 use super::opening::Opener;
+use super::second_look::SecondLook;
 use super::{LetGo, StreamKey};
 use crate::component::{self, Limits, Running};
 use crate::{Publish, RetryPolicy, StopHandle};
-use second_look::SecondLook;
 use sweep::Sweeper;
 
 /// Told once for each sweep that left something, for the host: the stream, the first event

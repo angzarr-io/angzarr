@@ -1731,6 +1731,10 @@ pub(crate) mod ends;
 #[path = "served.rs"]
 pub(crate) mod served;
 
+// The steps of ingesters.
+#[path = "sent_facts.rs"]
+mod sent_facts;
+
 // The triggered catch-up (decision 14.166).
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;

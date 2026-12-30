@@ -29,7 +29,9 @@
 //!
 //! [`Kernel::discard_dead_letter`] throws one out, whatever it says and holds up:
 //! nothing else changes and nothing is handed on, so a stream that waited at its event
-//! waits there still, and the next turn there starts with that event.
+//! waits there still, and the next turn there starts with that event. Not so an ingester's
+//! that its feed waits at: it is the only copy of its fact, and stays. One that its feed
+//! went on past goes, and the ingester forgets the fact's id with it.
 //!
 //! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
 //! and no operator's act.
@@ -197,6 +199,20 @@ async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Lette
     Ok(found.filter(|letter| letter.id == id))
 }
 
+/// The dead letter `id` of `store` gone, if that has it.
+async fn thrown_out(store: &impl DeadLetterStore, id: LetterId) -> Result<bool, CodedError> {
+    let letter = kept(store, id).await?;
+    let only = |letter: &Letter| letter.handler_kind == ComponentKind::Ingester && !letter.behind;
+    if let Some(letter) = letter.filter(only) {
+        let args = [
+            (args::ID.to_string(), id.0.to_string()),
+            (args::COMPONENT.to_string(), letter.handler),
+        ];
+        return Err(spec_coded(AngzarrReason::DeadLetterOnlyCopy, args));
+    }
+    store.discard(id).await.map_err(unavailable)
+}
+
 /// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
 pub(crate) async fn on(
     store: &impl DeadLetterStore,
@@ -271,7 +287,10 @@ impl Kernel {
     ///
     /// # Errors
     ///
-    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where there is none, else the store's.
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where there is none;
+    /// `ANGZARR_REASON_DEAD_LETTER_ONLY_COPY` of an ingester's whose feed waits at it; else
+    /// the store's.
+    // @spec INGEST-STUCK-001
     pub async fn discard_dead_letter<S>(&self, store: &S, id: i64) -> Result<(), CodedError>
     where
         S: Store + DeadLetterStore,
@@ -279,7 +298,7 @@ impl Kernel {
         let asked = asked_for(Some(&Which::Id(id)));
         let mut act = log::Act::asked(&**self.settings().traced_by(), log::THROW_OUT, asked);
         let thrown_out = match u64::try_from(id) {
-            Ok(at) => store.discard(LetterId(at)).await.map_err(unavailable),
+            Ok(at) => thrown_out(store, LetterId(at)).await,
             Err(_) => Ok(false),
         };
         let refused = match thrown_out {

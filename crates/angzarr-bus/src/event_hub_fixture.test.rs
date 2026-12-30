@@ -527,6 +527,8 @@ pub(crate) struct Ledger {
     pub(crate) one_a_call: bool,
     /// Nobody has the traces that messages bring.
     pub(crate) untraced: bool,
+    /// Nobody tells the other copies of what is saved for it.
+    pub(crate) looked_after: bool,
 }
 
 /// The aggregate the handler does not read.
@@ -567,6 +569,7 @@ impl Ledger {
             removes_nothing: AtomicBool::new(false),
             one_a_call: false,
             untraced: false,
+            looked_after: false,
         }
     }
 
@@ -884,6 +887,21 @@ impl Handler for Ledger {
         })
     }
 
+    fn is_looked_after(&self) -> bool {
+        self.looked_after
+    }
+
+    fn waits_at<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        Box::pin(async move {
+            let (handler, stream) = (COMPONENT, stream.at());
+            let stands = self.disk.position(PositionKey { handler, stream }).await?;
+            Ok(Some(stands))
+        })
+    }
+
     fn held(&self, _: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         locked(&self.held).push((next, error.key.clone(), failures));
     }
@@ -1172,6 +1190,17 @@ impl World {
         let mut world = World::new();
         let ledger = Ledger {
             untraced: true,
+            ..Ledger::new(Arc::clone(&world.disk))
+        };
+        world.ledger = Arc::new(ledger);
+        world
+    }
+
+    /// The handler, whose events nobody tells the other copies of.
+    pub(crate) fn looked_after() -> World {
+        let mut world = World::new();
+        let ledger = Ledger {
+            looked_after: true,
             ..Ledger::new(Arc::clone(&world.disk))
         };
         world.ledger = Arc::new(ledger);
