@@ -152,6 +152,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::v1::ComponentDescriptor",
     "angzarr_embedded::v1::Cover",
     "angzarr_embedded::v1::DeleteStreamRequest",
+    "angzarr_embedded::v1::DeliveryOutcome",
     "angzarr_embedded::v1::Sequence",
     "angzarr_embedded::v1::StreamEnded",
     "angzarr_embedded::v1::Uuid",

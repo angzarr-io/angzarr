@@ -12,7 +12,7 @@
 //! let mut lines = source.lines_after(statement.position()).await?;
 //! while let Some((number, line)) = lines.next().await? {
 //!     let paid = statement.at(number).record_paid(line.order).cents(line.cents);
-//!     paid.send(&line.id).await?; // Ok: the fact and the place are saved
+//!     paid.send(&line.id).await?; // Ok: the bank may forget it
 //! }
 //! ```
 //!
@@ -25,10 +25,10 @@ use std::time::Duration;
 
 use angzarr_ports::{MaybeSend, MaybeSync, TimeLimit};
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{Cover, ReferenceBook};
+use angzarr_proto::v1::{Cover, DeliveryOutcome, ReferenceBook};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
-    FeedCursor, IngestRequest, IngestService, PositionRequest,
+    FeedCursor, IngestRequest, IngestResponse, IngestService, PositionRequest,
 };
 use coded_diagnostic::{code, Arg, Diagnostic};
 
@@ -172,7 +172,8 @@ impl<C: IngesterClient, P: FeedPosition> Feed<C, P> {
     /// The feed stands at `place`: what lies before it held nothing of interest.
     pub async fn skip_to(&mut self, place: P) -> Result<(), KernelError> {
         let place = Box::new(self.stands.on(place));
-        self.client.save(Vec::new(), Some(place)).await
+        let [] = self.client.save([], Some(place)).await?;
+        Ok(())
     }
 }
 
@@ -225,12 +226,14 @@ impl<P: FeedPosition> Place for Onward<'_, P> {
 }
 
 impl IngestClient {
-    /// `facts` saved, with `place` where they are of a feed: all of it, or nothing.
-    async fn save(
+    /// `facts` handed in, with `place` where they are of a feed: all of it is saved, or
+    /// nothing. Whether each was taken in, or was known.
+    async fn save<const N: usize>(
         &self,
-        facts: Vec<ReferenceBook>,
+        facts: [ReferenceBook; N],
         place: Option<Box<dyn Place + '_>>,
-    ) -> Result<(), KernelError> {
+    ) -> Result<[DeliveryOutcome; N], KernelError> {
+        let facts = facts.to_vec();
         let request = match &place {
             Some(place) => place.with(facts),
             None => IngestRequest {
@@ -239,12 +242,32 @@ impl IngestClient {
             },
         };
         let taken = self.calls.ingest(&request, Deadline::within(self.limit));
-        taken.await.map_err(KernelError::Router)?;
+        let outcomes = told(&taken.await.map_err(KernelError::Router)?)?;
         if let Some(place) = place {
             place.saved();
         }
-        Ok(())
+        Ok(outcomes)
     }
+}
+
+/// What `answer` says of each of the `N` facts that were handed in. One that says it of
+/// fewer or of more, or says neither of the two of one, confirms nothing.
+fn told<const N: usize>(answer: &IngestResponse) -> Result<[DeliveryOutcome; N], KernelError> {
+    let said = answer
+        .outcomes()
+        .filter(|one| *one != DeliveryOutcome::Unspecified);
+    let outcomes: Vec<DeliveryOutcome> = said.collect();
+    let told = <[DeliveryOutcome; N]>::try_from(outcomes);
+    told.map_err(|outcomes| {
+        let untold = OutcomesUntold {
+            facts: N,
+            outcomes: outcomes.len(),
+        };
+        KernelError::Router(CodedError::from_diagnostic(
+            Code::Internal,
+            &untold.to_wire(),
+        ))
+    })
 }
 
 /// One fact on its way to an ingester's coordinator: to which stream, and, of a feed,
@@ -273,18 +296,22 @@ impl HandIn<'_> {
     /// The fact `message`, known by `id`, or without one by the parts of it that its
     /// type marks. Refused here, while the source still has the record, if the id is
     /// empty, or there is none and those parts are all empty.
+    ///
+    /// APPLIED, it is saved; DUPLICATE, the ingester has taken in one of its type with
+    /// this id before, whichever stream it names now, and only the place is saved.
     pub async fn fact<M: DomainMessage>(
         self,
         message: M,
         id: impl Into<Option<&str>>,
-    ) -> Result<(), KernelError> {
+    ) -> Result<DeliveryOutcome, KernelError> {
         let id = id.into();
         let book = fact_book(&self.stream, message, id)?;
         let marked = book.page.as_ref().and_then(|page| page.fact_id.as_ref());
         if id.is_none() && marked.is_none() {
             return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
         }
-        self.client.save(vec![book], self.place).await
+        let [outcome] = self.client.save([book], self.place).await?;
+        Ok(outcome)
     }
 }
 
@@ -343,6 +370,32 @@ impl Diagnostic for UnreadablePosition {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         vec![("feed", self.feed.as_str().into())]
+    }
+}
+
+/// The coordinator did not say of each fact whether it took it in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct OutcomesUntold {
+    pub(crate) facts: usize,
+    pub(crate) outcomes: usize,
+}
+
+impl std::fmt::Display for OutcomesUntold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for OutcomesUntold {
+    fn code(&self) -> &str {
+        code!("ingest-outcomes-untold")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![
+            ("facts", self.facts.into()),
+            ("outcomes", self.outcomes.into()),
+        ]
     }
 }
 

@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use angzarr_proto::v1::{fact_page, AngzarrReason, Uuid};
+use angzarr_proto::v1::{fact_page, AngzarrReason, DeliveryOutcome, Uuid};
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
     IngestRequest, IngestResponse, IngestService, PositionRequest, PositionResponse,
@@ -106,7 +106,7 @@ type Feed<P> = super::Feed<Payments, P>;
 
 impl At<'_> {
     /// The fact of the record `id`.
-    async fn settled(self, id: &str) -> Result<(), KernelError> {
+    async fn settled(self, id: &str) -> Result<DeliveryOutcome, KernelError> {
         self.0.to(payment()).fact(Settled("12.50"), id).await
     }
 }
@@ -207,6 +207,67 @@ fn nothing_is_read_or_confirmed_while_the_coordinator_is_away() {
     intake.away(false);
     block_on_ready(account.at(1).settled("pi_1")).unwrap();
     assert_eq!(intake.facts(), [settled("pi_1")]);
+}
+
+/// Why (C-2590, C-2594; ruling 785): a source may tell a record again for another stream,
+/// where its aggregate cannot know it, and the author must be able to hear of it: it is
+/// Ok, for the source may forget the record, and the feed must get past it. Two facts of
+/// two types are two, though one record gave them one id.
+#[test]
+fn a_repeat_is_said_to_be_one_whichever_stream_it_names_and_moves_the_feed_on() {
+    let intake = Intake::new();
+    let mut account = feed(&intake, "account-1").unwrap();
+    let first = block_on_ready(account.at(1_u64).settled("pi_1"));
+    assert_eq!(first.unwrap(), DeliveryOutcome::Applied);
+
+    let other = PaymentRoot::natural("p2").expect("a root");
+    let again = account.at(2).0.to(other).fact(Settled("12.50"), "pi_1");
+    let again = block_on_ready(again).unwrap();
+    assert_eq!(again, DeliveryOutcome::Duplicate);
+    assert_eq!(account.position(), Some(2));
+    assert_eq!(intake.position("account-1"), Some(2_u64));
+    assert_eq!(intake.facts(), [settled("pi_1")]);
+
+    let hand_in = client(&intake).hand_in().to(payment());
+    let another = block_on_ready(hand_in.fact(Opened("p1"), "pi_1"));
+    assert_eq!(another.unwrap(), DeliveryOutcome::Applied);
+}
+
+/// Why: a fact that is known by its marked parts is a repeat only of one for the same
+/// stream: were it one for any, the second of two streams would never hear of it.
+#[test]
+fn a_fact_known_by_its_parts_is_a_repeat_in_its_own_stream_alone() {
+    let intake = Intake::new();
+    let noted = |stream: &str| {
+        let root = PaymentRoot::natural(stream).expect("a root");
+        let note = client(&intake).hand_in().to(root);
+        block_on_ready(note.fact(Noted("n1"), None)).unwrap()
+    };
+    let outcomes = ["p1", "p2", "p1"].map(noted);
+    let (applied, duplicate) = (DeliveryOutcome::Applied, DeliveryOutcome::Duplicate);
+    assert_eq!(outcomes, [applied, applied, duplicate]);
+}
+
+/// Why: an answer that does not say what became of the fact is no confirmation. Were it
+/// Ok, the source would forget a record that nobody may have.
+#[test]
+fn an_answer_that_does_not_say_what_became_of_each_fact_confirms_nothing() {
+    let applied = DeliveryOutcome::Applied;
+    for told in [
+        vec![],
+        vec![applied, applied],
+        vec![DeliveryOutcome::Unspecified],
+    ] {
+        let client = IngestClient::new(Telling(told));
+        let mut account: Feed<u64> = block_on_ready(client.feed("account-1")).unwrap();
+        let untold = block_on_ready(account.at(1).settled("pi_1"));
+        assert_eq!(why(untold), "angzarr-embedded-ingest-outcomes-untold");
+        assert_eq!(account.position(), None);
+    }
+    let client = IngestClient::new(Telling(vec![applied]));
+    let mut account: Feed<u64> = block_on_ready(client.feed("account-1")).unwrap();
+    let untold = block_on_ready(account.skip_to(1));
+    assert_eq!(why(untold), "angzarr-embedded-ingest-outcomes-untold");
 }
 
 /// Why: a release that counts a feed's places by another type would read the place that
@@ -320,7 +381,34 @@ impl IngestService for Recorder {
     ) -> BoxFuture<'a, Result<IngestResponse, CodedError>> {
         self.limits.lock().unwrap().push(deadline);
         self.asked.lock().unwrap().push(request.clone());
-        Box::pin(async { Ok(IngestResponse {}) })
+        let outcomes = request
+            .facts
+            .iter()
+            .map(|_| DeliveryOutcome::Applied.into());
+        let outcomes = outcomes.collect();
+        Box::pin(async { Ok(IngestResponse { outcomes }) })
+    }
+}
+
+/// A coordinator that answers every call with these outcomes.
+struct Telling(Vec<DeliveryOutcome>);
+
+impl IngestService for Telling {
+    fn position<'a>(
+        &'a self,
+        _request: &'a PositionRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<PositionResponse, CodedError>> {
+        Box::pin(async { Ok(PositionResponse::default()) })
+    }
+
+    fn ingest<'a>(
+        &'a self,
+        _request: &'a IngestRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<IngestResponse, CodedError>> {
+        let outcomes = self.0.iter().map(|one| (*one).into()).collect();
+        Box::pin(async { Ok(IngestResponse { outcomes }) })
     }
 }
 
@@ -332,7 +420,7 @@ fn recorder() -> (IngestClient, Arc<Recorder>) {
 /// The one call that `hand_in` makes.
 fn handed<F>(hand_in: impl FnOnce(IngestClient) -> F) -> IngestRequest
 where
-    F: Future<Output = Result<(), KernelError>>,
+    F: Future<Output = Result<DeliveryOutcome, KernelError>>,
 {
     let (client, calls) = recorder();
     block_on_ready(hand_in(client)).unwrap();

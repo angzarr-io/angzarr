@@ -189,7 +189,7 @@ fn ingesting(body: &str) -> Option<String> {
 /// it. What is listed compiles, so nothing else is wrong with the rest.
 #[test]
 fn an_ingester_hands_in_only_what_its_proto_lists() {
-    let listed = "bank.record_paid(order).cents(1).send(\"t-1\").await";
+    let listed = "bank.record_paid(order).cents(1).send(\"t-1\").await?;\n    Ok(())";
     assert_eq!(ingesting(listed), None);
     let unlisted = ingesting("bank.record_label(order).send(\"t-1\").await");
     let unlisted = unlisted.expect("an undeclared fact is refused");
@@ -205,7 +205,7 @@ fn an_ingester_hands_in_only_what_its_proto_lists() {
 #[test]
 fn a_fact_whose_type_marks_no_parts_of_its_id_does_not_compile_without_one() {
     for none in ["", "None"] {
-        let body = format!("bank.record_paid(order).cents(1).send({none}).await");
+        let body = format!("bank.record_paid(order).cents(1).send({none}).await?;\n    Ok(())");
         let error = ingesting(&body).expect("an id is required");
         assert!(error.contains("&str"), "{error}");
     }
@@ -222,7 +222,7 @@ fn one_feed_in_two_tasks_does_not_compile() {
     let two = "let mut feed = bank.feed::<u64>(\"statement\").await?;\n    \
                let first = feed.at(1);\n    let second = feed.at(2);\n    \
                first.record_paid(order.clone()).cents(1).send(\"t-1\").await?;\n    \
-               second.record_paid(order).cents(1).send(\"t-2\").await";
+               second.record_paid(order).cents(1).send(\"t-2\").await?;\n    Ok(())";
     let error = ingesting(two).expect("it is borrowed");
     assert!(error.contains("E0499"), "{error}");
     let cloned = ingesting("let _ = bank.feed::<u64>(\"statement\").await?.clone();\n    Ok(())");

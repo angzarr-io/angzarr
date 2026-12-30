@@ -513,12 +513,22 @@ fn hand_in(known: Known) -> TokenStream {
     let (id, naming, doc) = (known.id(), known.naming(), known.doc());
     quote! {
         #[doc = #doc]
-        /// Once it is `Ok` the fact is saved, with the place of its feed where it is of
-        /// one, and the source may forget the record; its aggregate records it after that. A
-        /// field that it must have and that nobody gave is an error naming it, and
+        /// Once it is `Ok` the source may forget the record, and the place of its feed is
+        /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+        /// it after that. `Duplicate`: the ingester has taken in one of this type with this
+        /// id before, whichever stream it names now, and it is not recorded again.
+        ///
+        /// **WARNING: two facts of this type from one record need two ids.** With one id
+        /// the second is taken for a repeat and never recorded. Facts of two types may
+        /// share an id.
+        ///
+        /// A field that it must have and that nobody gave is an error naming it, and
         /// nothing is saved. After any other error it may have been: of a feed, ask for the
         /// feed again; else sending again under the same id is safe.
-        pub async fn send(self, id: #id) -> Result<(), #root::KernelError> {
+        pub async fn send(
+            self,
+            id: #id,
+        ) -> Result<#root::v1::DeliveryOutcome, #root::KernelError> {
             let (call, message) = #root::markup::FactCall::made(self)?;
             call #naming .fact(message, id).await
         }

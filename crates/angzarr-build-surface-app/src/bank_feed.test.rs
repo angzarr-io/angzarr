@@ -2,6 +2,7 @@
 //! `Intake`, in its coordinator's place, and the bank played in memory.
 
 use angzarr_embedded::testing::{Intake, Ready as _, TakenIn};
+use angzarr_embedded::v1::DeliveryOutcome;
 
 use super::*;
 use crate::bank::Payment;
@@ -83,6 +84,21 @@ async fn two_tasks_hand_in_at_once_by_clones_of_one_client() {
     bank.closed(true);
     let stopped = run(feed(&intake), bank).await.unwrap_err();
     assert_eq!(stopped.to_string(), "bank-closed");
+}
+
+/// Why (ruling 785): a bank that puts a payment on another order tells it again, where no
+/// aggregate can know it. The program hears of the repeat, and the payment stands once.
+#[test]
+fn a_payment_that_is_told_again_for_another_order_is_known() {
+    let intake = Intake::new();
+    let hand_in = |order: &str| {
+        let order = OrderRoot::natural(order).unwrap();
+        let paid = feed(&intake).record_paid(order).cents(100);
+        paid.send("t-1").ready().unwrap()
+    };
+    assert_eq!(hand_in("7"), DeliveryOutcome::Applied);
+    assert_eq!(hand_in("8"), DeliveryOutcome::Duplicate);
+    assert_eq!(intake.facts(), [paid("t-1", "7", 100)]);
 }
 
 /// Why (C-2518): a field that nobody gave would be recorded as nothing. Told here, the
