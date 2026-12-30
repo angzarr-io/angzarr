@@ -68,12 +68,12 @@ async fn a_look_for_a_compensation_does_not_take_what_cannot_be_given_for_none()
     let ids = [Uuid::from_bytes([7; 16])];
     for withheld in [vec![1], vec![4], vec![2, 3]] {
         let first = withheld[0];
-        let looked = any_caused_by(&Withholding(withheld), (&stream, 1), &ids).await;
+        let looked = any_caused_by_or_deleted(&Withholding(withheld), (&stream, 1), &ids).await;
         let Err(StoreError::Unreadable { sequence, .. }) = looked else {
             panic!("it may be there: {looked:?}");
         };
         assert_eq!(sequence, first);
     }
-    let looked = any_caused_by(&Withholding(vec![0]), (&stream, 1), &ids).await;
+    let looked = any_caused_by_or_deleted(&Withholding(vec![0]), (&stream, 1), &ids).await;
     assert!(!looked.expect("each that was looked at is given"));
 }

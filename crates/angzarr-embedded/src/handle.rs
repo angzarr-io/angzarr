@@ -81,7 +81,7 @@ use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
-use super::sources::any_caused_by;
+use super::sources::any_caused_by_or_deleted;
 use super::state_cache::StateCache;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
@@ -979,8 +979,8 @@ async fn is_any_recorded<S: Store>(
     Ok(false)
 }
 
-/// Whether `events` has one, after `turn`'s, that one of `ids` produced: a process
-/// elsewhere answers its events, and is not asked for an id.
+/// Whether `events` has one, after `turn`'s, that one of `ids` produced, or a delete: a
+/// process elsewhere answers its events, and is not asked for an id.
 async fn caused_elsewhere(
     events: &dyn DynEventRead,
     turn: Turn<'_>,
@@ -988,7 +988,7 @@ async fn caused_elsewhere(
 ) -> Result<bool, StoreError> {
     let after = (turn.event.pages.last()).map_or(0, |page| page.plain_sequence() + 1);
     let stream = StreamKey::try_from(turn.tries.stream)?;
-    any_caused_by(events, (&stream, after), ids).await
+    any_caused_by_or_deleted(events, (&stream, after), ids).await
 }
 
 impl Turn<'_> {
@@ -1342,6 +1342,10 @@ impl<'k> Run<'k> {
     /// stream of `turn`'s event, the [saga log]: its target recorded nothing when it
     /// refused, and could take it now. Looked for only where one may be
     /// ([`Run::may_be_compensated`]); a fact and a delete are never refused.
+    ///
+    /// Where another process has that stream and it was deleted since, the compensation
+    /// would be gone with the event, and nothing could undo the command: so it counts as
+    /// compensated, as if the delete had been met before the event `[proposed]`.
     ///
     /// [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
     async fn is_compensated<S: Store>(

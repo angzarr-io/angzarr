@@ -16,7 +16,7 @@ use angzarr_proto_transport_distributed::v1 as wire;
 use tokio::sync::Notify;
 
 use super::direct_tests::{does, message, notes, unanswered, Does, Live, Rule, World};
-use super::feeds_tests::{there, Broker, POLICY};
+use super::feeds_tests::{deleted, there, Broker, POLICY};
 use super::first_time_tests::{
     at, here, is_noted, letters, put_back, recorded, rule, stands, trying, until, Door, Files,
     Kept, Kind, Recording, BANK, COMPENSATION, NOTED, STOCK,
@@ -151,16 +151,36 @@ async fn between_two_tries<S: Kept>(store: S, and_is_done: bool) {
     assert_eq!(recorded(&two.store, STOCK).await, 0);
 }
 
+/// Why (C-2381): the one has compensated and hangs, and then the event's stream is deleted,
+/// its compensation with it. Of the look there is left the delete's mark, which says that
+/// the event is gone: a command sent for it now would stand with nothing to undo it.
+async fn after_the_delete<S: Kept>(store: S) {
+    let two = both_at_it(store, false).await;
+    two.meets([]);
+    two.doors[0].says.keeps_answers.store(true, SeqCst);
+    two.gates[0].notify_one();
+    two.compensated().await;
+    deleted(&two.there, BANK).await;
+    two.gates[1].notify_one();
+    until("told of the delete", async || stands(&two.store).await == 3).await;
+    assert_eq!(two.sent_by_the_other(), 0);
+    assert_eq!(recorded(&two.store, STOCK).await, 0);
+    assert_eq!(letters(&two.store).await, []);
+    assert_eq!(two.copies.iter().map(World::alerts).sum::<usize>(), 0);
+}
+
 /// Each of them, on a store of its own that `fresh` makes.
 async fn every_order<S: Kept>(fresh: impl AsyncFn() -> S) {
     after_the_note(fresh().await).await;
+    after_the_delete(fresh().await).await;
     after_the_event(fresh().await).await;
     for and_is_done in [true, false] {
         between_two_tries(fresh().await, and_is_done).await;
     }
 }
 
-/// Why: see [`after_the_note`], [`after_the_event`] and [`between_two_tries`].
+/// Why: see [`after_the_note`], [`after_the_delete`], [`after_the_event`] and
+/// [`between_two_tries`].
 #[tokio::test(start_paused = true)]
 async fn a_slower_copy_does_not_send_what_the_other_compensated() {
     every_order(async || MemoryStore::new()).await;
@@ -202,6 +222,25 @@ async fn a_copy_that_comes_second_compensates_nothing() {
     assert_eq!(bank, [10], "and no decline of it");
     assert_eq!(letters(&two.store).await, []);
     assert_eq!(two.copies.iter().map(World::alerts).sum::<usize>(), 0);
+}
+
+/// Why (C-2381): one copy alone. It compensated and died, and the event's stream was deleted
+/// since. The event's own message comes before that of the delete.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_was_deleted_after_its_compensation_sends_no_command_again() {
+    for kind in [Kind::Policy, Kind::Reactor] {
+        let (broker, there, _door, here) = dies_compensated(kind).await;
+        let before = here.desk.reached(&cover("stock", STOCK)).len();
+        deleted(&there, BANK).await;
+        broker.breaks();
+        let live = here.started().await;
+        until("handled", async || stands(&here.store).await == 2).await;
+        live.quiet().await;
+        let reached = here.desk.reached(&cover("stock", STOCK)).len();
+        assert_eq!(reached, before, "{kind:?}: no command again");
+        assert_eq!(recorded(&here.store, STOCK).await, 0, "{kind:?}");
+        assert_eq!(letters(&here.store).await, [], "{kind:?}");
+    }
 }
 
 // ------------------------------------------------ what stays (docs/intent/handlers)
@@ -279,12 +318,12 @@ async fn a_compensation_that_lands_late_stands_beside_the_command() {
     assert_eq!(there.recorded("bank", BANK), [10, COMPENSATION]);
 }
 
-/// A policy that compensated its event and died before it had saved that.
-async fn dies_compensated() -> (Broker, Arc<World>, Door, World) {
+/// A handler of `kind` that compensated its event and died before it had saved that.
+async fn dies_compensated(kind: Kind) -> (Broker, Arc<World>, Door, World) {
     let broker = Broker::default();
     let there = there(&broker);
     let door = Door::of(&there);
-    let here = here(&door, &broker, rule(Kind::Policy, false, None).0);
+    let here = here(&door, &broker, rule(kind, false, None).0);
     (here.desk).answers(&cover("stock", STOCK), [Does::Refuses]);
     let away = std::iter::repeat_n(Fault::Unavailable, 99);
     here.store.fail([Fault::Sound].into_iter().chain(away));
@@ -306,7 +345,7 @@ async fn dies_compensated() -> (Broker, Arc<World>, Door, World) {
 /// compensated last.
 #[tokio::test(start_paused = true)]
 async fn a_store_that_lost_the_note_has_the_command_sent_again() {
-    let (broker, _there, _door, here) = dies_compensated().await;
+    let (broker, _there, _door, here) = dies_compensated(Kind::Policy).await;
     let bank = cover("bank", BANK);
     for (expected, next) in [(0, 1), (1, 0)] {
         let moves = [Mark {
@@ -324,27 +363,6 @@ async fn a_store_that_lost_the_note_has_the_command_sent_again() {
     until("handled", async || stands(&here.store).await == 2).await;
     live.quiet().await;
     assert_eq!(recorded(&here.store, STOCK).await, 1, "both stand");
-}
-
-/// Why (known limit): the event's stream was deleted since, and its compensation with it.
-/// The event's own message comes before that of the delete, and the look finds nothing.
-#[tokio::test(start_paused = true)]
-async fn a_compensation_that_was_deleted_with_its_stream_is_not_found() {
-    let (broker, there, _door, here) = dies_compensated().await;
-    let id = Some(crate::toys::another_id());
-    let delete = crate::v1::DeleteStreamRequest {
-        stream: Some(cover("bank", BANK)),
-        request_id: id.clone(),
-        correlation_id: id,
-        ..Default::default()
-    };
-    let deleted = there.kernel.delete_stream(&there.store, &delete);
-    deleted.await.expect("deleted");
-    broker.breaks();
-    let live = here.started().await;
-    let taken = async || recorded(&here.store, STOCK).await == 1;
-    until("sent again", taken).await;
-    live.quiet().await;
 }
 
 // -------------------------------------------------------------------- at random
