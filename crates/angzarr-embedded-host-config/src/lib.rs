@@ -107,6 +107,10 @@
 //!   `supervision.socket_dir`, a component's `dir` and its `launch`'s program)
 //!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
+//! - **Variables.** Each key has an environment variable, made of its name, which goes
+//!   before the file ([`HostConfig::from_yaml_and`]): `retry.max_retries` is
+//!   `ANGZARR_RETRY_MAX_RETRIES`. The host hands them in; this crate reads none.
+//!
 //! A component's `kind` is required, with no default: `aggregate` (a
 //! child serves `CommandHandlerService`), `policy` (`PolicyService`), `projector`
 //! (`ProjectorService`) or `upcaster` (an upcaster, naming the aggregate it
@@ -117,12 +121,14 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
+use angzarr_yaml::decode::Range;
 use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
 use serde::Deserialize;
 
 pub use angzarr_yaml;
 
 mod language;
+pub mod variables;
 pub use language::{Language, Languages, Launch, Placement, Unplaced, IN_PROCESS_LANGUAGE};
 
 /// The config's file name, in the application's root.
@@ -250,13 +256,13 @@ pub struct RetryConfig {
     pub max_race_runs: NonZeroU32,
     /// The wait before the first retry.
     pub initial_backoff_ms: u64,
-    /// What each retry's wait is the last one's times.
+    /// What each retry's wait is the last one's times; below 1 it counts as 1.
     pub multiplier: f64,
     /// The longest wait between retries.
     pub max_backoff_ms: u64,
     /// The most each wait is moved either side at random, as a fraction
-    /// of it (0 to 1).
-    pub jitter: f64,
+    /// of it, 0 to 1: a number outside that is refused where the config gives it.
+    pub jitter: Fraction,
     /// How many streams an event handler may stop at, for good or by a crash,
     /// before it is suspended whole until an operator resumes it: one number for
     /// every handler of the application. At least 1, a 0 refused as
@@ -273,7 +279,7 @@ impl Default for RetryConfig {
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,
-            jitter: 0.2,
+            jitter: Fraction::default(),
             suspend_after: NonZeroU32::new(128).expect("128 is not 0"),
         }
     }
@@ -609,7 +615,10 @@ impl<'de> Deserialize<'de> for Multiplier {
         Multiplier::new(value).ok_or_else(|| {
             serde::de::Error::invalid_value(
                 serde::de::Unexpected::Float(value),
-                &"a finite number at least 1",
+                &Range {
+                    from: 1.0,
+                    to: None,
+                },
             )
         })
     }
@@ -644,7 +653,10 @@ impl<'de> Deserialize<'de> for Fraction {
         Fraction::new(value).ok_or_else(|| {
             serde::de::Error::invalid_value(
                 serde::de::Unexpected::Float(value),
-                &"a fraction from 0 to 1",
+                &Range {
+                    from: 0.0,
+                    to: Some(1.0),
+                },
             )
         })
     }

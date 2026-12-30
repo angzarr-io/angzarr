@@ -13,6 +13,7 @@ use crate::config::ComponentConfig;
 use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
+use angzarr_embedded_host_config::angzarr_yaml::variables::Given;
 use test_dir::{OnPanic, TestDir, TestFile};
 
 /// A [`TestDir`] for a host's sockets, given to its host as an
@@ -419,7 +420,7 @@ fn the_sockets_go_in_the_configured_directory_else_the_given_one() {
 /// The runtime directory the application's host reads
 /// (`$XDG_RUNTIME_DIR`) is a socket directory only when it is absolute and
 /// short enough to hold the socket names: a deep one is passed over, so
-/// the generated `main.rs` falls back to its short `/tmp` (F5's intent: a
+/// angzarr-app falls back to its short `/tmp` (F5's intent: a
 /// socket path that fits, whatever the environment says).
 #[test]
 fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
@@ -1096,6 +1097,40 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
     }
 }
 
+/// Why: a child that is an application of angzarr's itself would take its parent's
+/// settings for its own, and open its parent's store; so it inherits none that a setting
+/// was read from, and what its entry's `env` says it is given all the same.
+#[test]
+fn a_child_does_not_inherit_the_variables_that_the_config_was_read_from() {
+    for (passed, sees_path) in [(false, false), (true, true)] {
+        let names = TestFile::new("angzarr-child-withheld", "names");
+        let mut env = vec![(fake_child::ENV_LOG_ENV, names.display().to_string())];
+        if passed {
+            env.push(("PATH", "/passed".to_string()));
+        }
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut child = with(player(mode::SERVE), &env);
+        child.inherit_env = true;
+        let given = |variable: &str| Given {
+            key: "store.path".to_string(),
+            variable: variable.to_string(),
+        };
+        let time = crate::TokioTime::new();
+        let config = config(vec![child]);
+        let launcher = Host::launcher(config, "/tmp", crate::disk::given(), time);
+        let launcher = launcher.read_from(Origins {
+            given: ["PATH", "NOT_SET"].map(given).into(),
+            ..Origins::default()
+        });
+        let host = fake_child::runtime().block_on(launcher.start());
+        host.expect("the host starts").shutdown_blocking();
+        let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
+        let seen: Vec<&str> = seen.lines().collect();
+        assert!(seen.len() > 5, "it inherits the rest: {seen:?}");
+        assert_eq!(seen.contains(&"PATH"), sees_path, "{seen:?}");
+    }
+}
+
 /// How many files `dir` holds.
 fn files_in(dir: &Path) -> usize {
     crate::disk::entries(dir).unwrap().len()
@@ -1127,6 +1162,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
         metrics: None,
+        origins: Default::default(),
     }
 }
 
@@ -1458,6 +1494,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
         metrics: None,
+        origins: Default::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);

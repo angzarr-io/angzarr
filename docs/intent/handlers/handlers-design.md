@@ -65,10 +65,10 @@ nothing up. For a handler fed by a broker it always looks, also for an event rea
 at the aggregate of the event for each command sent. What stays: if two copies handle one event, the second may look before the first one's compensation is saved, and
 send the command afterwards; if the target then accepts what it refused the first, both stand; a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
 a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
-nothing, which is logged and alerted (Bus).
+nothing: an end leaves a dead letter as any message to a stream that is over does (Bus), a delete an alert alone, for the event is gone.
 
 The logic is not told that the
-target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
+target stream has ended or was deleted: the event leaves a dead letter, and the handler goes on (Bus). Nor is it told of a
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
@@ -181,12 +181,12 @@ same, since its event did happen, but not a delete in it; and a refusal of it is
 the handler's answer to the delete undoes it.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It is sent
-last, once every other message of the answer has been answered and any refusal among them has been handled, and has its id and correlation like any message. A delete that
+last, once every other message of the answer has been answered and any refusal among them has been handled, the handler's own stream behind any other `[proposed]`, and has its id and correlation like any message. A delete that
 states a sequence, or names handlers to wait for, is the handler's error. The logic is not told what became of it. *No such
 stream* and *deleted before* count as done. Two costs, both only when an answer is sent again after a crash: a stream that did
-not exist, and was created meanwhile, is deleted then; and a command of the same answer to the deleted stream raises an alert for
-nothing. A build that cannot delete does not send it, and only logs that, which is easily
-overlooked. If only the target's build cannot, the event goes on the DLQ, and its stream waits. While the target is away, the event waits, with no dead letter (Bus).
+not exist, and was created meanwhile, is deleted then; and a command of the same answer to the deleted stream leaves a dead letter for
+nothing. In a build that cannot delete, a program with a handler that declares deletes does not start (HANDLER-DELETE-003): a delete that is only logged is easily
+overlooked, and the stream would stay. If only the target's build cannot, the event goes on the DLQ, and its stream waits. While the target is away, the event waits, with no dead letter (Bus).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
@@ -213,6 +213,7 @@ A call that shreds waits for none (Sealing). The stream has no next event, so fo
 | Of several copies of a reactor, only the one that recorded its start acts *(planned)* | Leave it to the idempotency key; bind each stream to a copy; ask for a verdict only where a start is found open | Not every outside system knows a key, and two payments are real harm. A stream bound to a copy waits for that copy, and has to be moved at every change. A verdict left out saves a question, but a store that was restored from an older copy knows nothing of the acts done since, and only the outside does |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: while the target cannot be reached, or cannot delete, the handler waits on that stream |
+| A program whose handler declares deletes does not start in a build that cannot delete | Leave a dead letter for each; hold the delete back and log it | It is found before any event, and nobody takes a stream for deleted that is not. The cost: such a program cannot run in an ordinary build at all, though all else in it would work |
 | What a reactor has to remember is a fact | angzarr keeps a state for each reactor and stream | An aggregate records it already, in order, where all can read it. The cost: a message, and an event more |
 
 ## Relies on

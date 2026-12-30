@@ -1,8 +1,8 @@
 //! The application: an [`App`] built from its parts ([`App::builder`]: a
 //! registry, where its streams are kept ([`Stores`]), and the kernel's
 //! settings and ports), from its config with the host's own store
-//! ([`App::from_config`]), or [`run`](crate::run()) from its config, what the CLI's
-//! generated `main.rs` calls.
+//! ([`App::from_config`]), or [`run`](crate::run()) from its config alone. An
+//! application's own `main` starts by angzarr-app, which is on this.
 //!
 //! ```ignore
 //! #[tokio::main]

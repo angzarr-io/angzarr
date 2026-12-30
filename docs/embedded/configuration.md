@@ -1,0 +1,138 @@
+# Settings of an application
+
+For whoever writes an angzarr application, and whoever runs it. The rules are
+PLATFORM-CONFIG-001 and -002 (configuration.feature); what `[proposed]` means stands in the
+[high-level design](../high-level-design.md).
+
+```rust
+let app = angzarr_app::on_file("angzarr.yaml")
+    .env(std::env::vars_os())
+    .with(Components { /* yours */ })
+    .start()
+    .await?;
+```
+
+Each setting is taken from the first of these that has it:
+
+1. **a variable** of the environment;
+2. **the file**, `angzarr.yaml`;
+3. **the default**.
+
+**You need no file.** Write one for what is the same wherever the application runs, and
+for components in other languages, which only the file can list. Use variables for what
+differs: the database's place, a limit, a password for a child. That is what
+[the twelve-factor app](https://12factor.net/config) asks for.
+
+**angzarr never reads the environment itself.** The `.env(..)` line in your `main` hands it
+over. Without that line no variable counts. A test hands over what it likes:
+`.env([("ANGZARR_STORE_PATH", "test.db")])`.
+
+## A variable's name
+
+It is `ANGZARR_`, and the key in upper case with `_` between its parts.
+
+| In the file | Variable |
+|---|---|
+| `retry.max_retries` | `ANGZARR_RETRY_MAX_RETRIES` |
+| `store.snapshots.every` | `ANGZARR_STORE_SNAPSHOTS_EVERY` |
+| `dir` of the component `gift-card` | `ANGZARR_COMPONENT_GIFT_CARD_DIR` |
+| `TOKEN` in the `env` of the component `player` | `ANGZARR_COMPONENT_PLAYER_ENV_TOKEN` |
+
+- In a component's or an aggregate's name, `-` becomes `_`. Two components whose variables
+  are all the same, `gift-card` and `gift_card`, do not start together. Of `player` and
+  `player-env` only some are: `ANGZARR_COMPONENT_PLAYER_ENV_DIR` could be `DIR` in the
+  `env` of the one, or the `dir` of the other. They do not start if it is set, and the
+  error names both readings `[proposed]`.
+- How often an aggregate is snapshotted is set by the **aggregate's** name, which need not
+  be its component's: `ANGZARR_STORE_SNAPSHOTS_AGGREGATE_WALLET_EVERY` for `wallet`, also
+  where `agg-wallet` is what the file lists. By the other name it does nothing, and you
+  are warned.
+- A variable adds no component, removes none and renames none.
+- What follows `_ENV_` is the child's own variable, in upper or lower case as you write it.
+
+## What a variable holds
+
+- **Text, a number, `true` or `false`**: as in the file, but without quotes. Whatever you
+  write is the value, with every space and `#` in it.
+- **A list** (`launch`, `entry`): as in the file, in one line: `[-m, player.serve]`
+  `[proposed]`.
+- **Nothing**: an empty variable is not set. To give a setting its default
+  although the file says something else, write the default.
+- **A relative path** counts from the folder of `angzarr.yaml`, as in the file, and also
+  where there is no such file `[proposed]`. With `on_file("angzarr.yaml")` that is the
+  folder that the application is started in.
+
+## What goes wrong
+
+- **A value that the setting does not take**: the application does not start. The error
+  names the variable and says what it takes (of a number that is too large or too small,
+  the range), but never what it held: that may be a password in the wrong place.
+- **A value that is found wrong only when it is used**, a folder that is not there or a
+  program that is not installed: the error names each variable that it may be due to, and
+  has `$` and the variable's name where the value would stand. What the file says is shown
+  as it is, and so is what the system or SQLite says. But any part of the error that has
+  the path of a variable in it, the name of a copy beside the database or a text of
+  SQLite's, is left out whole `[proposed]`.
+- **A name that is no setting**, whatever it holds: one warning lists all such names, and the application
+  starts. It may be a slip of yours. It may also be Kubernetes', which adds variables for
+  each service: for one called `angzarr-shop`, `ANGZARR_SHOP_SERVICE_HOST` and more.
+  To see warnings, install a `tracing` subscriber.
+- **`std::env::vars()` in place of `vars_os()`** stops the program with a panic if any
+  variable at all is not in UTF-8, and it need not be one of angzarr's.
+
+**In Rust you have the last word.** What `main` says by `.settings(..)` goes before a
+variable, so leave to the environment what an operator is to decide.
+
+## Children
+
+A component in another language runs in a child process, which inherits your
+application's environment, unless its `inherit_env` is `false`. It does not inherit the
+variables that a setting was taken from `[proposed]`: a child that is an angzarr
+application itself would open your database. Give a child what it needs in its `env`.
+
+## Every setting
+
+What each one does is explained in the documentation of the crate
+`angzarr-embedded-host-config`, with an example of the whole file. `retry.jitter` is a
+number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not get shorter.
+
+<!-- Made from the schema; a test of angzarr-embedded-host-config holds it to that. -->
+| In the file | Its variable | Takes |
+|---|---|---|
+| `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
+| `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `upcaster` |
+| `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |
+| `component.<name>.launch` | `ANGZARR_COMPONENT_<NAME>_LAUNCH` | a list |
+| `component.<name>.entry` | `ANGZARR_COMPONENT_<NAME>_ENTRY` | a list |
+| `component.<name>.dir` | `ANGZARR_COMPONENT_<NAME>_DIR` | text |
+| `component.<name>.env` | `ANGZARR_COMPONENT_<NAME>_ENV_<KEY>` | text, for the variable `<KEY>` |
+| `component.<name>.inherit_env` | `ANGZARR_COMPONENT_<NAME>_INHERIT_ENV` | `true`, `false` |
+| `component.<name>.expose` | `ANGZARR_COMPONENT_<NAME>_EXPOSE` | `none`, `loopback`, `ip` |
+| `supervision.handshake_timeout_ms` | `ANGZARR_SUPERVISION_HANDSHAKE_TIMEOUT_MS` | a whole number |
+| `supervision.initial_backoff_ms` | `ANGZARR_SUPERVISION_INITIAL_BACKOFF_MS` | a whole number |
+| `supervision.max_backoff_ms` | `ANGZARR_SUPERVISION_MAX_BACKOFF_MS` | a whole number |
+| `supervision.shutdown_grace_ms` | `ANGZARR_SUPERVISION_SHUTDOWN_GRACE_MS` | a whole number |
+| `supervision.terminate_grace_ms` | `ANGZARR_SUPERVISION_TERMINATE_GRACE_MS` | a whole number |
+| `supervision.call_timeout_ms` | `ANGZARR_SUPERVISION_CALL_TIMEOUT_MS` | a whole number |
+| `supervision.health_check_interval_ms` | `ANGZARR_SUPERVISION_HEALTH_CHECK_INTERVAL_MS` | a whole number |
+| `supervision.health_check_deadline_ms` | `ANGZARR_SUPERVISION_HEALTH_CHECK_DEADLINE_MS` | a whole number |
+| `supervision.unhealthy_grace_ms` | `ANGZARR_SUPERVISION_UNHEALTHY_GRACE_MS` | a whole number |
+| `supervision.unhealthy_restart_limit` | `ANGZARR_SUPERVISION_UNHEALTHY_RESTART_LIMIT` | a whole number |
+| `supervision.unhealthy_reset_ms` | `ANGZARR_SUPERVISION_UNHEALTHY_RESET_MS` | a whole number |
+| `supervision.socket_dir` | `ANGZARR_SUPERVISION_SOCKET_DIR` | text |
+| `supervision.start_poll_ms` | `ANGZARR_SUPERVISION_START_POLL_MS` | a whole number |
+| `supervision.restart_backoff_multiplier` | `ANGZARR_SUPERVISION_RESTART_BACKOFF_MULTIPLIER` | a number |
+| `supervision.restart_backoff_jitter` | `ANGZARR_SUPERVISION_RESTART_BACKOFF_JITTER` | a number |
+| `supervision.liveness_failure_threshold` | `ANGZARR_SUPERVISION_LIVENESS_FAILURE_THRESHOLD` | a whole number |
+| `store.path` | `ANGZARR_STORE_PATH` | text |
+| `store.in_memory` | `ANGZARR_STORE_IN_MEMORY` | `true`, `false` |
+| `store.snapshots.every` | `ANGZARR_STORE_SNAPSHOTS_EVERY` | a whole number |
+| `store.snapshots.aggregate.<name>.every` | `ANGZARR_STORE_SNAPSHOTS_AGGREGATE_<NAME>_EVERY` | a whole number |
+| `store.wedged_write_factor` | `ANGZARR_STORE_WEDGED_WRITE_FACTOR` | a whole number |
+| `retry.max_retries` | `ANGZARR_RETRY_MAX_RETRIES` | a whole number |
+| `retry.max_race_runs` | `ANGZARR_RETRY_MAX_RACE_RUNS` | a whole number |
+| `retry.initial_backoff_ms` | `ANGZARR_RETRY_INITIAL_BACKOFF_MS` | a whole number |
+| `retry.multiplier` | `ANGZARR_RETRY_MULTIPLIER` | a number |
+| `retry.max_backoff_ms` | `ANGZARR_RETRY_MAX_BACKOFF_MS` | a whole number |
+| `retry.jitter` | `ANGZARR_RETRY_JITTER` | a number |
+| `retry.suspend_after` | `ANGZARR_RETRY_SUSPEND_AFTER` | a whole number |

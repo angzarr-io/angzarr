@@ -361,6 +361,7 @@ dependencies = [
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-bus-nats",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
@@ -486,7 +487,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=38e766f977adfe9ad05357420386f8748afcea9a#38e766f977adfe9ad05357420386f8748afcea9a"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=d421acb3a94a8c293f4e91b9b8cc950d474e3ddc#d421acb3a94a8c293f4e91b9b8cc950d474e3ddc"
 
 [[package]]
 name = "angzarr-proto"

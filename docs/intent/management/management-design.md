@@ -111,6 +111,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
 | **Replay** | a dead letter, or all of one handler or of one stream | handled; or failed again, and why; or suspended, and nothing was tried | Bus |
+| **Throw out** | one dead letter, by its id | that it is gone | Bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
 | **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
@@ -119,6 +120,8 @@ ways: a listener that writes each step with its duration to the program's own lo
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
 for the outcome of each dead letter's event. What waits behind it in its stream then follows without him.
+
+**Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus).
 
 **Many streams.** A replay of all, or a backfill of all, takes its ordinary place among other work, so that a repair does not hold up today's work.
 Each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;
@@ -137,7 +140,7 @@ failures or crashes (Bus); an operator resumes the handler once the corrected re
 A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start, or at a backfill.
 
 **Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
-and suspensions. Until it is built, the dead letters of such a handler stay. Events are not touched. It is
+and suspensions. Until it is built, the dead letters of such a handler stay until an operator throws them out. Events are not touched. It is
 refused while the handler is part of the running application. Under the same name a handler would begin anew. Distributed, nobody has the store of such
 a handler open any more, so the supplied program does it, run once on that store.
 
@@ -172,7 +175,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | Before a delete, a look shows what it would take `[proposed]` *(planned)* | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
-- **Bus**: *The DLQ*, tries, suspensions (`BUS-STUCK-001` to `-006`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
+- **Bus**: *The DLQ*, tries, suspensions (`BUS-STUCK-001` to `-006`, `-008`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
 - **Aggregates**: ending and deleting a stream (`AGG-OVER-001`, `AGG-DELETE-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).
 - **Sealing**: closed values, the shred, the two looks (`SEAL-VALUE-002`, `SEAL-SHRED-001`, `-006`, `SEAL-LOOK-001`).
