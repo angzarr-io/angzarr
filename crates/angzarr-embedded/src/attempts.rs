@@ -42,6 +42,7 @@ use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
+use angzarr_proto_transport_distributed::v1::DistributedReason;
 use angzarr_router::error::CodedError;
 use tracing::Instrument as _;
 
@@ -501,7 +502,11 @@ fn turned_away(error: &KernelError) -> bool {
         AngzarrReason::StoreUnavailable,
         AngzarrReason::StoreLost,
     ];
-    away.iter().any(|reason| coded.key == reason.as_str_name()) || upcaster_away(coded)
+    // Its program is not there yet, as after a start.
+    let early = DistributedReason::ComponentNotRegistered.as_str_name();
+    coded.key == early
+        || away.iter().any(|reason| coded.key == reason.as_str_name())
+        || upcaster_away(coded)
 }
 
 /// `error` as a dead letter says why: the key the spec spells and its args, as a

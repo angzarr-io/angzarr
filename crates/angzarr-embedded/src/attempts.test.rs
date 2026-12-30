@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use angzarr_ports::{Cause, LetterFailure, StoreError, Unavailability, Why};
 use angzarr_proto::unreachable;
 use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto_transport_distributed::v1::DistributedReason;
 
 use super::{Ended, KernelError, Tried};
 use crate::angzarr_router::error::{Code, CodedError};
@@ -240,6 +241,18 @@ fn a_target_is_away_if_its_logic_was_not_given_the_message() {
         let error = KernelError::Router(CodedError::spec(reason, args));
         assert_eq!(super::away_at_target(&error), want, "{error:?}");
     }
+}
+
+/// Why (C-2457, ruling 690): a target that starts again answers before its program is
+/// there, and says so. Taken for a failure, each event that waits for it is a dead letter
+/// after its few tries, for a pod that takes some seconds to start.
+// @spec BUS-AWAY-001
+#[test]
+fn a_target_whose_program_is_not_there_yet_is_away() {
+    let reason = DistributedReason::ComponentNotRegistered;
+    let named = [("aggregate".to_string(), "stock".to_string())];
+    let early = CodedError::surfaced(reason.as_str_name(), reason.surface(), named);
+    assert!(super::away_at_target(&KernelError::Router(early)));
 }
 
 /// Why (ruling 690): as of a target's logic, of its upcaster: one that crashes on the

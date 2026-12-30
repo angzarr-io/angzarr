@@ -3,6 +3,8 @@
 use std::process::Command;
 use std::time::Duration;
 
+use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
+
 use crate::ports::free;
 use crate::program::{COORDINATOR, Lines, Program, until};
 use crate::world::{Broker, World, database};
@@ -10,6 +12,9 @@ use crate::world::{Broker, World, database};
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
 const POLICY: &str = "policy-order-stock";
+
+/// The tries of an event whose handler fails, until it is a dead letter.
+const TRIES: usize = 4;
 
 /// Why: whoever runs angzarr chooses the broker, and what the business sees must not
 /// depend on it.
@@ -22,6 +27,30 @@ async fn the_shop_runs_over_nats() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shop_runs_over_rabbitmq() {
     trades(World::open("rabbitmq", Broker::RabbitMq).await).await;
+}
+
+/// Why (C-2457, ruling 690): a pod's coordinator answers some seconds before its program
+/// is there. An order that comes then has not failed: it waits for as long as that takes,
+/// and nobody has to put it back from the DLQ.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_waits_for_a_stock_whose_program_comes_late() {
+    let mut world = World::open("late", Broker::nats()).await;
+    world.callers.receives("lamp", 5).await;
+    let lines = Lines::default();
+    world.restart_coordinator(POLICY, &lines).await;
+    world.loses("stock");
+    world.replace_coordinator("stock", &Lines::default()).await;
+    world.callers.orders(1, "lamp", 3).await;
+    let refused = |line: &&String| {
+        let early = "outcome=\"failed\" reason=\"DISTRIBUTED_REASON_COMPONENT_NOT_REGISTERED\"";
+        line.contains(early)
+    };
+    let tried = async || (lines.all().iter().filter(refused).count() > TRIES).then_some(());
+    until("the order is tried more often than one that fails", tried).await;
+
+    world.stand_in("stock", adapters::Stock(DefaultStock::default()));
+    assert_eq!(world.reserved("lamp", 1).await, [3]);
+    world.close().await;
 }
 
 async fn trades(mut world: World) {
