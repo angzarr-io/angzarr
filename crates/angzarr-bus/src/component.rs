@@ -202,6 +202,9 @@ pub struct Behind {
     /// One of those who told of it knew of no event: only the store says
     /// whether there is one, at the head or past it.
     pub look: bool,
+    /// One of them could not even say how far the stream goes, and told of head 0: a save
+    /// whose outcome nobody knows. The stream is looked at, whatever was let go of it.
+    pub unknown: bool,
     /// The failure this attempt follows; none on a first attempt.
     pub hold: Option<Hold>,
 }
@@ -237,7 +240,8 @@ pub enum Outcome {
     /// Forgotten the same way, for `error`, by a step that let go of the stream's
     /// events `let_go`, the component's position the first of them: what was told
     /// of those while it ran is told of nothing new, and starts no other step,
-    /// unless something waits for one ([`Step::awaited`]). A call that
+    /// unless something waits for one ([`Step::awaited`]). A look asked for by one who
+    /// knew of no event ([`Behind::unknown`]) does. A call that
     /// waited is asked about ([`Step::stopped`]).
     Stopped {
         let_go: Range<u64>,

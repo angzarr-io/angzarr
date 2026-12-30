@@ -163,6 +163,7 @@ fn told(book: EventBook) -> Result<Notice<Infallible>, StoreError> {
         head: last.map_or(0, |last| last.saturating_add(1)),
         pages,
         trace: None,
+        redelivered: false,
         ticket: None,
     })
 }

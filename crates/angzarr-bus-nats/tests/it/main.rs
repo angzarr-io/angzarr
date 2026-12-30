@@ -3,6 +3,7 @@
 
 mod commands;
 mod contract;
+mod copies;
 mod door;
 mod durable;
 mod given_back;

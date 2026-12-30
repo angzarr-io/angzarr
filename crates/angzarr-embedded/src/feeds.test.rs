@@ -225,6 +225,7 @@ impl Feed for Connection {
                         head: page.plain_sequence() + 1,
                         pages: vec![page],
                         trace: held.traces[nth].clone(),
+                        redelivered: false,
                         ticket: Some(nth),
                     }));
                 }

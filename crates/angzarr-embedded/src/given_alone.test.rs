@@ -484,6 +484,7 @@ impl Feed for Broker {
             head: 1,
             pages: Vec::new(),
             trace: None,
+            redelivered: false,
             ticket: Some(n),
         }))
     }

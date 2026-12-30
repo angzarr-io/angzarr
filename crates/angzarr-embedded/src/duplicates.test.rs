@@ -99,6 +99,7 @@ impl Feed for Broker {
             head,
             pages: Vec::new(),
             trace: None,
+            redelivered: false,
             ticket: Some(()),
         }))
     }
