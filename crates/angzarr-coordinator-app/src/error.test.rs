@@ -26,6 +26,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
             program: "angzarr-coordinator".to_string(),
         },
         AppError::BusNotConnected,
+        AppError::NothingInside,
         AppError::migration_stopped(),
         AppError::ProjectorHandlesAll {
             component: "shelf".to_string(),

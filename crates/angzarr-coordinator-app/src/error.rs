@@ -110,6 +110,8 @@ pub enum AppError {
     ProjectorHandlesAll { component: String },
     /// A start time for an aggregate, which handles no events of others.
     AggregateHandlesNone { component: String },
+    /// A program whose components are inside has none.
+    NothingInside,
     /// `migrate` was told to stop before it was done.
     MigrationStopped { program: String },
     /// The program that is to drain cannot be told.
@@ -196,6 +198,7 @@ impl Diagnostic for AppError {
             },
             AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
             AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
+            AppError::NothingInside => code!("nothing-inside"),
             AppError::MigrationStopped { .. } => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
         }
@@ -214,7 +217,7 @@ impl Diagnostic for AppError {
             | AppError::AggregateHandlesNone { component } => {
                 vec![("component", component.as_str().into())]
             }
-            AppError::BusNotConnected => Vec::new(),
+            AppError::BusNotConnected | AppError::NothingInside => Vec::new(),
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }

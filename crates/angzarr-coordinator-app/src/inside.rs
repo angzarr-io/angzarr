@@ -4,20 +4,18 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use angzarr_embedded::markup::Client;
 use angzarr_embedded::{BoxFuture, Registry, Time};
-use angzarr_embedded_host::App;
-use angzarr_store_postgres::{PostgresStore, PostgresTables};
+use angzarr_store_postgres::PostgresTables;
 use coded_diagnostic::Report;
 
 /// The way to tables of the components' own, in the coordinator's database.
 pub type Tables = PostgresTables;
 
-/// The application that the coordinator runs, as its other callers have it.
-pub type Coordinator = Arc<App<Arc<PostgresStore>>>;
-
-/// What runs beside the application once it is started, on its time: polled for as long
-/// as the program runs, and dropped before the application is told to stop.
-pub type Beside = Box<dyn FnOnce(Coordinator, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
+/// What runs beside the application once it is started, on its time, with the way to send
+/// it a message: polled for as long as the program runs, and dropped before the
+/// application is told to stop.
+pub type Beside = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
 
 /// One aggregate, and the event handlers of its own events that belong to it. The
 /// aggregate is exposed and its events are published, as those of one in a business

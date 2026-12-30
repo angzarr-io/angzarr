@@ -26,7 +26,7 @@ use crate::deletes::Deletes;
 use crate::drained;
 use crate::error::AppError;
 use crate::hangs;
-use crate::inside::{Beside, Coordinator, Inside};
+use crate::inside::{Beside, Inside};
 use crate::not_yet::NotYet;
 use crate::settings::{Of, Process, Settings};
 use crate::store;
@@ -45,6 +45,9 @@ const PROGRAM: &str = "angzarr-coordinator";
 
 /// The release that this is of.
 const VERSION: &str = include_str!("../../../VERSION");
+
+/// An application of the one component, or of those inside.
+type Coordinator = Arc<App<Arc<PostgresStore>>>;
 
 /// The application started, whether it has callers, as an aggregate has, and what runs
 /// beside it.
@@ -202,7 +205,7 @@ pub async fn run(
             let app = Arc::clone(&started.app);
             is_called = started.is_called;
             served(&ports, coordinator.insert(started.app), &on)?;
-            (started.beside)(app, Arc::clone(&on.time)).await;
+            (started.beside)(app.into(), Arc::clone(&on.time)).await;
             std::future::pending::<Result<(), Report>>().await
         } => Ending::Failed(failed),
     };
@@ -351,7 +354,8 @@ async fn started(
     let is_inside = matches!(component, Component::Inside(..));
     let tables = store::tables(&opened.pool, on.time.clone());
     let (host, beside) = component.registered(&mut registry, tables).await?;
-    let descriptor = registry.descriptors()[0].clone();
+    let descriptor = registry.descriptors().first().cloned();
+    let descriptor = descriptor.ok_or_else(|| report(AppError::NothingInside))?;
     let inputs = inputs(&descriptor);
     if let Some(telemetry) = telemetry {
         // An aggregate's service, by which the others find it too (src/addresses.rs).

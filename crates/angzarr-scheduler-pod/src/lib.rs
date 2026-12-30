@@ -5,7 +5,8 @@ mod clock;
 
 use std::sync::Arc;
 
-use angzarr_coordinator_app::{Beside, Coordinator, Inside, Program};
+use angzarr_coordinator_app::{Beside, Inside, Program};
+use angzarr_embedded::markup::Client;
 use angzarr_embedded::{BoxFuture, Registry, Time};
 use angzarr_scheduler::SchedulerError;
 use angzarr_scheduler::domain::SchedulerAggregateClient;
@@ -34,8 +35,8 @@ impl Inside for Alarms {
         Box::pin(async move {
             let added = angzarr_scheduler::register(registry, tables).await;
             let alarms = added.map_err(|error: SchedulerError| Report::of(&error))?;
-            let beside: Beside = Box::new(move |app: Coordinator, time: Arc<dyn Time>| {
-                let clock = alarms.clock(SchedulerAggregateClient::new(app), time);
+            let beside: Beside = Box::new(move |calls: Client, time: Arc<dyn Time>| {
+                let clock = alarms.clock(SchedulerAggregateClient::new(calls), time);
                 Box::pin(clock::ticking(clock))
             });
             Ok(beside)

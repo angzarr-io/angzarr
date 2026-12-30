@@ -22,6 +22,7 @@ migrations-pending = the database lacks { $pending } of this program's migration
 handle-from-projector = ANGZARR_HANDLE_FROM is set for "{ $component }", a projector, which takes no start time: it shows the whole history, and would lack all that is older. Take the setting away
 handle-from-aggregate = ANGZARR_HANDLE_FROM is set for "{ $component }", an aggregate, which takes no start time: it handles no other component's events. Take the setting away
 bus-not-connected = the event bus has not been reached since the start: it is tried on, and nothing that is recorded is lost
+nothing-inside = this program has no component in it, so there is nothing to run: whoever builds it has to register one
 migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `{ $program } migrate` goes on from there
 not-told = the coordinator, process { $process }, cannot be told to drain: { $ext_err_txt }
 bus-refused = the address in ANGZARR_EVENT_BUS_URL cannot be used: { $ext_err_txt }
