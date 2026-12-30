@@ -1117,6 +1117,10 @@ impl<'k> Run<'k> {
 
     /// The originating command's step: load then deduplicate, then
     /// dispatch through the router and write its events, alone. It is its `run`th run.
+    ///
+    /// Each step is boxed, as the sending, the output and the handler's turn around it
+    /// are: a build without optimisation keeps a whole future on the stack at each level
+    /// that holds it, and a handler's command goes through all of them in one poll.
     async fn origin<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1131,7 +1135,7 @@ impl<'k> Run<'k> {
         }
         let cover = identified.cover().clone();
         let step = trace_steps::loading(self.kernel, &identified);
-        let loaded = self.loaded(port, identified).instrument(step.clone());
+        let loaded = Box::pin(self.loaded(port, identified)).instrument(step.clone());
         let contextual = match trace_steps::loaded(step, loaded.await)? {
             Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(contextual) => *contextual,
@@ -1139,7 +1143,7 @@ impl<'k> Run<'k> {
         let head = contextual.head();
         let step = trace_steps::deciding(self.kernel, &contextual.command, run);
         let arm = contextual.command.arm();
-        let decided = self.decided(port, contextual).instrument(step.clone());
+        let decided = Box::pin(self.decided(port, contextual)).instrument(step.clone());
         let decided = decided.await;
         trace_steps::decided(step, &log::became(arm, decided.as_ref(), |_| false));
         let (contextual, decided) = decided?;
@@ -1172,7 +1176,7 @@ impl<'k> Run<'k> {
         command: Identified,
     ) -> Result<Deduplicated<Contextual>, Failure<Rejected>> {
         let registry = self.kernel.registry();
-        let novel = match deduplicate(port, registry, command).await? {
+        let novel = match Box::pin(deduplicate(port, registry, command)).await? {
             Deduplicated::Duplicate { events } => return Ok(Deduplicated::Duplicate { events }),
             Deduplicated::Novel(novel) => novel,
         };
@@ -1199,14 +1203,14 @@ impl<'k> Run<'k> {
         let (back, messages) = self.waited_for(turn, messages);
         let mut failed = None;
         for message in back {
-            if let Err(met) = self.output(port, turn, message).await {
+            if let Err(met) = Box::pin(self.output(port, turn, message)).await {
                 failed = Some(Ended::with(failed, met));
             }
         }
         let handled = matches!(failed, None | Some(Ended::Over(_)));
         self.tell(handled, messages.iter().chain(&deletes));
         for message in messages {
-            if let Err(met) = self.output(port, turn, message).await {
+            if let Err(met) = Box::pin(self.output(port, turn, message)).await {
                 failed = Some(Ended::with(failed, met));
             }
         }
@@ -1586,7 +1590,7 @@ impl<'k> Run<'k> {
             let elsewhere = kernel.registry().catalog().is_remote(message.aggregate());
             let arriving = (!elsewhere).then(|| Arriving::of(kernel, message));
             let step = arriving.as_ref().map_or_else(Span::none, Arriving::step);
-            let taken = self.step(port, message).instrument(step).await;
+            let taken = Box::pin(self.step(port, message)).instrument(step).await;
             let became = log::became(message.arm(), taken.as_ref(), |taken| taken.before);
             if let Some(arriving) = arriving {
                 arriving.answered(&became);

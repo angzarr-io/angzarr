@@ -284,12 +284,21 @@ struct Built {
     alarms: Option<Alarms>,
 }
 
+/// The stack of each of a runtime's threads: three quarters of what tokio gives one.
+///
+/// Why: a handler's command goes from the handler through the kernel to the store in one
+/// poll, and a program built without optimisation keeps each step's future on the stack
+/// as it goes. A step that is not boxed where the steps under it are large ends such a
+/// program, an application's under development as well, with a stack overflow.
+const STACK: usize = 1536 * 1024;
+
 /// A runtime of `workers` threads, whose every task logs to `logged`, if it is
 /// said: what serves a connection starts tasks of its own.
 pub(crate) fn runtime(workers: usize, logged: Option<&Dispatch>) -> Runtime {
     let dispatch = logged.cloned();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .thread_stack_size(STACK)
         .on_thread_start(move || {
             // For as long as the thread lives.
             std::mem::forget(dispatch.as_ref().map(tracing::dispatcher::set_default));
