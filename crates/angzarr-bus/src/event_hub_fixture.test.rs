@@ -620,6 +620,15 @@ impl Ledger {
             .push_back(does);
     }
 
+    /// Its very next book of the ledger of `root` comes to this, before those said.
+    pub(crate) fn first_on(&self, root: u8, does: Does) {
+        let mut script = locked(&self.script);
+        script
+            .entry(root_of(&ledger(root)))
+            .or_default()
+            .push_front(does);
+    }
+
     /// Its next book of the ledger of `root` waits; sent to, or dropped, it
     /// goes on.
     pub(crate) fn waits_on(&self, root: u8) -> oneshot::Sender<()> {
@@ -1023,7 +1032,8 @@ struct Mail {
     /// Sent, or to be sent, and not answered done.
     unanswered: BTreeSet<usize>,
     answers: Vec<(usize, Answer)>,
-    waiting: Option<Waker>,
+    /// Of each connection that has nothing to take.
+    waiting: Vec<Waker>,
     failing: Option<StoreError>,
 }
 
@@ -1085,7 +1095,7 @@ impl Broker {
             });
             mail.unsent.push_back(number);
             mail.unanswered.insert(number);
-            (number, mail.waiting.take())
+            (number, std::mem::take(&mut mail.waiting))
         };
         waiting.into_iter().for_each(Waker::wake);
         number
@@ -1097,7 +1107,7 @@ impl Broker {
         let waiting = {
             let mut mail = locked(&self.mail);
             mail.unsent = mail.unanswered.iter().copied().collect();
-            mail.waiting.take()
+            std::mem::take(&mut mail.waiting)
         };
         waiting.into_iter().for_each(Waker::wake);
     }
@@ -1108,9 +1118,14 @@ impl Broker {
             let mut mail = locked(&self.mail);
             assert!(mail.unanswered.contains(&number), "it is forgotten");
             mail.unsent.push_back(number);
-            mail.waiting.take()
+            std::mem::take(&mut mail.waiting)
         };
         waiting.into_iter().for_each(Waker::wake);
+    }
+
+    /// The message `number` is sent to a copy that dies before it looks at it.
+    pub(crate) fn is_sent(&self, number: usize) {
+        locked(&self.mail).unsent.retain(|one| *one != number);
     }
 
     /// The connection breaks.
@@ -1118,7 +1133,7 @@ impl Broker {
         let waiting = {
             let mut mail = locked(&self.mail);
             mail.failing = Some(error);
-            mail.waiting.take()
+            std::mem::take(&mut mail.waiting)
         };
         waiting.into_iter().for_each(Waker::wake);
     }
@@ -1169,7 +1184,7 @@ impl Feed for Connection {
                 return Poll::Ready(Err(error));
             }
             let Some(number) = mail.unsent.pop_front() else {
-                mail.waiting = Some(cx.waker().clone());
+                mail.waiting.push(cx.waker().clone());
                 return Poll::Pending;
             };
             Poll::Ready(Ok(mail.messages[number].brought(number)))
