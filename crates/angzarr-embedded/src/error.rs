@@ -187,15 +187,6 @@ pub enum KernelError {
         aggregate: String,
         projector: String,
     },
-    /// `ingester`, which keeps its own position in its feed (decision
-    /// 14.173), did not say where it is: it could not open its store, or its
-    /// query failed, `cause` its own failure. Nothing is read until it
-    /// answers, and its silence is never read as "never read". angzarr's
-    /// UNAVAILABLE, `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`.
-    PositionUnanswered {
-        ingester: String,
-        cause: Report,
-    },
 }
 
 /// Why a log could not be replayed.
@@ -396,7 +387,6 @@ impl KernelError {
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
             KernelError::SyncNoProjectors => Spec(K::SyncNoHandlers),
             KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncHandlerNotSubscribed),
-            KernelError::PositionUnanswered { .. } => Spec(K::ProjectorPositionUnanswered),
             KernelError::UnknownType { .. } => Own(code!("unknown-type")),
             KernelError::InvalidPayload { .. } => Own(code!("invalid-payload")),
             KernelError::Upcast { .. } => Own(code!("upcast")),
@@ -425,7 +415,6 @@ impl KernelError {
             // (C-1011).
             KernelError::HandlerUnavailable { .. }
             | KernelError::RetryCapExhausted { .. }
-            | KernelError::PositionUnanswered { .. }
             | KernelError::Upcast {
                 error: UpcastError::Unavailable { .. },
                 ..
@@ -552,7 +541,6 @@ impl KernelError {
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
             | KernelError::UnregisteredAggregate { .. }
-            | KernelError::PositionUnanswered { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
             | KernelError::Router(_) => None,
@@ -642,10 +630,6 @@ impl KernelError {
             } => vec![
                 (args::AGGREGATE, aggregate.as_str().into()),
                 (args::HANDLER, projector.as_str().into()),
-            ],
-            KernelError::PositionUnanswered { ingester, cause } => vec![
-                (args::COMPONENT, ingester.as_str().into()),
-                (args::CAUSE, Arg::nested(cause)),
             ],
         }
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
-use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService, IngesterService};
+use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
@@ -150,29 +150,6 @@ async fn an_application_told_to_have_no_limit_waits_as_long_as_a_call_takes() {
     assert_eq!(order.await, (takes, "accepted"));
 }
 
-/// An ingester that nobody runs.
-struct Feed;
-
-macro_rules! unasked {
-    ($($call:ident($request:ty) -> $answer:ty),+ $(,)?) => {
-        $(fn $call<'a>(
-            &'a self,
-            _: &'a $request,
-            _: Deadline,
-        ) -> BoxFuture<'a, Result<$answer, CodedError>> {
-            unreachable!("the application is refused")
-        })+
-    };
-}
-
-impl IngesterService for Feed {
-    unasked! {
-        read(cpb::ReadRequest) -> cpb::ReadResponse,
-        positions(cpb::FeedPositionsRequest) -> cpb::FeedPositionsResponse,
-        advance(cpb::FeedAdvanceRequest) -> cpb::FeedAdvanceResponse,
-    }
-}
-
 /// Why: a limit set under a name that is misspelt, or an ingester's, whose reads
 /// have none, would hold nothing, and nobody would know until a component hangs.
 #[tokio::test]
@@ -187,7 +164,7 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
                 sends: vec!["test.meet.v1.Met".to_string()],
             })),
         };
-        registry.described_ingester(feed, Feed).unwrap();
+        registry.described_ingester(feed).unwrap();
         let store = Arc::new(MemoryStore::new());
         let app = App::builder(store, registry, clock).spawn_on(crate::counted::current());
         let refused = app.component_without_limit(component).start().await;

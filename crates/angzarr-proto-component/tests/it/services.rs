@@ -50,9 +50,6 @@ fn every_component_service_has_a_generated_client_and_server() {
         ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
             verdict => "Verdict", react => "React", handle_refusal => "HandleRefusal",
         }
-        IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
-            read => "Read", positions => "Positions", advance => "Advance",
-        }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
         }
@@ -163,18 +160,6 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             "ReactorRefusal",
             "HandleRefusalResponse",
         ),
-        // Decision 14.173: the ingester's pull and its position asks.
-        ("IngesterService.Read", "ReadRequest", "ReadResponse"),
-        (
-            "IngesterService.Positions",
-            "FeedPositionsRequest",
-            "FeedPositionsResponse",
-        ),
-        (
-            "IngesterService.Advance",
-            "FeedAdvanceRequest",
-            "FeedAdvanceResponse",
-        ),
     ];
     let full = |name: &str| match name.starts_with('.') {
         true => name.to_string(),
@@ -195,7 +180,7 @@ fn the_contract_imports_only_itself_and_core() {
         .iter()
         .filter(|f| f.package() == "io.angzarr.component.v1")
         .collect();
-    assert_eq!(ours.len(), 7, "the seven services' files");
+    assert_eq!(ours.len(), 6, "the six services' files");
     for file in ours {
         for import in &file.dependency {
             assert!(
