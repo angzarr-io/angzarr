@@ -462,7 +462,7 @@ fn page_of(book: Option<&crate::v1::EventBook>) -> (&Cover, &EventPage) {
     (book.cover.as_ref().expect("a cover"), &book.pages[0])
 }
 
-fn event_value(page: &EventPage) -> u64 {
+pub(super) fn event_value(page: &EventPage) -> u64 {
     value_of(crate::angzarr_router::page_event(page).expect("an event"))
 }
 
