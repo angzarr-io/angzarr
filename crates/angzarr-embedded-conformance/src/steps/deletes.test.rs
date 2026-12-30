@@ -129,7 +129,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     "the next command to the order" => {
                         w.record(&order, "OrderNoteAdded", None).await;
                         let answer = w.answer();
-                        assert_eq!(answer.reason(), Some("ANGZARR_REASON_STREAM_PURGED"));
+                        assert_eq!(answer.reason(), Some("ANGZARR_REASON_STREAM_DELETED"));
                     }
                     "the next read of the order" => {
                         let kernel = w.kernel(&Arc::new(w.registry()));

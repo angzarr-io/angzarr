@@ -1,4 +1,4 @@
-//! The program that is built to purge.
+//! The program that is built to delete.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -87,7 +87,7 @@ async fn shown(world: &World) {
 /// for good what is deleted. Asked again, it is still done.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_operator_removes_a_stream_and_each_handler_is_told() {
-    let mut world = World::open("purged", Broker::nats()).await;
+    let mut world = World::open("deleted", Broker::nats()).await;
     world.adds(RECEIPTS, RECEIPTS, Vec::new()).await;
     let (reactor, mut reactors) = mpsc::unbounded_channel();
     world.stand_in(RECEIPTS, adapters::Receipts(Told(reactor)));
@@ -102,7 +102,7 @@ async fn an_operator_removes_a_stream_and_each_handler_is_told() {
         ("stock", stock("lamp")),
     ] {
         let answered = asked(world.management(component), request(stream)).await;
-        let outcome = answered.expect("it purges").outcome;
+        let outcome = answered.expect("it deletes").outcome;
         assert!(matches!(outcome, Some(Outcome::Deleted(_))), "{outcome:?}");
     }
     assert_eq!(world.callers.events(1).await.expect("read"), [DELETED]);

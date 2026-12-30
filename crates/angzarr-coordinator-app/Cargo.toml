@@ -22,7 +22,7 @@ doc = false
 server = []
 # Streams are deleted for good on request; without it every such request is refused. Off
 # by default: the image that is built with it is another (deploy/Containerfile).
-purge = ["angzarr-embedded-host/purge", "angzarr-store-postgres/purge"]
+delete = ["angzarr-embedded-host/delete", "angzarr-store-postgres/delete"]
 cluster = []
 
 [dependencies]

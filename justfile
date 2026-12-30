@@ -44,11 +44,11 @@ workspace_wide := "Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml 
 # under target/.
 staged_tree := "target/staged-tree"
 
-# The features `lint-purge` and `test-purge` turn on across the workspace: the
-# flavour with every optional capability on, `purge` and angzarr-coordinator-
+# The features `lint-delete` and `test-delete` turn on across the workspace: the
+# flavour with every optional capability on, `delete` and angzarr-coordinator-
 # grpc's `tls`, which no crate turns on (ring is its one crypto provider; it
 # needs a C compiler, no cmake or nasm).
-purge_flavour := "purge angzarr-coordinator-grpc/tls"
+delete_flavour := "delete angzarr-coordinator-grpc/tls"
 
 # What every test gate runs before it builds a test (gates.just's
 # `_test-setup`): the pinned nats-server that the tests of angzarr-bus-nats
@@ -61,11 +61,11 @@ default:
     @just --list
 
 # Every gate the Linux CI job runs after the build, stopping at the first failure.
-# Tests and lint run in BOTH flavours: the default (every purge refused, no
-# code that removes history) and the `purge` feature with every other
-# optional capability (`purge_flavour`; the owner's rule: both are built and
+# Tests and lint run in BOTH flavours: the default (every delete refused, no
+# code that removes history) and the `delete` feature with every other
+# optional capability (`delete_flavour`; the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps _dev-image-check _deploy-chart plain-purge router-no-grpc test test-purge selftest
+check: fmt-check lint lint-delete archlint lint-deps _dev-image-check _deploy-chart plain-delete router-no-grpc test test-delete selftest
 
 # `check` cannot name a module's recipe as a dependency: these two do.
 [no-exit-message]
@@ -76,16 +76,16 @@ _dev-image-check:
 _deploy-chart:
     @just deploy::chart
 
-# The default build refuses every purge and keeps all history: on
+# The default build refuses every delete and keeps all history: on
 # angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
 # without dev-dependencies (a probe crate on their default features, run),
-# `Purge::purge`, `Kernel::delete_stream` and `App::delete_stream` each answer
-# that purge is not enabled and leave the stream as it was, and a handler that
+# `Delete::delete`, `Kernel::delete_stream` and `App::delete_stream` each answer
+# that delete is not enabled and leave the stream as it was, and a handler that
 # declares deletes is refused where it is registered. Their own tests build with
-# purge on, so only this sees the plain build.
+# delete on, so only this sees the plain build.
 [no-exit-message]
-plain-purge:
-    @just _run plain-purge workspace cargo {{justfile_directory()}}/scripts/plain-purge-check.sh
+plain-delete:
+    @just _run plain-delete workspace cargo {{justfile_directory()}}/scripts/plain-delete-check.sh
 
 # The router builds no gRPC service stub (the owner's ruling R10): its
 # normal and build dependencies, on every target, have no tonic or
@@ -110,16 +110,16 @@ build:
 # The complexity gate is among its lints (Cargo.toml's
 # [workspace.lints.clippy] and clippy.toml), denied with every warning. The
 # workspace pass builds every target, so what the dev-dependencies and defaults
-# turn on is on in it (`purge`, and angzarr-embedded's `opentelemetry` by the
+# turn on is on in it (`delete`, and angzarr-embedded's `opentelemetry` by the
 # host's default); the plain pass (`_lint`) lints the bodies those compile out.
 [no-exit-message]
 lint:
     @just _run lint workspace cargo just _lint
 
-# `lint` with `purge_flavour`'s features on across the workspace.
+# `lint` with `delete_flavour`'s features on across the workspace.
 [no-exit-message]
-lint-purge:
-    @GATE_FEATURES='{{purge_flavour}}' just _run lint-purge workspace cargo just _lint
+lint-delete:
+    @GATE_FEATURES='{{delete_flavour}}' just _run lint-delete workspace cargo just _lint
 
 # Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
 # separated list) turns a flavour's features on. With none (the plain flavour)
@@ -139,7 +139,7 @@ _lint:
     # angzarr-store-postgres's integration tests, behind its `server` feature:
     # they need a server to run (`just test-postgres`), never to build.
     cargo clippy "${terse[@]}" -p angzarr-store-postgres --all-targets \
-        --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/purge}" -- -D warnings
+        --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/delete}" -- -D warnings
     # What runs the scheduler on Postgres, for the same reason.
     cargo clippy "${terse[@]}" -p angzarr-scheduler -p angzarr-scheduler-app --all-targets \
         --features angzarr-scheduler/server,angzarr-scheduler-app/server -- -D warnings
@@ -147,7 +147,7 @@ _lint:
     cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
     cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
     # angzarr-coordinator-app's (`just test-coordinator`, `just deploy::slice-test`).
-    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,purge}" -- -D warnings
+    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,delete}" -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -211,7 +211,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/push-covered.selftest.sh
     @{{justfile_directory()}}/gates/selftest/push-servers.selftest.sh
     @{{justfile_directory()}}/gates/selftest/affected.selftest.sh
-    @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/plain-delete-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/scaffold-pins.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
@@ -288,7 +288,7 @@ test-pkg +packages: (_require-nextest "test-pkg")
 
 # angzarr-store-postgres's integration tests (its tests/it: the ports'
 # conformance suite, its races, its migrations and its connections), plain and
-# with `purge`, and the scheduler's on Postgres (its list, and two copies of an
+# with `delete`, and the scheduler's on Postgres (its list, and two copies of an
 # application with alarms), against a Postgres in a container. CONTAINER_ENGINE picks podman
 # (the default) or docker. A `server` feature gates them, so that `test` needs no
 # container engine.
@@ -377,4 +377,4 @@ build-portable:
 [no-exit-message]
 test-portable:
     @just test-pkg {{portable_crates}}
-    @GATE_FEATURES=purge just test-pkg {{portable_crates}}
+    @GATE_FEATURES=delete just test-pkg {{portable_crates}}

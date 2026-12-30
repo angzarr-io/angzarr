@@ -87,7 +87,7 @@ pub struct Write<'a> {
 /// Landed only while the owner stands at `position`, the write's own marks
 /// made ([`StoreError::PositionMoved`] otherwise): another copy of it may have
 /// handled the event meanwhile, and then nothing is owed. And only while the
-/// event is there: a purge that deleted it leaves the position, so a failure
+/// event is there: a delete that deleted it leaves the position, so a failure
 /// that comes after it is refused the same way, at the tombstone's sequence,
 /// and brings no byte of the event back.
 ///
@@ -258,7 +258,7 @@ pub struct Written {
 /// - [`Write::marks`]: the owner's go up to its new position on the stream.
 /// - [`Write::failure`]: the owner's for that event goes, and none behind it.
 /// - [`Write::taken`]: exactly those go.
-/// - [`Purge::purge`]: all of the events that it removes go, whoever they are for, and the
+/// - [`Delete::delete`]: all of the events that it removes go, whoever they are for, and the
 ///   tombstone has them as any event has.
 /// - [`Import::import`]: those that it is given, and none of its own.
 ///
@@ -499,7 +499,7 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     ///   time is up, and that nobody replaced, is still there.
     ///
     /// A [`Mark`] that moves the position takes the start on the stream with it, in
-    /// the same write. Nothing else does: neither a dead letter nor a purge. It is no
+    /// the same write. Nothing else does: neither a dead letter nor a delete. It is no
     /// position: a stream that has only a start reads 0 and is in no handler's record
     /// ([`Processed`]). Nor is it exported, for it is over before a store is moved.
     fn start(
@@ -592,13 +592,13 @@ impl<T: Store + ?Sized> Store for Arc<T> {
     }
 }
 
-// ================================================================== purge
+// ================================================================== delete
 
-/// **Enabled by the `purge` feature, visible in every build.** Without the
-/// feature, purge is not enabled: every implementation in angzarr answers
-/// [`StoreError::PurgeNotEnabled`] and removes nothing, and the code that
-/// deletes history is not compiled in. Build with the `purge` feature to
-/// purge; what follows is a purge where it is enabled.
+/// **Enabled by the `delete` feature, visible in every build.** Without the
+/// feature, delete is not enabled: every implementation in angzarr answers
+/// [`StoreError::DeleteNotEnabled`] and removes nothing, and the code that
+/// deletes history is not compiled in. Build with the `delete` feature to
+/// delete, which is for good; what follows is a delete where it is enabled.
 ///
 /// Delete a stream's events, its snapshot, its command ids and the dead
 /// letters about it ([`DeadLetterStore`]). ONE tombstone
@@ -614,24 +614,24 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// handler made of the events is its own to remove, when it is handed the
 /// tombstone.
 ///
-/// A purge of a stream with nothing after its tombstone changes nothing and
-/// answers 0. Where a write came after the tombstone, a purge removes that too:
+/// A delete of a stream with nothing after its tombstone changes nothing and
+/// answers 0. Where a write came after the tombstone, a delete removes that too:
 /// a new tombstone is appended, and the one before it is kept.
 ///
-/// **Guarded by the head the caller read** (14.43). A purge is a
+/// **Guarded by the head the caller read** (14.43). A delete is a
 /// decision made on a read: the stream is deleted only if it is still at
 /// `expected`, its head as [`EventStore::read`] gives it (the same length a
 /// [`Write`]'s `expected` is checked against). Otherwise it is refused
 /// [`StoreError::Conflict`], `actual` the head it found, and NOTHING is
 /// removed: not its events, snapshot, command ids or dead letters. A conflict
 /// is retried as a write's is: re-read, decide again.
-/// - An absent stream is at 0: a purge at 0 removes whatever it still
-///   holds (a snapshot, dead letters) and answers 0; a purge at more is a
-///   conflict (a racing purge got there first).
+/// - An absent stream is at 0: a delete at 0 removes whatever it still
+///   holds (a snapshot, dead letters) and answers 0; a delete at more is a
+///   conflict (a racing delete got there first).
 /// - A head is a length and sequences never restart, so no head read before a
-///   purge passes the guard after it.
+///   delete passes the guard after it.
 ///
-/// Answers how many events it removed (a tombstone is no event: a purge of
+/// Answers how many events it removed (a tombstone is no event: a delete of
 /// a stream with nothing after its last tombstone answers 0 and changes
 /// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
 /// id is found on the stream, as any event's is. The followers told of the tombstone
@@ -640,8 +640,8 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 ///
 /// In the outbox ([`EventStore`]) the entries of the events removed go, and the tombstone
 /// has one for each of `hearers` that has to hear of it.
-pub trait Purge: MaybeSend + MaybeSync {
-    fn purge(
+pub trait Delete: MaybeSend + MaybeSync {
+    fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -650,16 +650,16 @@ pub trait Purge: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
-/// A shared handle purges as the store it holds does.
-impl<T: Purge + ?Sized> Purge for Arc<T> {
-    fn purge(
+/// A shared handle deletes as the store it holds does.
+impl<T: Delete + ?Sized> Delete for Arc<T> {
+    fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).purge(stream, expected, meta, hearers)
+        (**self).delete(stream, expected, meta, hearers)
     }
 }
 
@@ -760,7 +760,7 @@ pub trait ListStreams: MaybeSend + MaybeSync {
 /// a saga) has processed, the one capability every driver keeps it
 /// through (decision 14.68): every stream the handler has seen, with where
 /// it is on each, its [`PositionStore::position`]. The record is the
-/// driver's own. A [`Purge`] never touches it: a purged stream keeps its
+/// driver's own. A [`Delete`] never touches it: a deleted stream keeps its
 /// sequences, so the record stays true and the handler is handed the
 /// stream's tombstone next. It answers every stream whose position for `handler` is
 /// above 0 (0 is no position: what an unwritten or forgotten one reads
@@ -822,11 +822,11 @@ impl From<Diagnostic> for Why {
 /// A dead letter: the event a handler failed on and stands at. There is one
 /// for a handler and a stream at most, for the handler goes no further there:
 /// what fails again is the same event. It goes with the event handled
-/// ([`Mark`]), or purged ([`Purge`]).
+/// ([`Mark`]), or deleted ([`Delete`]).
 ///
 /// One [`behind`](Letter::behind) its handler holds nothing up: there is one for an
 /// event and a handler at most, and it goes only by its id
-/// ([`DeadLetterStore::discard`]) or with a purge.
+/// ([`DeadLetterStore::discard`]) or with a delete.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Letter {
     pub id: LetterId,
@@ -1045,7 +1045,7 @@ pub struct Imported {
 ///   nothing is restamped and no expected length is checked.
 /// - **The store's shape, judged whole** ([`crate::import::plan`]): every
 ///   stream as stores keep it (dense from its start or its latest
-///   tombstone, holes below that tombstone as purges leave them), whatever
+///   tombstone, holes below that tombstone as deletes leave them), whatever
 ///   order its rows come in. A second row of
 ///   one snapshot, position, dead letter or entry in the outbox is a bad
 ///   file, refused

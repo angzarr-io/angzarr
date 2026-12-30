@@ -391,7 +391,7 @@ async fn an_old_event_is_sent_in_its_present_form_or_announced() {
 /// Why (the bus's "Deletes"): a handler in another process forgets a stream only if
 /// it is told of its delete, as of any event. What had not been sent is gone, and is
 /// waited for by nothing.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_delete_is_sent_as_any_event_and_waits_for_nothing_it_took() {
     let broker = Broker::refusing(2);
@@ -409,7 +409,7 @@ async fn a_delete_is_sent_as_any_event_and_waits_for_nothing_it_took() {
 /// Why: whoever was answered that a stream is deleted counts on its content being gone.
 /// Several events go out in one turn, and the delete comes in the middle of it: the one
 /// on its way cannot be called back, and none after it is sent but the delete.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn nothing_that_was_deleted_is_sent_after_the_send_under_way() {
     let broker = Broker::default();

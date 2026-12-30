@@ -149,7 +149,7 @@ impl Mail {
         }
     }
 
-    /// Everything before the event at `sequence`, a purge's tombstone, is gone.
+    /// Everything before the event at `sequence`, a delete's tombstone, is gone.
     fn deleted(&mut self, stream: &StreamKey, sequence: u64) {
         let waits = self.waits(stream);
         waits.deleted = waits.deleted.max(sequence);

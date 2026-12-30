@@ -24,7 +24,7 @@ use angzarr_bus::Scope;
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, EventRead, EventStore, Purge, Slice, StoreError,
+    contract, tombstone, Backoff, BoxFuture, Delete, EventRead, EventStore, Slice, StoreError,
     StreamRef, Write,
 };
 use angzarr_proto::google::rpc::Code;
@@ -342,12 +342,12 @@ async fn a_stream_begun_while_away_is_handed_from_its_first_event_at_its_next() 
     runner.stop().await;
 }
 
-/// Why: a purge erases a person, and a handler that keeps rows of its own must
+/// Why: a delete erases a person, and a handler that keeps rows of its own must
 /// be told. One it missed while it was away is still in the stream, and is
 /// handed in its place when the stream is next written. (Where nothing is
 /// written after it, management's backfill tells it.)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_purge_while_away_is_told_at_the_streams_next_event() {
+async fn a_delete_while_away_is_told_at_the_streams_next_event() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
@@ -356,7 +356,7 @@ async fn a_purge_while_away_is_told_at_the_streams_next_event() {
     runner.stop().await;
 
     commit(&events, &stream(1), 3).await;
-    purge(&events, &stream(1)).await;
+    delete(&events, &stream(1)).await;
     let (mut runner, _) = Process::attached(&daemon, &own).await;
     commit(&events, &stream(1), 1).await;
     let mut told = Vec::new();
@@ -369,12 +369,12 @@ async fn a_purge_while_away_is_told_at_the_streams_next_event() {
     runner.stop().await;
 }
 
-async fn purge(store: &MemoryStore, stream: &Cover) {
+async fn delete(store: &MemoryStore, stream: &Cover) {
     let head = head(store, stream).await;
     let stream = StreamRef::try_from(stream).expect("a stream");
-    Purge::purge(store, stream, head, &Default::default(), &[])
+    Delete::delete(store, stream, head, &Default::default(), &[])
         .await
-        .expect("purged");
+        .expect("deleted");
 }
 
 /// Why (C-1477): a handler that another program feeds has no entries in an outbox, so
@@ -404,7 +404,7 @@ async fn a_held_root_carries_on_after_a_restart_with_its_next_event() {
 // ------------------------------------------------------------------- live
 
 /// Why: the promise every attachment makes. Events committed while the
-/// handler is attached reach it in each stream's order, once, a stream that begins meanwhile and a purge as they
+/// handler is attached reach it in each stream's order, once, a stream that begins meanwhile and a delete as they
 /// come.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_committed_is_handed_in_order_as_it_comes() {
@@ -419,7 +419,7 @@ async fn what_is_committed_is_handed_in_order_as_it_comes() {
         runner.given(22).await,
         just([("1", (1..21).collect()), ("2", vec![0, 1]),])
     );
-    purge(&events, &stream(2)).await;
+    delete(&events, &stream(2)).await;
     assert_eq!(runner.given(1).await, just([("2", vec![2])]));
     runner.stop().await;
 }

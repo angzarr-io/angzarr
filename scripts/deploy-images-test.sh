@@ -58,7 +58,7 @@ stops() {
     "$engine" rm "$run" > /dev/null
 }
 
-for program in coordinator coordinator-purge; do
+for program in coordinator coordinator-delete; do
     image=ghcr.io/angzarr-io/angzarr-$program:$tag
     not_root_and_no_shell "$image"
     as_in_a_pod --env ANGZARR_SOCKET=/run/angzarr/component/component.sock \

@@ -83,8 +83,8 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # that is not angzarr's writes, so the tests' statuses are not this
 # workspace's reading of the wire.
 tonic-types = "0.14"
-# `purge` on for the tests, so the application's purge is tested and mutated.
-angzarr-embedded-host = { path = ".", features = ["purge", "opentelemetry-trace"] }
+# `delete` on for the tests, so the application's delete is tested and mutated.
+angzarr-embedded-host = { path = ".", features = ["delete", "opentelemetry-trace"] }
 # Its `test-support` feature: `testing::Attended`, with which the component and
 # kernel tests run a registry's event handlers beside each call, and its
 # in-memory stores.
@@ -121,7 +121,7 @@ tracing-subscriber = { workspace = true }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 # A store of a file, for the tests of what an application keeps there and of its limits,
 # and the benchmarks.
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["delete"] }
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The benchmark harness (benches/embedded): criterion measures command
 # latency, write throughput and rehydration over a file-backed SQLite store.
@@ -143,11 +143,11 @@ opentelemetry = ["angzarr-embedded/opentelemetry"]
 # `tracing-opentelemetry` and hands it to `AppBuilder::traces`. OFF by default: whoever
 # has no traces links none of it.
 opentelemetry-trace = ["angzarr-embedded/opentelemetry-trace"]
-# The application's delete enabled: `App::delete_stream` over angzarr-embedded's
+# The application's delete enabled, for good: `App::delete_stream` over angzarr-embedded's
 # `Kernel::delete_stream`. OFF by default, as the ports' is: the call is in every
-# build and, without it, refuses (`PurgeNotEnabled`). The core's alone: whoever opens
-# the store turns on its `purge` too.
-purge = ["angzarr-embedded/purge"]
+# build and, without it, refuses (`DeleteNotEnabled`). The core's alone: whoever opens
+# the store turns on its `delete` too.
+delete = ["angzarr-embedded/delete"]
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }

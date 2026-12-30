@@ -48,8 +48,8 @@ RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
 
 # ---- The coordinator (crates/angzarr-coordinator-app), one program for every kind.
-# With COORDINATOR_FEATURES=purge it deletes streams for good, on request: that image has
-# a name of its own, angzarr-coordinator-purge.
+# With COORDINATOR_FEATURES=delete it deletes streams for good, on request: that image has
+# a name of its own, angzarr-coordinator-delete.
 FROM dependencies AS coordinator-deps
 ARG COORDINATOR_FEATURES=
 ENV COORDINATOR_FEATURES=$COORDINATOR_FEATURES

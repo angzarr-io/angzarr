@@ -4,7 +4,7 @@
 #
 # The workspace pass (`cargo clippy --workspace --all-targets`) builds every
 # test target, so every dev-dependency's features are on in it: the crates'
-# tests turn `purge` on in angzarr-ports, -store-sqlite, -embedded and
+# tests turn `delete` on in angzarr-ports, -store-sqlite, -embedded and
 # -embedded-host, and angzarr-embedded-host's default turns `opentelemetry` on
 # in angzarr-embedded. A body under `not(feature = "X")` of a crate whose X is
 # on there is never linted by it. This lints each such crate's library alone
@@ -32,7 +32,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 # "<crates>|<cargo arguments>": clippy runs once per group. Off here:
-# `purge` everywhere, angzarr-embedded's `opentelemetry` and
+# `delete` everywhere, angzarr-embedded's `opentelemetry` and
 # angzarr-coordinator-grpc's `tls` and `subscribe`.
 groups=(
     "angzarr-ports angzarr-store-sqlite angzarr-store-postgres angzarr-embedded angzarr-embedded-host|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory"

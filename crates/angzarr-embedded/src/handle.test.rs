@@ -725,11 +725,11 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
 }
 
 /// A projector that counts the tombstones it is handed.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[derive(Clone, Default)]
 struct Tombstones(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 impl angzarr_router::cpb::ProjectorService for Tombstones {
     fn project<'a>(
         &'a self,
@@ -764,7 +764,7 @@ impl crate::toys::Named for Tombstones {
 }
 
 /// A person's request for the account 1 to go, if it is at `head`.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 fn goes_at(head: u64) -> crate::v1::DeleteStreamRequest {
     crate::v1::DeleteStreamRequest {
         stream: Some(cover("account", 1)),
@@ -777,7 +777,7 @@ fn goes_at(head: u64) -> crate::v1::DeleteStreamRequest {
 /// A delete made through the kernel reaches every projector, as a
 /// commit does: its tombstone is a committed book, so a read model that
 /// folds as it is handed forgets what was deleted without waiting for a catch-up.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn a_delete_through_the_kernel_hands_its_tombstone_to_the_projectors() {
     use angzarr_proto_transport_distributed::v1::{delete_stream_response::Outcome, Deleted};
@@ -805,7 +805,7 @@ fn a_delete_through_the_kernel_hands_its_tombstone_to_the_projectors() {
 /// A delete of what is deleted appends no second tombstone, so there is nothing
 /// to announce; one that the stream has moved on from changes nothing and announces
 /// nothing, and says so.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn a_delete_that_changes_nothing_announces_nothing() {
     use angzarr_proto_transport_distributed::v1::{

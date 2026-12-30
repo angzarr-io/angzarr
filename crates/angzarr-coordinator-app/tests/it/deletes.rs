@@ -1,9 +1,9 @@
 //! Streams deleted in the shop, over Postgres: by an operator, on the management port,
 //! and by the policy of another pod, on the port that its commands take. The ordinary
-//! program removes nothing; the one that is built to purge removes for good
-//! ([`purging`], feature `purge`), and is what every other test of the shop runs, whose
+//! program removes nothing; the one that is built to delete removes for good
+//! ([`deleting`], feature `delete`), and is what every other test of the shop runs, whose
 //! policy declares deletes. `just test-coordinator` runs this with the ordinary build, and
-//! [`purging`] and the others with the other.
+//! [`deleting`] and the others with the other.
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::DeleteStreamResponse;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
@@ -73,7 +73,7 @@ async fn an_ordinary_program_deletes_nothing() {
     let handlers = sent_by_a_handler(request(order(1)));
     for (at, request) in [(management, request(order(1))), (calls, handlers)] {
         let refused = asked(at, request).await.expect_err("it removes nothing");
-        assert_eq!(refused.key, "ANGZARR_REASON_PURGE_NOT_ENABLED");
+        assert_eq!(refused.key, "ANGZARR_REASON_DELETE_NOT_ENABLED");
     }
     assert_eq!(world.callers.events(1).await.expect("read"), before);
     world.close().await;
@@ -90,7 +90,7 @@ async fn an_ordinary_program_starts_no_policy_that_deletes() {
     world.replace_coordinator(POLICY, &lines).await;
     let said = async || {
         let mut lines = lines.all().into_iter();
-        lines.find(|line| line.contains("ANGZARR_REASON_DELETES_NOT_ENABLED"))
+        lines.find(|line| line.contains("ANGZARR_REASON_HANDLER_DELETES_NOT_ENABLED"))
     };
     let said = until("the log says so", said).await;
     assert!(said.starts_with("ERROR") && said.contains(POLICY), "{said}");
@@ -101,6 +101,6 @@ async fn an_ordinary_program_starts_no_policy_that_deletes() {
     world.close().await;
 }
 
-#[cfg(feature = "purge")]
-#[path = "purging.rs"]
-mod purging;
+#[cfg(feature = "delete")]
+#[path = "deleting.rs"]
+mod deleting;

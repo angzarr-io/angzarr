@@ -96,7 +96,7 @@ fn every() -> Vec<(StoreError, &'static str, Recovery)> {
         stream_errors(),
         import_errors(),
         migration_errors(),
-        purge_errors(),
+        delete_errors(),
         runtime_errors(),
         cascades(),
     ]
@@ -202,14 +202,14 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
     ]
 }
 
-/// A purge's refusal in a build without the `purge` feature: the port is
-/// visible there and refuses, so a caller learns the build cannot purge
+/// A delete's refusal in a build without the `delete` feature: the port is
+/// visible there and refuses, so a caller learns the build cannot delete
 /// rather than meeting a missing method. Not a retry: no attempt of this
-/// build ever purges.
-fn purge_errors() -> Vec<(StoreError, &'static str, Recovery)> {
+/// build ever deletes.
+fn delete_errors() -> Vec<(StoreError, &'static str, Recovery)> {
     vec![(
-        StoreError::PurgeNotEnabled,
-        code!("store-purge-not-enabled"),
+        StoreError::DeleteNotEnabled,
+        code!("store-delete-not-enabled"),
         Recovery::Invalid,
     )]
 }
@@ -389,7 +389,7 @@ fn args_carry_the_data_by_name() {
             ("cause", Arg::Cause(io()))
         ]
     );
-    assert_eq!(StoreError::PurgeNotEnabled.args(), vec![]);
+    assert_eq!(StoreError::DeleteNotEnabled.args(), vec![]);
     assert_eq!(
         StoreError::NewerThanBuild {
             applied: 6,
@@ -452,8 +452,8 @@ fn the_display_is_the_code_then_its_args() {
         )
     );
     assert_eq!(
-        StoreError::PurgeNotEnabled.to_string(),
-        code!("store-purge-not-enabled")
+        StoreError::DeleteNotEnabled.to_string(),
+        code!("store-delete-not-enabled")
     );
 }
 
@@ -572,7 +572,7 @@ fn the_stream_is_read_without_the_box() {
         StoreError::malformed_stream(other()).stream(),
         Some(&other())
     );
-    assert_eq!(StoreError::PurgeNotEnabled.stream(), None);
+    assert_eq!(StoreError::DeleteNotEnabled.stream(), None);
 }
 
 /// The error is an `coded_diagnostic::Diagnostic`, with the same code and

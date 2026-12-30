@@ -342,7 +342,7 @@ impl Remote {
     /// It, of a build that cannot delete: its store refuses each, as that
     /// build's does.
     pub(crate) fn of_a_plain_build(self) -> Remote {
-        let cannot = Some(StoreError::PurgeNotEnabled);
+        let cannot = Some(StoreError::DeleteNotEnabled);
         self.process().store.refuse_writes(cannot);
         self
     }
@@ -1233,7 +1233,7 @@ impl Coordinator {
     pub(crate) async fn handle_over<S>(&mut self, store: &S, input: impl Into<Input>)
     where
         S: angzarr_embedded::Store
-            + angzarr_embedded::Purge
+            + angzarr_embedded::Delete
             + angzarr_embedded::DeadLetterStore
             + angzarr_embedded::CommitNotify
             + Clone
@@ -1400,7 +1400,7 @@ impl Coordinator {
     pub(crate) async fn hears_of_in_a_plain_build(&mut self, streams: &[Cover]) {
         let registry = Arc::new(self.registry());
         let store = Arc::new(FaultyStore::new(self.store.clone()));
-        store.fail([Fault::Error(StoreError::PurgeNotEnabled)]);
+        store.fail([Fault::Error(StoreError::DeleteNotEnabled)]);
         let told = self.kernel(&registry).told_of(&store, streams).await;
         told.expect("the streams' heads are read");
         assert_eq!(store.attempts(), 2, "the delete, and the letter");
@@ -1413,7 +1413,7 @@ impl Coordinator {
         failed.last().cloned().expect("a failure the bus reported")
     }
 
-    /// The next call's time, and an id for a command or a purge that has none.
+    /// The next call's time, and an id for a command or a delete that has none.
     pub(crate) fn next_sample(&mut self) -> (angzarr_embedded::Timestamp, Uuid) {
         self.samples.next_sample()
     }

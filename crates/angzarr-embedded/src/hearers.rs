@@ -7,7 +7,7 @@ use super::publish::PUBLISHER;
 use super::settings::Settings;
 
 /// The event handlers of an application, and what sends its events to a broker, as a save
-/// or a purge names them.
+/// or a delete names them.
 #[derive(Clone, Copy)]
 pub(crate) struct OutboxHearers<'s> {
     settings: &'s Settings,

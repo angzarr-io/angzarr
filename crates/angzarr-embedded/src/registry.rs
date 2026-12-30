@@ -237,7 +237,7 @@ impl Registry {
     /// The registry of a program that serves one component alone ([`Registry::logic`]). A
     /// policy or a reactor that declares deletes is registered whether this build can
     /// delete or not: the coordinator that is given its answers is who deletes, and refuses
-    /// it if it cannot ([`Misconfigured::DeletesNotEnabled`]).
+    /// it if it cannot ([`Misconfigured::HandlerDeletesNotEnabled`]).
     pub fn of_a_served_one() -> Self {
         Registry {
             is_served: true,
@@ -607,7 +607,7 @@ impl Registry {
         descriptor: ComponentDescriptor,
         entry: PolicyEntry,
     ) -> Result<&mut Self, Misconfigured> {
-        deletes_enabled(&descriptor, self.is_served || cfg!(feature = "purge"))?;
+        deletes_enabled(&descriptor, self.is_served || cfg!(feature = "delete"))?;
         self.catalog.unnamed(&entry.name)?;
         self.catalog.list_reader(&entry.name, entry.kind);
         self.policies.push(entry);

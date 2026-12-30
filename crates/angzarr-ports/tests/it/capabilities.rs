@@ -34,10 +34,10 @@ mod one_handle_read_units_pass_on_an_isolated_handle {
     angzarr_ports::store_contract!(read_one_handle, #[tokio::test], isolated_pair().0);
 }
 
-#[cfg(feature = "purge")]
-mod one_handle_read_unit_purges_pass_on_an_isolated_handle {
+#[cfg(feature = "delete")]
+mod one_handle_read_unit_deletes_pass_on_an_isolated_handle {
     use super::*;
-    angzarr_ports::store_contract!(read_one_handle_purge, #[tokio::test], isolated_pair().1);
+    angzarr_ports::store_contract!(read_one_handle_delete, #[tokio::test], isolated_pair().1);
 }
 
 mod shared_handles_fails_on_isolated_handles {
@@ -60,11 +60,11 @@ mod shared_handles_read_fails_on_isolated_handles {
     );
 }
 
-#[cfg(feature = "purge")]
-mod shared_handles_read_purge_fails_on_isolated_handles {
+#[cfg(feature = "delete")]
+mod shared_handles_read_delete_fails_on_isolated_handles {
     use super::*;
     angzarr_ports::store_contract!(
-        shared_handles_read_purge,
+        shared_handles_read_delete,
         #[tokio::test]
         #[should_panic],
         isolated_pair()
@@ -126,10 +126,10 @@ mod one_handle_export_dead_letters_passes_on_an_isolated_handle {
 }
 
 /// The capability's checks, by name, are the ones the sections run: ten
-/// with the `purge` feature (two read-unit checks purge), eight without.
+/// with the `delete` feature (two read-unit checks delete), eight without.
 #[test]
 fn the_capability_lists_the_checks_each_flavour_runs() {
-    let expected = if cfg!(feature = "purge") { 10 } else { 8 };
+    let expected = if cfg!(feature = "delete") { 10 } else { 8 };
     assert_eq!(angzarr_ports::contract::SHARED_HANDLES.len(), expected);
     let mut names = angzarr_ports::contract::SHARED_HANDLES.to_vec();
     names.sort_unstable();

@@ -16,12 +16,12 @@ memory = []
 # `faulty::FaultyStore`: any backend failing what a test says, and changed
 # between its calls. For a backend's callers' tests.
 faulty = []
-# The purge capability: each backend's `Purge` purging, with the contract
-# checks that purge. OFF by default: the `Purge` port and its implementations
+# The delete capability, for good: each backend's `Delete` deleting, with the contract
+# checks that delete. OFF by default: the `Delete` port and its implementations
 # are in every build, and without the feature each refuses
-# (`StoreError::PurgeNotEnabled`), with no code that removes history compiled
+# (`StoreError::DeleteNotEnabled`), with no code that removes history compiled
 # in. READING a tombstone (`tombstone`) is in every build.
-purge = []
+delete = []
 opentelemetry = ["dep:opentelemetry"]
 # `trace::OpenTelemetry`: a trace read from a message and written to one, for an
 # application that has its traces made by `tracing-opentelemetry`.

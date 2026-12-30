@@ -482,7 +482,7 @@ impl<S> Rebuilder<S> {
 mod rebuild_tests;
 
 /// Whether `page` is a tombstone (angzarr-ports'
-/// [`tombstone`](angzarr_ports::tombstone), what a purge leaves of a
+/// [`tombstone`](angzarr_ports::tombstone), what a delete leaves of a
 /// stream): its event a [`pb::StreamDeleted`], its type matched as every
 /// incoming type is, by the fully-qualified name after the last `/`,
 /// whatever the prefix.
@@ -497,7 +497,7 @@ pub(crate) fn is_tombstone(page: &pb::EventPage) -> bool {
 }
 
 /// What of a book counts as history: the part after its latest tombstone
-/// ([`is_tombstone`], a purge's).
+/// ([`is_tombstone`], a delete's).
 /// A tombstone only marks that events were here once; what was folded
 /// before it is gone and writes resume from its sequence, so the stream
 /// has no prior events until one follows it. A starting state older than

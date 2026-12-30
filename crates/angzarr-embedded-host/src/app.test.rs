@@ -1,7 +1,7 @@
 use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
 use angzarr_proto::time::{SignedDuration, WireTime};
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
 use std::path::{Path, PathBuf};
 
@@ -139,7 +139,7 @@ fn goes(stream: Cover) -> DeleteStreamRequest {
 /// the stream's events and appends its tombstone, which its readers are
 /// then handed as any event, so no embedder deletes on the store behind the
 /// kernel's back.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delete_removes_the_streams_events_and_leaves_its_tombstone() {
     let mut config = player_config();
@@ -1304,13 +1304,13 @@ mod parts {
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
-    /// Why: a purge's tombstone is the notice a read model drops the
-    /// stream's rows on. Its readers hear of it as of any commit: a purge
-    /// they did not hear of would leave the projector holding what was purged
+    /// Why: a delete's tombstone is the notice a read model drops the
+    /// stream's rows on. Its readers hear of it as of any commit: a delete
+    /// they did not hear of would leave the projector holding what was deleted
     /// until the stream's next event.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_purges_tombstone_is_handed_to_the_registrys_projectors() {
+    async fn a_deletes_tombstone_is_handed_to_the_registrys_projectors() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let counted = Counted::default();
@@ -1748,15 +1748,15 @@ mod wedge {
         }
     }
 
-    impl angzarr_ports::Purge for Locked {
-        async fn purge(
+    impl angzarr_ports::Delete for Locked {
+        async fn delete(
             &self,
             stream: StreamRef<'_>,
             expected: u64,
             meta: &angzarr_proto::v1::EventMeta,
             hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
         ) -> Result<u64, StoreError> {
-            self.store.purge(stream, expected, meta, hearers).await
+            self.store.delete(stream, expected, meta, hearers).await
         }
     }
 

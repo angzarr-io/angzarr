@@ -119,9 +119,9 @@ impl Held {
     }
 }
 
-/// The suite's races of a purge and a write.
-#[cfg(feature = "purge")]
-mod races_purge {
+/// The suite's races of a delete and a write.
+#[cfg(feature = "delete")]
+mod races_delete {
     use super::*;
     use angzarr_ports::MaybeSend;
     use tokio::sync::Mutex;
@@ -151,7 +151,7 @@ mod races_purge {
     }
 
     angzarr_ports::store_contract!(
-        races_purge,
+        races_delete,
         #[tokio::test],
         Forced(Mutex::new(Held::new().await))
     );
@@ -274,7 +274,7 @@ async fn a_command_does_not_wait_for_a_handler_that_finishes() {
 /// would hold what the other waits for, and the server would end one: an operator's
 /// delete, refused for nothing that he did. Forced: the delete waits for an entry that the
 /// test holds, the handler then begins, and the entry is let go.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn a_delete_and_a_handler_with_a_dead_letter_wait_in_one_order() {
     use angzarr_ports::contract::deleting;
@@ -294,7 +294,7 @@ async fn a_delete_and_a_handler_with_a_dead_letter_wait_in_one_order() {
     let deletes = held.database.open().await;
     let deletes = tokio::spawn(async move {
         let meta = deleting();
-        angzarr_ports::Purge::purge(&deletes, s, 2, &meta, &HEARERS).await
+        angzarr_ports::Delete::delete(&deletes, s, 2, &meta, &HEARERS).await
     });
     held.waiting(1).await;
     let handles = tokio::spawn(passed(held.database.open().await, "a", s, (0, 2)));
@@ -426,18 +426,18 @@ async fn an_import_behind_a_write_finds_the_store_not_empty() {
 
 /// An event is deleted while its handler's failure on it is on the way: the failure
 /// is refused, or it would keep the event that the delete was to remove.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
     use angzarr_ports::contract::deleting;
-    use angzarr_ports::Purge;
+    use angzarr_ports::Delete;
     let mut held = Held::new().await;
     let s = stream(1);
     append(&held.database.open().await, s, 0, &[page(0, 1)])
         .await
         .expect("lands");
     let delete =
-        move |store: PostgresStore| async move { store.purge(s, 1, &deleting(), &[]).await };
+        move |store: PostgresStore| async move { store.delete(s, 1, &deleting(), &[]).await };
     let fail = move |store| async move { put_failure(&store, "h", &fails(s, 0, 1, 1)).await };
     let (deleted, failed) = held.race(delete, fail).await;
     assert_eq!(deleted, Ok(1));
@@ -450,11 +450,11 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
 
 /// S26 (STORE-DELETE-001). A handler finishes an event while another copy deletes the
 /// stream, in both orders: what is left waits for the delete alone, and neither fails.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn an_event_finished_while_its_stream_is_deleted_leaves_the_deletes_entries() {
     use angzarr_ports::contract::deleting;
-    use angzarr_ports::Purge;
+    use angzarr_ports::Delete;
     let mut held = Held::new().await;
     for (n, deleted_first) in [(1, true), (2, false)] {
         let s = stream(n);
@@ -462,7 +462,7 @@ async fn an_event_finished_while_its_stream_is_deleted_leaves_the_deletes_entrie
             .await
             .expect("saved");
         let delete = |store: PostgresStore| async move {
-            let deleted = store.purge(s, 2, &deleting(), &HEARERS).await;
+            let deleted = store.delete(s, 2, &deleting(), &HEARERS).await;
             deleted.map(|_| ())
         };
         let finish = |store| async move { passed(store, "a", s, (0, 1)).await.map(|_| ()) };
@@ -484,11 +484,11 @@ async fn an_event_finished_while_its_stream_is_deleted_leaves_the_deletes_entrie
 /// S26 (the same). The delete and the handler take the entries in opposite order, and the
 /// database breaks one of them off: that is contention, which the store's caller tries
 /// again, and nothing of the one that was broken off is there.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn entries_taken_in_opposite_order_are_contention_and_the_second_try_lands() {
     use angzarr_ports::contract::deleting;
-    use angzarr_ports::Purge;
+    use angzarr_ports::Delete;
     let mut held = Held::new().await;
     let s = stream(1);
     told(held.database.open().await, s, 0, 2)
@@ -508,7 +508,7 @@ async fn entries_taken_in_opposite_order_are_contention_and_the_second_try_lands
     let store = Arc::new(held.database.open().await);
     let deleting_store = Arc::clone(&store);
     let delete =
-        tokio::spawn(async move { deleting_store.purge(s, 2, &deleting(), &HEARERS).await });
+        tokio::spawn(async move { deleting_store.delete(s, 2, &deleting(), &HEARERS).await });
     held.waiting(1).await;
     let crossed = sqlx::raw_sql(first).execute(&mut other).await;
     let end = if crossed.is_ok() {
@@ -526,7 +526,7 @@ async fn entries_taken_in_opposite_order_are_contention_and_the_second_try_lands
             "{broken_off:?}"
         );
         assert_eq!(store.head(s).await.expect("read").next_sequence, 2);
-        let again = store.purge(s, 2, &deleting(), &HEARERS).await;
+        let again = store.delete(s, 2, &deleting(), &HEARERS).await;
         assert_eq!(again, Ok(2));
     }
     for name in ["a", "b"] {

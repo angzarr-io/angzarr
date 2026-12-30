@@ -330,15 +330,15 @@ impl EventStore for Faulted {
     }
 }
 
-impl angzarr_ports::Purge for Faulted {
-    async fn purge(
+impl angzarr_ports::Delete for Faulted {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &crate::v1::EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        self.inner.purge(stream, expected, meta, hearers).await
+        self.inner.delete(stream, expected, meta, hearers).await
     }
 }
 

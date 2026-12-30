@@ -5,7 +5,7 @@
 //! the store changes between its read and its write. Feature `faulty`.
 //!
 //! - **Scripted faults** ([`FaultyStore::fail`]): the next writes and
-//!   purges go wrong as a list of [`Fault`]s says, in order: the store
+//!   deletes go wrong as a list of [`Fault`]s says, in order: the store
 //!   could not say, the write landed and its answer was lost, someone
 //!   appended first, a sequence no retry mends, or any [`StoreError`].
 //!   [`FaultyStore::fail_read`] fails one stream read
@@ -15,19 +15,19 @@
 //!   the test says it takes them again: a full disk, then room.
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
-//!   next write, purge, stream read, read unit's read, position read, reactor's
+//!   next write, delete, stream read, read unit's read, position read, reactor's
 //!   start, read of the dead letters, read of the outbox, lookup of a command, or whichever of the first three
 //!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
-//!   purged mid-read.
+//!   deleted mid-read.
 //!
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Store`](crate::Store)'s runtime state,
-//! [`Purge`](crate::Purge), [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`Delete`](crate::Delete), [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
@@ -49,7 +49,7 @@ use crate::store::{
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{BoxFuture, Cause, StoreError, Timestamp, Uuid};
 
-/// How one write (or purge) goes wrong.
+/// How one write (or delete) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Fault {
     /// Nothing goes wrong: a write before the one meant to fail.
@@ -78,8 +78,8 @@ pub const INJECTED: &str = code!("faulty-injected");
 pub enum At {
     /// A [`EventStore::write`].
     Write,
-    /// A `Purge::purge`.
-    Purge,
+    /// A `Delete::delete`.
+    Delete,
     /// A stream read ([`EventStore::read`], and the `head` that reads).
     Read,
     /// A stream read through a read unit ([`ReadUnit::read`]).
@@ -104,7 +104,7 @@ pub enum At {
     SnapshotRead,
     /// The answer of a write that landed, the caller not there yet.
     Landed,
-    /// Whichever comes first of a write, a purge and a stream read.
+    /// Whichever comes first of a write, a delete and a stream read.
     Any,
 }
 
@@ -114,7 +114,7 @@ impl At {
     /// dead letters or of the outbox, one of them thrown out, a lookup, and an answer; `at`
     /// is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let named = matches!(at, At::Write | At::Purge | At::Read);
+        let named = matches!(at, At::Write | At::Delete | At::Read);
         self == at || (self == At::Any && named)
     }
 }
@@ -282,14 +282,14 @@ impl<S> FaultyStore<S> {
         &self.inner
     }
 
-    /// The next writes and purges go wrong as `faults` say, in order, in
+    /// The next writes and deletes go wrong as `faults` say, in order, in
     /// place of any faults still due; once they run out, nothing does.
     pub fn fail(&self, faults: impl IntoIterator<Item = Fault>) {
         self.script().faults = faults.into_iter().collect();
     }
 
     /// The medium refuses every write from now with `refusal` (a full disk,
-    /// say), or takes them again (`None`): a write, a purge
+    /// say), or takes them again (`None`): a write, a delete
     /// and a test write ([`EventStore::probe`])
     /// each fail with it, landing nothing. The faults still due wait.
     pub fn refuse_writes(&self, refusal: Option<StoreError>) {
@@ -362,7 +362,7 @@ impl<S> FaultyStore<S> {
     }
 
     /// Every stream read back from now with no events (`true`), or as it
-    /// is (`false`): what a stream purged mid-read can look like.
+    /// is (`false`): what a stream deleted mid-read can look like.
     pub fn hollow(&self, hollow: bool) {
         self.script().hollow = hollow;
     }
@@ -383,7 +383,7 @@ impl<S> FaultyStore<S> {
             .collect()
     }
 
-    /// Writes and purges tried.
+    /// Writes and deletes tried.
     pub fn attempts(&self) -> u32 {
         self.script().attempts
     }
@@ -730,23 +730,23 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
     }
 }
 
-/// The store underneath's purge, as faults allow, in every build: where
-/// purge is not enabled the store underneath refuses, and that refusal is
+/// The store underneath's delete, as faults allow, in every build: where
+/// delete is not enabled the store underneath refuses, and that refusal is
 /// answered.
-impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
-    async fn purge(
+impl<S: crate::Delete> crate::Delete for FaultyStore<S> {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        self.interleave(At::Purge);
+        self.interleave(At::Delete);
         let lost = judged(self.next_fault(), stream.to_cover(), expected)?;
-        let purged = self.inner.purge(stream, expected, meta, hearers).await?;
+        let deleted = self.inner.delete(stream, expected, meta, hearers).await?;
         match lost {
             true => Err(unavailable()),
-            false => Ok(purged),
+            false => Ok(deleted),
         }
     }
 }

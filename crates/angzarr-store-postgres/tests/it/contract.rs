@@ -5,7 +5,7 @@
 //! open never migrates: `migrations.rs` holds its refusal) and `migrate_to` (no
 //! migration of the set has a down), and `callers_time` (the server has a clock: `races.rs`
 //! holds the store to it). The sections of rows that others reach are in `underfoot.rs`,
-//! `races_purge` in `races.rs`.
+//! `races_delete` in `races.rs`.
 
 use crate::server::{pair, sharing, store};
 
@@ -37,16 +37,16 @@ sections!(store().await;
 sections!(pair().await; shared_handles shared_handles_read shared_handles_export);
 sections!(sharing().await; shared_handles_notify);
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 sections!(store().await;
-    purge read_one_handle_purge follow_purge list_streams_purge processed_purge
-    dead_letters_purge
+    delete read_one_handle_delete follow_delete list_streams_delete processed_delete
+    dead_letters_delete
 );
-#[cfg(feature = "purge")]
-sections!(pair().await; shared_handles_read_purge);
+#[cfg(feature = "delete")]
+sections!(pair().await; shared_handles_read_delete);
 
-#[cfg(not(feature = "purge"))]
-sections!(store().await; purge_not_enabled);
+#[cfg(not(feature = "delete"))]
+sections!(store().await; delete_not_enabled);
 
 /// The runtime's operational state.
 mod runtime {
@@ -59,6 +59,6 @@ mod runtime {
     runtime_sections!(store().await; export import follow counted counted_import);
     runtime_sections!(pair().await; shared_handles);
 
-    #[cfg(feature = "purge")]
-    runtime_sections!(store().await; counted_purge);
+    #[cfg(feature = "delete")]
+    runtime_sections!(store().await; counted_delete);
 }

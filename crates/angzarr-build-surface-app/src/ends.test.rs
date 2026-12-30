@@ -9,7 +9,7 @@ use angzarr_embedded::markup::{AsyncProjector as _, ProjectionContext, Received}
 use angzarr_embedded::testing::{Attended, block_on_ready};
 use angzarr_embedded::v1::{Cover, EventPage, MetaEvent, Sequence, Uuid, event_page, meta_event};
 use angzarr_embedded::{
-    Any, EventStore as _, Kernel, Policy as _, PositionKey, PositionStore as _, Purge as _,
+    Any, Delete as _, EventStore as _, Kernel, Policy as _, PositionKey, PositionStore as _,
     Registry, Settings, StreamRef, Write,
 };
 
@@ -136,8 +136,8 @@ impl Over {
         let stream = StreamRef::try_from(cover).unwrap();
         match self {
             Over::Deleted => {
-                let purged = store.purge(stream, next, &Default::default(), &[]).await;
-                purged.unwrap();
+                let deleted = store.delete(stream, next, &Default::default(), &[]).await;
+                deleted.unwrap();
             }
             Over::Ended => {
                 let kind = Some(meta_event::Kind::Ended(Default::default()));
@@ -214,11 +214,11 @@ impl OfPolicy {
 }
 
 /// Why (ruling 421, GEN-ANSWER-003, C-1317): what an author writes for a
-/// stream's delete is what the runtime calls when one is purged. Were the
+/// stream's delete is what the runtime calls when one is deleted. Were the
 /// generated policy not asked, the delete would be a dead letter that no code
 /// of the author's could ever cure.
 #[test]
-fn a_purged_stream_is_told_to_the_policys_own_function() {
+fn a_deleted_stream_is_told_to_the_policys_own_function() {
     let of = OfPolicy::over(Forgetful, Over::Deleted);
     assert_eq!(letters(&of.store), []);
     assert_eq!(of.position(), 2, "past the delete");
@@ -270,7 +270,7 @@ impl BuyInWalletPolicy for Settling {
 }
 
 /// Why (C-2280, C-1728): a policy tells another stream of a delete by a
-/// message. The mark that a purge leaves has no correlation, and a message
+/// message. The mark that a delete leaves has no correlation, and a message
 /// sent because of it was refused as malformed: the other stream was never
 /// told. It has the correlation of any message that was given none, its id.
 #[test]

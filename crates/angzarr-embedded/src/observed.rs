@@ -278,21 +278,21 @@ fn work(write: &Write<'_>) -> Landed {
     }
 }
 
-impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
-    async fn purge(
+impl<S: angzarr_ports::Delete> angzarr_ports::Delete for Observed<S> {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purge = self.store.purge(stream, expected, meta, hearers);
-        let purged = self.timed(OTHER, purge).await;
-        let landed = match &purged {
+        let delete = self.store.delete(stream, expected, meta, hearers);
+        let deleted = self.timed(OTHER, delete).await;
+        let landed = match &deleted {
             Ok(1..) => Landed::Work,
             _ => Landed::Nothing,
         };
-        self.landed(purged, landed)
+        self.landed(deleted, landed)
     }
 }
 

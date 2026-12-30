@@ -24,10 +24,9 @@ use angzarr_ports::contract::runtime_store as suite;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
-    FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, Purge, RuntimeStore,
-    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid, Write,
-    Written,
+    CommitNotify, CommitSignal, CommitWait, DeadLetterStore, Delete, EventStore, Export, ExportRow,
+    FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, RuntimeStore, Slice,
+    Store, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid, Write, Written,
 };
 
 /// What a [`Kept`] store gets wrong: one bug each.
@@ -106,8 +105,8 @@ enum Bug {
     WholeResumeLiftsAll,
     /// An imported letter counts no more.
     ImportForgetsCounts,
-    /// A purge lifts every suspension.
-    PurgeLifts,
+    /// A delete lifts every suspension.
+    DeleteLifts,
 }
 
 /// `MemoryStore`'s rows and a set of suspensions beside them: clones
@@ -337,16 +336,16 @@ impl DeadLetterStore for Kept {
     }
 }
 
-impl Purge for Kept {
-    async fn purge(
+impl Delete for Kept {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let deleted = self.events.purge(stream, expected, meta, hearers).await?;
-        if self.is(Bug::PurgeLifts) {
+        let deleted = self.events.delete(stream, expected, meta, hearers).await?;
+        if self.is(Bug::DeleteLifts) {
             self.suspensions.lock().unwrap().clear();
         }
         Ok(deleted)
@@ -774,14 +773,14 @@ fn the_counted_import_check_catches_letters_that_count_no_more() {
     );
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
-fn the_counted_purge_check_catches_a_deleted_stream_counted_or_a_purge_that_lifts() {
+fn the_counted_delete_check_catches_a_deleted_stream_counted_or_a_delete_that_lifts() {
     catches_runtime!(
-        a_purged_stream_counts_no_more_and_lifts_nothing,
+        a_deleted_stream_counts_no_more_and_lifts_nothing,
         kept,
         CountsFailures,
-        PurgeLifts,
+        DeleteLifts,
     );
 }
 
@@ -851,10 +850,10 @@ mod an_honest_store_passes_the_suite {
         use super::*;
         angzarr_ports::runtime_store_contract!(counted_import, #[tokio::test], kept(Bug::Honest));
     }
-    #[cfg(feature = "purge")]
-    mod counted_purge {
+    #[cfg(feature = "delete")]
+    mod counted_delete {
         use super::*;
-        angzarr_ports::runtime_store_contract!(counted_purge, #[tokio::test], kept(Bug::Honest));
+        angzarr_ports::runtime_store_contract!(counted_delete, #[tokio::test], kept(Bug::Honest));
     }
 }
 

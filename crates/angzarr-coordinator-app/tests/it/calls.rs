@@ -45,11 +45,11 @@ const NO_INGESTER_YET: Stands = Refused {
 
 /// A delete, by the build of the program: refused `with` this in the ordinary one.
 const fn deleted(with: &'static str) -> Stands {
-    match cfg!(feature = "purge") {
+    match cfg!(feature = "delete") {
         true => Works,
         false => Refused {
             with,
-            because: "only the build that purges removes anything (ruling 755)",
+            because: "only the build that deletes removes anything (ruling 755)",
         },
     }
 }
@@ -73,7 +73,7 @@ pub const CALLS: [(&str, Stands); 25] = [
     ("StreamAdminService.EndStream", Works),
     (
         "StreamAdminService.DeleteStream",
-        deleted("ANGZARR_REASON_PURGE_NOT_ENABLED"),
+        deleted("ANGZARR_REASON_DELETE_NOT_ENABLED"),
     ),
     ("SuspensionAdminService.SuspendStream", NOT_BUILT),
     ("SuspensionAdminService.SuspendAggregate", NOT_BUILT),
@@ -98,7 +98,7 @@ pub const SENT: [(&str, Stands); 3] = [
     ("a handler's fact", Works),
     (
         "a handler's delete",
-        deleted("ANGZARR_REASON_DELETES_NOT_ENABLED"),
+        deleted("ANGZARR_REASON_HANDLER_DELETES_NOT_ENABLED"),
     ),
 ];
 
@@ -116,7 +116,7 @@ fn specified() -> BTreeSet<String> {
     calls.collect()
 }
 
-/// Why: purging worked in one program and was missing in the sidecar, whose README claimed
+/// Why: deleting worked in one program and was missing in the sidecar, whose README claimed
 /// it, and nothing asked. A call that the specification gains is to be answered for here
 /// too, before anyone relies on it; and a row must not outlive its call.
 #[test]

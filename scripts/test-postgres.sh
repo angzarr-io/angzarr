@@ -34,7 +34,7 @@ address=$("$engine" port "$server" 5432)
 export ANGZARR_TEST_POSTGRES_PORT=${address##*:}
 
 echo "against $engine's postgres:16"
-for features in server server,purge; do
+for features in server server,delete; do
     gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
         --package angzarr-store-postgres --features "$features"
 done

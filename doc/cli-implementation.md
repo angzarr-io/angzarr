@@ -132,7 +132,7 @@ angzarr
 ├── dlq                                    # Dead letter queue
 │   ├── list
 │   ├── replay <id>
-│   └── purge [--older-than <duration>]
+│   └── delete [--older-than <duration>]
 │
 ├── repl [--domain <d>]                    # Interactive mode
 └── version                                # Version info
@@ -283,7 +283,7 @@ service MetaService {
   // DLQ operations
   rpc ListDlqItems (ListDlqRequest) returns (ListDlqResponse);
   rpc ReplayDlqItem (ReplayDlqRequest) returns (ReplayDlqResponse);
-  rpc PurgeDlq (PurgeDlqRequest) returns (PurgeDlqResponse);
+  rpc DeleteDlq (DeleteDlqRequest) returns (DeleteDlqResponse);
 }
 
 message EditionMetadata {
@@ -359,7 +359,7 @@ NOTE: Editions are implicit - no "create" needed. They come into existence on fi
 - [ ] `angzarr metrics`
 - [ ] `angzarr dlq list`
 - [ ] `angzarr dlq replay`
-- [ ] `angzarr dlq purge`
+- [ ] `angzarr dlq delete`
 
 #### 2.5 Topology Command
 
@@ -554,7 +554,7 @@ src/
 │   │   ├── status.rs              # system status
 │   │   ├── metrics.rs             # system metrics
 │   │   ├── topology.rs            # component graph
-│   │   ├── dlq.rs                 # list, replay, purge
+│   │   ├── dlq.rs                 # list, replay, delete
 │   │   └── schema.rs              # register, check-compat, upcaster
 │   │
 │   └── codegen/                   # Code generation (also library)

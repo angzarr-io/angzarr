@@ -131,14 +131,14 @@ mod rows_suspensions {
     angzarr_ports::store_contract!(rows_suspensions, #[tokio::test], Databases);
 }
 
-#[cfg(feature = "purge")]
-mod rows_purge {
+#[cfg(feature = "delete")]
+mod rows_delete {
     use super::*;
-    angzarr_ports::store_contract!(rows_purge, #[tokio::test], Databases);
+    angzarr_ports::store_contract!(rows_delete, #[tokio::test], Databases);
 }
 
-#[cfg(feature = "purge")]
-mod rows_list_streams_purge {
+#[cfg(feature = "delete")]
+mod rows_list_streams_delete {
     use super::*;
-    angzarr_ports::store_contract!(rows_list_streams_purge, #[tokio::test], Databases);
+    angzarr_ports::store_contract!(rows_list_streams_delete, #[tokio::test], Databases);
 }

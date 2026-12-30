@@ -75,7 +75,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^it compensates with its RecordHoldDecline fact, of which the deleted buy-in records nothing, which is logged and alerted, and no dead letter is written$",
         |w, _| {
-            unrecorded(w, ("buy-in", DECLINE), AngzarrReason::StreamPurged);
+            unrecorded(w, ("buy-in", DECLINE), AngzarrReason::StreamDeleted);
             assert!(is_gone(w, &buy_in(w)));
             assert_eq!(w.letters(), []);
             done()

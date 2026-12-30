@@ -1,11 +1,11 @@
 //! The deletes that a policy answers an event with (the bus's "Deletes that a
 //! handler sends"): last of the answer, and never beside a failure.
-#![cfg(feature = "purge")]
+#![cfg(feature = "delete")]
 
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
-use angzarr_ports::{tombstone, Cause, Purge as _};
+use angzarr_ports::{tombstone, Cause, Delete as _};
 use angzarr_proto_transport_distributed::v1::{
     delete_stream_response::Outcome, CatchUpOutcome, DeleteStreamResponse, Deleted,
     EndStreamRequest, EndStreamResponse, MovedOn, NoSuchStream, StreamAdminService,
@@ -67,7 +67,7 @@ async fn a_delete_goes_after_all_else_of_the_answer_and_names_its_event() {
     let desk = Arc::clone(&world.desk);
     let before = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&before);
-    world.store.before(At::Purge, move |_| {
+    world.store.before(At::Delete, move |_| {
         let reached = |of, n| desk.reached(&cover(of, n)).len();
         let all = [
             reached("stock", 7),
@@ -178,7 +178,7 @@ async fn a_delete_of_what_is_not_there_is_done() {
     (world
         .store
         .inner()
-        .purge(sref(&gone), 1, &Default::default(), &[])
+        .delete(sref(&gone), 1, &Default::default(), &[])
         .await)
         .expect("deleted");
     let left = held(&world, &gone);
@@ -204,8 +204,8 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
     let world = World::of([answering(move || {
         let store = held_by.get().expect("the world's");
         let meta = EventMeta::default();
-        let purged = store.purge(sref(&own), 1, &meta, &[]);
-        purged.ready().expect("deleted");
+        let deleted = store.delete(sref(&own), 1, &meta, &[]);
+        deleted.ready().expect("deleted");
         vec![deletes(to.clone())]
     })]);
     let _first = store.set(Arc::clone(&world.store));
@@ -254,8 +254,8 @@ async fn overtaken(
         }
         if how == Overtaken::Unheard {
             let meta = EventMeta::default();
-            let purged = store.purge(sref(&own), 1, &meta, &[]);
-            purged.ready().expect("deleted");
+            let deleted = store.delete(sref(&own), 1, &meta, &[]);
+            deleted.ready().expect("deleted");
         }
         answers()
     });
@@ -427,9 +427,9 @@ async fn no_delete_goes_while_the_store_cannot_say_whether_its_event_is_there() 
     })]);
     let _first = store.set(Arc::clone(&world.store));
     let at = Arc::new(Mutex::new(Vec::new()));
-    let purged_at = Arc::clone(&at);
-    (world.store).before(At::Purge, move |_| {
-        purged_at.lock().unwrap().push(*calls.lock().unwrap());
+    let deleted_at = Arc::clone(&at);
+    (world.store).before(At::Delete, move |_| {
+        deleted_at.lock().unwrap().push(*calls.lock().unwrap());
     });
     world.records("stock", 8, 5).await;
     let live = world.started().await;
@@ -452,8 +452,8 @@ async fn a_delete_answered_to_a_delete_goes() {
     world.records("order", 1, 10).await;
     let order = cover("order", 1);
     let meta = EventMeta::default();
-    let purged = world.store.purge(sref(&order), 1, &meta, &[]);
-    purged.ready().expect("deleted");
+    let deleted = world.store.delete(sref(&order), 1, &meta, &[]);
+    deleted.ready().expect("deleted");
     let live = world.started().await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
     live.quiet().await;
@@ -494,7 +494,7 @@ async fn after_a_crash_between_the_delete_and_the_position_the_handler_is_told_o
     let store = Arc::clone(&world.store);
     let writes = Arc::new(tokio::sync::Notify::new());
     let told = Arc::clone(&writes);
-    world.store.before(At::Purge, move |_| {
+    world.store.before(At::Delete, move |_| {
         let medium = Arc::clone(&store);
         // The delete lands, and nothing after it: the position is the next.
         store.before(At::Write, move |_| {
@@ -530,7 +530,7 @@ async fn an_event_recorded_meanwhile_goes_with_the_others() {
     world.records("stock", 7, 1).await;
     let late = held(&world, &stock).remove(0);
     let meant = stock.clone();
-    world.store.before(At::Purge, move |store| {
+    world.store.before(At::Delete, move |store| {
         let late = [EventPage {
             sequence: Some(Sequence::at(1)),
             ..late
@@ -564,9 +564,9 @@ async fn a_stream_that_another_copy_deleted_meanwhile_is_deleted() {
         ..EventMeta::default()
     };
     let theirs = others.clone();
-    world.store.before(At::Purge, move |store| {
+    world.store.before(At::Delete, move |store| {
         store
-            .purge(sref(&meant), 1, &theirs, &[])
+            .delete(sref(&meant), 1, &theirs, &[])
             .ready()
             .expect("deleted");
     });
@@ -590,7 +590,7 @@ async fn a_delete_whose_answer_was_lost_is_done() {
     let store = Arc::clone(&world.store);
     world
         .store
-        .before(At::Purge, move |_| store.fail([Fault::LandsThenFails]));
+        .before(At::Delete, move |_| store.fail([Fault::LandsThenFails]));
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert!(is_gone(&world, &stock));
@@ -610,7 +610,7 @@ async fn an_event_that_went_with_its_stream_leaves_no_letter() {
     let store = Arc::clone(&world.store);
     world
         .store
-        .before(At::Purge, move |_| store.fail([Fault::LandsThenFails]));
+        .before(At::Delete, move |_| store.fail([Fault::LandsThenFails]));
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert!(is_gone(&world, &own));
@@ -678,8 +678,8 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
     let handler_result::Outcome::Failed(why) = told else {
         panic!("it had not the events: {told:?}");
     };
-    let purged = AngzarrReason::StreamPurged.as_str_name();
-    assert_eq!(why.code, purged);
+    let deleted = AngzarrReason::StreamDeleted.as_str_name();
+    assert_eq!(why.code, deleted);
     live.quiet().await;
     world
 }
@@ -817,7 +817,7 @@ mod on_sqlite {
             } else {
                 let meta = EventMeta::default();
                 theirs
-                    .purge(at, 1, &meta, &[])
+                    .delete(at, 1, &meta, &[])
                     .await
                     .map(drop)
                     .expect("deleted");
@@ -875,11 +875,11 @@ mod on_sqlite {
         let to = stock.clone();
         let world = World::of([answering(move || vec![deletes(to.clone())])]);
         world.records_in(&*store, ("stock", 8), 5).await;
-        store.before(At::Purge, another_process(&file, stock.clone(), true));
+        store.before(At::Delete, another_process(&file, stock.clone(), true));
         let live = world.started_over(&store).await;
         world.records_in(&*store, ("order", 1), 10).await;
         live.quiet().await;
-        assert!(store.ran(At::Purge), "it came between");
+        assert!(store.ran(At::Delete), "it came between");
         let [mark] = &stored(&store, &stock).await[..] else {
             panic!("the mark alone");
         };
@@ -903,8 +903,8 @@ mod on_sqlite {
         let refused = world.kernel.handle_any(&*store, book, when).await;
         let refused = refused.expect_err("the stream is deleted");
         assert!(store.ran(At::Write), "it came between");
-        let purged = AngzarrReason::StreamPurged.as_str_name();
-        assert!(format!("{refused:?}").contains(purged), "{refused:?}");
+        let deleted = AngzarrReason::StreamDeleted.as_str_name();
+        assert!(format!("{refused:?}").contains(deleted), "{refused:?}");
         let [mark] = &stored(&store, &order).await[..] else {
             panic!("the mark alone");
         };
@@ -1108,7 +1108,7 @@ async fn a_delete_whose_target_is_away_waits_with_no_dead_letter() {
 #[tokio::test(start_paused = true)]
 async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
     let cannot = CodedError {
-        key: AngzarrReason::PurgeNotEnabled.as_str_name().to_string(),
+        key: AngzarrReason::DeleteNotEnabled.as_str_name().to_string(),
         code: Code::FailedPrecondition,
         ..away()
     };

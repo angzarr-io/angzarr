@@ -130,10 +130,10 @@ async fn an_entry_is_there_when_the_file_is_opened_again() {
 /// S13 (STORE-DELETE-001, C-1548). Why: SQLite keeps a foreign key only on a connection
 /// that says so, and a host makes its own: a store that left the entries of a deleted stream
 /// to one would leave them there, for events that are gone.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
-async fn a_purge_takes_the_entries_on_a_connection_that_keeps_no_foreign_key() {
-    use angzarr_ports::{Export as _, ExportRow, Purge as _};
+async fn a_delete_takes_the_entries_on_a_connection_that_keeps_no_foreign_key() {
+    use angzarr_ports::{Delete as _, Export as _, ExportRow};
     let path = database();
     open(&path).await.unwrap().close().await.unwrap();
     let pool = || async {
@@ -163,7 +163,7 @@ async fn a_purge_takes_the_entries_on_a_connection_that_keeps_no_foreign_key() {
     store.write(heard(write, &[A])).await.unwrap();
     assert_eq!(entries().await, [0, 1, 2]);
     store
-        .purge(s, 3, &angzarr_ports::contract::deleting(), &[A])
+        .delete(s, 3, &angzarr_ports::contract::deleting(), &[A])
         .await
         .unwrap();
     assert_eq!(entries().await, [3]);
@@ -202,11 +202,11 @@ async fn an_entry_keeps_when_its_event_was_recorded() {
         }
         let expected = [Some(nanos(&pages[0])), None, Some(nanos(&pages[2]))];
         assert_eq!(times(&path).await, expected, "imported: {imports}");
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         {
             use angzarr_ports::contract::deleting;
-            let purged = angzarr_ports::Purge::purge(&store, s, 3, &deleting(), &[A]).await;
-            assert_eq!(purged, Ok(3));
+            let deleted = angzarr_ports::Delete::delete(&store, s, 3, &deleting(), &[A]).await;
+            assert_eq!(deleted, Ok(3));
             let tombstone = angzarr_ports::tombstone::page(3, deleting());
             assert_eq!(times(&path).await, [Some(nanos(&tombstone))]);
         }

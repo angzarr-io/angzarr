@@ -250,7 +250,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^one dead letter holds the "ContractExpired" event, an alert is raised, and the order keeps its events$"#,
         |w, _| {
-            the_events_letter(w, EXPIRED, "ANGZARR_REASON_PURGE_NOT_ENABLED");
+            the_events_letter(w, EXPIRED, "ANGZARR_REASON_DELETE_NOT_ENABLED");
             assert!(!w.alerts().is_empty(), "an alert");
             assert_eq!(w.position(&last_policy(w).name, &customer(w)), 0);
             let order = w.order();

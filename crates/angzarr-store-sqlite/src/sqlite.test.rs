@@ -3,7 +3,7 @@
 //! behave alike over either; then what is particular to a store on a file:
 //! opening, WAL, migrations (an existing database's included), dead
 //! letters on a file, integrity,
-//! damage, purges and reads racing writers, change tokens, and `Send`.
+//! damage, deletes and reads racing writers, change tokens, and `Send`.
 //! There is no store-wide position (decision 14.35): ordering is per
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
@@ -16,7 +16,7 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
     append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
-use angzarr_ports::Purge;
+use angzarr_ports::Delete;
 use angzarr_ports::{
     Arg, Cause, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations,
     PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
@@ -120,24 +120,24 @@ async fn two_writes_in_flight_on_a_file_land_one() {
     .await;
 }
 
-#[cfg(feature = "purge")]
-mod purge {
+#[cfg(feature = "delete")]
+mod delete {
     use super::*;
     angzarr_ports::store_contract!(
-        purge,
+        delete,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
 }
 
-/// Without the `purge` feature the store refuses every purge and keeps the
+/// Without the `delete` feature the store refuses every delete and keeps the
 /// stream (the owner's rule: the port is visible, no code that
 /// removes history ships).
-#[cfg(not(feature = "purge"))]
-mod purge_not_enabled {
+#[cfg(not(feature = "delete"))]
+mod delete_not_enabled {
     use super::*;
     angzarr_ports::store_contract!(
-        purge_not_enabled,
+        delete_not_enabled,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -158,21 +158,21 @@ mod read_one_handle {
     );
 }
 
-#[cfg(feature = "purge")]
-mod read_one_handle_purge {
+#[cfg(feature = "delete")]
+mod read_one_handle_delete {
     use super::*;
     angzarr_ports::store_contract!(
-        read_one_handle_purge,
+        read_one_handle_delete,
         #[tokio::test],
         open(&database()).await.unwrap()
     );
 }
 
-#[cfg(feature = "purge")]
-mod shared_handles_read_purge {
+#[cfg(feature = "delete")]
+mod shared_handles_read_delete {
     use super::*;
     angzarr_ports::store_contract!(
-        shared_handles_read_purge,
+        shared_handles_read_delete,
         #[tokio::test],
         pair(&database()).await
     );
@@ -210,11 +210,11 @@ mod list_streams {
     );
 }
 
-#[cfg(feature = "purge")]
-mod list_streams_purge {
+#[cfg(feature = "delete")]
+mod list_streams_delete {
     use super::*;
     angzarr_ports::store_contract!(
-        list_streams_purge,
+        list_streams_delete,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -229,11 +229,11 @@ mod processed {
     );
 }
 
-#[cfg(feature = "purge")]
-mod processed_purge {
+#[cfg(feature = "delete")]
+mod processed_delete {
     use super::*;
     angzarr_ports::store_contract!(
-        processed_purge,
+        processed_delete,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -257,11 +257,11 @@ mod dead_letters_watch {
     );
 }
 
-#[cfg(feature = "purge")]
-mod dead_letters_purge {
+#[cfg(feature = "delete")]
+mod dead_letters_delete {
     use super::*;
     angzarr_ports::store_contract!(
-        dead_letters_purge,
+        dead_letters_delete,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -281,10 +281,10 @@ mod shared_handles_export {
     angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair(&database()).await);
 }
 
-#[cfg(feature = "purge")]
-mod export_purge {
+#[cfg(feature = "delete")]
+mod export_delete {
     use super::*;
-    angzarr_ports::store_contract!(export_purge, #[tokio::test], open_in_memory().await.unwrap());
+    angzarr_ports::store_contract!(export_delete, #[tokio::test], open_in_memory().await.unwrap());
 }
 
 mod export_dead_letters {
@@ -365,10 +365,10 @@ mod follow {
     angzarr_ports::store_contract!(follow, #[tokio::test], open_in_memory().await.unwrap());
 }
 
-#[cfg(feature = "purge")]
-mod follow_purge {
+#[cfg(feature = "delete")]
+mod follow_delete {
     use super::*;
-    angzarr_ports::store_contract!(follow_purge, #[tokio::test], open_in_memory().await.unwrap());
+    angzarr_ports::store_contract!(follow_delete, #[tokio::test], open_in_memory().await.unwrap());
 }
 
 mod follow_letters {
@@ -431,9 +431,9 @@ async fn a_commit_wakes_only_the_followers_of_its_connections() {
     assert!(resolved(&mut on_b), "its own connections' commit");
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Why: every kind of commit is pushed, not only a step's write: a
-/// snapshot, a purge, each wakes a wait armed before it.
+/// snapshot, a delete, each wakes a wait armed before it.
 #[tokio::test]
 async fn every_kind_of_commit_is_pushed() {
     let store = open_in_memory().await.unwrap();
@@ -443,12 +443,12 @@ async fn every_kind_of_commit_is_pushed() {
     put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     assert!(resolved(&mut wait), "a snapshot");
     let mut wait = store.next_commit();
-    store.purge(s, 1, &Default::default(), &[]).await.unwrap();
-    assert!(resolved(&mut wait), "a purge");
+    store.delete(s, 1, &Default::default(), &[]).await.unwrap();
+    assert!(resolved(&mut wait), "a delete");
     let mut wait = store.next_commit();
     assert!(
-        store.purge(s, 7, &Default::default(), &[]).await.is_err(),
-        "a stale purge is refused"
+        store.delete(s, 7, &Default::default(), &[]).await.is_err(),
+        "a stale delete is refused"
     );
     assert!(!resolved(&mut wait), "and pushes nothing");
 }
@@ -2312,15 +2312,15 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
     drop(store);
 }
 
-// ------------------------------------------------------------------ purge
+// ------------------------------------------------------------------ delete
 
-/// Why: where purge is not enabled the refusal is the build's, decided
-/// before the store is reached: a purge sends SQLite no statement at all
+/// Why: where delete is not enabled the refusal is the build's, decided
+/// before the store is reached: a delete sends SQLite no statement at all
 /// (no transaction begun, no head read), so no code path that could remove
 /// history runs, whatever the stream holds.
-#[cfg(not(feature = "purge"))]
+#[cfg(not(feature = "delete"))]
 #[tokio::test]
-async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
+async fn a_delete_where_it_is_not_enabled_sends_no_statement() {
     let store = open_in_memory().await.unwrap();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
@@ -2328,8 +2328,8 @@ async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
         .unwrap();
     let before = store.round_trips();
     assert_eq!(
-        store.purge(s, 2, &Default::default(), &[]).await,
-        Err(StoreError::PurgeNotEnabled)
+        store.delete(s, 2, &Default::default(), &[]).await,
+        Err(StoreError::DeleteNotEnabled)
     );
     assert_eq!(store.round_trips(), before, "no statement sent");
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
@@ -2357,7 +2357,7 @@ async fn impatient(path: &Path) -> SqliteStore {
 // ------------------------------------------------------- reading at once
 
 /// `slice`, read from 0, holds together: its pages reach the head it
-/// names (a purged stream's earlier events are gone: its pages run on
+/// names (a deleted stream's earlier events are gone: its pages run on
 /// from its latest tombstone), and its last `recorded_at` is its last
 /// page's.
 fn holds_together(slice: &Slice) {
@@ -2398,15 +2398,15 @@ where
     drop(reader);
 }
 
-#[cfg(feature = "purge")]
-/// A read on its own is one moment: a purge committing between its
+#[cfg(feature = "delete")]
+/// A read on its own is one moment: a delete committing between its
 /// statements is not seen, so it never answers a stream of some length
 /// holding fewer pages. (Reworked: the old test forced the interleaving
 /// through a hook in a private runner the ports give no way to reach; here
-/// another handle purges and refills the stream on its own task throughout
+/// another handle deletes and refills the stream on its own task throughout
 /// the reads.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
+async fn a_read_outside_a_unit_is_one_moment_across_a_delete() {
     let path = database();
     drop(open(&path).await.unwrap());
     read_while_churning(&path, |writer| async move {
@@ -2420,7 +2420,7 @@ async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
             .await
             .unwrap();
             writer
-                .purge(stream(1), head + 2, &Default::default(), &[])
+                .delete(stream(1), head + 2, &Default::default(), &[])
                 .await
                 .unwrap();
         }
@@ -2469,7 +2469,7 @@ async fn read_only_store(path: &Path) -> SqliteStore {
     open_existing(path).await.unwrap().unwrap()
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// The ports' read-unit checks on a file, the reader opened to write or
 /// only to read.
 mod read_on_file {
@@ -2482,12 +2482,12 @@ mod read_on_file {
         on_file(writable, checks::a_read_unit_sees_the_store_as_it_began).await;
     }
 
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     #[tokio::test]
-    async fn a_read_unit_keeps_a_stream_purged_after_it_began() {
+    async fn a_read_unit_keeps_a_stream_deleted_after_it_began() {
         on_file(
             writable,
-            checks::a_read_unit_keeps_a_stream_purged_after_it_began,
+            checks::a_read_unit_keeps_a_stream_deleted_after_it_began,
         )
         .await;
     }
@@ -2501,12 +2501,12 @@ mod read_on_file {
         .await;
     }
 
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     #[tokio::test]
-    async fn a_read_unit_on_a_read_only_store_keeps_a_stream_purged_after_it_began() {
+    async fn a_read_unit_on_a_read_only_store_keeps_a_stream_deleted_after_it_began() {
         on_file(
             read_only_store,
-            checks::a_read_unit_keeps_a_stream_purged_after_it_began,
+            checks::a_read_unit_keeps_a_stream_deleted_after_it_began,
         )
         .await;
     }
@@ -2521,7 +2521,7 @@ mod read_on_file {
     }
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn a_writer_waits_on_no_open_read_unit() {
     // The writer waits on no lock at all: had the read unit taken the
@@ -2535,7 +2535,7 @@ async fn a_writer_waits_on_no_open_read_unit() {
         let mut first = writable_reader.begin_read().await.unwrap();
         let mut second = read_only_reader.begin_read().await.unwrap();
         assert_eq!(append(&hasty, s, 0, &[page(0, 1)]).await, Ok(1));
-        assert_eq!(hasty.purge(s, 1, &Default::default(), &[]).await, Ok(1));
+        assert_eq!(hasty.delete(s, 1, &Default::default(), &[]).await, Ok(1));
         assert_eq!(first.covers("tasks").await, Ok(vec![]));
         assert_eq!(second.read(s, 0, None).await, Ok(Slice::default()));
     }
@@ -2636,12 +2636,12 @@ async fn a_change_token_changes_when_a_snapshot_is_written() {
     assert_ne!(store.change_token().await, Ok(before));
 }
 
-// ------------------------------------------------------------ purge_snapshots
+// ------------------------------------------------------------ delete_snapshots
 
 /// Why: snapshots are a cache a build may need to drop whole; what they
 /// cache (events, positions) is the record and must survive.
 #[tokio::test]
-async fn purging_snapshots_removes_every_one_and_counts_them() {
+async fn deleting_snapshots_removes_every_one_and_counts_them() {
     let store = open_in_memory().await.unwrap();
     for n in 1..=3 {
         append(&store, stream(n), 0, &[page(0, n)]).await.unwrap();
@@ -2654,28 +2654,28 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
         stream: stream(1),
     };
     let kept = store.read(stream(1), 0, None).await.unwrap();
-    assert_eq!(store.purge_snapshots().await, Ok(3));
+    assert_eq!(store.delete_snapshots().await, Ok(3));
     for n in 1..=3 {
         assert_eq!(store.read_snapshot(stream(n)).await, Ok(None), "stream {n}");
         assert_eq!(store.head(stream(n)).await.map(|h| h.next_sequence), Ok(1));
     }
     assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
     assert_eq!(store.position(key).await, Ok(0), "positions");
-    assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
+    assert_eq!(store.delete_snapshots().await, Ok(0), "nothing left");
 }
 
 #[tokio::test]
-async fn purging_an_empty_snapshot_table_removes_none() {
+async fn deleting_an_empty_snapshot_table_removes_none() {
     let store = open_in_memory().await.unwrap();
-    assert_eq!(store.purge_snapshots().await, Ok(0));
+    assert_eq!(store.delete_snapshots().await, Ok(0));
 }
 
 #[tokio::test]
-async fn a_stream_snapshots_again_after_a_purge() {
+async fn a_stream_snapshots_again_after_a_delete() {
     let store = open_in_memory().await.unwrap();
     let kept = snapshot(0, "v1");
     put_snapshot(&store, stream(1), &kept).await.unwrap();
-    store.purge_snapshots().await.unwrap();
+    store.delete_snapshots().await.unwrap();
     put_snapshot(&store, stream(1), &kept).await.unwrap();
     assert_eq!(store.read_snapshot(stream(1)).await, Ok(Some(kept)));
 }
@@ -2700,12 +2700,12 @@ fn every_open_is_a_send_future() {
     }));
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
-fn every_purge_is_a_send_future() {
+fn every_delete_is_a_send_future() {
     drop(send(async {
         let store = open_in_memory().await?;
-        store.purge(stream(1), 0, &Default::default(), &[]).await
+        store.delete(stream(1), 0, &Default::default(), &[]).await
     }));
 }
 

@@ -39,7 +39,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::{self, Report, Stop};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{
-    Backoff, DeadLetterStore, Kernel, LetterId, Observed, Purge, Store, StoreError, Telling, Time,
+    Backoff, DeadLetterStore, Delete, Kernel, LetterId, Observed, Store, StoreError, Telling, Time,
     TimeLimit, Timestamp,
 };
 use angzarr_proto::v1::AngzarrReason;
@@ -55,7 +55,7 @@ pub(crate) struct PutBackAfter<S> {
 
 impl<S> PutBackAfter<S>
 where
-    S: Store + Purge + DeadLetterStore + Send + Sync + 'static,
+    S: Store + Delete + DeadLetterStore + Send + Sync + 'static,
 {
     pub(crate) fn new(age: Duration) -> PutBackAfter<S> {
         PutBackAfter {
@@ -186,7 +186,7 @@ enum Turn {
 
 impl<S> ByAge<S>
 where
-    S: Store + Purge + DeadLetterStore + Send + Sync + 'static,
+    S: Store + Delete + DeadLetterStore + Send + Sync + 'static,
 {
     async fn until(self, stopped: Stop) {
         tokio::select! {

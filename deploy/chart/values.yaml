@@ -106,13 +106,13 @@ coordinator:
   image: ghcr.io/angzarr-io/angzarr-coordinator
   # v<this chart's version> unless said.
   tag: ""
-  # true: the image <image>-purge, which deletes streams for good when it is asked. The
+  # true: the image <image>-delete, which deletes streams for good when it is asked. The
   # ordinary one refuses every delete, and keeps all history; it starts no policy or
   # reactor that declares deletes, whose pod is then not ready and says so in its log.
   #
   # WARNING: no port asks who calls. With this image, whoever reaches a coordinator can
   # remove history for good: on port 50052 by an operator's request, and on port 50051,
-  # where a handler's delete goes, so whoever may send an aggregate commands can purge
+  # where a handler's delete goes, so whoever may send an aggregate commands can delete
   # its streams too. Close both with a NetworkPolicy, which the cluster's network has to
   # enforce, in the release's namespace. Let port 50051 be reached by the release's own
   # pods, and by those of yours that send commands; and 50052 by an operator's alone:
@@ -135,7 +135,7 @@ coordinator:
   # them run `VACUUM FULL events, snapshots, dead_letters;` on the component's database,
   # which holds the component up meanwhile, and wait until the write-ahead log, its
   # archive and the older backups have been replaced. A plain VACUUM may leave some.
-  purge: false
+  delete: false
   # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one.
   env: []
   resources:

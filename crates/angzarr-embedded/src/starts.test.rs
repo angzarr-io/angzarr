@@ -1034,7 +1034,7 @@ async fn with_one_left_behind() -> (World, One, One) {
     };
     let ledger = StreamRef::try_from(&ledger).expect("a stream");
     let meta = Default::default();
-    let deleted = angzarr_ports::Purge::purge(&world.store, ledger, 1, &meta, &[]);
+    let deleted = angzarr_ports::Delete::delete(&world.store, ledger, 1, &meta, &[]);
     deleted.await.expect("deleted");
     world.commits(2).await;
     one.brought(1).await;

@@ -146,10 +146,10 @@ can send it commands (port 50051) and end streams (port 50052).
 **Deleting streams takes another image.** The coordinator's ordinary image,
 `angzarr-coordinator`, refuses every delete and keeps all history; a policy or a reactor
 that declares deletes is not started by it: its pod is not ready, and the log says why.
-`angzarr-coordinator-purge`, which `coordinator.purge: true` picks in the
+`angzarr-coordinator-delete`, which `coordinator.delete: true` picks in the
 chart, deletes for good. With it, **whoever reaches either port can remove history**: port
 50052 takes an operator's delete, and port 50051 a handler's, so whoever may send an
-aggregate commands can purge its streams too. `deploy/chart/values.yaml` says how a
+aggregate commands can delete its streams too. `deploy/chart/values.yaml` says how a
 NetworkPolicy closes the ports.
 
 **A program that hangs is restarted**, by Kubernetes, which hears it from the program's

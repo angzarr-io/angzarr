@@ -12,7 +12,7 @@ helm.sh/chart: {{ .root.Chart.Name }}-{{ .root.Chart.Version }}
 {{- end }}
 
 {{- define "angzarr.coordinatorImage" -}}
-{{ .Values.coordinator.image }}{{ if .Values.coordinator.purge }}-purge{{ end }}:{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
+{{ .Values.coordinator.image }}{{ if .Values.coordinator.delete }}-delete{{ end }}:{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
 {{- end }}
 
 {{/* Whether this run updates the databases: true, or empty. */}}

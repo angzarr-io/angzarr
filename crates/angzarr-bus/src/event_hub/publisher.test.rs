@@ -11,7 +11,7 @@ use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::time::Inert;
 use angzarr_ports::trace::{self, TraceContext};
-use angzarr_ports::{EventStore, Hearer, Purge as _, Time, Touched, Write};
+use angzarr_ports::{Delete as _, EventStore, Hearer, Time, Touched, Write};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
@@ -720,7 +720,7 @@ fn deleted(store: &Store, root: u8) -> Touched {
     }];
     let head = now(EventStore::head(store, stream.at())).expect("read");
     let (head, meta) = (head.next_sequence, Default::default());
-    now(store.purge(stream.at(), head, &meta, &hearers)).expect("deleted");
+    now(store.delete(stream.at(), head, &meta, &hearers)).expect("deleted");
     let mark = angzarr_ports::tombstone::page(head, meta);
     Touched::wrote(ledger(root), &[mark])
 }

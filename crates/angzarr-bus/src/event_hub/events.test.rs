@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::Purge as _;
+use angzarr_ports::Delete as _;
 
 use super::*;
 use crate::event_hub::fixture::{append_to, key, now};
 
 /// Why: what was read before must never stand in for the store: an event that a
-/// purge deleted is gone however recently it was read, and a second handler of
+/// delete removed is gone however recently it was read, and a second handler of
 /// the same events is given the tombstone alone.
 #[test]
 fn an_event_deleted_after_it_was_read_is_not_handed_from_memory() {
@@ -24,7 +24,7 @@ fn an_event_deleted_after_it_was_read_is_not_handed_from_memory() {
     };
     assert_eq!(handed(), [0, 1], "read");
 
-    now(store.purge(key.at(), 2, &Default::default(), &[])).expect("purged");
+    now(store.delete(key.at(), 2, &Default::default(), &[])).expect("deleted");
 
     assert_eq!(handed(), [2], "the tombstone, read from the store");
 }

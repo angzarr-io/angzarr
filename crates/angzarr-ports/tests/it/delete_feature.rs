@@ -1,8 +1,8 @@
-//! The `purge` feature: PURGING happens only with it; the port is in every
+//! The `delete` feature: DELETING happens only with it; the port is in every
 //! build, and without the feature every store here refuses it
-//! (`StoreError::PurgeNotEnabled`, the suite's `purge_not_enabled`
+//! (`StoreError::DeleteNotEnabled`, the suite's `delete_not_enabled`
 //! section). READING a tombstone is in every build, so a default build
-//! folds a store an older or a purge build wrote.
+//! folds a store an older or a delete build wrote.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -15,11 +15,11 @@ use angzarr_ports::{tombstone, EventStore};
 /// a caller written against the port compiles in either flavour, and a
 /// store that dropped its implementation from one flavour fails here.
 #[test]
-fn every_build_offers_the_purge_port() {
-    fn purges<T: angzarr_ports::Purge>() {}
-    purges::<MemoryStore>();
-    purges::<std::sync::Arc<MemoryStore>>();
-    purges::<angzarr_ports::faulty::FaultyStore<MemoryStore>>();
+fn every_build_offers_the_delete_port() {
+    fn deletes<T: angzarr_ports::Delete>() {}
+    deletes::<MemoryStore>();
+    deletes::<std::sync::Arc<MemoryStore>>();
+    deletes::<angzarr_ports::faulty::FaultyStore<MemoryStore>>();
 }
 
 #[tokio::test]

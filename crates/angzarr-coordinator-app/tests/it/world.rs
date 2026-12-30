@@ -30,7 +30,7 @@ const COMPONENTS: [(&str, &str); 4] = [
 /// Whether the coordinators here can run `component`: the policy declares deletes, which
 /// the ordinary program makes none of (ruling 762).
 fn runs(component: &str) -> bool {
-    cfg!(feature = "purge") || component != "policy-order-stock"
+    cfg!(feature = "delete") || component != "policy-order-stock"
 }
 
 /// The broker, which a test can stop and start where it was.

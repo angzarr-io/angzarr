@@ -321,7 +321,7 @@ impl<D: Aggregate> Stream<D> {
     fn fold(&mut self, pages: &[EventPage], registry: &Registry) -> Result<(), KernelError> {
         Self::registered(registry)?;
         for (index, page) in pages.iter().enumerate() {
-            // A tombstone (a purge's) closes the stream: what was folded
+            // A tombstone (a delete's) closes the stream: what was folded
             // before it is gone and the state is the factory's again,
             // before the next event; business code never sees it. It may
             // stand above the sequence folded so far (the events it

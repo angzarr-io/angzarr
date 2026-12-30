@@ -61,7 +61,7 @@
 //! do not fire, and none can be set again, as a deleted stream takes nothing more.
 //! A policy's `ArmAlarm` for it is then not set, and the policy goes on as if it
 //! were: no failure and no dead letter, only an error in the log, under
-//! `angzarr_embedded::command`, with the reason `ANGZARR_REASON_STREAM_PURGED`.
+//! `angzarr_embedded::command`, with the reason `ANGZARR_REASON_STREAM_DELETED`.
 //!
 //! # An application's protos
 //!

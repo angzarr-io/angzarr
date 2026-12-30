@@ -587,17 +587,17 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
 }
 
 /// The account's three events deleted.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 fn deleted(store: &MemoryStore) {
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
     let meta = crate::v1::EventMeta::default();
-    let purged = angzarr_ports::Purge::purge(store, stream, 3, &meta, &[]);
-    crate::testing::block_on_ready(purged).expect("deleted");
+    let deleted = angzarr_ports::Delete::delete(store, stream, 3, &meta, &[]);
+    crate::testing::block_on_ready(deleted).expect("deleted");
 }
 
 /// That `told` says of `letter` that there is none such.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[track_caller]
 fn assert_gone(told: Result<ReplayedDeadLetter, CodedError>, letter: &Letter) {
     let told = [told.expect("answered")];
@@ -611,7 +611,7 @@ fn assert_gone(told: Result<ReplayedDeadLetter, CodedError>, letter: &Letter) {
 /// handle, and its handler is given the delete alone. Told as handled, an
 /// operator believes in a payment that was never booked; told with the reason
 /// for which the handler failed on the delete, he mends another failure.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_letter_whose_event_was_deleted_meanwhile_is_not_told_as_handled() {
     for fails_on_the_delete in [false, true] {
@@ -629,7 +629,7 @@ async fn a_letter_whose_event_was_deleted_meanwhile_is_not_told_as_handled() {
 
 /// Why: handling an event may be what has its stream deleted. It was handled
 /// all the same, though nothing of it is left when that is looked up.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_letter_whose_event_was_deleted_once_handled_is_told_as_handled() {
     let (view, world, letter) = failed_once([]).await;

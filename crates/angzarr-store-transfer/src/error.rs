@@ -165,7 +165,7 @@ pub(crate) fn samples() -> Vec<ExportError> {
         place: "3".to_string(),
     };
     vec![
-        ExportError::Store(StoreError::PurgeNotEnabled),
+        ExportError::Store(StoreError::DeleteNotEnabled),
         ExportError::LedgerNotTheBuilds {
             applied: "1,2".to_string(),
             build: "1,2,3".to_string(),
@@ -371,7 +371,7 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
             applied: "1".to_string(),
             build: "1,2".to_string(),
         },
-        ImportError::Store(StoreError::PurgeNotEnabled),
+        ImportError::Store(StoreError::DeleteNotEnabled),
         ImportError::Store(StoreError::ImportTargetNotEmpty),
         ImportError::MissingDescriptor {
             message: "io.angzarr.v1.Cover".to_string(),

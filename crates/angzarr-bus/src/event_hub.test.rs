@@ -303,7 +303,7 @@ fn an_event_told_of_that_nothing_follows_is_waited_for_and_no_damage() {
 }
 
 /// Why: an event lost from the middle of a stream, with later ones there. It
-/// is what the gap a purge leaves looks like, and is none: what is before it
+/// is what the gap a delete leaves looks like, and is none: what is before it
 /// is handed, and nothing after it.
 #[test]
 fn an_event_missing_in_the_middle_is_never_skipped() {
@@ -318,13 +318,13 @@ fn an_event_missing_in_the_middle_is_never_skipped() {
     assert_eq!(world.disk.position(1), 2);
 }
 
-/// Why: a purge deletes a stream's events and leaves its tombstone at the
+/// Why: a delete removes a stream's events and leaves its tombstone at the
 /// next sequence. To a handler behind it that is no hole: the tombstone is
 /// its next event, whatever was deleted before it, and what follows it runs
 /// on.
 #[test]
-fn a_purged_stream_goes_on_from_its_tombstone() {
-    use angzarr_ports::Purge as _;
+fn a_deleted_stream_goes_on_from_its_tombstone() {
+    use angzarr_ports::Delete as _;
     let mut world = World::new();
     world.disk.commit(1, 200);
     world.disk.put(1, 3);
@@ -332,8 +332,8 @@ fn a_purged_stream_goes_on_from_its_tombstone() {
     now(world
         .disk
         .plain()
-        .purge(key(1).at(), 200, &Default::default(), &[]))
-    .expect("purged");
+        .delete(key(1).at(), 200, &Default::default(), &[]))
+    .expect("deleted");
     world.disk.commit(1, 1);
     world.run();
     assert_eq!(world.ledger.books_of(1), [events(200, 202)]);

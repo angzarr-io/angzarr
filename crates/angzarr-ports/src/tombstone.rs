@@ -1,6 +1,6 @@
-//! The tombstone: what a purge leaves of a stream.
+//! The tombstone: what a delete leaves of a stream.
 //!
-//! A purge deletes a stream's events but keeps the stream. It appends ONE
+//! A delete removes a stream's events but keeps the stream. It appends ONE
 //! event, [`StreamDeleted`], at the stream's next sequence, so sequence
 //! numbers never restart. The root is spent: a coordinator refuses every later
 //! command and fact to it. A stream is

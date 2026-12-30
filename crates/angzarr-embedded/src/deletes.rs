@@ -14,7 +14,7 @@ use crate::{Timestamp, WireTime};
 use angzarr_coordinator_base::Refusal as _;
 use angzarr_ports::trace::Untraced;
 use angzarr_ports::StoredInstant;
-use angzarr_ports::{tombstone, BoxFuture, Purge};
+use angzarr_ports::{tombstone, BoxFuture, Delete};
 use angzarr_proto::v1::{
     command_cause, event_meta::Causation, AngzarrReason, CommandCause, DeleteStreamRequest,
     Produced, RequestCause,
@@ -47,18 +47,18 @@ impl Kernel {
     /// event as any other to who follows the stream. An operator's act, told in one line
     /// of the log (`crate::log::ACTS`).
     ///
-    /// **Enabled by the `purge` feature, visible in every build.** Without the feature a
+    /// **Enabled by the `delete` feature, visible in every build.** Without the feature a
     /// stream that holds events keeps them, and the call says so
-    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`): the code that removes history is not
+    /// (`ANGZARR_REASON_DELETE_NOT_ENABLED`): the code that removes history is not
     /// compiled in. One that is deleted already is so in that build too.
     ///
     /// # Errors
     ///
     /// Nothing is removed: a request that is wrong (INVALID_ARGUMENT, naming
     /// its field), one that names handlers to wait for (UNIMPLEMENTED), an
-    /// aggregate that is not this process's, `ANGZARR_REASON_PURGE_NOT_ENABLED`,
+    /// aggregate that is not this process's, `ANGZARR_REASON_DELETE_NOT_ENABLED`,
     /// and the store's own failure.
-    pub async fn delete_stream<S: Store + Purge>(
+    pub async fn delete_stream<S: Store + Delete>(
         &self,
         store: &S,
         request: &DeleteStreamRequest,
@@ -83,7 +83,7 @@ impl Kernel {
         })
     }
 
-    async fn requested<S: Store + Purge>(
+    async fn requested<S: Store + Delete>(
         &self,
         store: &S,
         request: &DeleteStreamRequest,
@@ -113,8 +113,8 @@ impl Kernel {
     /// # Errors
     ///
     /// Nothing is removed: the store's failure, and in a build that cannot
-    /// delete `ANGZARR_REASON_PURGE_NOT_ENABLED`.
-    async fn deleted<S: Store + Purge>(
+    /// delete `ANGZARR_REASON_DELETE_NOT_ENABLED`.
+    async fn deleted<S: Store + Delete>(
         &self,
         port: &mut StorePort<'_, S>,
         (stream, expected): (&Cover, Option<u64>),
@@ -128,7 +128,7 @@ impl Kernel {
                 return Ok(Outcome::NoSuchStream(NoSuchStream {}));
             };
             // Then the store is asked all the same: it changes nothing, and
-            // removes what a reader kept it from removing (`Purge::purge`).
+            // removes what a reader kept it from removing (`Delete::delete`).
             let already = tombstone::is(&last);
             if !already && expected.is_some_and(|expected| expected != head) {
                 let next_sequence = Some(Sequence::at(head));
@@ -138,7 +138,7 @@ impl Kernel {
                 recorded_at: Some(WireTime::of(recorded_after(Some(&last), now))),
                 ..cause.clone()
             };
-            let refused = match port.purge(stream, head, &meta).await {
+            let refused = match port.delete(stream, head, &meta).await {
                 Ok(_) => return Ok(Outcome::Deleted(Deleted::default())),
                 Err(refused) => refused,
             };
@@ -146,10 +146,10 @@ impl Kernel {
                 StoreError::Conflict { .. } => {
                     self.overtaken(stream, &refused, &mut tries).await?;
                 }
-                StoreError::PurgeNotEnabled if already => {
+                StoreError::DeleteNotEnabled if already => {
                     return Ok(Outcome::Deleted(Deleted::default()));
                 }
-                StoreError::PurgeNotEnabled => return Err(not_enabled(stream)),
+                StoreError::DeleteNotEnabled => return Err(not_enabled(stream)),
                 _ => return Err(KernelError::Store(refused)),
             }
         }
@@ -291,11 +291,11 @@ pub(super) fn asked_by(id: &Uuid, correlation: Option<&Uuid>) -> EventMeta {
     }
 }
 
-/// `ANGZARR_REASON_PURGE_NOT_ENABLED`, for `stream`.
+/// `ANGZARR_REASON_DELETE_NOT_ENABLED`, for `stream`.
 fn not_enabled(stream: &Cover) -> KernelError {
     use angzarr_proto::v1::reason_args::STREAM;
     let stream = (STREAM.to_string(), cover_text(stream));
-    KernelError::Router(route::spec_coded(AngzarrReason::PurgeNotEnabled, [stream]))
+    KernelError::Router(route::spec_coded(AngzarrReason::DeleteNotEnabled, [stream]))
 }
 
 /// `stream`'s head, and its last event.
@@ -385,7 +385,7 @@ impl Run<'_> {
     /// # Errors
     ///
     /// What came of those that failed, together ([`Ended::and`]).
-    pub(super) async fn delete<S: Store + Purge>(
+    pub(super) async fn delete<S: Store + Delete>(
         &self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
@@ -435,7 +435,7 @@ impl Run<'_> {
     /// deleted, and if there is none. An accepted cost: no mark is left where
     /// there was no stream, so the event handed again deletes one that was made
     /// since.
-    async fn delete_sent<S: Store + Purge>(
+    async fn delete_sent<S: Store + Delete>(
         &self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
@@ -452,7 +452,7 @@ impl Run<'_> {
 
     /// `delete` made here, or by the coordinator that has its stream. Here its
     /// mark names the event that it answers as its cause.
-    async fn delete_once<S: Store + Purge>(
+    async fn delete_once<S: Store + Delete>(
         &self,
         port: &mut StorePort<'_, S>,
         delete: &Identified,

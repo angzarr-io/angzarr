@@ -152,7 +152,7 @@ async fn a_connection_lost_is_logged_and_told_to_the_host() {
     let told = Arc::new(Mutex::new(0));
     let hears = Arc::clone(&told);
     let tell = super::logged(Arc::new(move |_| *hears.lock().unwrap() += 1));
-    let cause = coded_diagnostic::Report::of(&StoreError::PurgeNotEnabled);
+    let cause = coded_diagnostic::Report::of(&StoreError::DeleteNotEnabled);
     let telling = logged.during(async {
         for alert in [false, true] {
             tell(&Report::Served {

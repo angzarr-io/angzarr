@@ -3,7 +3,7 @@
 # policy-order-stock answers a recall with the delete of a stream, which the ordinary
 # coordinator makes none of.
 coordinator:
-  purge: true
+  delete: true
 components:
   agg-order:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-order:v0.5.1

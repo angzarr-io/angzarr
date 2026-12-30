@@ -848,7 +848,7 @@ fn a_projector_past_a_deleted_streams_events_has_not_handled_them() {
         ..EventBook::default()
     };
     let handled = Outcome::AlreadyHandled(AlreadyHandled {});
-    let deleted = Outcome::Failed(reason(&crate::coordinator::purged(&stream)));
+    let deleted = Outcome::Failed(reason(&crate::coordinator::deleted(&stream)));
     for (next, gone, told) in [
         (2, Some(true), deleted),
         (2, Some(false), handled.clone()),

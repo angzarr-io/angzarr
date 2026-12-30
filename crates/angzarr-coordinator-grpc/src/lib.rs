@@ -33,7 +33,7 @@
 //!     connecting asks the store for nothing, and no request names a place to begin at. History is `GetEvents`'. A
 //!     subscriber that was away finds a stream's events past its own position
 //!     when that stream is next written, and reads what it missed of it; one
-//!     never written again, a purge missed among them, is management's
+//!     never written again, a delete missed among them, is management's
 //!     backfill's to bring.
 //!   - The store tells of each commit which streams it wrote, with the events
 //!     (`angzarr_ports::CommitNotify::follow`); each subscription sends those

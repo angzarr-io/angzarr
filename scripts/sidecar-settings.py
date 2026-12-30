@@ -64,7 +64,7 @@ def unset_features() -> tuple[set[str], set[str]]:
     """Every feature of the crates in the program, and those that it never has on."""
     metadata = json.loads(cargo("metadata", "--format-version", "1", "--no-deps"))
     offered = {p["name"]: set(p["features"]) - {"default"} for p in metadata["packages"]}
-    tree = cargo("tree", "-q", "-p", PROGRAM, "-e", "normal", "--features", "purge", "--prefix", "none", "--format", "{p}|{f}")
+    tree = cargo("tree", "-q", "-p", PROGRAM, "-e", "normal", "--features", "delete", "--prefix", "none", "--format", "{p}|{f}")
     every, on = set(), set()
     for line in tree.splitlines():
         package, _, features = line.removesuffix(" (*)").partition("|")

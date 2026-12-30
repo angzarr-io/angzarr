@@ -14,8 +14,8 @@ use angzarr_ports::{
     PositionStore, Slice, SnapshotStore, Start, Store, StoreError, StoredInstant as _, StreamRef,
     Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
 };
-#[cfg(feature = "purge")]
-use angzarr_ports::{angzarr_proto::v1::EventMeta, Purge};
+#[cfg(feature = "delete")]
+use angzarr_ports::{angzarr_proto::v1::EventMeta, Delete};
 
 use super::{bug_caught, caught, honest_passed, run, Owned};
 
@@ -53,18 +53,18 @@ enum Bug {
     DeadLetterKeepsItsEntry,
     /// A dead letter takes the entries behind it.
     DeadLetterTakesAllBehind,
-    #[cfg(feature = "purge")]
-    /// A purge keeps the entries of the events it removes.
-    PurgeTakesNone,
-    #[cfg(feature = "purge")]
-    /// A purge takes the entries of those alone who hear of it.
-    PurgeTakesTheNamed,
-    #[cfg(feature = "purge")]
-    /// Nobody hears of a purge.
-    PurgeIsUnheard,
-    #[cfg(feature = "purge")]
-    /// A purge that finds the stream deleted already takes what waits.
-    RepeatedPurgeTakes,
+    #[cfg(feature = "delete")]
+    /// A delete keeps the entries of the events it removes.
+    DeleteTakesNone,
+    #[cfg(feature = "delete")]
+    /// A delete takes the entries of those alone who hear of it.
+    DeleteTakesTheNamed,
+    #[cfg(feature = "delete")]
+    /// Nobody hears of a delete.
+    DeleteIsUnheard,
+    #[cfg(feature = "delete")]
+    /// A delete that finds the stream deleted already takes what waits.
+    RepeatedDeleteTakes,
     // ---- what is read
     /// A write answers its own events alone.
     AnswersItsOwnAlone,
@@ -507,26 +507,26 @@ impl DeadLetterStore for Leaky {
     }
 }
 
-#[cfg(feature = "purge")]
-impl Purge for Leaky {
-    async fn purge(
+#[cfg(feature = "delete")]
+impl Delete for Leaky {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let removed = self.inner.purge(stream, expected, meta, &[]).await?;
-        if removed == 0 && !self.is(Bug::RepeatedPurgeTakes) {
+        let removed = self.inner.delete(stream, expected, meta, &[]).await?;
+        if removed == 0 && !self.is(Bug::RepeatedDeleteTakes) {
             return Ok(removed);
         }
         let named = |name: &str| hearers.iter().any(|one| one.name == name);
         self.remove(|one| {
-            let of_it = !self.is(Bug::PurgeTakesTheNamed) || named(&one.0);
-            stream_of(one).get() == stream && of_it && !self.is(Bug::PurgeTakesNone)
+            let of_it = !self.is(Bug::DeleteTakesTheNamed) || named(&one.0);
+            stream_of(one).get() == stream && of_it && !self.is(Bug::DeleteTakesNone)
         });
         let tombstone = angzarr_ports::tombstone::page(expected, meta.clone());
-        let heard = removed > 0 && !self.is(Bug::PurgeIsUnheard);
+        let heard = removed > 0 && !self.is(Bug::DeleteIsUnheard);
         if heard {
             let made = rules::of_tombstone(stream, &tombstone, hearers);
             made.iter().for_each(|made| self.add(made));
@@ -687,16 +687,16 @@ fn the_checks_of_what_goes_catch_an_entry_gone_too_early_and_one_that_stays() {
 }
 
 /// Why: as above, of a delete, which nothing follows.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
-fn the_check_of_a_purge_catches_what_it_leaves_and_what_nobody_hears_of() {
+fn the_check_of_a_delete_catches_what_it_leaves_and_what_nobody_hears_of() {
     catches!(
-        a_purge_takes_every_entry_of_its_events_and_the_tombstone_has_its_own,
+        a_delete_takes_every_entry_of_its_events_and_the_tombstone_has_its_own,
         leaky,
-        PurgeTakesNone,
-        PurgeTakesTheNamed,
-        PurgeIsUnheard,
-        RepeatedPurgeTakes
+        DeleteTakesNone,
+        DeleteTakesTheNamed,
+        DeleteIsUnheard,
+        RepeatedDeleteTakes
     );
 }
 

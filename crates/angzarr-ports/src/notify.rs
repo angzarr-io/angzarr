@@ -50,7 +50,7 @@ const KEPT: usize = 1 << 20;
 ///
 /// `pages` are the events written, in order, each shared by whoever is told.
 /// One that is not among them, written `from` to `head` all the same, was
-/// dropped on the way, for want of room or because a purge deleted it, and is
+/// dropped on the way, for want of room or because a delete removed it, and is
 /// read from the store.
 ///
 /// A follower with a place of its own on the stream reads from there to the
@@ -396,7 +396,7 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     fn next_commit(&self) -> CommitWait;
 
     /// A follower attached now: told of every stream a commit writes from
-    /// this call on, a purge's tombstone among it, with every event it wrote,
+    /// this call on, a delete's tombstone among it, with every event it wrote,
     /// by the time the call that committed answers. When that call's caller has
     /// gone it is told all the same, but of the head alone where nobody knows
     /// whether the commit landed: an event that may not be stored is given to

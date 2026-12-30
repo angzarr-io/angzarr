@@ -221,7 +221,7 @@ async fn what_follows_an_alarm_is_counted_anew() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alarm_whose_scheduler_stream_is_over_is_reported_once_and_goes() {
     for (deleted, why) in [
-        (true, "ANGZARR_REASON_STREAM_PURGED"),
+        (true, "ANGZARR_REASON_STREAM_DELETED"),
         (false, "ANGZARR_REASON_STREAM_ENDED"),
     ] {
         reported_once_and_gone(deleted, why).await;

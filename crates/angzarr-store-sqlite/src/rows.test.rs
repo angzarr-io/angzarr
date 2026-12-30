@@ -1,5 +1,5 @@
 //! The store held to the ports' suite of a store whose rows others can reach (sections
-//! `rows*` and `races_purge`): a test reaches them on a connection of its own to the
+//! `rows*` and `races_delete`): a test reaches them on a connection of its own to the
 //! store's file, under the store's feet. Then what is SQLite's alone: a column takes a
 //! value of any type.
 
@@ -128,16 +128,16 @@ mod rows_suspensions {
     angzarr_ports::store_contract!(rows_suspensions, #[tokio::test], Files);
 }
 
-#[cfg(feature = "purge")]
-mod rows_purge {
+#[cfg(feature = "delete")]
+mod rows_delete {
     use super::*;
-    angzarr_ports::store_contract!(rows_purge, #[tokio::test], Files);
+    angzarr_ports::store_contract!(rows_delete, #[tokio::test], Files);
 }
 
-#[cfg(feature = "purge")]
-mod rows_list_streams_purge {
+#[cfg(feature = "delete")]
+mod rows_list_streams_delete {
     use super::*;
-    angzarr_ports::store_contract!(rows_list_streams_purge, #[tokio::test], Files);
+    angzarr_ports::store_contract!(rows_list_streams_delete, #[tokio::test], Files);
 }
 
 /// Why: a fraction is a number to SQLite, and read as a whole one it would be a count
@@ -158,8 +158,8 @@ async fn a_fraction_for_a_dead_letters_count_is_damage() {
 }
 
 /// Two calls to the store on one file, each on a handle of its own.
-#[cfg(feature = "purge")]
-mod races_purge {
+#[cfg(feature = "delete")]
+mod races_delete {
     use super::*;
     use crate::sqlite::{Midway, Point};
     use crate::test_database::pause;
@@ -225,5 +225,5 @@ mod races_purge {
         }
     }
 
-    angzarr_ports::store_contract!(races_purge, #[tokio::test], OneFile(database()));
+    angzarr_ports::store_contract!(races_delete, #[tokio::test], OneFile(database()));
 }

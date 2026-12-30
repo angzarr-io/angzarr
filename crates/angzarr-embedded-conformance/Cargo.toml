@@ -20,7 +20,7 @@ rabbitmq = []
 
 [dev-dependencies]
 angzarr-project.workspace = true
-angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support", "opentelemetry-trace"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["delete", "test-support", "opentelemetry-trace"] }
 cucumber = "0.21"
 # The coordinator-contract tier's tags and their checks (src/tags.test.rs
 # holds the tier's tags; the rules are shared with angzarr-codegen's).
@@ -34,8 +34,8 @@ os.workspace = true
 # the kernel's store, behind angzarr-coordinator-grpc's services, driven in
 # process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App a scenario runs on, purging as the kernel here does, and the spawner and clock the edge is given.
-angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
+# The App a scenario runs on, deleting as the kernel here does, and the spawner and clock the edge is given.
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["delete"] }
 # What business logic in a child process serves (src/child.test.rs): the
 # services' server stubs.
 angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
@@ -61,8 +61,8 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 # (scheduler.feature, C-2264, C-2272).
 angzarr-scheduler = { path = "../angzarr-scheduler" }
 # The store of a scenario that runs on an App (src/hosted.test.rs), its file
-# under a TestDir, deleting as this runner's kernel does (`purge`).
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
+# under a TestDir, deleting as this runner's kernel does (`delete`).
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["delete"] }
 test-dir.workspace = true
 # The messages of the components written in Rust (src/steps/objects.test.rs), as
 # an application that writes its own has them.

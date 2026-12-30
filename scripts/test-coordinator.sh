@@ -74,8 +74,8 @@ tests() {
 # declares deletes. The shop's own tests run it on the build that makes them.
 rc=0
 features=server
-tests -E 'not test(/^(deletes::purging|held|hung|receipts|released|shop|telemetry|upcaster)::/)' || rc=$?
-features=server,purge
+tests -E 'not test(/^(deletes::deleting|held|hung|receipts|released|shop|telemetry|upcaster)::/)' || rc=$?
+features=server,delete
 # Those over RabbitMQ one at a time: they share the server, and one kills it.
 tests -E 'not test(/_over_rabbitmq|::an_ordinary_program_/)' || rc=$?
 tests --test-threads 1 -E 'test(/_over_rabbitmq/)' || rc=$?

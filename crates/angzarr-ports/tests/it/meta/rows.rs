@@ -2,14 +2,14 @@
 //! purpose: [`Shown`], a `MemoryStore` whose database is played by [`Feet`], what was
 //! done past it, with one thing wrong.
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::contract::{self, page, RowsFixture, Value};
 use angzarr_ports::memory::MemoryStore;
-#[cfg(feature = "purge")]
-use angzarr_ports::{angzarr_proto::v1::EventMeta, ListStreams, MaybeSend, Purge};
+#[cfg(feature = "delete")]
+use angzarr_ports::{angzarr_proto::v1::EventMeta, Delete, ListStreams, MaybeSend};
 use angzarr_ports::{
     angzarr_proto::v1::{Cover, EventPage, Snapshot},
     Arg, Backlog, Begun, Cause, DeadLetterStore, EventStore, Import, ImportRow, Imported, Letter,
@@ -45,21 +45,21 @@ enum Bug {
     DamageEverywhere,
     /// Nothing of where it is.
     DamageUnplaced,
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     /// A listing without the damaged streams.
     ListsTheSoundAlone,
-    // ---- a purge
-    #[cfg(feature = "purge")]
+    // ---- a delete
+    #[cfg(feature = "delete")]
     /// One that fails has taken the events.
-    PurgeInHalf,
-    #[cfg(feature = "purge")]
+    DeleteInHalf,
+    #[cfg(feature = "delete")]
     /// One that fails says that it landed.
-    PurgeSaysItLanded,
-    #[cfg(feature = "purge")]
+    DeleteSaysItLanded,
+    #[cfg(feature = "delete")]
     /// It deletes whatever has come since the head it is told.
-    PurgeAtAnyHead,
-    #[cfg(feature = "purge")]
-    /// A write lands at the head that a purge left, though told another.
+    DeleteAtAnyHead,
+    #[cfg(feature = "delete")]
+    /// A write lands at the head that a delete left, though told another.
     WriteAtAnyHead,
 }
 
@@ -195,7 +195,7 @@ impl Shown {
 
 impl EventStore for Shown {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         if let (Bug::WriteAtAnyHead, Some(events)) = (self.bug, write.events) {
             let expected = self.inner.head(events.stream).await?.next_sequence;
             let mut pages = events.pages.to_vec();
@@ -365,7 +365,7 @@ impl RuntimeStore for Shown {
     }
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 impl ListStreams for Shown {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         let mut listed = self.inner.list_streams(aggregate).await?;
@@ -377,9 +377,9 @@ impl ListStreams for Shown {
     }
 }
 
-#[cfg(feature = "purge")]
-impl Purge for Shown {
-    async fn purge(
+#[cfg(feature = "delete")]
+impl Delete for Shown {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -387,27 +387,27 @@ impl Purge for Shown {
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         let expected = match self.bug {
-            Bug::PurgeAtAnyHead => self.inner.head(stream).await?.next_sequence,
+            Bug::DeleteAtAnyHead => self.inner.head(stream).await?.next_sequence,
             _ => expected,
         };
         if self.feet.lock().unwrap().keeps_snapshots {
-            if self.is(Bug::PurgeInHalf) {
-                self.inner.purge(stream, expected, meta, hearers).await?;
+            if self.is(Bug::DeleteInHalf) {
+                self.inner.delete(stream, expected, meta, hearers).await?;
             }
-            return match self.is(Bug::PurgeSaysItLanded) {
+            return match self.is(Bug::DeleteSaysItLanded) {
                 true => Ok(expected),
                 false => Err(StoreError::transient(Cause::new("shown-refused", []))),
             };
         }
-        self.inner.purge(stream, expected, meta, hearers).await
+        self.inner.delete(stream, expected, meta, hearers).await
     }
 }
 
 /// One store of one bug: its two calls run one after the other.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 struct Raced(Shown);
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 fn raced(bug: Bug) -> Raced {
     Raced(Shown {
         inner: MemoryStore::new(),
@@ -416,7 +416,7 @@ fn raced(bug: Bug) -> Raced {
     })
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 impl contract::RaceFixture for Raced {
     type Store = Shown;
 
@@ -520,28 +520,28 @@ fn the_damage_checks_catch_damage_untold_misplaced_or_taken_for_an_outage() {
     );
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
-fn the_purge_checks_catch_a_listing_of_the_sound_alone_and_a_purge_in_half() {
+fn the_delete_checks_catch_a_listing_of_the_sound_alone_and_a_delete_in_half() {
     catches!(
         a_damaged_event_keeps_no_stream_out_of_the_listing,
         fakes,
         ListsTheSoundAlone
     );
     catches!(
-        a_purge_that_fails_part_way_deletes_nothing,
+        a_delete_that_fails_part_way_deletes_nothing,
         fakes,
-        PurgeInHalf,
-        PurgeSaysItLanded
+        DeleteInHalf,
+        DeleteSaysItLanded
     );
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn the_race_checks_catch_a_call_that_lands_at_a_head_it_was_not_told() {
-    catches!(a_purge_racing_an_append_is_refused, raced, PurgeAtAnyHead);
+    catches!(a_delete_racing_an_append_is_refused, raced, DeleteAtAnyHead);
     catches!(
-        an_append_racing_a_purge_lands_after_its_tombstone,
+        an_append_racing_a_delete_lands_after_its_tombstone,
         raced,
         WriteAtAnyHead
     );

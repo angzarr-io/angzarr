@@ -181,7 +181,7 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
             field: "stream.root",
         },
         CatchUpError::StoreUnavailable {
-            cause: StoreError::PurgeNotEnabled,
+            cause: StoreError::DeleteNotEnabled,
         },
         CatchUpError::Away(stopped("order-summary")),
     ]

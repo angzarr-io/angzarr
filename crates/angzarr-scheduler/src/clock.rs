@@ -246,7 +246,7 @@ impl Clock {
 /// Whether the scheduler did not confirm an alarm because its stream was deleted or has
 /// ended: it takes no word of it any more, and no event will take its row away.
 fn is_over(error: &SchedulerError) -> bool {
-    let over = [AngzarrReason::StreamPurged, AngzarrReason::StreamEnded];
+    let over = [AngzarrReason::StreamDeleted, AngzarrReason::StreamEnded];
     let over = over.map(|reason| reason.as_str_name());
     matches!(error, SchedulerError::NotFired { cause, .. } if over.contains(&cause.code()))
 }

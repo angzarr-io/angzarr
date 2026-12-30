@@ -1,5 +1,5 @@
 //! The table, asked of the finished program in the shop's pods: the ordinary build, and
-//! the one that purges, as this test is built. A call works once its effect is seen, by
+//! the one that deletes, as this test is built. A call works once its effect is seen, by
 //! another way than its own answer.
 
 use std::collections::BTreeMap;
@@ -94,8 +94,8 @@ impl Asked {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_call_stands_in_the_finished_program_as_its_row_says() {
     // Both builds are asked with one database server beneath them.
-    let name = match cfg!(feature = "purge") {
-        true => "calls_purging",
+    let name = match cfg!(feature = "delete") {
+        true => "calls_deleting",
         false => "calls",
     };
     let mut world = World::open(name, Broker::nats()).await;
@@ -363,7 +363,7 @@ async fn a_letter_thrown_out(
 /// little, and has the stock of an item deleted. The ordinary build does not start it, as
 /// it declares deletes; there one that declares none stands in for it.
 async fn what_a_handler_sends(world: &mut World, asked: &mut Asked) {
-    if !cfg!(feature = "purge") {
+    if !cfg!(feature = "delete") {
         a_policy_that_deletes_is_not_started(world, asked).await;
         world.stand_in(POLICY, keeping_all);
         world.restart_coordinator(POLICY, &Lines::default()).await;
@@ -378,7 +378,7 @@ async fn what_a_handler_sends(world: &mut World, asked: &mut Asked) {
     assert_eq!(until("the order is told", told).await, [PLACED, SHORT]);
     asked.works("a handler's fact");
 
-    if cfg!(feature = "purge") {
+    if cfg!(feature = "delete") {
         world.callers.recalls(13, "chair").await;
         let all = async || world.callers.all_of("chair").await;
         let deleted = async || all().await.filter(|events| events == &[DELETED]);
@@ -441,7 +441,7 @@ async fn a_streams_delete(world: &World, asked: &mut Asked) {
     };
     let answered = admin.delete_stream(delete).await;
     let events = world.callers.all_of("table").await.expect("read");
-    if cfg!(feature = "purge") {
+    if cfg!(feature = "delete") {
         answered.expect("deleted");
         assert_eq!(events, [DELETED]);
         asked.works("StreamAdminService.DeleteStream");

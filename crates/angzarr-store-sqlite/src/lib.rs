@@ -12,8 +12,8 @@
 //! [`PositionStore`](angzarr_ports::PositionStore) (a step's one
 //! [`write`](angzarr_ports::EventStore::write) is a `BEGIN IMMEDIATE`
 //! transaction, begun and committed inside the call),
-//! [`Purge`](angzarr_ports::Purge) (enabled by the `purge` feature;
-//! without it the port refuses, `PurgeNotEnabled`, with no statement that
+//! [`Delete`](angzarr_ports::Delete) (enabled by the `delete` feature;
+//! without it the port refuses, `DeleteNotEnabled`, with no statement that
 //! removes history compiled in),
 //! [`ReadStore`](angzarr_ports::ReadStore), [`Watch`](angzarr_ports::Watch),
 //! [`CommitNotify`](angzarr_ports::CommitNotify) (a push after every commit,
@@ -21,7 +21,7 @@
 //! connections is seen by `Watch` alone),
 //! [`ReadUntilTime`](angzarr_ports::ReadUntilTime),
 //! [`ListStreams`](angzarr_ports::ListStreams),
-//! [`Processed`](angzarr_ports::Processed) (the positions a purge never
+//! [`Processed`](angzarr_ports::Processed) (the positions a delete never
 //! touches),
 //! [`DeadLetterStore`](angzarr_ports::DeadLetterStore) (dead letters,
 //! durable, written in the step's write: migrations 0023 to 0025),
@@ -57,10 +57,10 @@
 //!
 //! What a write deletes or replaces is overwritten in the file
 //! (`secure_delete`, on every connection [`connect`] makes to write,
-//! whatever the host's options say), and a purge then empties the
+//! whatever the host's options say), and a delete then empties the
 //! write-ahead log, so no byte of what it removed is in either file. A
 //! reader open meanwhile (a read unit, a backup, another process) or a
-//! writer keeps the log: the purge does not wait, and the next purge or the
+//! writer keeps the log: the delete does not wait, and the next delete or the
 //! close empties it. A reader still at it when the store closes, and closing
 //! last itself, leaves the log until the store is opened to write again. What is not covered, and is the host's: every copy
 //! made of the store, the backups taken before a migration included; a

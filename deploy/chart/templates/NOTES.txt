@@ -12,15 +12,15 @@ WARNING: nothing here is encrypted: neither the links between the pods, nor thos
 Postgres and to the broker. And no port asks who calls: any pod that reaches a
 coordinator can send it commands on port 50051, and end streams on port 50052. Run
 this in a test, or in a closed network only.
-{{- if .Values.coordinator.purge }}
+{{- if .Values.coordinator.delete }}
 
-WARNING: this coordinator deletes streams for good (coordinator.purge). Any pod that
+WARNING: this coordinator deletes streams for good (coordinator.delete). Any pod that
 reaches port 50052, or port 50051, where the commands go, can remove history with it.
 The chart's values.yaml says how a NetworkPolicy closes them.
 The bytes of what is deleted stay on Postgres' disk until `VACUUM FULL` has run, and in
 its write-ahead log, archive and backups until those are replaced (values.yaml too).
 {{- else }}
-No stream can be deleted: this coordinator refuses it (coordinator.purge is false). The
+No stream can be deleted: this coordinator refuses it (coordinator.delete is false). The
 pod of a policy or a reactor that declares deletes stays unready, and its coordinator's
 log says so.
 {{- end }}

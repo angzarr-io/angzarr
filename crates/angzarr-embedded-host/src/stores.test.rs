@@ -155,15 +155,15 @@ impl angzarr_ports::DeadLetterStore for Closable {
     }
 }
 
-impl angzarr_ports::Purge for Closable {
-    async fn purge(
+impl angzarr_ports::Delete for Closable {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &angzarr_proto::v1::EventMeta,
         hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        self.store.purge(stream, expected, meta, hearers).await
+        self.store.delete(stream, expected, meta, hearers).await
     }
 }
 

@@ -181,11 +181,11 @@ async fn an_entry_keeps_when_its_event_was_recorded() {
         }
         let expected = [Some(nanos(&pages[0])), None, Some(nanos(&pages[2]))];
         assert_eq!(times(&database).await, expected, "imported: {imports}");
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         {
             use angzarr_ports::contract::deleting;
-            let purged = angzarr_ports::Purge::purge(&store, s, 3, &deleting(), &[A]).await;
-            assert_eq!(purged, Ok(3));
+            let deleted = angzarr_ports::Delete::delete(&store, s, 3, &deleting(), &[A]).await;
+            assert_eq!(deleted, Ok(3));
             let tombstone = angzarr_ports::tombstone::page(3, deleting());
             assert_eq!(times(&database).await, [Some(nanos(&tombstone))]);
         }

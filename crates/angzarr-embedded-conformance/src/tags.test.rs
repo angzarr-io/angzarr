@@ -137,10 +137,10 @@ pub(crate) const RUN_OVER_RABBITMQ: Tag = Tag {
     why: "it needs a RabbitMQ server, which this run has none of: `just test-rabbitmq` starts one and runs the row",
 };
 
-/// A build without the feature `purge`.
+/// A build without the feature `delete`.
 const NOT_A_DELETE_BUILD_HERE: Tag = Tag {
     name: "unbound_plain_build",
-    why: "this runner's kernel is built with `purge`; `just plain-purge` runs an application built without it",
+    why: "this runner's kernel is built with `delete`; `just plain-delete` runs an application built without it",
 };
 
 /// A delete that waits for the handlers it names.

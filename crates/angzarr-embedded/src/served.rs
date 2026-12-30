@@ -21,7 +21,7 @@ impl Kernel {
     /// it is handed again, the same messages are sent under the same ids, and
     /// a target that has one answers it as it did. A stop between a target's
     /// answer and the position's write comes to the same.
-    pub(crate) async fn react_served<S: Store + Purge>(
+    pub(crate) async fn react_served<S: Store + Delete>(
         &self,
         store: &S,
         policy: &PolicyEntry,

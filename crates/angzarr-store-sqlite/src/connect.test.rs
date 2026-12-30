@@ -132,7 +132,7 @@ async fn every_connection_a_store_writes_on_overwrites_what_it_deletes() {
     assert_eq!(secure_delete(&settings).await, every);
 }
 
-/// Why: the owner ruled overwriting on for every store that can purge or
+/// Why: the owner ruled overwriting on for every store that can delete or
 /// shred (ruling 49), so it is not a host's to turn off by the pragmas it
 /// gives, nor to weaken to `FAST`, which leaves deleted bytes in the pages
 /// SQLite frees.
@@ -150,8 +150,8 @@ async fn the_hosts_options_cannot_turn_secure_delete_off() {
 
 /// Why: a snapshot is replaced at almost every step, in every build, and holds
 /// what the events said. What a replacement drops
-/// is a delete as a purge's is: left in the file, it is out of reach of any
-/// purge after it, which finds only the row that is there. Closed, the
+/// is removed as what a delete removes is: left in the file, it is out of reach of any
+/// delete after it, which finds only the row that is there. Closed, the
 /// store has no log, so the file alone tells. Each marker ends a row longer
 /// than a page: in an overflow page, which the shorter row after it frees.
 #[tokio::test]

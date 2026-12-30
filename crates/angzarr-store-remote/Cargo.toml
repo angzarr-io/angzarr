@@ -30,7 +30,7 @@ tokio = { version = "1", features = ["sync"] }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
-angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "purge"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "delete"] }
 # The writer a test subscribes to: the services' tonic stubs served on
 # loopback TCP by tonic's own server (its `server` and `router` features,
 # already in the lock through angzarr-coordinator-grpc).

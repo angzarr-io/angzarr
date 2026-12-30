@@ -1,6 +1,6 @@
 //! What a store whose database others can open is held to, whatever they do to its
 //! rows: a stream keeps no hole, whoever inserts; damage is told as damage, and
-//! where it is; a purge that fails takes nothing with it; and a purge and a write
+//! where it is; a delete that fails takes nothing with it; and a delete and a write
 //! under way at one time land one after the other.
 //!
 //! A check reaches the rows past the store by a fixture ([`RowsFixture`]) that knows
@@ -13,20 +13,20 @@ use std::future::Future;
 
 use prost::Message;
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use super::{
     append, command, conflict, covers, deleting, main_stream, page, put_snapshot, snapshot,
 };
-#[cfg(not(feature = "purge"))]
+#[cfg(not(feature = "delete"))]
 use super::{append, main_stream, page};
 use super::{at, edition_stream, fails, put_failure};
 use crate::error::{Arg, Cause, StoreError};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use crate::send::MaybeSend;
 use crate::store::{DeadLetterStore, EventStore, Import, ImportRow, Store};
-#[cfg(feature = "purge")]
-use crate::store::{ListStreams, Purge, SnapshotStore};
+#[cfg(feature = "delete")]
+use crate::store::{Delete, ListStreams, SnapshotStore};
 use crate::stream::StreamRef;
 use crate::tombstone;
 
@@ -149,7 +149,7 @@ pub async fn an_editions_stream_runs_on_by_its_own_rows<F: RowsFixture>(rows: F)
     assert_eq!(held(&store, edition).await, [0, 1]);
 }
 
-/// Why: an import's rows go past the rule, since what a purge left does not begin at
+/// Why: an import's rows go past the rule, since what a delete left does not begin at
 /// 0. Were it still so after an import, one that landed or one refused halfway, any
 /// later writer could leave a hole.
 pub async fn a_gap_is_refused_after_an_import<F>(rows: F)
@@ -158,7 +158,7 @@ where
 {
     let (at, store) = rows.store().await;
     let s = main_stream("tasks", 1);
-    let purged = |sequences: &[u64]| -> Vec<ImportRow> {
+    let deleted = |sequences: &[u64]| -> Vec<ImportRow> {
         (sequences.iter())
             .map(|at| ImportRow::Page {
                 stream: s.to_cover(),
@@ -166,8 +166,8 @@ where
             })
             .collect()
     };
-    store.import(&purged(&[3, 4])).await.expect("lands");
-    let again = store.import(&purged(&[0])).await;
+    store.import(&deleted(&[3, 4])).await.expect("lands");
+    let again = store.import(&deleted(&[0])).await;
     assert_eq!(again, Err(StoreError::ImportTargetNotEmpty));
     assert!(!takes(&rows, &at, s, &[6]).await, "a gap after 4");
     assert_eq!(held(&store, s).await, [3, 4]);
@@ -350,10 +350,10 @@ async fn suspended<S: RuntimeStore>(store: &S, suspension: &Suspension) {
 /// Why (C-1220): the listing reads no event, so an event that is damaged keeps no
 /// reader from seeing which streams there are, its own among them; and one whose only
 /// event it is is told from a deleted one all the same.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub async fn a_damaged_event_keeps_no_stream_out_of_the_listing<F>(rows: F)
 where
-    F: RowsFixture<Store: ListStreams + Purge>,
+    F: RowsFixture<Store: ListStreams + Delete>,
 {
     let (at, store) = rows.store().await;
     for (root, events) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
@@ -361,10 +361,10 @@ where
         let written = append(&store, main_stream("tasks", root), 0, &pages).await;
         written.expect("lands");
     }
-    let purged = store
-        .purge(main_stream("tasks", 4), 2, &deleting(), &[])
+    let deleted = store
+        .delete(main_stream("tasks", 4), 2, &deleting(), &[])
         .await;
-    purged.expect("purged");
+    deleted.expect("deleted");
     let damaged = rows.damage(&at, "events", "page", Value::Bytes(b"\xff"));
     assert!(damaged.await, "bytes for bytes");
     let listed = [(1, 1), (2, 1), (3, 2)];
@@ -372,13 +372,13 @@ where
     assert_eq!(store.list_streams(None).await, Ok(listed.to_vec()));
 }
 
-/// Why: a purge takes rows of several kinds, and one that the database refuses must
+/// Why: a delete takes rows of several kinds, and one that the database refuses must
 /// not leave a stream with some of them gone. The database here refuses the snapshot,
-/// whatever the purge has taken before it.
-#[cfg(feature = "purge")]
-pub async fn a_purge_that_fails_part_way_deletes_nothing<F>(rows: F)
+/// whatever the delete has taken before it.
+#[cfg(feature = "delete")]
+pub async fn a_delete_that_fails_part_way_deletes_nothing<F>(rows: F)
 where
-    F: RowsFixture<Store: Purge>,
+    F: RowsFixture<Store: Delete>,
 {
     let (at, store) = rows.store().await;
     let s = main_stream("tasks", 1);
@@ -387,8 +387,8 @@ where
     let kept = put_snapshot(&store, s, &snapshot(1, "v1")).await;
     kept.expect("kept");
     rows.keep_snapshots(&at).await;
-    let purged = store.purge(s, 2, &deleting(), &[]).await;
-    assert!(purged.is_err(), "{purged:?}");
+    let deleted = store.delete(s, 2, &deleting(), &[]).await;
+    assert!(deleted.is_err(), "{deleted:?}");
     let read = store.read(s, 0, None).await.expect("reads");
     assert_eq!(read.pages, written);
     let found = store.find_command(s, command(2)).await;
@@ -399,9 +399,9 @@ where
 }
 
 /// One store and two calls to it, the second made while the first is under way.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub trait RaceFixture {
-    type Store: Store + Purge + 'static;
+    type Store: Store + Delete + 'static;
 
     /// A handle on the fixture's one store.
     fn store(&self) -> impl Future<Output = Self::Store>;
@@ -421,44 +421,44 @@ pub trait RaceFixture {
         FB: Future<Output = B> + MaybeSend + 'static;
 }
 
-/// Why (14.43): a purge cannot land inside a write. Issued while one is under way, at
-/// the head its caller read before it, the purge finds the stream grown and is
-/// refused, deleting nothing: the head is checked in the purge's own step, not before.
-#[cfg(feature = "purge")]
-pub async fn a_purge_racing_an_append_is_refused<F: RaceFixture>(races: F) {
+/// Why (14.43): a delete cannot land inside a write. Issued while one is under way, at
+/// the head its caller read before it, the delete finds the stream grown and is
+/// refused, deleting nothing: the head is checked in the delete's own step, not before.
+#[cfg(feature = "delete")]
+pub async fn a_delete_racing_an_append_is_refused<F: RaceFixture>(races: F) {
     let store = races.store().await;
     let s = main_stream("tasks", 1);
     append(&store, s, 0, &[page(0, 1)]).await.expect("lands");
-    let (appended, purged) = races
+    let (appended, deleted) = races
         .race(
             move |store| async move { append(&store, s, 1, &[page(1, 2)]).await },
-            move |store| async move { store.purge(s, 1, &deleting(), &[]).await },
+            move |store| async move { store.delete(s, 1, &deleting(), &[]).await },
         )
         .await;
     assert_eq!(appended, Ok(2));
-    assert_eq!(purged, Err(conflict(s, 1, 2)), "its read is stale");
+    assert_eq!(deleted, Err(conflict(s, 1, 2)), "its read is stale");
     let read = store.read(s, 0, None).await.expect("reads");
     assert_eq!(read.pages, [page(0, 1), page(1, 2)], "nothing deleted");
-    let again = store.purge(s, 2, &deleting(), &[]).await;
-    assert_eq!(again, Ok(2), "read again, purged");
+    let again = store.delete(s, 2, &deleting(), &[]).await;
+    assert_eq!(again, Ok(2), "read again, deleted");
 }
 
-/// Why: a write cannot land inside a purge, nor on what the purge has closed. Issued
+/// Why: a write cannot land inside a delete, nor on what the delete has closed. Issued
 /// while one is under way, at the head its caller read before it, the write is refused
-/// by the head the purge left; decided again there, it lands after the tombstone.
-#[cfg(feature = "purge")]
-pub async fn an_append_racing_a_purge_lands_after_its_tombstone<F: RaceFixture>(races: F) {
+/// by the head the delete left; decided again there, it lands after the tombstone.
+#[cfg(feature = "delete")]
+pub async fn an_append_racing_a_delete_lands_after_its_tombstone<F: RaceFixture>(races: F) {
     let store = races.store().await;
     let s = main_stream("tasks", 1);
     let before = [page(0, 1), page(1, 1)];
     append(&store, s, 0, &before).await.expect("lands");
-    let (purged, appended) = races
+    let (deleted, appended) = races
         .race(
-            move |store| async move { store.purge(s, 2, &deleting(), &[]).await },
+            move |store| async move { store.delete(s, 2, &deleting(), &[]).await },
             move |store| async move { append(&store, s, 2, &[page(2, 2)]).await },
         )
         .await;
-    assert_eq!(purged, Ok(2));
+    assert_eq!(deleted, Ok(2));
     assert_eq!(appended, Err(conflict(s, 2, 3)));
     let again = append(&store, s, 3, &[page(3, 2)]).await;
     assert_eq!(again, Ok(4), "decided again");

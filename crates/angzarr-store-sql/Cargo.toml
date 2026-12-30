@@ -12,10 +12,10 @@ rust-version = "1.96"
 # bytes are a message), sea-query (every statement is built with it) and sqlx
 # without a driver (which database runs a statement is each store's; `migrate` for
 # the type of a migration set, which each store embeds).
-# The purge capability, off by default: without it no statement that
+# The delete capability, for good, off by default: without it no statement that
 # removes history is compiled.
 [features]
-purge = ["angzarr-ports/purge"]
+delete = ["angzarr-ports/delete"]
 
 [dependencies]
 angzarr-ports = { path = "../angzarr-ports" }

@@ -32,7 +32,7 @@ use std::task::{Context, Poll};
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::{Arg as CauseArg, Cause, Uuid};
 use angzarr_embedded::angzarr_ports::{
-    Begun, BoxFuture, EventStore, Head, Hearer, PositionKey, PositionStore, Purge, RuntimeStore,
+    Begun, BoxFuture, Delete, EventStore, Head, Hearer, PositionKey, PositionStore, RuntimeStore,
     Slice, SnapshotStore, Start, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -412,16 +412,16 @@ impl<S: Store + Send + Sync> Store for AtDoor<S> {
     }
 }
 
-impl<S: Purge + Send + Sync> Purge for AtDoor<S> {
-    async fn purge(
+impl<S: Delete + Send + Sync> Delete for AtDoor<S> {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purged = self.store.purge(stream, expected, meta, hearers);
-        self.place.writes(purged).await
+        let deleted = self.store.delete(stream, expected, meta, hearers);
+        self.place.writes(deleted).await
     }
 }
 
