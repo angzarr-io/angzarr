@@ -94,7 +94,9 @@
 //! made for it. An event that is new causes a try at once, and so do a backfill, a put
 //! back and a caller. New is one past all that the hub let go of, in a message that the
 //! broker brought to no copy before ([`Notice::redelivered`]). So one whose copy died before
-//! it looked at it waits with its stream, for that delay at most. While a stream is held because what the handler needs is away, every
+//! it looked at it waits with its stream, for that delay at most; for about two of them
+//! where the broker has the one delay for every message, as RabbitMQ has: given back
+//! shortly before the next try is due, it comes a whole delay later. While a stream is held because what the handler needs is away, every
 //! message of it is given back so, a new one too: the hub tries again by itself. So a
 //! message keeps a place in the [`Prefetch`] only for as long as its stream has a turn
 //! or is due for one, and a stream that waits takes none from another.

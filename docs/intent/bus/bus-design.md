@@ -441,6 +441,7 @@ suspended handler, one of an aggregate that only a newer copy of the handler rea
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
 pause, by each copy that is brought something of it: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
 New is what the broker brought to no copy before, as it says itself. So an event whose copy died before it looked at it waits with its stream, for one pause at most.
+On RabbitMQ that is about two pauses at most: given back shortly before the next try, it comes one whole delay later.
 On RabbitMQ, 4.3 or later, an event that is asked for again waits in its queue for one delay, the same for all of them: the longest that the bus asks for `[proposed]`. The
 broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away.
 A handler that was repaired or resumed may wait for up to that delay for what already waited; a new event is brought at once and has its stream go on, and a replay does not wait either.

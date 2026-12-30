@@ -304,3 +304,78 @@ fn what_a_copy_that_died_never_tried_waits_for_one_pause_at_most() {
     broker.bring_again(untried);
     assert_eq!(first.tries(), 2);
 }
+
+/// Why: whoever cannot say whether a save landed is promised a look. While all instances are
+/// busy it waits with whatever else the stream is told of, a late word of an event that was
+/// let go among it, and that makes it no less of a look: with nobody else to tell of the event,
+/// it would wait for the stream's next one, or for a person.
+#[test]
+fn a_look_that_waits_with_a_late_word_of_what_was_let_go_is_still_made_at_once() {
+    for late_word_first in [true, false] {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        world.disk.commit(1, 1);
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        broker.publish_whole(1, 0);
+        world.run();
+        assert_eq!(world.ledger.books_of(1), [[0]], "given up, and it waits");
+
+        world.disk.commit(2, 1);
+        let busy = world.ledger.waits_on(2);
+        hub.told(Touched::wrote(ledger(2), &[event(0)]));
+        world.run();
+        assert_eq!(world.ledger.books_of(2), [[0]], "the one instance has it");
+        world.disk.commit(1, 1);
+        let mut words = [
+            Touched::wrote(ledger(1), &[event(0)]),
+            Touched::at(ledger(1), 0),
+        ];
+        if !late_word_first {
+            words.reverse();
+        }
+        words.into_iter().for_each(|word| hub.told(word));
+        world.run();
+        assert_eq!(world.ledger.books_of(1), [[0]], "no instance is free");
+
+        busy.send(()).expect("it is at it");
+        world.run();
+        let said = format!("the late word first: {late_word_first}");
+        assert_eq!(world.disk.position(1), 2, "{said}");
+    }
+}
+
+/// Why: the save that nobody can say the outcome of may land while the event before it is
+/// being given up, after the step read the store. The look asked for then is one of its own:
+/// let go with the event, nobody would find what was saved. With a broker's feed the stream
+/// waits by then, and without one it does not.
+#[test]
+fn a_look_asked_for_while_an_event_is_given_up_is_made_after_it() {
+    for (fed, late_word) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start_fed(1);
+        let _attached = fed.then(|| world.attach(&hub, &broker));
+        world.disk.commit(1, 1);
+        let (fail, failing) = futures_channel::oneshot::channel();
+        let does = Does::GivesUpInTheWrite(failing, "bad-event");
+        world.ledger.next_on(1, does);
+        let word = Touched::wrote(ledger(1), &[event(0)]);
+        hub.told(word.clone());
+        world.run();
+        assert_eq!(world.ledger.books_of(1), [[0]], "it is at it");
+
+        world.disk.commit(1, 1);
+        hub.told(Touched::at(ledger(1), 0));
+        if late_word {
+            hub.told(word);
+        }
+        world.run();
+        assert_eq!(world.ledger.books_of(1), [[0]], "it is at it still");
+        fail.send(()).expect("it is at it");
+        world.run();
+        let said = format!("a feed: {fed}, a late word: {late_word}");
+        assert_eq!(world.disk.position(1), 2, "{said}");
+    }
+}

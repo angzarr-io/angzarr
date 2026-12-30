@@ -136,6 +136,8 @@ impl<S: Step> Instance<S> {
             head,
             look,
             hold,
+            // A call looks at the stream whatever was let go of it.
+            unknown: _,
         } = behind;
         let Call {
             request,

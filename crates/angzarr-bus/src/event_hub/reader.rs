@@ -579,13 +579,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
     }
 
-    /// [`begin`](Self::begin) for what `stream` is owed, up to `head`; none, where that is
+    /// [`begin`](Self::begin) for what `stream` is `behind`; none, where that is
     /// another copy's by now, or waits for the stream's next try.
-    fn begin_owed<'a>(&'a self, stream: &'a StreamKey, head: u64) -> Option<Turn<'a, H>> {
+    fn begin_owed<'a>(&'a self, stream: &'a StreamKey, behind: &Behind) -> Option<Turn<'a, H>> {
+        let head = behind.head;
         let turn = self.begin(stream);
         // Asked once it is begun: from then on it is not left.
         let mut mail = locked(&self.mail);
-        let waits = mail.is_left(stream, head) || mail.is_early(stream, head, self.time.steady());
+        let waits = mail.is_left(stream, head)
+            || (!behind.unknown && mail.is_early(stream, head, self.time.steady()));
         drop(mail);
         (!waits).then_some(turn)
     }
@@ -643,7 +645,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            let Some(mut turn) = self.begin_owed(&stream, behind.head) else {
+            let Some(mut turn) = self.begin_owed(&stream, &behind) else {
                 return Outcome::Parked;
             };
             let task = Task {

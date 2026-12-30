@@ -445,7 +445,26 @@ fn what_came_in_an_earlier_turn_has_waited_in_the_next() {
     roots.came(&key(1), (3, false), 'c');
     assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a']);
     roots.begin(&key(1));
+    roots.steps(&key(1));
     roots.end(&key(1), &stopped_over(1..2), NOW, LATER);
+    assert!(roots.is_early(&key(1), 3, NOW));
+}
+
+/// Why (ruling 634): a caller's one turn has several steps. An event comes as the first of
+/// them is being saved, and the next one gives the event before it up: it was here before that
+/// one's write, and whoever tells of it late causes no second try.
+#[test]
+fn what_came_in_an_earlier_step_has_waited_in_the_next_of_the_same_turn() {
+    let mut roots = Roots::new();
+    roots.is_a_brokers();
+    roots.begin(&key(1));
+    let (_, writing, _) = roots.steps(&key(1));
+    writing.close();
+    roots.came(&key(1), (3, false), 'c');
+    let (_, writing, _) = roots.steps(&key(1));
+    writing.close();
+    let settled = roots.end(&key(1), &stopped_over(1..2), NOW, LATER);
+    assert_eq!(settled.answered, ['c']);
     assert!(roots.is_early(&key(1), 3, NOW));
 }
 

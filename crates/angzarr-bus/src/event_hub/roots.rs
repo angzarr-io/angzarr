@@ -144,7 +144,7 @@ struct Root<T> {
     /// The same, as far as was told before the step's write began.
     before: u64,
     /// The furthest head told of by a message that is nothing new behind the turn: it was
-    /// here before the turn's write began, or was brought again.
+    /// here before the last step's write began, or was brought again.
     waited: u64,
     /// Closed once the turn's write has begun ([`Book::mark`](super::Book)).
     writing: Cancellation,
@@ -521,13 +521,14 @@ impl<T> Roots<T> {
     /// try is due, for nothing new: a message's teller can come once the turn that settled the
     /// message has ended, and a save's once a message told of its event. What was told
     /// of so is let go then. Not while a message waits, which only a turn answers, nor of a
-    /// stream that is held, which the hub itself tries again; nor for whoever knows of no
-    /// event, and tells of head 0: only a turn finds out whether something is there.
+    /// stream that is held, which the hub itself tries again. Not asked for whoever knows of
+    /// no event ([`Behind::unknown`](crate::component::Behind)): only a turn finds out
+    /// whether something is there.
     pub(super) fn is_early(&mut self, stream: &StreamKey, head: u64, now: Duration) -> bool {
         let waits = |root: &Root<T>| !root.tickets.is_empty();
         let early = self.pause(stream, (head, false), now);
         let early = early.is_some_and(|early| !early.held);
-        if head == 0 || !early || self.roots.get(stream).is_some_and(waits) {
+        if !early || self.roots.get(stream).is_some_and(waits) {
             return false;
         }
         self.passed(stream, head);
@@ -578,20 +579,20 @@ impl<T> Roots<T> {
 
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
-        let root = self.root(stream);
-        root.running = true;
-        let last = root.tickets.last_key_value();
-        root.waited = root.waited.max(last.map_or(0, |(head, _)| *head));
+        self.root(stream).running = true;
     }
 
     /// A step on `stream` begins. Its events go up to what is given at least: what
-    /// was told of while the one before it was writing is before this one's write.
+    /// was told of while the one before it was writing is before this one's write, and so
+    /// is a message that came then.
     /// Closed, what is given beside it says that the step's write has begun; the
     /// last says how far the stream is deleted.
     pub(super) fn steps(&mut self, stream: &StreamKey) -> (u64, Cancellation, Arc<AtomicU64>) {
         let root = self.root(stream);
         root.writing = Cancellation::default();
         root.before = root.told;
+        let last = root.tickets.last_key_value();
+        root.waited = root.waited.max(last.map_or(0, |(head, _)| *head));
         (root.before, root.writing.clone(), Arc::clone(&root.deleted))
     }
 

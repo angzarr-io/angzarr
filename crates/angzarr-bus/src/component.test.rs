@@ -264,6 +264,7 @@ fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
         stream: ledger(1),
         head: 3,
         look: true,
+        unknown: false,
         hold: Some(hold),
     };
     assert_eq!(rig.gated.last_handed(), again);
@@ -476,6 +477,7 @@ fn a_component_whose_every_instance_was_dropped_is_stopped() {
         stream: ledger(3),
         head: 6,
         look: true,
+        unknown: false,
         hold: None,
     };
     let stopped = stopped.take().expect("the stop ended");
@@ -545,6 +547,7 @@ fn a_stream_told_of_and_never_heard_of_is_named_by_the_stop() {
         stream: ledger(1),
         head: 3,
         look: true,
+        unknown: false,
         hold: None,
     };
     assert_eq!(stopped.unhandled, [owed]);
@@ -731,6 +734,7 @@ fn a_stream_told_of_after_the_stop_is_given_back_and_one_before_is_named() {
         stream: ledger(1),
         head: 3,
         look: true,
+        unknown: false,
         hold: None,
     };
     assert_eq!(stopped.unhandled, [owed]);

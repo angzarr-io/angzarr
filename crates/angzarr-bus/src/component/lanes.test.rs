@@ -422,10 +422,10 @@ fn a_notice_during_the_step_that_parks_is_not_lost() {
 /// Why (C-1485, C-1158): a commit told of beside the call that hands its event
 /// is nothing new to a step that gave the event up: another round of tries would
 /// count one failure twice. An event past what the step let go of is new,
-/// and has the failed one handed again.
+/// and has the failed one handed again; and one who knows of no event, and says 0, is owed a look.
 #[test]
 fn what_a_stopped_step_let_go_of_starts_no_other_and_a_later_event_does() {
-    for (head, then) in [(3, Next::Nothing), (4, book(1, 4))] {
+    for (head, then) in [(3, Next::Nothing), (4, book(1, 4)), (0, book(1, 0))] {
         let mut lanes = Lanes::new();
         lanes.notice(wrote(1, 3), false);
         assert_eq!(next(&mut lanes), book(1, 3));
