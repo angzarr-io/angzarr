@@ -89,6 +89,23 @@ fn what_an_operator_has_handled_is_in_the_trace_of_his_act() {
     assert_eq!(world.ledger.traces(), want);
 }
 
+/// Why: only the trace of what follows an event put back needs the stream's end. A store
+/// that cannot say it for a moment costs that trace, and neither the operator's answer
+/// nor an event: a failure told here would be of something that nobody lost.
+#[test]
+fn an_event_put_back_goes_on_though_the_store_cannot_say_how_far() {
+    let mut world = World::one_a_call();
+    world.disk.commit_in(1, 3, "missed");
+    let hub = world.start(1);
+    world.disk.hide_heads();
+    let act = || Some(Arc::new(trace("put back")));
+    let went = world.finish(within(act(), || hub.put_back(&key(1), 0)));
+    assert_eq!(went.map(|called| called.turned), Ok(Turned::To { next: 1 }));
+    world.run();
+    let want = [in_trace(0, "put back"), in_trace(1, "put back"), (2, None)];
+    assert_eq!(world.ledger.traces(), want);
+}
+
 /// Why: whoever waits for a handler has it handle what nobody told of; but an event that
 /// came in its own command's trace stays there.
 #[test]
