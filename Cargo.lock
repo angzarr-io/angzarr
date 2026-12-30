@@ -393,6 +393,7 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
  "angzarr-otel",
+ "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-status",
  "angzarr-store-postgres",
@@ -651,7 +652,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=5f1c6310f8d674a702f86063c6d33d83dea20a15#5f1c6310f8d674a702f86063c6d33d83dea20a15"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=8ee062c4e3bc2d6d126999dd7dccf8a3d33b51de#8ee062c4e3bc2d6d126999dd7dccf8a3d33b51de"
 
 [[package]]
 name = "angzarr-proto"

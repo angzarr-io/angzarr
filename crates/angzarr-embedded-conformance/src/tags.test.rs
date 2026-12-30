@@ -186,6 +186,18 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
+/// A feed's program that is begun again by itself.
+const UNBOUND_INGESTER_PROGRAM: Tag = Tag {
+    name: "unbound_ingester_program",
+    why: "nothing of angzarr's begins an ingester's program again: its host does (ruling 784); that a full store confirms nothing is C-2511#3, and that it reads on where the feed stands C-1299",
+};
+
+/// What a scenario says of a Postgres store.
+const UNBOUND_OVER_POSTGRES: Tag = Tag {
+    name: "unbound_over_postgres",
+    why: "this tier has no Postgres: angzarr-coordinator-app's tests/it/ingested.rs holds it over one",
+};
+
 /// What the coordinator's own program sends to a collector, and says of its broker and of
 /// the upcaster beside it.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
@@ -509,41 +521,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2287#2", UNBOUND_HANDLER_KIND),
     ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", PARKED),
-    ("C-2509#1", PARKED),
-    ("C-2509#2", PARKED),
     // ingester_delivery.feature
-    ("C-2510#1", PARKED),
-    ("C-2510#2", PARKED),
-    ("C-2511#1", PARKED),
-    ("C-2511#2", PARKED),
-    ("C-2511#3", PARKED),
-    ("C-2512", PARKED),
-    ("C-1297", PARKED),
-    ("C-1298#1", PARKED),
-    ("C-1298#2", PARKED),
-    ("C-1298#3", PARKED),
-    ("C-2590#1", PARKED),
-    ("C-2590#2", PARKED),
-    ("C-2590#3", PARKED),
-    ("C-2591", PARKED),
-    ("C-2594", PARKED),
-    ("C-2592", PARKED),
-    ("C-1299", PARKED),
-    ("C-2513", PARKED),
-    ("C-2514", PARKED),
-    ("C-2515", PARKED),
-    ("C-2516#1", PARKED),
-    ("C-2516#2", PARKED),
-    ("C-1300#1", PARKED),
-    ("C-1300#2", PARKED),
-    ("C-2517", PARKED),
-    ("C-2520", PARKED),
-    ("C-2593", PARKED),
+    ("C-2511#1", UNBOUND_INGESTER_PROGRAM),
+    ("C-2511#2", UNBOUND_INGESTER_PROGRAM),
+    ("C-2516#2", UNBOUND_OVER_POSTGRES),
     ("C-1301", PARKED),
-    ("C-2518#1", PARKED),
-    ("C-2518#2", PARKED),
-    ("C-2518#3", PARKED),
-    ("C-2518#4", PARKED),
     ("C-2519#1", PARKED),
     ("C-2519#2", PARKED),
     // per_call_delivery.feature

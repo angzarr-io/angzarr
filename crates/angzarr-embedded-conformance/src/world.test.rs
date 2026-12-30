@@ -1034,6 +1034,7 @@ impl Coordinator {
         if let Some(source) = &self.apps.source {
             source.register(&mut registry);
         }
+        self.apps.ingesting.register(&mut registry);
         self.apps.objects.register(&mut registry);
         if let Some(listed) = &self.apps.listed {
             listed.register(&mut registry);

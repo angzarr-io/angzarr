@@ -134,6 +134,8 @@ mod history;
 mod hops;
 #[path = "steps/how_it_stands.test.rs"]
 pub(crate) mod how_it_stands;
+#[path = "steps/ingesting.test.rs"]
+pub(crate) mod ingesting;
 #[path = "steps/kept_store.test.rs"]
 mod kept_store;
 #[path = "steps/late_copies.test.rs"]
@@ -263,6 +265,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         begun_writes::STEPS,
         business_failures::STEPS,
         business_process::STEPS,
+        ingesting::STEPS,
         own_database::STEPS,
         stops::STEPS,
         catch_up::STEPS,

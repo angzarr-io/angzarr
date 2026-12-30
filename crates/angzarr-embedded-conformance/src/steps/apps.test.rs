@@ -28,6 +28,8 @@ pub(crate) struct Apps {
     pub(crate) ended: crate::tests::ended_streams::Answered,
     /// An import, where the scenario is of one.
     pub(crate) transfer: crate::tests::store_transfer::Transfer,
+    /// An ingester, if it has one, and its source.
+    pub(crate) ingesting: crate::tests::ingesting::Ingesting,
     /// The projector with a database of its own, if it has one.
     pub(crate) own_database: Option<crate::tests::own_database::OwnDatabase>,
     /// The aggregate whose business logic hangs until a Then lets it go, and a

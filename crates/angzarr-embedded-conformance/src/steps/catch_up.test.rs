@@ -935,7 +935,8 @@ fn reports_failed(w: &Coordinator, order: &str, at: u64) {
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
     let status = crate::tests::answer::status(&status);
-    if let Some(error) = w.dlq.refused() {
+    let refused = w.apps.ingesting.refused().or(w.dlq.refused());
+    if let Some(error) = refused {
         assert_eq!((error.code, &*error.key), (status, &*reason));
         return;
     }

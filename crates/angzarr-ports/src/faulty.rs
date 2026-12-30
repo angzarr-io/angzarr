@@ -601,6 +601,9 @@ impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
     }
 
     async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        if let Some(error) = self.read_fails() {
+            return Err(error);
+        }
         self.inner.feed_place(line).await
     }
 

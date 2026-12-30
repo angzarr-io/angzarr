@@ -3,7 +3,8 @@
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
 //! `held`, the shop with a test for its projector; `hung`, a program that hangs;
 //! `receipts`, its reactor, in several copies too; `released`, what a caller sees as its
-//! old pod ends; `deletes`, its streams removed, or not; `upcaster`, the order and the policy with a second program
+//! old pod ends; `deletes`, its streams removed, or not; `ingested`, an
+//! ingester over its database; `upcaster`, the order and the policy with a second program
 //! beside each, which knows old events; `calls`, every call that the specification has,
 //! each as its row says; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
@@ -21,6 +22,8 @@ mod deletes;
 mod held;
 #[cfg(feature = "server")]
 mod hung;
+#[cfg(feature = "server")]
+mod ingested;
 mod ports;
 mod program;
 #[cfg(feature = "server")]

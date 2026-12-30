@@ -65,6 +65,11 @@ impl Dlq {
         called.next().map(|refused| refused.expect("it is refused"))
     }
 
+    /// A scenario numbers the letter `id` of the store `n`.
+    pub(crate) fn numbered(&mut self, n: i64, id: i64) {
+        self.numbers.insert(n, id);
+    }
+
     /// The store's id of the letter that a scenario numbers `n`: `n`, if it
     /// numbers none so.
     pub(crate) fn id(&self, n: i64) -> i64 {
@@ -176,6 +181,13 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
 /// The letter that a scenario numbers `n`, thrown out.
 pub(crate) async fn throws_out(w: &mut Coordinator, n: i64) {
     w.begin();
+    if w.hosted.is_some() {
+        let id = w.dlq.id(n);
+        let running = w.started();
+        let gone = running.block_on("the call", running.app.discard_dead_letter(id));
+        w.dlq.thrown_out = Some(gone);
+        return;
+    }
     let store = store(w);
     let kernel = w.kernel(&Arc::new(w.registry()));
     let call = kernel.kernel().discard_dead_letter(&store, w.dlq.id(n));
@@ -210,7 +222,7 @@ fn nothing_is_handed(w: &Coordinator) {
     }
 }
 
-fn why(failure: &DeadLetterFailure) -> &angzarr_embedded::v1::Diagnostic {
+pub(crate) fn why(failure: &DeadLetterFailure) -> &angzarr_embedded::v1::Diagnostic {
     match &failure.why {
         Some(Why::Reasons(reasons)) if reasons.items.len() == 1 => &reasons.items[0],
         other => panic!("one reason: {other:?}"),
