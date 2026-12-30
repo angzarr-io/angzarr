@@ -200,7 +200,7 @@ async fn what_this_copy_waits_to_try_again_keeps_its_pauses() {
     assert_eq!(tries[0], tries[1]);
 }
 
-/// Why (788, the cost): it is paid for ever, by every program over a store server. One read
+/// Why (788, the cost): it is paid for ever, by every program over a shared database. One read
 /// for each handler and look, where nothing waits.
 #[tokio::test(start_paused = true)]
 async fn where_nothing_waits_a_look_is_one_read_for_each_handler() {

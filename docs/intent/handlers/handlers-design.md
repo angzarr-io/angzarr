@@ -102,10 +102,10 @@ after it the act done. The position's own write closes the start.
   still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
 - **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again
   only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start each time that a third of it is gone.
-  A copy that waits tries again when the start runs out, at the latest. The time is the store server's, so the copies' clocks need not agree `[proposed]`. SQLite goes by the copy's own: one file is on one machine, which has one clock.
+  A copy that waits tries again when the start runs out, at the latest. The time is the shared database's, so the copies' clocks need not agree `[proposed]`. SQLite goes by the copy's own: one file is on one machine, which has one clock.
 
 A reactor that is declared idempotent records no start, and neither does one in a program that is alone on its store, as on a SQLite file, where there is never a second copy. The cost: one
-small write more before each act, and after a copy's death its event waits until the start is too old. That holds for a program on a store server too that runs as one copy: it cannot know that. What stays: a copy that was held up in the middle of its act for longer than
+small write more before each act, and after a copy's death its event waits until the start is too old. That holds for a program on a shared database too that runs as one copy: it cannot know that. What stays: a copy that was held up in the middle of its act for longer than
 that time and then goes on may still act beside its successor, and so may one whose act has no time limit, if the store is away for longer than what is left of its start, 46 seconds at least; the idempotency key is for that.
 
 **The verdict on a delete or an end may be left out**, and is then *deliver*, since most reactors do nothing outside for one. The cost: an author
@@ -218,7 +218,7 @@ erases its copies. If the events it follows hold sensitive fields and its author
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
 A call that shreds waits for none (Sealing). The stream has no next event, so for the rest:
 - one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start, or by another copy;
-- one that was suspended hears at the first start after its resume, on a store server by itself soon after it, or when an operator has it brought up to date;
+- one that was suspended hears at the first start after its resume, on a shared database by itself soon after it, or when an operator has it brought up to date;
 - one that was not in the program, or is fed by another program with no broker between and was away, hears only when an operator has it brought up to date (Bus).
 
 ## Decisions

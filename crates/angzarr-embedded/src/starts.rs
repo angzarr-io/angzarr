@@ -1,6 +1,6 @@
 //! A reactor's start at an event ([write-ahead intent]; HANDLER-ACT-002;
 //! angzarr-project's `docs/design/reactors.md` §6): of the copies that a broker feeds,
-//! or that share a store server, one is at work on the event, asks for its verdict and acts.
+//! or that share a database, one is at work on the event, asks for its verdict and acts.
 //!
 //! - **It is begun** ([`Starts::begin`]) before the verdict is asked, in the store of
 //!   the reactor's positions, and holds for as long as the verdict and the effect may

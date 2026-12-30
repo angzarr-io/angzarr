@@ -642,7 +642,7 @@ pub trait Store: EventStore + SnapshotStore + PositionStore {
     fn runtime_store(&self) -> &impl crate::RuntimeStore;
 
     /// Whether other copies of the program may be at work on this store now `[proposed]`: a
-    /// store server's says so. Then each copy looks regularly for what another left that is
+    /// shared database's says so. Then each copy looks regularly for what another left that is
     /// gone, and a reactor writes down that it is at work before it acts. By default no, and
     /// neither is done.
     fn is_shared(&self) -> bool {

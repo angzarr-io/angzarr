@@ -564,7 +564,7 @@ async fn a_write_that_did_not_land_is_not_made_again_for_a_caller_that_has_left(
 }
 
 /// Why (788): what a store says of other copies decides who is looked after and whether a
-/// reactor writes its start. The runtime's own wraps must not turn a store server's yes into
+/// reactor writes its start. The runtime's own wraps must not turn a shared database's yes into
 /// the default, which is no.
 #[test]
 fn a_store_as_a_call_has_it_says_whether_other_copies_use_it() {

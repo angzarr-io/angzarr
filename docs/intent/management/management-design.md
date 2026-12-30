@@ -138,7 +138,7 @@ aggregate, and a resume ends only the suspension it names.
 
 **Suspended by the bus.** The bus sets a suspension itself (a [circuit breaker](../../prior-art.md#circuit-breaker)) when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
-A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start, or at a backfill. On a store server the bus's own look for what waits finds these streams too, about 20 seconds later (Bus, *The outbox*).
+A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start, or at a backfill. On a shared database the bus's own look for what waits finds these streams too, about 20 seconds later (Bus, *The outbox*).
 
 **Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
 and suspensions. Until it is built, the dead letters of such a handler stay until an operator throws them out. Events are not touched. It is
