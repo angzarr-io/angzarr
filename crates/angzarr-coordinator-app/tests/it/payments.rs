@@ -18,6 +18,7 @@ use angzarr_component_serve_app::domain::shop::v1::{
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::ingest_service_client::IngestServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
@@ -26,7 +27,9 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     replay_dead_letters_request,
 };
 use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
-use angzarr_embedded::v1::{AngzarrDeadLetter, DeliveryOutcome, ReadinessCondition};
+use angzarr_embedded::v1::{
+    AngzarrDeadLetter, DeleteStreamRequest, DeliveryOutcome, ReadinessCondition,
+};
 use angzarr_embedded::{
     BoxFuture, CodedError, Deadline, GeneratedDescriptors as _, Misconfigured, Registry, pack,
 };
@@ -457,14 +460,7 @@ async fn an_operator_finds_what_could_not_be_recorded_as_any_handlers() {
     let mut shop = Shop::open("payments_letters").await;
     let queue = Queue(shop.world.management(PAYMENTS));
     let mended = Arc::new(AtomicBool::new(false));
-    let fails = Fails {
-        mended: Arc::clone(&mended),
-    };
-    shop.world.stand_in("order", |registry: &mut Registry| {
-        let order = descriptors::DESCRIPTORS.descriptor("order")?;
-        registry.command_handler("order", fails, order)?;
-        Ok(())
-    });
+    shop.world.stand_in("order", failing(&mended));
     shop.is_paid(1).await;
     shop.is_paid(2).await;
     let letter = queue.one().await;
@@ -491,6 +487,101 @@ async fn an_operator_finds_what_could_not_be_recorded_as_any_handlers() {
     mended.store(false, Ordering::Relaxed);
     a_suspension_is_lifted(&mut shop, &mended).await;
     shop.world.close().await;
+}
+
+/// The three steps that an operator is told to take for a payment that no release will ever
+/// let into its order, which has events: the order's stream is ended or deleted, the dead letter
+/// is put back, which fails once more, and then it is thrown out. Before it is put back
+/// it is not to be thrown out, though its stream is over; and afterwards the statement goes on with the payments that waited behind it.
+///
+/// Why: the reason that angzarr gives for refusing the throw-out says so, and so does
+/// `/operations/` of the website. It is money, and each step is one that cannot be undone:
+/// an operator who took them and still had a statement that stands would be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payment_that_no_release_lets_in_is_given_up_in_three_steps() {
+    let mut shop = Shop::open("payments_given_up").await;
+    let queue = Queue(shop.world.management(PAYMENTS));
+    let (management, mended) = (shop.world.management("order"), Arc::default());
+    shop.world.stand_in("order", failing(&mended));
+    for (n, over, reason) in OVER {
+        let behind = n + 1;
+        mended.store(true, Ordering::Relaxed);
+        shop.is_paid_by(&format!("earlier-{n}"), n).await;
+        assert_eq!(shop.recorded(n).await, [PAID]);
+        mended.store(false, Ordering::Relaxed);
+        shop.is_paid(n).await;
+        shop.is_paid(behind).await;
+        shop.has_taken(behind).await;
+        let letter = queue.one().await;
+
+        match over {
+            ENDED => ends(management, n).await,
+            _ => deletes(management, n).await,
+        }
+        // The order's logic would take it now: that its stream is over is what stops it.
+        mended.store(true, Ordering::Relaxed);
+        let early = queue.thrown_out(&letter).await.expect_err("one step early");
+        assert_eq!(early.key, "ANGZARR_REASON_DEAD_LETTER_ONLY_COPY");
+        let waits = shop.world.callers.events(behind).await;
+        assert_eq!(waits.expect("read"), [""; 0]);
+
+        let Some(Outcome::FailedAgain(failed)) = queue.put_back(&letter).await else {
+            panic!("its stream is over");
+        };
+        let why = format!("{failed:?}");
+        assert!(why.contains(reason), "{why}");
+        shop.each_is_paid_once([behind]).await;
+        queue.thrown_out(&letter).await.expect("thrown out");
+        assert_eq!(queue.all().await, []);
+        let events = shop.world.callers.events(n).await.expect("read");
+        assert_eq!(events.last().map(String::as_str), Some(over));
+        assert_eq!(
+            events.iter().filter(|event| *event == PAID).count(),
+            usize::from(over == ENDED)
+        );
+    }
+    shop.world.close().await;
+}
+
+/// The order's logic, which fails until `mended`.
+fn failing(
+    mended: &Arc<AtomicBool>,
+) -> impl FnOnce(&mut Registry) -> Result<(), Misconfigured> + Send + 'static {
+    let fails = Fails {
+        mended: Arc::clone(mended),
+    };
+    |registry| {
+        let order = descriptors::DESCRIPTORS.descriptor("order")?;
+        registry.command_handler("order", fails, order)?;
+        Ok(())
+    }
+}
+
+/// The orders whose streams an operator has over, and what each ends with: the ordinary
+/// program deletes nothing.
+#[cfg(not(feature = "delete"))]
+const OVER: [(u32, &str, &str); 1] = [(1, ENDED, "ANGZARR_REASON_STREAM_ENDED")];
+#[cfg(feature = "delete")]
+const OVER: [(u32, &str, &str); 2] = [
+    (1, ENDED, "ANGZARR_REASON_STREAM_ENDED"),
+    (
+        11,
+        "io.angzarr.v1.StreamDeleted",
+        "ANGZARR_REASON_STREAM_DELETED",
+    ),
+];
+
+/// The stream of order `n` deleted by an operator of the order's coordinator, `at` its port.
+async fn deletes(at: SocketAddr, n: u32) {
+    let request = DeleteStreamRequest {
+        stream: Some(order(n)),
+        request_id: Some(id(1_000_000 + n)),
+        ..Default::default()
+    };
+    let deleted = StreamAdminServiceClient::new(channel(at))
+        .delete_stream(request)
+        .await;
+    deleted.expect("deleted");
 }
 
 /// 128 orders whose payments cannot be recorded suspend the ingester whole, which takes in
@@ -571,11 +662,16 @@ impl Queue {
         thrown_out.map(drop).map_err(|status| from_status(&status))
     }
 
-    async fn put_back(&self, letter: &AngzarrDeadLetter) {
+    /// Put back, and what came of it.
+    async fn put_back(&self, letter: &AngzarrDeadLetter) -> Option<Outcome> {
         let which = Some(replay_dead_letters_request::Which::Id(letter.id));
         let mut queue = DeadLetterQueueServiceClient::new(channel(self.0));
         let tried = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
         let mut tried = tried.await.expect("begun").into_inner();
-        while tried.message().await.expect("tried").is_some() {}
+        let mut outcome = None;
+        while let Some(told) = tried.message().await.expect("tried") {
+            outcome = told.outcome;
+        }
+        outcome
     }
 }
