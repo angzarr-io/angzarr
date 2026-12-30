@@ -26,7 +26,9 @@ async fn main() -> Result<(), angzarr_app::AppError> {
     done
 }
 
-/// What the application does. Its commands: `CartClient::new(app)`.
+/// What the application does.
+/// Its commands: `CartClient::new(app)`, then the function named after
+/// the command, a step for each of its fields, and `send(id)`.
 async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
     let _ = app;
     Ok(())

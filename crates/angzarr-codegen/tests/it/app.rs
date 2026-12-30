@@ -136,6 +136,24 @@ fn an_application_in_rust_alone_is_started_by_its_main_and_has_no_config() {
     assert!(!main.contains("on_file"), "{main}");
 }
 
+/// Why (ruling 787): the file that an author writes his first command in names the one form
+/// that a command is sent in, by the generated client, and no book that he fills in himself.
+#[test]
+fn a_driver_and_a_main_name_the_client_that_a_command_is_sent_by() {
+    let to = "`CartClient::new(app)`, then the function named after\n{doc} the command, \
+              a step for each of its fields, and `send(id)`.";
+    let sources = [
+        (seed("shop"), "src/main.rs", "///"),
+        (configured("shop"), "src/driver.rs", "//!"),
+    ];
+    for (seed, path, doc) in sources {
+        let files = app(&descriptors(SHOP), SHOP, &seed, None, None).unwrap();
+        let source = &file(&files, path).source;
+        assert!(source.contains(&to.replace("{doc}", doc)), "{source}");
+        assert!(!source.contains("handle(book)"), "{source}");
+    }
+}
+
 /// Why: what only angzarr.yaml can say needs one: a component in another language, one
 /// that is reached from outside, how often a race is run again. So does an application
 /// that has one already.
