@@ -608,8 +608,10 @@ where
         let kept = kept(&*self.store, letter.id).await?;
         let mut port = self.kernel.port(&*self.store);
         let position = port.position(name, &letter.stream).await;
+        // It may have been left behind since it was named.
+        let behind = letter.behind || kept.as_ref().is_some_and(|kept| kept.behind);
         match position.map_err(unavailable)? {
-            position if position < past || letter.behind => Ok(self.stood(letter, &turned, kept)),
+            position if position < past || behind => Ok(self.stood(letter, &turned, kept)),
             position => self.passed(letter, &stream, position).await,
         }
     }

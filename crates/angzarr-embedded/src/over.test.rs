@@ -573,6 +573,30 @@ async fn one_that_held_its_stream_lets_it_go_on_once_it_is_a_stream_that_is_over
     );
 }
 
+/// Why (BUS-STUCK-008, MANAGE-REPLAY-001): another try, by age or another operator's, had
+/// the handler go on past the event after this one asked, so the dead letter that he named
+/// held its stream and is behind it by now. The event is given and fails: told that it was
+/// handled, he would leave a payment that nobody recorded.
+#[tokio::test(start_paused = true)]
+async fn one_that_its_handler_left_behind_meanwhile_is_told_as_failed_again() {
+    let to = 6;
+    let world = world(move || vec![does("stock", to, 1)]);
+    let broken = Does::Fails(Code::Internal, "test-broken");
+    let over = Does::Fails(Code::FailedPrecondition, ENDED);
+    let answers = [broken, over, over];
+    world.desk.answers(&cover("stock", to), answers);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let id = crate::toys::one_letter(world.store.inner()).id;
+    let named = Some(Which::Id(i64::try_from(id.0).expect("an id")));
+    let asked = world.kernel.put_back(&*world.store, named).await;
+    assert_eq!(failed_again(put_back(&world).await), ENDED);
+    let told = asked.expect("asked").next().await.expect("one");
+    assert_eq!(failed_again(told.map(|told| told.outcome)), ENDED);
+    assert_eq!(the_letter(&world), behind(ENDED, 3));
+}
+
 /// Why (C-1487, BUS-STUCK-008): the compensation of a refused command, to a stream that
 /// is ended, is a message as any other: its event's dead letter tells of it.
 #[tokio::test(start_paused = true)]
