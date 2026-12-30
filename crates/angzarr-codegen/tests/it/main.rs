@@ -21,6 +21,7 @@ mod names;
 mod naming;
 mod nested;
 mod no_events;
+mod outputs;
 mod policies;
 mod projectors;
 mod public_api;
