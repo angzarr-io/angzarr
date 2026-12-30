@@ -682,6 +682,9 @@ impl<H: Handler> Hub<H> {
     /// given that event alone, in the stream's turn, and a failure of it holds nothing.
     /// Its answer is then the event's, and none where the event is gone.
     ///
+    /// The answer is always of a turn that began after the call: one that waits while a
+    /// turn gives the event up has one of its own after it.
+    ///
     /// # Errors
     ///
     /// As of [`Hub::call`].
