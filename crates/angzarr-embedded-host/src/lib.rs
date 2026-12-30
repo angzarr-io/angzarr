@@ -100,6 +100,7 @@ mod elsewhere;
 pub mod error;
 pub mod host;
 mod ingester;
+mod may_block;
 mod open;
 pub mod origins;
 mod output;
@@ -135,13 +136,14 @@ pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
+pub use may_block::MayBlock;
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
     RemoteReactorHandler, RemoteUpcaster,
 };
-pub use spawn::{MayBlock, TokioSpawn};
+pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;
 /// rust-support's filesystem seam and the operating system's calls it is

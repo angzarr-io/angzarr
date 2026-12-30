@@ -143,24 +143,24 @@ impl Component {
             Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));
         let server = match self.does {
             Does::Upcasts(upcaster) => {
-                let service = upcaster_service_grpc::Server(upcaster);
-                server.add_service(MayBlock(UpcasterServiceServer::new(service)))
+                let service = upcaster_service_grpc::Server(Arc::new(MayBlock(upcaster)));
+                server.add_service(UpcasterServiceServer::new(service))
             }
             Does::Logic(Logic::Aggregate(service)) => {
-                let service = command_handler_service_grpc::Server(service);
-                server.add_service(MayBlock(CommandHandlerServiceServer::new(service)))
+                let service = command_handler_service_grpc::Server(Arc::new(MayBlock(service)));
+                server.add_service(CommandHandlerServiceServer::new(service))
             }
             Does::Logic(Logic::Policy(service)) => {
-                let service = policy_service_grpc::Server(service);
-                server.add_service(MayBlock(PolicyServiceServer::new(service)))
+                let service = policy_service_grpc::Server(Arc::new(MayBlock(service)));
+                server.add_service(PolicyServiceServer::new(service))
             }
             Does::Logic(Logic::Projector(service)) => {
-                let service = projector_service_grpc::Server(service);
-                server.add_service(MayBlock(ProjectorServiceServer::new(service)))
+                let service = projector_service_grpc::Server(Arc::new(MayBlock(service)));
+                server.add_service(ProjectorServiceServer::new(service))
             }
             Does::Logic(Logic::Reactor(service)) => {
-                let service = reactor_service_grpc::Server(service);
-                server.add_service(MayBlock(ReactorServiceServer::new(service)))
+                let service = reactor_service_grpc::Server(Arc::new(MayBlock(service)));
+                server.add_service(ReactorServiceServer::new(service))
             }
         };
         let running = server.listen(listener).bind().await;

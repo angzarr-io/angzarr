@@ -1276,6 +1276,12 @@ async fn a_line_is_no_stream_to_an_operator() {
     let refused = world.kernel.catch_up(&*world.store, INGESTER, scope).await;
     let refused = refused.err().expect("refused");
     assert_eq!(refused.status(), Code::FailedPrecondition);
+    let all = angzarr_proto_transport_distributed::v1::CatchUpBehind::default();
+    let all = world
+        .kernel
+        .catch_up(&*world.store, INGESTER, Scope::Behind(all));
+    let all = crate::testing::to_end(all).await.expect("answered");
+    assert_eq!(all, [], "a backfill of all finds no line");
     let request = angzarr_proto_transport_distributed::v1::EndStreamRequest {
         stream: Some(line.clone()),
         ..Default::default()

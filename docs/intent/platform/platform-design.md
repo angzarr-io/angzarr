@@ -158,6 +158,8 @@ any other. Logic in the program runs inside its step, so what its author traces 
 
 **Before 1.0 nothing older is supported**, so whoever runs angzarr upgrades with care. A coordinator and the business logic beside it are upgraded together: in a mixed pair the events of policies and projectors turn into dead letters instead of being handled, and are put back once both are of one release. A program that follows another's streams is upgraded no later than the one it follows: an older one passes over a page that only names its event, the one for an event that could not be translated, and says nothing.
 
+**A new event type** is released to the handlers that know it first, and then to the aggregate that records it, or whose upcaster makes it of old events `[proposed]`. A handler of the older release passes over a type that it does not know, says nothing, and is not given the event again. An upcaster helps only the other way, with old events at a new handler.
+
 **Editions.** Every address has a place for an edition's name, on each message and in a broker's subject. Until editions are built, whatever names one is refused at the door as "unknown edition", an event or an import too. A subscription or read that names none means the real history ([Editions](../editions/editions-design.md)).
 
 ## Reading events

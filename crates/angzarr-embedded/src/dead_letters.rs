@@ -133,14 +133,14 @@ pub async fn list_dead_letters(
     })
 }
 
-/// One dead letter to put back: where its event is, and whose.
-struct Named {
+/// One dead letter without its event: where that is, and whose.
+pub(crate) struct Named {
     /// Its handler went on past the event as it was named.
     behind: bool,
     id: LetterId,
     handler: String,
     kind: ComponentKind,
-    stream: Cover,
+    pub(crate) stream: Cover,
     sequence: u64,
 }
 
@@ -168,12 +168,20 @@ async fn all_named(
         Some(Which::Stream(stream)) => (None, Some(named(stream)?)),
         _ => return Err(invalid("which")),
     };
+    every(store, handler, stream).await.map_err(unavailable)
+}
+
+/// Every dead letter of `store`, of `handler` and on `stream` where they are given, by id.
+pub(crate) async fn every(
+    store: &impl DeadLetterStore,
+    handler: Option<&str>,
+    stream: Option<StreamRef<'_>>,
+) -> Result<VecDeque<Named>, StoreError> {
     // By pages, so that no more than one page's events are held.
     let mut all = VecDeque::new();
     loop {
         let after = all.back().map(|last: &Named| last.id);
-        let letters = store.letters(handler, stream, after, PAGE).await;
-        let letters = letters.map_err(unavailable)?;
+        let letters = store.letters(handler, stream, after, PAGE).await?;
         if letters.is_empty() {
             return Ok(all);
         }

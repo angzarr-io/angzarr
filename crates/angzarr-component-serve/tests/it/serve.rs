@@ -17,9 +17,9 @@ use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{
     AggregateDescriptor, ComponentDescriptor, EventDescriptor, PolicyDescriptor,
-    ProjectorDescriptor, ReactorDescriptor,
+    ProjectorDescriptor, ReactorDescriptor, RefusedCommand,
 };
-use angzarr_embedded::{BoxFuture, Misconfigured, Registry, Upcaster};
+use angzarr_embedded::{Any, BoxFuture, Misconfigured, Registry, Upcaster};
 use angzarr_embedded_host::{Host, Place, Supervision, SupervisorEvent, TokioTime, Verdict};
 use coded_diagnostic::Diagnostic;
 use test_dir::TestDir;
@@ -502,17 +502,32 @@ struct Blocks {
     may: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
+impl Blocks {
+    /// The logic, how it says that it was asked, and how it is told to go on.
+    fn new() -> (Blocks, Arc<Semaphore>, std::sync::mpsc::Sender<()>) {
+        let (go_on, may) = std::sync::mpsc::channel();
+        let asked = Arc::new(Semaphore::new(0));
+        let blocks = Blocks {
+            asked: Arc::clone(&asked),
+            may: std::sync::Mutex::new(may),
+        };
+        (blocks, asked, go_on)
+    }
+
+    fn answers<T: Default>(&self) -> T {
+        self.asked.add_permits(1);
+        let _ = self.may.lock().expect("one call").recv();
+        T::default()
+    }
+}
+
 impl cpb::CommandHandlerService for Blocks {
     fn handle<'a>(
         &'a self,
         _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        Box::pin(async {
-            self.asked.add_permits(1);
-            let _ = self.may.lock().expect("one call").recv();
-            Ok(cpb::HandleResponse::default())
-        })
+        Box::pin(async { Ok(self.answers()) })
     }
 
     fn record<'a>(
@@ -520,37 +535,199 @@ impl cpb::CommandHandlerService for Blocks {
         _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(async { Ok(cpb::RecordResponse::default()) })
+        Box::pin(async { Ok(self.answers()) })
     }
 }
 
-/// C-2562: a program on one processor that is held by one command answers each health
-/// check meanwhile, so its coordinator does not take it for one that hangs.
-///
-/// Why: business logic may compute for minutes, or wait for a file, and a container often
-/// has one processor. A restart would lose the work, and the next try would end so too.
-// @spec C-2562
-#[tokio::test(flavor = "multi_thread")]
-async fn a_long_command_is_no_hang() {
-    let dir = TestDir::new("component-serve-long");
-    let socket = dir.path().join("own").join("c.sock");
-    let (go_on, may) = std::sync::mpsc::channel();
-    let asked = Arc::new(Semaphore::new(0));
-    let blocks = Blocks {
-        asked: Arc::clone(&asked),
-        may: std::sync::Mutex::new(may),
-    };
-    let component = Component::registered(|registry: &mut Registry| {
-        registry.command_handler("order", blocks, aggregate("order"))?;
-        Ok(())
+impl cpb::PolicyService for Blocks {
+    fn react<'a>(
+        &'a self,
+        _: &'a cpb::EventCall,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a RefusedCommand,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+}
+
+impl cpb::ProjectorService for Blocks {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::EventCall,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+}
+
+impl cpb::ReactorService for Blocks {
+    fn verdict<'a>(
+        &'a self,
+        _: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+
+    fn react<'a>(
+        &'a self,
+        _: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a cpb::ReactorRefusal,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async { Ok(self.answers()) })
+    }
+}
+
+/// The logic of a component of one kind, registered as `NAME`.
+type Registers = fn(&mut Registry, Blocks) -> Result<(), Misconfigured>;
+
+/// One call of it, by its coordinator.
+type Asks = for<'a> fn(&'a Host) -> BoxFuture<'a, Result<(), CodedError>>;
+
+const NAME: &str = "long";
+
+/// The upcaster beside it, as its coordinator names it.
+const UPCASTER: &str = "long-upcaster";
+
+fn commands(registry: &mut Registry, blocks: Blocks) -> Result<(), Misconfigured> {
+    registry.command_handler(NAME, blocks, aggregate(NAME))?;
+    Ok(())
+}
+
+fn policy(registry: &mut Registry, blocks: Blocks) -> Result<(), Misconfigured> {
+    let kind = Kind::Policy(PolicyDescriptor {
+        input_aggregates: vec!["order".to_string()],
+        sends: vec!["shop.v1.ReserveStock".to_string()],
+        ..Default::default()
     });
-    let at = Some(socket.as_os_str().to_owned());
-    let program = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    program.spawn(component.expect("one component").serve(at, pending()));
+    registry.described_policy(described(NAME, kind), blocks)?;
+    Ok(())
+}
+
+fn projector(registry: &mut Registry, blocks: Blocks) -> Result<(), Misconfigured> {
+    let kind = Kind::Projector(ProjectorDescriptor {
+        input_aggregates: vec!["stock".to_string()],
+    });
+    registry.described_projector(described(NAME, kind), blocks)?;
+    Ok(())
+}
+
+fn reactor(registry: &mut Registry, blocks: Blocks) -> Result<(), Misconfigured> {
+    let kind = Kind::Reactor(ReactorDescriptor {
+        input_aggregates: vec!["order".to_string()],
+        ..Default::default()
+    });
+    registry.reactor(described(NAME, kind), blocks)?;
+    Ok(())
+}
+
+/// Every call that a component of its kind has, but an upcaster's.
+const CALLS: [(&str, Registers, Asks); 8] = [
+    ("aggregate: handle", commands, |host| {
+        Box::pin(async {
+            let logic = host.handler(NAME).expect("an aggregate");
+            let call = cpb::HandleCall::default();
+            let asked = cpb::CommandHandlerService::handle(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("aggregate: record", commands, |host| {
+        Box::pin(async {
+            let logic = host.handler(NAME).expect("an aggregate");
+            let call = cpb::RecordCall::default();
+            let asked = cpb::CommandHandlerService::record(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("policy: react", policy, |host| {
+        Box::pin(async {
+            let logic = host.policy(NAME).expect("a policy");
+            let call = cpb::EventCall::default();
+            let asked = cpb::PolicyService::react(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("policy: refusal", policy, |host| {
+        Box::pin(async {
+            let logic = host.policy(NAME).expect("a policy");
+            let call = RefusedCommand::default();
+            let asked = cpb::PolicyService::handle_refusal(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("projector: project", projector, |host| {
+        Box::pin(async {
+            let logic = host.projector(NAME).expect("a projector");
+            let call = cpb::EventCall::default();
+            let asked = cpb::ProjectorService::project(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("reactor: verdict", reactor, |host| {
+        Box::pin(async {
+            let logic = host.reactor(NAME).expect("a reactor");
+            let call = cpb::VerdictRequest::default();
+            let asked = cpb::ReactorService::verdict(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("reactor: react", reactor, |host| {
+        Box::pin(async {
+            let logic = host.reactor(NAME).expect("a reactor");
+            let call = cpb::ReactorTrigger::default();
+            let asked = cpb::ReactorService::react(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+    ("reactor: refusal", reactor, |host| {
+        Box::pin(async {
+            let logic = host.reactor(NAME).expect("a reactor");
+            let call = cpb::ReactorRefusal::default();
+            let asked = cpb::ReactorService::handle_refusal(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    }),
+];
+
+/// What five health checks in a row find of the program `name`, `component` or the
+/// upcaster beside it, served on one processor, while a call of `asks` holds it, and
+/// whether its coordinator takes it for one that hangs.
+async fn judged_while_held(
+    (component, beside, name): (Component, Option<Component>, &'static str),
+    (asked, go_on): (Arc<Semaphore>, std::sync::mpsc::Sender<()>),
+    asks: Asks,
+) -> (Vec<Verdict>, bool) {
+    let dir = TestDir::new("component-serve-long");
+    let place = |name: &str| dir.path().join(name).join("c.sock");
+    let programs: Vec<_> = [Some((component, NAME)), beside.map(|it| (it, UPCASTER))]
+        .into_iter()
+        .flatten()
+        .map(|(served, name)| {
+            let program = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let at = Some(place(name).into_os_string());
+            program.spawn(served.serve(at, pending()));
+            program
+        })
+        .collect();
 
     let (tell, mut told) = mpsc::unbounded_channel();
     let often = Supervision {
@@ -559,31 +736,111 @@ async fn a_long_command_is_no_hang() {
         liveness_failure_threshold: NonZeroU32::MIN,
         ..Supervision::default()
     };
-    let attach = Host::attach("order", Place::socket(&*socket), TokioTime::new());
+    let attach = Host::attach(NAME, Place::socket(place(NAME)), TokioTime::new());
     let attach = attach.supervised_by(often);
-    let attach = attach.observed_by(Arc::new(move |_, event| {
-        if let SupervisorEvent::Judged(verdict) = event {
+    let mut attach = attach.observed_by(Arc::new(move |of: &str, event: &SupervisorEvent<'_>| {
+        if let (true, SupervisorEvent::Judged(verdict)) = (of == name, event) {
             let _ = tell.send(*verdict);
         }
         Box::pin(std::future::ready(()))
     }));
-    let hangs = attach.hangs().logic();
+    let mut hangs = attach.hangs().logic();
+    if name == UPCASTER {
+        attach = attach.upcaster(Place::socket(place(UPCASTER)));
+        hangs = attach.hangs().upcaster();
+    }
     let attached = tokio::time::timeout(SAFETY_NET, attach.start()).await;
     let host = attached.expect("in time").expect("attached");
-    let called = tokio::spawn(async move {
-        let handler = host.handler("order").expect("an aggregate");
-        let call = cpb::HandleCall::default();
-        cpb::CommandHandlerService::handle(&handler, &call, Deadline::NONE).await
-    });
+    // It is given work by now.
+    let judged = tokio::time::timeout(SAFETY_NET, told.recv()).await;
+    judged.expect("in time").expect("judged");
+    let called = tokio::spawn(async move { asks(&host).await });
     let begun = tokio::time::timeout(SAFETY_NET, asked.acquire()).await;
     drop(begun.expect("in time").expect("asked"));
     while told.try_recv().is_ok() {}
+    let mut verdicts = Vec::new();
     for _ in 1..=5 {
         let next = tokio::time::timeout(SAFETY_NET, told.recv()).await;
-        assert_eq!(next.expect("in time"), Some(Verdict::Up));
+        verdicts.push(next.expect("in time").expect("judged"));
     }
-    assert!(!*hangs.borrow());
+    let hung = *hangs.borrow();
     go_on.send(()).expect("still held");
-    answer(called).await.expect("handled");
-    program.shutdown_background();
+    // Its answer is empty, which is no answer to some calls; that it ends is asked here.
+    let ended = tokio::time::timeout(SAFETY_NET, called).await;
+    let _ = ended.expect("in time").expect("no panic");
+    for program in programs {
+        program.shutdown_background();
+    }
+    (verdicts, hung)
+}
+
+/// C-2562: a program on one processor that is held by one call answers each health check
+/// meanwhile, so its coordinator does not take it for one that hangs: every kind of
+/// component, and each call that it has.
+///
+/// Why: business logic may compute for minutes, or wait for a file, and a container often
+/// has one processor. A restart would lose the work, and the next try would end so too.
+/// Each call has its own shape on the wire, and some of them run the logic only as their
+/// answer is sent.
+// @spec C-2562
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_call_is_no_hang() {
+    let mut judged = Vec::new();
+    for (call, registers, asks) in CALLS {
+        let (blocks, asked, go_on) = Blocks::new();
+        let component =
+            Component::registered(|registry: &mut Registry| registers(registry, blocks));
+        let component = component.expect("one component");
+        let served = (component, None, NAME);
+        judged.push((call, judged_while_held(served, (asked, go_on), asks).await));
+    }
+    let up = CALLS.map(|(call, ..)| (call, (vec![Verdict::Up; 5], false)));
+    assert_eq!(judged, up);
+}
+
+/// C-2562 for an upcaster, a program of its own.
+///
+/// Why: it is handed all the old events of a stream at once. Taken for one that hangs,
+/// it would never get through a long stream.
+// @spec C-2562
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_upcast_is_no_hang() {
+    const OLD: &str = "shop.v0.OrderPlaced";
+    let mut order = aggregate(NAME);
+    if let Some(Kind::Aggregate(kind)) = &mut order.kind {
+        kind.events = vec![EventDescriptor {
+            type_name: "shop.v1.OrderPlaced".to_string(),
+            ..Default::default()
+        }];
+    }
+    let component = Component::registered(|registry: &mut Registry| {
+        registry.command_handler(NAME, Held::letting(1), order)?;
+        Ok(())
+    });
+    let (blocks, asked, go_on) = Blocks::new();
+    let upcaster = Upcaster::new(UPCASTER, NAME);
+    let upcaster = upcaster.on_event(OLD, "shop.v1.OrderPlaced", move |event| {
+        blocks.answers::<()>();
+        Ok(event.clone())
+    });
+    let beside = Some(Component::upcaster(upcaster));
+    let served = (component.expect("one component"), beside, UPCASTER);
+    let judged = judged_while_held(served, (asked, go_on), |host| {
+        Box::pin(async {
+            let logic = host.upcaster(UPCASTER).expect("an upcaster");
+            let old = Any {
+                type_url: format!("type.googleapis.com/{OLD}"),
+                ..Any::default()
+            };
+            let call = cpb::UpcastCall {
+                payloads: vec![cpb::UpcastRequest {
+                    input: Some(cpb::upcast_request::Input::LonePayload(old)),
+                    serialization: None,
+                }],
+            };
+            let asked = cpb::UpcasterService::upcast(&logic, &call, Deadline::NONE);
+            asked.await.map(drop)
+        })
+    });
+    assert_eq!(judged.await, (vec![Verdict::Up; 5], false));
 }

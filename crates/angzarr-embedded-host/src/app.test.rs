@@ -375,6 +375,61 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
+/// Why (C-2562): an upcaster of the host's own may compute long over an old history. On
+/// one processor nothing else of the program would run meanwhile, its health checks
+/// among it, whether a client reads the stream or the application does.
+#[test]
+fn a_read_whose_upcaster_blocks_holds_up_nothing_else() {
+    use std::sync::mpsc;
+    const SAFETY_NET: std::time::Duration = std::time::Duration::from_secs(20);
+    const NOTED: &str = "test.player.v1.Noted";
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (tell, asked) = mpsc::channel();
+    let (go_on, may) = mpsc::channel::<()>();
+    let may = std::sync::Mutex::new(may);
+    let app = runtime.block_on(upcast_through(move |registry: &mut Registry| {
+        let upcaster = Upcaster::new("player-upcaster", "player");
+        let blocks = move |old: &Any| {
+            tell.send(()).unwrap();
+            let _ = may.lock().unwrap().recv_timeout(SAFETY_NET);
+            Ok(old.clone())
+        };
+        let upcaster = upcaster.on_event(NOTED, "test.player.v1.NotedAgain", blocks);
+        registry.upcast_with("player", upcaster)?;
+        Ok(())
+    }));
+    let app = Arc::new(app);
+    runtime.block_on(app.handle(sit_down(1))).unwrap();
+    let old = EventPage {
+        body: Some(angzarr_embedded::v1::event_page::Body::Event(noted(0))),
+        ..EventPage::default()
+    };
+    for by_a_client in [true, false] {
+        let (app, old) = (Arc::clone(&app), old.clone());
+        let read = runtime.spawn(async move {
+            match by_a_client {
+                true => drop(app.upcast_pages("player", vec![old]).await),
+                false => drop(app.events(&player()).await),
+            }
+        });
+        asked
+            .recv_timeout(SAFETY_NET)
+            .expect("the upcaster is asked");
+        let (answers, answered) = mpsc::channel();
+        runtime.spawn(async move { answers.send(()) });
+        let goes_on = answered.recv_timeout(std::time::Duration::from_secs(2));
+        go_on.send(()).unwrap();
+        runtime.block_on(read).unwrap();
+        assert_eq!(goes_on, Ok(()), "by a client: {by_a_client}");
+    }
+    let app = Arc::into_inner(app).expect("the app is ours again");
+    runtime.block_on(app.shutdown(std::time::Duration::ZERO));
+}
+
 /// Why: the owner's ruling: the host supplies the spawner and
 /// angzarr starts no runtime, thread or task of its own, so there is no
 /// default to fall back on. An application built without one is refused

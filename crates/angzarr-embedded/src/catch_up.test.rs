@@ -280,6 +280,33 @@ impl angzarr_ports::Processed for Broken {
     }
 }
 
+impl angzarr_ports::DeadLetterStore for Broken {
+    async fn letters(
+        &self,
+        _handler: Option<&str>,
+        _stream: Option<crate::StreamRef<'_>>,
+        _after: Option<crate::LetterId>,
+        _limit: usize,
+    ) -> Result<Vec<crate::Letter>, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn next_passing(
+        &self,
+        _after: Option<(crate::Timestamp, crate::LetterId)>,
+    ) -> Result<Option<(crate::Timestamp, crate::LetterId)>, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn discard(
+        &self,
+        _id: crate::LetterId,
+        _forgets: bool,
+    ) -> Result<bool, crate::StoreError> {
+        Err((self.0)())
+    }
+}
+
 fn disk() -> angzarr_ports::Cause {
     angzarr_ports::Cause::new(
         "angzarr-store-sqlite-unavailable",
