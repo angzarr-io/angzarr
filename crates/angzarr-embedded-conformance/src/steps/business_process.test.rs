@@ -1752,3 +1752,42 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// Why (BUS-AWAY-001): an upcaster that is stopped while it is asked for an event was asked
+/// once, and one that is away afterwards not at all. Were its absence counted too, each
+/// restart of an upcaster would leave a dead letter of an event with nothing wrong.
+#[test]
+fn an_upcaster_that_is_stopped_in_a_call_and_stays_away_costs_one_try() {
+    let projector = "OrderSummary";
+    let beside = [
+        (ComponentKindConfig::Projector, projector),
+        (ComponentKindConfig::Upcaster, UPCASTER),
+    ];
+    let mut children = Children::run(&beside, THREE);
+    let stream = Cover {
+        aggregate: "order".to_string(),
+        root: Some(Uuid::from_bytes([1; 16])),
+        edition: None,
+    };
+    children.ends().gathers(usize::MAX, false);
+    children.records(&stream, "PlaceOrderOfOld", Vec::new());
+    until("the upcaster has the event", || {
+        !children.ends().given().is_empty()
+    });
+    children.ends().stays_away();
+    children.ends().is_stopped();
+    // Far more tries than the three that the projector is set to.
+    until("the upcaster is found away again and again", || {
+        let failed = locked(&children.failed);
+        let held = |failed: &&Failed| matches!(failed.outcome, Outcome::Held { .. });
+        failed.iter().filter(held).count() >= 10
+    });
+    assert_eq!(children.tries(&stream), 1, "{}", children.seen());
+    assert_eq!(children.letters(), []);
+    children.ends().gathers_no_more();
+    children.ends().can_be_reached();
+    until("the event is handled", || {
+        children.position(projector, &stream) == 1
+    });
+    assert_eq!(children.tries(&stream), 1);
+}
