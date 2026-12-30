@@ -11,7 +11,7 @@
 //! aggregate never folds, though Finish still runs. There is no wildcard
 //! aggregate (decision 14.53): a projector lists every aggregate it reads.
 //!
-//! A TOMBSTONE ([`angzarr_ports::tombstone`], what a purge leaves of a
+//! A TOMBSTONE ([`angzarr_ports::tombstone`], what a delete leaves of a
 //! stream) is handed to the handler
 //! registered for [`StreamDeleted`](pb::StreamDeleted)'s type name
 //! ([`ProjectorDispatch::on_event`]), as the stream's end is to

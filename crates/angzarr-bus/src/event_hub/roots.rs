@@ -159,7 +159,7 @@ impl<T> Roots<T> {
     }
 
     /// `stream` was told of: the events it brings are kept, as far as there is
-    /// room. A purge's tombstone stands for every event before it, those that come
+    /// room. A delete's tombstone stands for every event before it, those that come
     /// after it too.
     pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
         let brings = !(touched.pages.is_empty() && touched.causes.is_empty());
@@ -205,7 +205,7 @@ impl<T> Roots<T> {
 
     /// The handler stands at `position` of `stream`, and is to be given what
     /// follows: the first event that waits there, if one does. An event a
-    /// purge deleted is not missing: its tombstone stands for it.
+    /// delete removed is not missing: its tombstone stands for it.
     pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> Option<u64> {
         self.passed(stream, position);
         self.stands(stream, position);
@@ -239,7 +239,7 @@ impl<T> Roots<T> {
     /// the stream: they may come again from anywhere. So it is one number for each
     /// stream that holds it up, a dead letter's among them.
     ///
-    /// What messages wait for these, or for an event since `position` that a purge deleted
+    /// What messages wait for these, or for an event since `position` that a delete removed
     /// before them, are needed ones.
     pub(super) fn handing(
         &mut self,

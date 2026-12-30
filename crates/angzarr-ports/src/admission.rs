@@ -4,11 +4,11 @@
 //! 1. its events run on from their stream's head;
 //! 2. each mark replaces the position it expects;
 //! 3. the event it failed on is where its owner stands, its marks made, or
-//!    before that where the owner goes on from it, and no purge has deleted it.
+//!    before that where the owner goes on from it, and no delete has deleted it.
 //!
 //! These are the owner's records and only refer to a stream, which another
 //! store may hold: none is judged against the events here, but for the
-//! tombstone of a purge.
+//! tombstone of a delete.
 //!
 //! The rule reads nothing. It judges the [`Facts`] a store has fetched and,
 //! where they do not decide, says which it needs next ([`Halt::Needs`]):
@@ -42,8 +42,8 @@ pub enum Need<'a> {
     /// made: [`Facts::standing`].
     Standing(FailedEvent<'a>),
     /// The sequence of this one's stream's latest tombstone, 0 for none:
-    /// [`Facts::purged`].
-    Purged(FailedEvent<'a>),
+    /// [`Facts::deleted`].
+    Deleted(FailedEvent<'a>),
 }
 
 /// What a store has fetched for one write, as the rule asked for it.
@@ -52,7 +52,7 @@ pub struct Facts {
     pub length: Option<u64>,
     pub positions: Vec<u64>,
     pub standing: Option<u64>,
-    pub purged: Option<u64>,
+    pub deleted: Option<u64>,
 }
 
 /// Why the rule stopped short of admitting a write.
@@ -110,7 +110,7 @@ impl<'a> Landing<'a> {
 }
 
 /// `owner` is at the event of `failure`, or past it where the failure is behind it,
-/// and the event is there. A tombstone is deleted by no purge, so one it failed on is.
+/// and the event is there. A tombstone is deleted by no delete, so one it failed on is.
 fn stands<'a>(owner: &str, failure: FailedEvent<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
     let FailedEvent {
         stream,
@@ -127,12 +127,12 @@ fn stands<'a>(owner: &str, failure: FailedEvent<'a>, facts: &Facts) -> Result<()
     if !there {
         return Err(moved(standing).into());
     }
-    let purged = match tombstone::is(failure.event) {
+    let deleted = match tombstone::is(failure.event) {
         true => 0,
-        false => known(facts.purged, Need::Purged(failure))?,
+        false => known(facts.deleted, Need::Deleted(failure))?,
     };
-    match purged > position {
-        true => Err(moved(purged).into()),
+    match deleted > position {
+        true => Err(moved(deleted).into()),
         false => Ok(()),
     }
 }

@@ -154,7 +154,7 @@ async fn a_start_knows_of_no_alert_before_it() {
 /// the handler has handled the delete it still stands before it. At the delete itself
 /// nothing has ended; and the target may stay away for ever.
 // @spec BUS-AWAY-002
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_deleted_streams_wait_ends_once_its_delete_is_handled() {
     let (world, live) = alerted().await;
@@ -176,7 +176,7 @@ async fn a_deleted_streams_wait_ends_once_its_delete_is_handled() {
 /// Why (C-2480): a delete can wait as the event before it did. It is one wait of one
 /// stream: two ends would leave a list of what waits a line short.
 // @spec BUS-AWAY-002
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_delete_that_waits_too_ends_the_one_wait_with_its_own_sequence() {
     let (world, live) = alerted().await;

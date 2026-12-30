@@ -190,7 +190,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
         ]
     );
     let unavailable = CatchUpError::StoreUnavailable {
-        cause: crate::StoreError::PurgeNotEnabled,
+        cause: crate::StoreError::DeleteNotEnabled,
     };
     assert_eq!(
         unavailable.status(),
@@ -203,14 +203,14 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
 /// event, one that never read the stream too, and no later event brings it:
 /// "every stream it is behind on" names a deleted one, though a listing of
 /// streams leaves it out (C-1220).
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn a_deleted_stream_is_among_those_a_handler_is_behind_on() {
-    use angzarr_ports::Purge as _;
+    use angzarr_ports::Delete as _;
     let (registry, store) = behind_on_two();
     let deleted = cover("account", 1);
     store
-        .purge(crate::toys::sref(&deleted), 2, &Default::default(), &[])
+        .delete(crate::toys::sref(&deleted), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let kernel = Kernel::new(Settings::new(registry.clone()));
@@ -222,10 +222,10 @@ fn a_deleted_stream_is_among_those_a_handler_is_behind_on() {
 /// author wrote nothing for one fails on it, on a catch-up as on a commit.
 /// Passed over in silence, what the deleted stream led to would stay, and
 /// nobody would be told.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
-    use angzarr_ports::{ListStreams as _, Purge as _};
+    use angzarr_ports::{Delete as _, ListStreams as _};
     let (registry, store) = behind_on_two();
     let ledgers = || store.list_streams(Some("ledger")).ready().unwrap();
     let before = ledgers();
@@ -234,7 +234,7 @@ fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
         .ready()
         .unwrap();
     store
-        .purge(crate::toys::sref(&account), 2, &Default::default(), &[])
+        .delete(crate::toys::sref(&account), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));

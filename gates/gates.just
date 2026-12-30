@@ -24,7 +24,7 @@
 #   staged_tree          where `_staged-tree` puts its throwaway worktree,
 #                        relative to the checkout. Inside target/ unless a
 #                        relative path dependency needs the same depth.
-#   purge_flavour        the features `test-purge` turns on across the
+#   delete_flavour        the features `test-delete` turns on across the
 #                        workspace (space separated, `<package>/<feature>`
 #                        for one package's): the flavour with every optional
 #                        capability on.
@@ -212,12 +212,12 @@ test: (_require-nextest "test")
     @just --justfile '{{gates_root}}/justfile' _run test workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
     @just --justfile '{{gates_root}}/justfile' test-plain
 
-# `test`, with `purge_flavour`'s features on (the flavour with the purge
+# `test`, with `delete_flavour`'s features on (the flavour with the delete
 # capability, and every other optional one). `GATE_FEATURES` is read by
-# `_tests`; the log is test-purge.log.
+# `_tests`; the log is test-delete.log.
 [no-exit-message]
-test-purge: (_require-nextest "test-purge")
-    @GATE_FEATURES='{{purge_flavour}}' just --justfile '{{gates_root}}/justfile' _run test-purge workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
+test-delete: (_require-nextest "test-delete")
+    @GATE_FEATURES='{{delete_flavour}}' just --justfile '{{gates_root}}/justfile' _run test-delete workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
 
 # Test what the commit changes: lefthook's pre-commit step. Runs the tests of
 # every crate with a staged change, not of the crates depending on them: the

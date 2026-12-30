@@ -23,7 +23,7 @@ use crate::RemoteStore;
 ///
 /// **It asks for nothing older**, whatever the handler missed. An event past
 /// the handler's position makes the hub read that stream from the position,
-/// and no other. A stream with no later event, one that was purged while the
+/// and no other. A stream with no later event, one that was deleted while the
 /// handler was away among them, waits for one, or for management's backfill.
 ///
 /// It lives as long as the call. However that ends (the writer gone, a caller

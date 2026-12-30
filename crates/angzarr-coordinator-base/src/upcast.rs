@@ -382,7 +382,7 @@ fn type_name(payload: &Any) -> &str {
 }
 
 /// The type of `page`'s event where `page` is sent to be upcast: an event a
-/// rule of `routes` takes, never a meta-event or a purge's tombstone.
+/// rule of `routes` takes, never a meta-event or a delete's tombstone.
 fn routed<'p>(routes: &Routes, page: &'p EventPage) -> Option<&'p str> {
     match &page.body {
         Some(event_page::Body::Event(event)) if !tombstone::is(page) => {

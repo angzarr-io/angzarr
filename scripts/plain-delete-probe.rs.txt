@@ -1,14 +1,14 @@
-//! The plain build's purge, as a downstream application meets it: built by
-//! scripts/plain-purge-check.sh on angzarr-embedded, angzarr-embedded-host
+//! The plain build's delete, as a downstream application meets it: built by
+//! scripts/plain-delete-check.sh on angzarr-embedded, angzarr-embedded-host
 //! and angzarr-store-sqlite with their DEFAULT features, and run. Named
 //! `.rs.txt`: no package of the workspace owns it, so the format gates do
 //! not take it; the check copies it in as the probe's `src/main.rs`.
 //!
-//! Each purge surface is called on a stream of its own that holds two
+//! Each delete surface is called on a stream of its own that holds two
 //! events and a snapshot, at the stream's head: the store's own
-//! `Purge::purge` (`StoreError::PurgeNotEnabled`), `Kernel::delete_stream` and
+//! `Delete::delete` (`StoreError::DeleteNotEnabled`), `Kernel::delete_stream` and
 //! `App::delete_stream` (what `StreamAdminService.DeleteStream` answers). Each
-//! must answer that purge is not enabled and leave the stream as it was. A stream that is deleted already is so in
+//! must answer that delete is not enabled and leave the stream as it was. A stream that is deleted already is so in
 //! this build too, with nothing changed (C-1813). And no program is made here of a
 //! handler that declares deletes: registered, or described by a child, it is refused,
 //! by name (C-1349). A stream is
@@ -36,7 +36,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     validate_descriptor, Any, CommandBookExt as _, EventStore, Failure, Kernel, KernelError,
-    Misconfigured, Purge, Registry, Settings, SnapshotStore, StoreError, StreamRef, Timestamp,
+    Misconfigured, Delete, Registry, Settings, SnapshotStore, StoreError, StreamRef, Timestamp,
     WireTime, Write,
 };
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -48,7 +48,7 @@ const HEAD: u64 = 2;
 /// The probed aggregate.
 const AGGREGATE: &str = "probe";
 
-/// The stream the `n`th surface purges.
+/// The stream the `n`th surface deletes.
 fn stream(n: u8) -> StreamRef<'static> {
     StreamRef::main(AGGREGATE, Uuid::from_bytes([n; 16]))
 }
@@ -127,12 +127,12 @@ async fn surfaces(
     app: &App<Arc<SqliteStore>>,
 ) -> Vec<(&'static str, StreamRef<'static>, Option<String>)> {
     let refused = |answer: Result<DeleteStreamResponse, CodedError>| match answer {
-        Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
+        Err(error) if error.key == "ANGZARR_REASON_DELETE_NOT_ENABLED" => None,
         other => Some(format!("{other:?}")),
     };
     let store = app.store();
-    let direct = match Purge::purge(store, stream(1), HEAD, &Default::default(), &[]).await {
-        Err(StoreError::PurgeNotEnabled) => None,
+    let direct = match Delete::delete(store, stream(1), HEAD, &Default::default(), &[]).await {
+        Err(StoreError::DeleteNotEnabled) => None,
         other => Some(format!("{other:?}")),
     };
     // A kernel of its own, as a host builds one: the App hands none out.
@@ -140,7 +140,7 @@ async fn surfaces(
     let kernel = refused(kernel.delete_stream(store, &request(2)).await);
     let requested = refused(app.delete_stream(&request(3)).await);
     vec![
-        ("the store's Purge::purge", stream(1), direct),
+        ("the store's Delete::delete", stream(1), direct),
         ("Kernel::delete_stream", stream(2), kernel),
         ("App::delete_stream", stream(3), requested),
     ]
@@ -253,11 +253,11 @@ fn erasers_refused() -> Result<Vec<String>, String> {
     ];
     let refused = |answer: &Result<(), Misconfigured>| {
         let refusal = answer.as_ref().err().map(ToString::to_string).unwrap_or_default();
-        refusal.contains("ANGZARR_REASON_DELETES_NOT_ENABLED") && refusal.contains(ERASER)
+        refusal.contains("ANGZARR_REASON_HANDLER_DELETES_NOT_ENABLED") && refusal.contains(ERASER)
     };
     let taken = answers.iter().filter(|(_, answer)| !refused(answer));
     let told = taken.map(|(what, answer)| {
-        format!("plain purge check: {what} that declares deletes answered {answer:?}")
+        format!("plain delete check: {what} that declares deletes answered {answer:?}")
     });
     Ok(told.collect())
 }
@@ -272,7 +272,7 @@ async fn gone_already(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, Str
     let answered = app.delete_stream(&request(GONE)).await.map_err(text)?;
     let now = held(store, stream(GONE)).await.map_err(text)?;
     let done = matches!(answered.outcome, Some(Outcome::Deleted(_))) && now == was;
-    Ok((!done).then(|| format!("plain purge check: a deleted stream was answered {answered:?}")))
+    Ok((!done).then(|| format!("plain delete check: a deleted stream was answered {answered:?}")))
 }
 
 /// What went wrong with a request to end a stream.
@@ -297,7 +297,7 @@ async fn ended(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, String> {
     let done = stays
         && matches!(&refused, Err(Failure::Kernel(KernelError::Router(over)))
             if over.key == "ANGZARR_REASON_STREAM_ENDED");
-    Ok((!done).then(|| format!("plain purge check: an ended stream holds {now:?}, and answers {refused:?}")))
+    Ok((!done).then(|| format!("plain delete check: an ended stream holds {now:?}, and answers {refused:?}")))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -311,7 +311,7 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            println!("plain purge check: the probe could not run: {error}");
+            println!("plain delete check: the probe could not run: {error}");
             ExitCode::FAILURE
         }
     }
@@ -341,13 +341,13 @@ async fn probe() -> Result<Vec<String>, String> {
     for ((surface, stream, answered), was) in surfaces(&app).await.into_iter().zip(before) {
         if let Some(answered) = answered {
             failures.push(format!(
-                "plain purge check: {surface} answered {answered}, not that purge is not enabled"
+                "plain delete check: {surface} answered {answered}, not that delete is not enabled"
             ));
         }
         let now = held(app.store(), stream).await.map_err(text)?;
         if now != was {
             failures.push(format!(
-                "plain purge check: {surface} changed history: {was:?} became {now:?}"
+                "plain delete check: {surface} changed history: {was:?} became {now:?}"
             ));
         }
     }

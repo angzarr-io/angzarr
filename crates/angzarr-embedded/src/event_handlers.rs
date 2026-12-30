@@ -31,7 +31,7 @@ use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, DeadLetterStore, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
+    Backoff, BoxFuture, DeadLetterStore, Delete, MaybeSend, MaybeSync, Spawn, Store, Time,
     TimeLimit, Touched,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
@@ -88,12 +88,12 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 }
 
 /// A handler, and the hub that runs it.
-struct Started<S: Store + Purge + DeadLetterStore + 'static> {
+struct Started<S: Store + Delete + DeadLetterStore + 'static> {
     handler: Arc<EventHandler<S>>,
     hub: Hub<EventHandler<S>>,
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
+impl<S: Store + Delete + DeadLetterStore + 'static> Started<S> {
     /// `called` for `stream`'s events below `head`, of the hub, unless the disk
     /// keeps them from being saved ([`EventHandler::unsaved`]): the hub goes on
     /// with them by itself.
@@ -108,7 +108,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
 }
 
 /// A handler's hub.
-struct Running<S: Store + Purge + DeadLetterStore + 'static> {
+struct Running<S: Store + Delete + DeadLetterStore + 'static> {
     name: String,
     hub: Mutex<State<Started<S>>>,
     cutting: StopHandle,
@@ -125,7 +125,7 @@ enum State<H> {
     Ends(Shared<BoxFuture<'static, ()>>),
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Running<S> {
+impl<S: Store + Delete + DeadLetterStore + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
     fn hub<T>(&self, asked: impl FnOnce(&Started<S>) -> T, stopped: T) -> T {
@@ -154,7 +154,7 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
+impl<S: Store + Delete + DeadLetterStore + 'static> Runs for Running<S> {
     fn told(&self, saved: Touched) {
         if self.woken {
             let tell = |on: &Started<S>| {
@@ -310,7 +310,7 @@ impl EventHandlers {
     /// handlers on one, a save wakes the later alone.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + 'static,
+        S: Store + Delete + DeadLetterStore + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         let hears = Hears {
@@ -329,7 +329,7 @@ impl EventHandlers {
         hears: &Hears,
     ) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + 'static,
+        S: Store + Delete + DeadLetterStore + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
         let events = Arc::new(Events::new(Arc::clone(store)));

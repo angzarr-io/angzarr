@@ -6,7 +6,7 @@
 //! writes around it, and admits the input first.
 //!
 //! The router never sees a meta-event and has no edition-lifecycle outcome
-//! (owner ruling): purging is the runtime's. The runtime refuses an
+//! (owner ruling): deleting is the runtime's. The runtime refuses an
 //! input that names an edition before it calls the router, and the router
 //! refuses it as well (ruling 417), whoever called it.
 //!

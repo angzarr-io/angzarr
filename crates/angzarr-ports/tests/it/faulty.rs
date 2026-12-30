@@ -13,7 +13,7 @@ use std::sync::Arc;
 use angzarr_ports::contract::{command, fails, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::faulty::{At, Fault, FaultyStore, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::Purge;
+use angzarr_ports::Delete;
 use angzarr_ports::{
     Cause, DeadLetterStore, EventStore, ListStreams, Mark, PositionKey, PositionStore, Processed,
     ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef, Watch, Write,
@@ -136,51 +136,51 @@ async fn a_new_script_replaces_the_faults_still_due() {
     append(&store, stream(), 1).await.unwrap();
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
-async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
+async fn a_delete_takes_the_next_fault_and_counts_as_an_attempt() {
     let store = holding(2).await;
     store.fail([Fault::Unavailable, Fault::LandsThenFails]);
     assert_eq!(
-        store.purge(stream(), 2, &Default::default(), &[]).await,
+        store.delete(stream(), 2, &Default::default(), &[]).await,
         Err(injected())
     );
     assert_eq!(length(store.inner(), stream()).await, 2);
     assert_eq!(
-        store.purge(stream(), 2, &Default::default(), &[]).await,
+        store.delete(stream(), 2, &Default::default(), &[]).await,
         Err(injected())
     );
     assert_eq!(length(store.inner(), stream()).await, 3, "the tombstone");
     assert_eq!(store.attempts(), 2);
 }
 
-/// Why: the wrapper passes the purge port through in every build (the
-/// owner's rule: the port is visible where purge is not
+/// Why: the wrapper passes the delete port through in every build (the
+/// owner's rule: the port is visible where delete is not
 /// enabled). There the store underneath refuses and keeps the stream, and
 /// the wrapper answers its refusal unchanged and counts it as an attempt.
-#[cfg(not(feature = "purge"))]
+#[cfg(not(feature = "delete"))]
 #[tokio::test]
-async fn a_purge_where_it_is_not_enabled_answers_the_refusal_underneath() {
+async fn a_delete_where_it_is_not_enabled_answers_the_refusal_underneath() {
     let store = holding(2).await;
     assert_eq!(
-        store.purge(stream(), 2, &Default::default(), &[]).await,
-        Err(StoreError::PurgeNotEnabled)
+        store.delete(stream(), 2, &Default::default(), &[]).await,
+        Err(StoreError::DeleteNotEnabled)
     );
     assert_eq!(length(store.inner(), stream()).await, 2, "nothing removed");
     assert_eq!(store.attempts(), 1);
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
-async fn a_purge_conflict_names_the_purged_stream() {
+async fn a_delete_conflict_names_the_deleted_stream() {
     let store = holding(2).await;
     store.fail([Fault::Conflict]);
     assert_eq!(
-        store.purge(stream(), 2, &Default::default(), &[]).await,
+        store.delete(stream(), 2, &Default::default(), &[]).await,
         Err(StoreError::conflict(stream(), 2, 3))
     );
     assert_eq!(
-        store.purge(stream(), 2, &Default::default(), &[]).await,
+        store.delete(stream(), 2, &Default::default(), &[]).await,
         Ok(2)
     );
 }
@@ -248,19 +248,19 @@ async fn an_interleaving_waits_for_the_nth_call() {
     assert!(store.ran(At::Read));
 }
 
-/// What a purge of a stream holding `n` events at its head answers: `n`,
-/// or, where purge is not enabled, its refusal.
-fn purged(n: u64) -> Result<u64, StoreError> {
-    if cfg!(feature = "purge") {
+/// What a delete of a stream holding `n` events at its head answers: `n`,
+/// or, where delete is not enabled, its refusal.
+fn deleted(n: u64) -> Result<u64, StoreError> {
+    if cfg!(feature = "delete") {
         Ok(n)
     } else {
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 }
 
 #[tokio::test]
 async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
-    for call in [At::Read, At::Write, At::Purge] {
+    for call in [At::Read, At::Write, At::Delete] {
         let store = holding(1).await;
         let runs = Arc::new(AtomicU32::new(0));
         store.before(At::Any, appending(&runs));
@@ -276,8 +276,8 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
             At::Read => drop(store.read(stream(), 0, None).await.unwrap()),
             At::Write => append(&store, stream(), 1).await.unwrap(),
             _ => assert_eq!(
-                store.purge(stream(), 1, &Default::default(), &[]).await,
-                purged(1)
+                store.delete(stream(), 1, &Default::default(), &[]).await,
+                deleted(1)
             ),
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1, "{call:?}");
@@ -288,7 +288,7 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
 /// A position read is a point of its own: what a test runs another writer
 /// at, between a commit and the policy run it sets off (which reads its
 /// positions first). `Any` does not name it, so an interleaving armed at
-/// `Any` still runs at the next read, write or purge.
+/// `Any` still runs at the next read, write or delete.
 #[tokio::test]
 async fn an_interleaving_at_a_position_read_runs_just_before_it_and_not_at_any() {
     let store = holding(1).await;
@@ -326,18 +326,18 @@ async fn an_interleaving_at_a_write_waits_out_a_read_and_a_unit_read() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
 async fn an_interleaving_at_one_kind_of_call_waits_out_the_others() {
     let store = holding(1).await;
     let runs = Arc::new(AtomicU32::new(0));
-    store.before(At::Purge, appending(&runs));
+    store.before(At::Delete, appending(&runs));
     store.before(At::UnitRead, appending(&runs));
     append(&store, stream(), 1).await.unwrap();
     store.read(stream(), 0, None).await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 0);
     store
-        .purge(stream(), 2, &Default::default(), &[])
+        .delete(stream(), 2, &Default::default(), &[])
         .await
         .unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
@@ -720,7 +720,7 @@ async fn a_medium_that_refuses_fails_every_write_and_the_probe_until_it_takes_th
     assert_eq!(append(&store, stream(), 1).await, Err(full.clone()));
     assert_eq!(store.probe().await, Err(full.clone()));
     assert_eq!(
-        store.purge(stream(), 1, &Default::default(), &[]).await,
+        store.delete(stream(), 1, &Default::default(), &[]).await,
         Err(full)
     );
     assert_eq!(length(store.inner(), stream()).await, 1);

@@ -6,7 +6,7 @@
 pub use angzarr_proto::wire::WireVersion;
 
 /// A store's stamp: every row is of a version in `oldest..=newest`.
-/// `oldest` is a lower bound (a purge does not recompute it); `newest` is
+/// `oldest` is a lower bound (a delete does not recompute it); `newest` is
 /// exact. A store whose `newest` is beyond [`WireVersion::CURRENT`] is
 /// refused ([`StoreError::WireNewerThanBuild`](crate::StoreError)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

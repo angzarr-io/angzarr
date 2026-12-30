@@ -17,7 +17,7 @@ angzarr-proto-component = { workspace = true }
 # `MaybeSend`, `MaybeSync` and `BoxFuture` (send.rs), the dispatch traits'
 # target-dependent bounds: one definition with the store ports', so a type
 # that is `MaybeSend` for one is for the other. The tests also build a
-# purge's tombstone with its `tombstone::page`.
+# delete's tombstone with its `tombstone::page`.
 angzarr-ports = { workspace = true }
 # Decoding the messages a host hands the router (`decode_message`, a
 # state's codec) and encoding what it answers (a state, a refusal).

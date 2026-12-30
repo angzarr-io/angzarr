@@ -263,7 +263,7 @@ async fn an_alarm_whose_scheduler_stream_is_deleted_is_reported_and_stays() {
     let [SchedulerError::NotFired { cause, .. }] = &reported[..] else {
         panic!("one alarm, once: {reported:?}");
     };
-    assert_eq!(cause.code(), "ANGZARR_REASON_STREAM_PURGED");
+    assert_eq!(cause.code(), "ANGZARR_REASON_STREAM_DELETED");
     assert_eq!(shop.listed().await, [PAYMENT]);
     assert_eq!(shop.last(&order).await, "shop.v1.OrderPlaced");
     clock.stops().await;

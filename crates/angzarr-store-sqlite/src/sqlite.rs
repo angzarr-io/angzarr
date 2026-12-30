@@ -228,7 +228,7 @@ impl Conn {
     /// on no lock. Stopped, or failed, it is left to the next such write,
     /// one that deletes nothing included, or to the close: the write has
     /// landed and no read sees what it deleted, so that is its answer.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn erased<T>(
         &self,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
@@ -245,7 +245,7 @@ impl Conn {
     }
 
     /// The write-ahead log emptied on `conn` ([`Conn::erased`]).
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn log_emptied(&self, conn: &mut Taken) -> Result<(), sqlx::Error> {
         // Three here, and the timeout given back on the way back.
         self.sent.fetch_add(4, Ordering::Relaxed);
@@ -501,7 +501,7 @@ impl SqliteStore {
     /// ([`SqliteConnections::close`]): SQLite's last close of a file in WAL
     /// checkpoints the WAL into the file and removes it, so once this
     /// returns the file is whole on its own (no `-wal` beside it, unless
-    /// another connection still holds the file; what a purge removed is then in
+    /// another connection still holds the file; what a delete removed is then in
     /// it only while such a one reads). Every other store over the
     /// same connections is closed with them, so a host closes a store it
     /// shares (an `Arc` it handed an application) through any handle, once
@@ -526,7 +526,7 @@ impl SqliteStore {
     /// Every snapshot removed: snapshots are a cache, so the next load of each
     /// stream replays it whole and a later write stores a fresh one. How many were
     /// removed.
-    pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
+    pub async fn delete_snapshots(&self) -> Result<u64, StoreError> {
         self.conn
             .written(async |ex| ex.execute(statements::delete_snapshots()).await)
             .await
@@ -601,9 +601,9 @@ pub(crate) enum Point {
     /// A read of more than one statement (`EventStore::read` of a range),
     /// its pages read, the transaction still open.
     Read,
-    /// A purge's, its rows deleted and its tombstone inserted.
-    #[cfg(feature = "purge")]
-    Purge,
+    /// A delete's, its rows deleted and its tombstone inserted.
+    #[cfg(feature = "delete")]
+    Delete,
 }
 
 /// Told by a call's transaction as it reaches a [`Point`], and waited on
@@ -1001,20 +1001,20 @@ impl PositionStore for SqliteStore {
     }
 }
 
-#[cfg(feature = "purge")]
-impl angzarr_ports::Purge for SqliteStore {
-    /// One `BEGIN IMMEDIATE` transaction, as a write's: a purge lands wholly
+#[cfg(feature = "delete")]
+impl angzarr_ports::Delete for SqliteStore {
+    /// One `BEGIN IMMEDIATE` transaction, as a write's: a delete lands wholly
     /// before or wholly after any write, or not at all. The stream's head
     /// is checked against `expected` inside it, under the write lock
-    /// (14.43), so a write landing between the caller's read and the purge
+    /// (14.43), so a write landing between the caller's read and the delete
     /// is caught; a refusal rolls back, deleting nothing.
     ///
     /// Then no byte of what it removed is in the database file or its log
     /// ([`Conn::erased`]), unless something else reading or writing the
-    /// file at that instant keeps the log from being emptied: the purge
+    /// file at that instant keeps the log from being emptied: the delete
     /// answers all the same, and the next one of any stream, one with
     /// nothing to remove included, or the store's close, finishes it.
-    async fn purge(
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -1024,28 +1024,28 @@ impl angzarr_ports::Purge for SqliteStore {
         let trace = angzarr_ports::trace::taken();
         self.conn
             .erased(async |ex| {
-                let deleted = ex.purge(stream, expected, meta, hearers).await?;
+                let deleted = ex.delete(stream, expected, meta, hearers).await?;
                 Touched::within(&mut ex.touched, trace.as_ref());
-                self.midway(Point::Purge).await;
+                self.midway(Point::Delete).await;
                 Ok(deleted)
             })
             .await
     }
 }
 
-/// Without the `purge` feature purge is not enabled: the port refuses
-/// ([`StoreError::PurgeNotEnabled`]) with no statement sent, and the
+/// Without the `delete` feature delete is not enabled: the port refuses
+/// ([`StoreError::DeleteNotEnabled`]) with no statement sent, and the
 /// statements that remove history are not compiled in.
-#[cfg(not(feature = "purge"))]
-impl angzarr_ports::Purge for SqliteStore {
-    async fn purge(
+#[cfg(not(feature = "delete"))]
+impl angzarr_ports::Delete for SqliteStore {
+    async fn delete(
         &self,
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
         _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 }
 
@@ -1196,7 +1196,7 @@ impl ReadUnit for SqliteRead<'_> {
 impl CommitNotify for SqliteStore {
     /// Every commit through any store over these connections (the host
     /// shares them, or clones of them, between the stores it wants woken
-    /// together): a write, a snapshot, a purge. A commit over other connections,
+    /// together): a write, a snapshot, a delete. A commit over other connections,
     /// this process's or another's, does not reach it: the change token
     /// ([`Watch`]) sees those.
     fn next_commit(&self) -> CommitWait {
@@ -1331,6 +1331,6 @@ mod outbox_tests;
 #[path = "runtime_state.test.rs"]
 mod runtime_state_tests;
 
-#[cfg(all(test, feature = "purge"))]
-#[path = "purged_bytes.test.rs"]
-mod purged_bytes_tests;
+#[cfg(all(test, feature = "delete"))]
+#[path = "deleted_bytes.test.rs"]
+mod deleted_bytes_tests;

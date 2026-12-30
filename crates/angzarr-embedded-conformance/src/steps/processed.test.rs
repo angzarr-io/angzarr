@@ -1,9 +1,9 @@
 //! processed_state.feature: the record a projector's or a policy's driver
 //! keeps of what its handler processed (angzarr-ports' `Processed`, its
-//! positions), which a purge never touches (decision 14.68). A projector
+//! positions), which a delete never touches (decision 14.68). A projector
 //! here is a recording one, caught up stored, or run when an event
 //! of its stream arrives; a policy is caught up by a catch-up the operator
-//! triggers (`Kernel::catch_up`), which passes a purged stream's tombstone.
+//! triggers (`Kernel::catch_up`), which passes a deleted stream's tombstone.
 
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::send::BoxFuture;

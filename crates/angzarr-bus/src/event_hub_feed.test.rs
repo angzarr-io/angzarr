@@ -659,9 +659,9 @@ fn a_broken_feed_is_answered_and_another_attached() {
     let gate = world.ledger.waits_on(1);
     published(&world, &broker, 1, 1);
     world.run();
-    broker.fail(StoreError::PurgeNotEnabled);
+    broker.fail(StoreError::DeleteNotEnabled);
     world.run();
-    assert_eq!(attached.take(), Some(Err(StoreError::PurgeNotEnabled)));
+    assert_eq!(attached.take(), Some(Err(StoreError::DeleteNotEnabled)));
 
     let _again = world.attach(&hub, &broker);
     world.run();
@@ -767,7 +767,7 @@ impl Feed for Kept {
         })
         .await
         .expect("the test says when");
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 }
 

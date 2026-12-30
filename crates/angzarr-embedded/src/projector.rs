@@ -24,11 +24,11 @@
 //!
 //! - one stream's events, one at a time in sequence order, after the last it
 //!   was handed of that stream;
-//! - a TOMBSTONE ([`angzarr_ports::tombstone`]), the event a purge leaves
+//! - a TOMBSTONE ([`angzarr_ports::tombstone`]), the event a delete leaves
 //!   of a stream, is an ordinary event: it resets that stream.
 //!   Whatever the projector held of it before is gone, and the events
 //!   after it are the stream's again. Sequences never restart, so a
-//!   projector's position on a purged stream stays valid and it is handed
+//!   projector's position on a deleted stream stays valid and it is handed
 //!   the tombstone, then what is written after it. A stream whose last
 //!   event is a tombstone is destroyed.
 

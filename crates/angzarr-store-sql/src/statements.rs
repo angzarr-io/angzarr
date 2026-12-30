@@ -4,7 +4,7 @@
 //! reads of one stream share one condition, its key ([`keyed`]).
 
 use std::num::NonZeroU32;
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use std::ops::Range;
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
@@ -574,7 +574,7 @@ pub fn count_none(handler: &str) -> UpdateStatement {
 }
 
 /// Delete every dead letter on `stream`.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub fn delete_letters_on(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
@@ -650,7 +650,7 @@ pub fn remove_entries(entries: &Entries<'_>) -> DeleteStatement {
 }
 
 /// Delete the entries of `events` of `stream`, whoever they are for.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub fn remove_everybodys(stream: StreamRef<'_>, events: &Range<u64>) -> DeleteStatement {
     Query::delete()
         .from_table(Outbox::Table)
@@ -973,7 +973,7 @@ pub fn snapshot_of(stream: StreamRef<'_>) -> SelectStatement {
         .to_owned()
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Delete the stream's own events `from <= sequence < to`, and with them
 /// the command ids recorded in their rows.
 pub fn delete_events_between(stream: StreamRef<'_>, from: u64, to: u64) -> DeleteStatement {
@@ -999,7 +999,7 @@ pub fn tombstone_candidates<D: Dialect>(stream: StreamRef<'_>) -> SelectStatemen
         .to_owned()
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// Delete the snapshot of `stream`.
 pub fn delete_snapshot_of(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()

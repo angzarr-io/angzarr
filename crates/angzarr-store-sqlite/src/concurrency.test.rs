@@ -223,25 +223,25 @@ async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands
     assert_eq!(sequences(&store, s).await, [0]);
 }
 
-/// Why: a purge is a write too: dropped inside its transaction, after its
+/// Why: a delete is a write too: dropped inside its transaction, after its
 /// deletes, it deletes nothing.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test]
-async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
-    use angzarr_ports::Purge;
+async fn a_delete_dropped_inside_its_transaction_deletes_nothing() {
+    use angzarr_ports::Delete;
     let path = database();
     let (store, stall) = open(&path).await.unwrap().stalled();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    let held = stall.arm(Point::Purge, Then::Continue);
+    let held = stall.arm(Point::Delete, Then::Continue);
     {
         let meta = Default::default();
-        let purge = store.purge(s, 2, &meta, &[]);
-        tokio::pin!(purge);
+        let delete = store.delete(s, 2, &meta, &[]);
+        tokio::pin!(delete);
         tokio::select! {
-            done = &mut purge => panic!("the purge ran past its hold: {done:?}"),
+            done = &mut delete => panic!("the delete ran past its hold: {done:?}"),
             () = held.reached.notified() => {}
         }
     }

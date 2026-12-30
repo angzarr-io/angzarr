@@ -252,7 +252,7 @@ impl Returns {
         .await?;
         Ok(Taken {
             conn: Some(conn),
-            #[cfg(feature = "purge")]
+            #[cfg(feature = "delete")]
             patience: None,
             home: Arc::clone(self),
             hand_over: None,
@@ -268,7 +268,7 @@ pub(crate) struct Taken {
     conn: Option<PoolConnection<Sqlite>>,
     /// The busy timeout, in milliseconds, its way back gives it again:
     /// `None` while it has its own ([`Taken::waiting_on_no_lock`]).
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     patience: Option<i64>,
     home: Arc<Returns>,
     /// What the commit running on it hands over: put there before the
@@ -285,7 +285,7 @@ impl Taken {
     /// The connection, waiting on no lock from here until it is let go of:
     /// its busy timeout is 0, and its way back gives it its own again, so a
     /// caller gone at any point leaves no impatient connection to the next.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     pub(crate) async fn waiting_on_no_lock(
         &mut self,
     ) -> Result<&mut SqliteConnection, sqlx::Error> {
@@ -344,7 +344,7 @@ impl Drop for Taken {
     /// upkeep of the pool's size, which a full pool skips.
     fn drop(&mut self) {
         if let Some(conn) = self.conn.as_mut() {
-            #[cfg(feature = "purge")]
+            #[cfg(feature = "delete")]
             if let Some(own) = self.patience {
                 patient_again(conn, own);
             }
@@ -359,7 +359,7 @@ impl Drop for Taken {
 /// `src/connection/worker.rs`, `Command::Execute`: the statement runs before its
 /// answer is sent). So no way back holds a `PoolConnection`, which only a
 /// runtime can drop, and a store goes wherever it is dropped.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 fn patient_again(conn: &mut SqliteConnection, own: i64) {
     let again = sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {own}"));
     let mut again = std::pin::pin!(sqlx::query(again).persistent(false).execute(conn));

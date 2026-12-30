@@ -25,7 +25,7 @@ prost.workspace = true
 prost-types.workspace = true
 
 # The kernel's test support: the pipeline on one stream in memory
-# (`Stream::execute`), the in-memory store and `block_on_ready`; and `purge`,
+# (`Stream::execute`), the in-memory store and `block_on_ready`; and `delete`,
 # for the delete a handler of a stream is told of.
 [dev-dependencies]
 # What `angzarr scaffold rust` writes of a reactor, compiled by a test, and
@@ -36,7 +36,7 @@ angzarr-project.workspace = true
 angzarr-build-wiring-app = { path = "../angzarr-build-wiring-app" }
 angzarr-build-wiring-approvals-app = { path = "../angzarr-build-wiring-approvals-app" }
 angzarr-build-wiring-scheduler-app = { path = "../angzarr-build-wiring-scheduler-app" }
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support", "purge"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support", "delete"] }
 # The generated client's tests: an application of this program, and one of another
 # served over loopback gRPC as an embedded application is, called by both
 # (client.test.rs); the clock of tokio's runtime, paused where a call is given up.

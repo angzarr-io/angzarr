@@ -14,7 +14,7 @@
 //! INTERNAL, a store a newer build migrated or a backup that would
 //! overwrite FAILED_PRECONDITION, as are a store with migrations pending and
 //! a backup its open cannot create (refused at open), a migration the build cannot run to
-//! INVALID_ARGUMENT, a purge in a build without the `purge` feature
+//! INVALID_ARGUMENT, a delete in a build without the `delete` feature
 //! UNIMPLEMENTED (the capability not enabled in this service).
 //!
 //! A cascade (a failure, then each in its wake) is coded under its own
@@ -54,7 +54,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. } => Code::FailedPrecondition,
-        StoreError::PurgeNotEnabled => Code::Unimplemented,
+        StoreError::DeleteNotEnabled => Code::Unimplemented,
         StoreError::FormatChanged => Code::Unavailable,
         _ => Code::Internal,
     }

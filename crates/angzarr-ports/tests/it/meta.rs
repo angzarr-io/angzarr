@@ -28,7 +28,7 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Sn
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::trace::TraceContext;
-use angzarr_ports::Purge;
+use angzarr_ports::Delete;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow, Imported, Letter,
@@ -103,40 +103,40 @@ enum Bug {
     ProbeRefused,
     /// A test write leaves an event of its own.
     ProbeLeavesAnEvent,
-    // ---- purge
-    #[cfg(feature = "purge")]
-    /// A purge keeps the snapshot.
-    PurgeKeepsSnapshot,
-    #[cfg(feature = "purge")]
-    /// A purge's tombstone does not say what the delete was caused by.
-    PurgeKeepsNoMeta,
-    #[cfg(feature = "purge")]
-    /// A purge takes the stream's positions.
-    PurgeTakesPositions,
-    #[cfg(feature = "purge")]
-    /// A purge deletes nothing, and says it did.
-    PurgeIsANoOp,
-    #[cfg(feature = "purge")]
-    /// A purge ignores the head it expects: a stale one still deletes.
-    PurgeIgnoresTheHead,
-    #[cfg(feature = "purge")]
-    /// A purge refused for a stale head removes the positions anyway.
-    RefusedPurgeTakesPositions,
-    #[cfg(feature = "purge")]
-    /// A purge refused for a stale head removes the snapshot anyway.
-    RefusedPurgeTakesSnapshot,
-    #[cfg(feature = "purge")]
-    /// A purge of an edition stream is guarded by main's head.
-    PurgeGuardsByMain,
-    #[cfg(not(feature = "purge"))]
-    /// A purge where it is not enabled answers as if it purged.
-    UnenabledPurgeAnswers,
-    #[cfg(not(feature = "purge"))]
-    /// A purge where it is not enabled appends a tombstone, then refuses.
-    UnenabledPurgeAppends,
-    #[cfg(not(feature = "purge"))]
-    /// A purge where it is not enabled replaces the snapshot, then refuses.
-    UnenabledPurgeTakesSnapshot,
+    // ---- delete
+    #[cfg(feature = "delete")]
+    /// A delete keeps the snapshot.
+    DeleteKeepsSnapshot,
+    #[cfg(feature = "delete")]
+    /// A delete's tombstone does not say what the delete was caused by.
+    DeleteKeepsNoMeta,
+    #[cfg(feature = "delete")]
+    /// A delete takes the stream's positions.
+    DeleteTakesPositions,
+    #[cfg(feature = "delete")]
+    /// A delete removes nothing, and says it did.
+    DeleteIsANoOp,
+    #[cfg(feature = "delete")]
+    /// A delete ignores the head it expects: a stale one still deletes.
+    DeleteIgnoresTheHead,
+    #[cfg(feature = "delete")]
+    /// A delete refused for a stale head removes the positions anyway.
+    RefusedDeleteTakesPositions,
+    #[cfg(feature = "delete")]
+    /// A delete refused for a stale head removes the snapshot anyway.
+    RefusedDeleteTakesSnapshot,
+    #[cfg(feature = "delete")]
+    /// A delete of an edition stream is guarded by main's head.
+    DeleteGuardsByMain,
+    #[cfg(not(feature = "delete"))]
+    /// A delete where it is not enabled answers as if it deleted.
+    UnenabledDeleteAnswers,
+    #[cfg(not(feature = "delete"))]
+    /// A delete where it is not enabled appends a tombstone, then refuses.
+    UnenabledDeleteAppends,
+    #[cfg(not(feature = "delete"))]
+    /// A delete where it is not enabled replaces the snapshot, then refuses.
+    UnenabledDeleteTakesSnapshot,
     // ---- editions
     /// An edition's stream with no event reads as main's of its root.
     AbsentReadsMain,
@@ -201,7 +201,7 @@ enum Bug {
     /// sequence its next event takes.
     ListStreamsHeadIsLast,
     /// `list_streams` lists a deleted stream among the rest.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     ListStreamsKeepsDeleted,
     /// `processed` answers every handler's positions.
     ProcessedAnyHandler,
@@ -216,9 +216,9 @@ enum Bug {
     FailureDropped,
     /// A failure lands wherever its handler stands: no condition.
     FailureUnconditional,
-    #[cfg(feature = "purge")]
-    /// A failure on an event that was purged lands.
-    PurgedFailureLands,
+    #[cfg(feature = "delete")]
+    /// A failure on an event that was deleted lands.
+    DeletedFailureLands,
     /// Each failure is a letter of its own.
     FailureAgainIsAnother,
     /// A letter's event failing again replaces what the letter said.
@@ -264,15 +264,15 @@ enum Bug {
     PassingOncePerInstant,
     /// An imported letter can pass no more.
     ImportForgetsPasses,
-    #[cfg(feature = "purge")]
-    /// A purge keeps the stream's letters.
-    PurgeKeepsLetters,
-    #[cfg(feature = "purge")]
-    /// A purge refused for a stale head removes the letters anyway.
-    RefusedPurgeTakesLetters,
-    #[cfg(feature = "purge")]
-    /// A purge that finds the stream deleted already removes the letters.
-    RepeatedPurgeTakesLetters,
+    #[cfg(feature = "delete")]
+    /// A delete keeps the stream's letters.
+    DeleteKeepsLetters,
+    #[cfg(feature = "delete")]
+    /// A delete refused for a stale head removes the letters anyway.
+    RefusedDeleteTakesLetters,
+    #[cfg(feature = "delete")]
+    /// A delete that finds the stream deleted already removes the letters.
+    RepeatedDeleteTakesLetters,
     /// Its change token counts events only, not dead letters' changes.
     LettersUnwatched,
     /// A letter's id is its place in the listing, so a removed letter's id
@@ -317,7 +317,7 @@ enum Bug {
     ImportAcceptsAGap,
     /// An import stamps every page's instant afresh (here: drops it).
     ImportRestampsMeta,
-    /// An import refuses any hole, a purge's below its tombstone too.
+    /// An import refuses any hole, a delete's below its tombstone too.
     ImportStrictlyDense,
     /// An import numbers the pages after a stream's latest tombstone
     /// itself, so a hole above it is accepted.
@@ -356,9 +356,9 @@ struct Shared {
     created: Mutex<Vec<Owned>>,
     /// Every position ever put: (handler, stream).
     positions: Mutex<Vec<(String, Owned)>>,
-    /// Every stream ever purged.
-    #[cfg(feature = "purge")]
-    purged_ever: Mutex<Vec<Cover>>,
+    /// Every stream ever deleted.
+    #[cfg(feature = "delete")]
+    deleted_ever: Mutex<Vec<Cover>>,
     /// What each failure landed, as a letter of its own.
     failures: Mutex<Vec<Letter>>,
     /// Letters listed though the store underneath let them go.
@@ -928,7 +928,7 @@ impl EventStore for Broken {
         let positions = self
             .bent_positions(write.owner, write.marks, stream.is_some())
             .await?;
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         let tombstone = angzarr_ports::tombstone::page(0, Default::default());
         let mut bent = Bent {
             owner,
@@ -941,8 +941,8 @@ impl EventStore for Broken {
             snapshot: self.bent_snapshot(&write).await?,
             trace: write.trace.filter(|_| !self.is(Bug::HandsOverNoTrace)),
         };
-        #[cfg(feature = "purge")]
-        if let (Bug::PurgedFailureLands, Some(failed)) = (self.bug, &mut bent.failure) {
+        #[cfg(feature = "delete")]
+        if let (Bug::DeletedFailureLands, Some(failed)) = (self.bug, &mut bent.failure) {
             failed.event = &tombstone;
         }
         let letters = self.listed().await?;
@@ -1103,13 +1103,13 @@ impl PositionStore for Broken {
 }
 
 impl Broken {
-    #[cfg(feature = "purge")]
-    /// The head a purge of `stream` expecting `expected` is guarded by, as
+    #[cfg(feature = "delete")]
+    /// The head a delete of `stream` expecting `expected` is guarded by, as
     /// the bug bends it.
-    async fn purge_guard(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn delete_guard(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         match self.bug {
-            Bug::PurgeIgnoresTheHead => Ok(self.inner.head(stream).await?.next_sequence),
-            Bug::PurgeGuardsByMain if stream.edition.is_some() => {
+            Bug::DeleteIgnoresTheHead => Ok(self.inner.head(stream).await?.next_sequence),
+            Bug::DeleteGuardsByMain if stream.edition.is_some() => {
                 let mains = self.inner.head(main_of(stream)).await?.next_sequence;
                 if expected != mains {
                     return Err(StoreError::conflict(stream, expected, mains));
@@ -1121,7 +1121,7 @@ impl Broken {
     }
 
     /// Each handler's position on `stream`, of those ever put on it.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn positions_on(&self, stream: StreamRef<'_>) -> Result<Vec<(String, u64)>, StoreError> {
         let puts = self.shared.positions.lock().unwrap().clone();
         let mut found = Vec::new();
@@ -1136,7 +1136,7 @@ impl Broken {
     }
 
     /// Put each handler's position on `stream` back where `positions` say.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn put_positions(
         &self,
         stream: StreamRef<'_>,
@@ -1158,8 +1158,8 @@ impl Broken {
         Ok(())
     }
 
-    #[cfg(feature = "purge")]
-    /// What a purge of `stream` refused at head `actual` takes anyway, as
+    #[cfg(feature = "delete")]
+    /// What a delete of `stream` refused at head `actual` takes anyway, as
     /// the bug bends it.
     async fn taken_despite_refusal(
         &self,
@@ -1167,22 +1167,22 @@ impl Broken {
         actual: u64,
     ) -> Result<(), StoreError> {
         match self.bug {
-            Bug::RefusedPurgeTakesLetters => {
+            Bug::RefusedDeleteTakesLetters => {
                 let taken = (None, stream.to_cover());
                 self.shared.taken.lock().unwrap().push(taken);
             }
-            Bug::RefusedPurgeTakesPositions => {
+            Bug::RefusedDeleteTakesPositions => {
                 let zeroed = self.positions_on(stream).await?;
                 let zeroed = zeroed.into_iter().map(|(handler, _)| (handler, 0));
                 self.put_positions(stream, zeroed.collect()).await?;
             }
-            Bug::RefusedPurgeTakesSnapshot => {
-                // Purge at the head found, then put back all but the
+            Bug::RefusedDeleteTakesSnapshot => {
+                // Delete at the head found, then put back all but the
                 // snapshot: the events and the positions.
                 let pages = self.inner.read(stream, 0, None).await?.pages;
                 let kept = self.positions_on(stream).await?;
                 self.inner
-                    .purge(stream, actual, &EventMeta::default(), &[])
+                    .delete(stream, actual, &EventMeta::default(), &[])
                     .await?;
                 (self
                     .inner
@@ -1196,34 +1196,34 @@ impl Broken {
     }
 }
 
-#[cfg(feature = "purge")]
-impl Purge for Broken {
-    async fn purge(
+#[cfg(feature = "delete")]
+impl Delete for Broken {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        if self.is(Bug::PurgeIsANoOp) {
+        if self.is(Bug::DeleteIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
         }
         if self.is(Bug::HandsOverNoTrace) {
             drop(angzarr_ports::trace::taken());
         }
-        let expected = self.purge_guard(stream, expected).await?;
+        let expected = self.delete_guard(stream, expected).await?;
         let nothing = EventMeta::default();
-        let meta = match self.is(Bug::PurgeKeepsNoMeta) {
+        let meta = match self.is(Bug::DeleteKeepsNoMeta) {
             true => &nothing,
             false => meta,
         };
         let snapshot = self.inner.read_snapshot(stream).await?;
         let letters = self.listed().await?;
         let taken = match self.bug {
-            Bug::PurgeTakesPositions => self.positions_on(stream).await?,
+            Bug::DeleteTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
-        let deleted = match self.inner.purge(stream, expected, meta, hearers).await {
+        let deleted = match self.inner.delete(stream, expected, meta, hearers).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
@@ -1231,18 +1231,18 @@ impl Purge for Broken {
             deleted => deleted?,
         };
         self.shared
-            .purged_ever
+            .deleted_ever
             .lock()
             .unwrap()
             .push(stream.to_cover());
-        if let (Bug::PurgeKeepsSnapshot, Some(s)) = (self.bug, snapshot) {
+        if let (Bug::DeleteKeepsSnapshot, Some(s)) = (self.bug, snapshot) {
             contract::put_snapshot(&self.inner, stream, &s).await?;
         }
-        if self.is(Bug::RepeatedPurgeTakesLetters) && deleted == 0 {
+        if self.is(Bug::RepeatedDeleteTakesLetters) && deleted == 0 {
             let taken = (None, stream.to_cover());
             self.shared.taken.lock().unwrap().push(taken);
         }
-        if self.is(Bug::PurgeKeepsLetters) {
+        if self.is(Bug::DeleteKeepsLetters) {
             self.shared.left.lock().unwrap().extend(letters);
         }
         let zeroed = taken.into_iter().map(|(handler, _)| (handler, 0));
@@ -1251,11 +1251,11 @@ impl Purge for Broken {
     }
 }
 
-/// Where purge is not enabled the store underneath refuses and keeps
+/// Where delete is not enabled the store underneath refuses and keeps
 /// everything; each bug lies about it or changes what it was to keep.
-#[cfg(not(feature = "purge"))]
-impl Purge for Broken {
-    async fn purge(
+#[cfg(not(feature = "delete"))]
+impl Delete for Broken {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -1263,19 +1263,19 @@ impl Purge for Broken {
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         match self.bug {
-            Bug::UnenabledPurgeAnswers => return Ok(0),
-            Bug::UnenabledPurgeAppends => {
+            Bug::UnenabledDeleteAnswers => return Ok(0),
+            Bug::UnenabledDeleteAppends => {
                 let tombstone = [angzarr_ports::tombstone::page(expected, Default::default())];
                 let write = Write::append(stream.aggregate, stream, expected, &tombstone);
                 self.inner.write(write).await?;
             }
-            Bug::UnenabledPurgeTakesSnapshot => {
-                let purged = contract::snapshot(0, "purged");
-                contract::put_snapshot(&self.inner, stream, &purged).await?;
+            Bug::UnenabledDeleteTakesSnapshot => {
+                let deleted = contract::snapshot(0, "deleted");
+                contract::put_snapshot(&self.inner, stream, &deleted).await?;
             }
             _ => {}
         }
-        self.inner.purge(stream, expected, meta, hearers).await
+        self.inner.delete(stream, expected, meta, hearers).await
     }
 }
 
@@ -1409,7 +1409,7 @@ impl ListStreams for Broken {
             all.iter_mut()
                 .for_each(|(_, head)| *head = head.saturating_sub(1));
         }
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         if self.is(Bug::ListStreamsKeepsDeleted) {
             all.clear();
             for cover in self.inner.covers(aggregate.unwrap_or("account")).await? {
@@ -2234,96 +2234,96 @@ fn the_pair_check_catches_a_lost_race_landing() {
 }
 
 #[test]
-fn the_purge_checks_catch_what_a_purge_leaves() {
-    #[cfg(feature = "purge")]
+fn the_delete_checks_catch_what_a_delete_leaves() {
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_deletes_a_streams_events_snapshot_and_command_ids,
+        a_delete_deletes_a_streams_events_snapshot_and_command_ids,
         broken,
-        PurgeKeepsSnapshot,
-        PurgeKeepsNoMeta,
-        PurgeIsANoOp,
+        DeleteKeepsSnapshot,
+        DeleteKeepsNoMeta,
+        DeleteIsANoOp,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_keeps_the_streams_positions,
+        a_delete_keeps_the_streams_positions,
         broken,
-        PurgeTakesPositions
+        DeleteTakesPositions
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_deletes_a_snapshot_with_no_events,
+        a_delete_deletes_a_snapshot_with_no_events,
         broken,
-        PurgeKeepsSnapshot
+        DeleteKeepsSnapshot
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purged_stream_continues_after_its_tombstone,
+        a_deleted_stream_continues_after_its_tombstone,
         broken,
-        PurgeIsANoOp
+        DeleteIsANoOp
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_second_purge_keeps_the_first_tombstone,
+        a_second_delete_keeps_the_first_tombstone,
         broken,
-        PurgeIsANoOp
+        DeleteIsANoOp
     );
 }
 
-/// Why: without the `purge` feature the port is visible and must refuse
+/// Why: without the `delete` feature the port is visible and must refuse
 /// and keep everything (the owner's rule): a store that answers
-/// as if it purged, or that changes the stream or its snapshot before
+/// as if it deleted, or that changes the stream or its snapshot before
 /// refusing, fails the check.
-#[cfg(not(feature = "purge"))]
+#[cfg(not(feature = "delete"))]
 #[test]
-fn the_not_enabled_check_catches_a_purge_that_answers_or_changes_history() {
+fn the_not_enabled_check_catches_a_delete_that_answers_or_changes_history() {
     catches!(
-        a_purge_is_not_enabled_and_removes_nothing,
+        a_delete_is_not_enabled_and_removes_nothing,
         broken,
-        UnenabledPurgeAnswers,
-        UnenabledPurgeAppends,
-        UnenabledPurgeTakesSnapshot,
+        UnenabledDeleteAnswers,
+        UnenabledDeleteAppends,
+        UnenabledDeleteTakesSnapshot,
     );
 }
 
 #[test]
-fn the_purge_head_checks_catch_an_unguarded_purge() {
-    #[cfg(feature = "purge")]
+fn the_delete_head_checks_catch_an_unguarded_delete() {
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_at_the_streams_head_removes_it,
+        a_delete_at_the_streams_head_removes_it,
         broken,
-        PurgeIsANoOp,
-        PurgeKeepsSnapshot,
-        PurgeTakesPositions,
+        DeleteIsANoOp,
+        DeleteKeepsSnapshot,
+        DeleteTakesPositions,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_at_a_stale_head_is_a_conflict_and_removes_nothing,
+        a_delete_at_a_stale_head_is_a_conflict_and_removes_nothing,
         broken,
-        PurgeIgnoresTheHead,
-        RefusedPurgeTakesPositions,
-        RefusedPurgeTakesSnapshot,
+        DeleteIgnoresTheHead,
+        RefusedDeleteTakesPositions,
+        RefusedDeleteTakesSnapshot,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_of_an_absent_stream_is_at_zero,
+        a_delete_of_an_absent_stream_is_at_zero,
         broken,
-        PurgeIgnoresTheHead,
-        PurgeIsANoOp,
+        DeleteIgnoresTheHead,
+        DeleteIsANoOp,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_never_takes_the_positions_on_its_stream,
+        a_delete_never_takes_the_positions_on_its_stream,
         broken,
-        RefusedPurgeTakesPositions,
-        PurgeTakesPositions,
-        PurgeIgnoresTheHead,
+        RefusedDeleteTakesPositions,
+        DeleteTakesPositions,
+        DeleteIgnoresTheHead,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purge_is_of_one_editions_stream,
+        a_delete_is_of_one_editions_stream,
         broken,
-        PurgeGuardsByMain,
-        PurgeIgnoresTheHead,
+        DeleteGuardsByMain,
+        DeleteIgnoresTheHead,
     );
 }
 
@@ -2335,9 +2335,9 @@ fn the_read_unit_head_and_snapshot_checks_catch_a_live_unit() {
         ReadUnitHeadIsLive,
         ReadUnitSnapshotIsLive,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began,
+        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began,
         broken_pair,
         ReadUnitHeadIsLive,
         ReadUnitSnapshotIsLive,
@@ -2351,9 +2351,9 @@ fn the_read_unit_checks_catch_a_live_unit() {
         broken_pair,
         ReadUnitIsLive
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_read_unit_keeps_a_stream_purged_after_it_began,
+        a_read_unit_keeps_a_stream_deleted_after_it_began,
         broken_pair,
         ReadUnitIsLive
     );
@@ -2441,17 +2441,17 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverPositions
     );
-    #[cfg(feature = "purge")]
-    catches!(a_purge_is_handed_over, broken, HandsOverNothing);
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
+    catches!(a_delete_is_handed_over, broken, HandsOverNothing);
+    #[cfg(feature = "delete")]
     catches!(
-        a_purges_tombstone_is_handed_as_it_is_stored,
+        a_deletes_tombstone_is_handed_as_it_is_stored,
         broken,
         HandsOverNothing
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_purges_trace_comes_beside_its_tombstone,
+        a_deletes_trace_comes_beside_its_tombstone,
         broken,
         HandsOverNoTrace
     );
@@ -2495,7 +2495,7 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
         broken,
         ListStreamsHeadIsLast
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
         list_streams_leaves_out_a_deleted_stream,
         broken,
@@ -2508,11 +2508,11 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
         ProcessedKeepsZero,
         ProcessedReversed,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_handlers_record_outlives_a_purge_until_forgotten,
+        a_handlers_record_outlives_a_delete_until_forgotten,
         broken,
-        PurgeTakesPositions,
+        DeleteTakesPositions,
         ProcessedKeepsZero,
     );
 }
@@ -2557,23 +2557,23 @@ fn an_honest_broken_store_passes_every_check() {
         export_includes_positions_of_a_handler_no_one_names,
         export_includes_dead_letters_on_a_stream_with_no_events,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     passes!(broken;
-        a_purge_deletes_a_streams_events_snapshot_and_command_ids,
-        a_purge_keeps_the_streams_positions,
-        a_purge_deletes_a_snapshot_with_no_events,
-        a_purged_stream_continues_after_its_tombstone,
-        a_purge_at_the_streams_head_removes_it,
-        a_purge_at_a_stale_head_is_a_conflict_and_removes_nothing,
-        a_purge_of_an_absent_stream_is_at_zero,
-        a_purge_never_takes_the_positions_on_its_stream,
-        a_purge_is_of_one_editions_stream,
-        a_second_purge_keeps_the_first_tombstone,
+        a_delete_deletes_a_streams_events_snapshot_and_command_ids,
+        a_delete_keeps_the_streams_positions,
+        a_delete_deletes_a_snapshot_with_no_events,
+        a_deleted_stream_continues_after_its_tombstone,
+        a_delete_at_the_streams_head_removes_it,
+        a_delete_at_a_stale_head_is_a_conflict_and_removes_nothing,
+        a_delete_of_an_absent_stream_is_at_zero,
+        a_delete_never_takes_the_positions_on_its_stream,
+        a_delete_is_of_one_editions_stream,
+        a_second_delete_keeps_the_first_tombstone,
         list_streams_leaves_out_a_deleted_stream,
-        a_handlers_record_outlives_a_purge_until_forgotten,
-        a_purge_takes_the_letters_on_its_stream,
-        a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
-        a_failure_on_an_event_purged_meanwhile_is_refused,
+        a_handlers_record_outlives_a_delete_until_forgotten,
+        a_delete_takes_the_letters_on_its_stream,
+        a_delete_of_a_deleted_stream_keeps_the_letter_about_the_delete,
+        a_failure_on_an_event_deleted_meanwhile_is_refused,
     );
     passes!(broken_pair;
         export_is_one_moment_while_a_writer_writes,
@@ -2582,10 +2582,10 @@ fn an_honest_broken_store_passes_every_check() {
         a_read_unit_heads_and_snapshots_as_it_began,
         a_change_token_changes_when_another_handle_commits,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     passes!(broken_pair;
-        a_read_unit_keeps_a_stream_purged_after_it_began,
-        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began,
+        a_read_unit_keeps_a_stream_deleted_after_it_began,
+        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began,
     );
 }
 
@@ -2628,15 +2628,15 @@ fn the_one_handle_read_unit_checks_catch_a_live_unit() {
         broken,
         ReadUnitAbsentReadsMain,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_read_unit_keeps_a_stream_purged_after_it_began_through_one_handle,
+        a_read_unit_keeps_a_stream_deleted_after_it_began_through_one_handle,
         broken,
         ReadUnitIsLive
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     catches!(
-        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began_through_one_handle,
+        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began_through_one_handle,
         broken,
         ReadUnitHeadIsLive,
         ReadUnitSnapshotIsLive,
@@ -2679,10 +2679,10 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
         a_read_unit_heads_and_snapshots_as_it_began,
         export_is_one_moment_while_a_writer_writes,
     );
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     isolated!(
-        a_read_unit_keeps_a_stream_purged_after_it_began,
-        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began,
+        a_read_unit_keeps_a_stream_deleted_after_it_began,
+        a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began,
     );
     let mut listed: Vec<&str> = contract::SHARED_HANDLES.to_vec();
     named.sort_unstable();
@@ -3537,33 +3537,33 @@ fn the_checks_of_letters_behind_catch_one_lost_or_holding_its_handler() {
     );
 }
 
-/// Why (C-1811): bytes a purge deleted live on in a letter it left, or in one
+/// Why (C-1811): bytes a delete removed live on in a letter it left, or in one
 /// written after it.
 #[test]
-#[cfg(feature = "purge")]
-fn the_purged_letter_checks_catch_deleted_bytes_kept_or_brought_back() {
+#[cfg(feature = "delete")]
+fn the_deleted_letter_checks_catch_deleted_bytes_kept_or_brought_back() {
     catches!(
-        a_purge_takes_the_letters_on_its_stream,
+        a_delete_takes_the_letters_on_its_stream,
         broken,
-        PurgeKeepsLetters,
-        RefusedPurgeTakesLetters,
+        DeleteKeepsLetters,
+        RefusedDeleteTakesLetters,
     );
     catches!(
-        a_purge_takes_the_letters_behind_a_handler_too,
+        a_delete_takes_the_letters_behind_a_handler_too,
         broken,
-        PurgeKeepsLetters,
-        PurgedFailureLands,
+        DeleteKeepsLetters,
+        DeletedFailureLands,
     );
     catches!(
-        a_failure_on_an_event_purged_meanwhile_is_refused,
+        a_failure_on_an_event_deleted_meanwhile_is_refused,
         broken,
-        PurgedFailureLands,
+        DeletedFailureLands,
         FailureDropped,
     );
     catches!(
-        a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
+        a_delete_of_a_deleted_stream_keeps_the_letter_about_the_delete,
         broken,
-        RepeatedPurgeTakesLetters,
+        RepeatedDeleteTakesLetters,
     );
 }
 
@@ -3701,9 +3701,9 @@ fn the_as_given_check_catches_restamped_meta() {
 }
 
 #[test]
-fn the_purged_stream_check_catches_an_import_refusing_every_hole() {
+fn the_deleted_stream_check_catches_an_import_refusing_every_hole() {
     catches!(
-        an_import_takes_a_purged_stream_as_purges_leave_it,
+        an_import_takes_a_deleted_stream_as_deletes_leave_it,
         broken,
         ImportStrictlyDense,
     );

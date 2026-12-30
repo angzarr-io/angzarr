@@ -187,11 +187,11 @@ pub enum StoreError {
     WireUnrecognised,
     /// A row marked with a wire version this build has no decoder for.
     WireUnknownVersion { wire: u8 },
-    /// A purge ([`Purge`](crate::Purge)) in a build without the `purge`
-    /// feature: the port is in every build, and where purge is not enabled
+    /// A delete ([`Delete`](crate::Delete)) in a build without the `delete`
+    /// feature: the port is in every build, and where delete is not enabled
     /// it refuses. Nothing was removed; the build has no code that
-    /// removes history. A build with the feature purges.
-    PurgeNotEnabled,
+    /// removes history. A build with the feature deletes.
+    DeleteNotEnabled,
     /// A lift of a suspension that is not in place
     /// ([`RuntimeStore::resume_suspension`](crate::RuntimeStore::resume_suspension)):
     /// none of its aggregate, root and component is
@@ -388,7 +388,7 @@ impl StoreError {
             | StoreError::ImportTargetNotEmpty
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::WireUnknownVersion { .. }
-            | StoreError::PurgeNotEnabled
+            | StoreError::DeleteNotEnabled
             | StoreError::SuspensionNotFound { .. }
             | StoreError::WireUnrecognised
             | StoreError::Cascade { .. } => None,
@@ -543,7 +543,7 @@ impl StoreError {
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
             StoreError::WireUnrecognised => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
-            StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
+            StoreError::DeleteNotEnabled => code!("store-delete-not-enabled"),
             StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
             StoreError::Cascade { .. } => code!("store-cascade"),
         }
@@ -600,7 +600,7 @@ impl StoreError {
             }
             StoreError::MigrationsPending { .. }
             | StoreError::MigrationChanged { .. }
-            | StoreError::PurgeNotEnabled
+            | StoreError::DeleteNotEnabled
             | StoreError::WireUnrecognised
             | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. }
@@ -773,7 +773,7 @@ impl StoreError {
             | StoreError::MigrationIrreversible { .. }
             | StoreError::MigrationChanged { .. }
             | StoreError::WireNewerThanBuild { .. }
-            | StoreError::PurgeNotEnabled => Recovery::Invalid,
+            | StoreError::DeleteNotEnabled => Recovery::Invalid,
             StoreError::WireUnrecognised | StoreError::WireUnknownVersion { .. } => Recovery::Bug,
             StoreError::MigrationFailed { .. } | StoreError::MigrationMissing { .. } => {
                 Recovery::Bug
@@ -912,7 +912,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
         },
         StoreError::WireUnrecognised,
         StoreError::WireUnknownVersion { wire: 9 },
-        StoreError::PurgeNotEnabled,
+        StoreError::DeleteNotEnabled,
         crate::runtime_store::Suspension::of_stream(
             crate::stream::StreamRef::main("order", Uuid::from_bytes([7; 16])),
             "order-summary",

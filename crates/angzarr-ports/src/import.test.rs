@@ -87,10 +87,10 @@ fn a_hole_a_duplicate_or_a_late_start_is_discontinuous() {
     }
 }
 
-/// WHY: a purge leaves a stream that starts at its tombstone, and one
-/// purged again with both and a hole between: what purges leave must land.
+/// WHY: a delete leaves a stream that starts at its tombstone, and one
+/// deleted again with both and a hole between: what deletes leave must land.
 #[test]
-fn a_purged_stream_lands_as_purges_leave_it() {
+fn a_deleted_stream_lands_as_deletes_leave_it() {
     let mut given = rows(
         &main_cover(),
         vec![
@@ -112,9 +112,9 @@ fn a_purged_stream_lands_as_purges_leave_it() {
     assert_eq!(planned.imported.pages, 6);
 }
 
-/// WHY: the purge's allowance is below the latest tombstone only, and
-/// only for what a purge keeps: an event below it, or a hole above it, is
-/// no purge's.
+/// WHY: the delete's allowance is below the latest tombstone only, and
+/// only for what a delete keeps: an event below it, or a hole above it, is
+/// no delete's.
 #[test]
 fn a_hole_above_the_latest_tombstone_or_an_event_below_it_is_refused() {
     for pages in [

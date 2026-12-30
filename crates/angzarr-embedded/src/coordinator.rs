@@ -16,7 +16,7 @@
 //!    its state restores (the registry's check), below
 //!    the head, then the events after it),
 //!    refuse whatever a deleted stream is sent, FAILED_PRECONDITION
-//!    `ANGZARR_REASON_STREAM_PURGED`,
+//!    `ANGZARR_REASON_STREAM_DELETED`,
 //!    **then** look the command id up (the store's `find_command`). Events
 //!    found are answered
 //!    [`Deduplicated::Duplicate`], and nothing below runs. A new input to a
@@ -329,7 +329,7 @@ pub(crate) async fn deduplicate<S: Store>(
 /// is, and also one it had before the delete (C-1316).
 fn not_deleted(stream: &Cover, history: &History) -> Result<(), KernelError> {
     match history.pages.last().is_some_and(tombstone::is) {
-        true => Err(purged(stream)),
+        true => Err(deleted(stream)),
         false => Ok(()),
     }
 }
@@ -344,9 +344,9 @@ fn not_ended(stream: &Cover, history: &History) -> Result<(), KernelError> {
     }
 }
 
-/// `ANGZARR_REASON_STREAM_PURGED`: `stream` was deleted.
-pub(crate) fn purged(stream: &Cover) -> KernelError {
-    over(AngzarrReason::StreamPurged, stream)
+/// `ANGZARR_REASON_STREAM_DELETED`: `stream` was deleted.
+pub(crate) fn deleted(stream: &Cover) -> KernelError {
+    over(AngzarrReason::StreamDeleted, stream)
 }
 
 /// `stream` is over, for `reason`.
@@ -437,7 +437,7 @@ pub(crate) async fn read_history<S: Store>(
             None
         }
         // At or past the head: it claims events the stream does not hold
-        // (a purge left it, or it was written ahead of them), so it is
+        // (a delete left it, or it was written ahead of them), so it is
         // unusable, like one under other rules, and the stream is read
         // from its events.
         (Some(_), read) if read.pages.first().map(EventPage::plain_sequence) != Some(from) => {

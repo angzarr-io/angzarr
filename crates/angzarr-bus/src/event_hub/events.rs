@@ -103,7 +103,7 @@ impl<S: EventRead> Events<S> {
         let to = from.saturating_add(most).saturating_add(u64::from(!known));
         let mut read = self.store.read(stream.at(), from, Some(to)).await?;
         if read.pages.is_empty() {
-            // Nothing yet, or a purge deleted these: its tombstone is further on.
+            // Nothing yet, or a delete removed these: its tombstone is further on.
             read = self.store.read(stream.at(), from, None).await?;
         }
         let (Some(first), Some(last)) = (read.pages.first(), read.pages.last()) else {
@@ -141,7 +141,7 @@ fn missing(stream: &StreamKey, sequence: u64) -> Cause {
 }
 
 /// `pages` of a stream, from `start` on, as far as each follows the one before
-/// it. A purge deletes events and leaves a gap below its tombstone; any other
+/// it. A delete removes events and leaves a gap below its tombstone; any other
 /// gap is an event lost.
 fn run_from(start: u64, pages: Vec<EventPage>) -> impl Iterator<Item = EventPage> {
     let mut expected = start;

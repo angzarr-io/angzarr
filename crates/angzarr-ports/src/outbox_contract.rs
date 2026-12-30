@@ -7,14 +7,14 @@
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, MetaEvent, StreamEnded};
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use super::deleting;
 use super::{at, export_of, fails, key, main_stream, mark, page, page_rows, Exported, Fails};
 use crate::error::StoreError;
 use crate::outbox::{Backlog, Hearer, Waiting, WAITING_PAGE};
 use crate::runtime_store::{RuntimeStore as _, Suspended, Suspension};
-#[cfg(feature = "purge")]
-use crate::store::Purge;
+#[cfg(feature = "delete")]
+use crate::store::Delete;
 use crate::store::{
     Append, DeadLetterStore, EventStore, Export, Import, ImportRow, Store, Write, Written,
 };
@@ -400,24 +400,24 @@ where
 /// S13 and S14 (STORE-DELETE-001, C-1548). Why: a deleted stream has no next event, so
 /// the delete needs entries of its own; and an entry of an event that is gone would have a
 /// start look for it, whoever it is for: one who is no longer in the program too.
-#[cfg(feature = "purge")]
-pub async fn a_purge_takes_every_entry_of_its_events_and_the_tombstone_has_its_own<S>(store: S)
+#[cfg(feature = "delete")]
+pub async fn a_delete_takes_every_entry_of_its_events_and_the_tombstone_has_its_own<S>(store: S)
 where
-    S: Store + Export + Purge,
+    S: Store + Export + Delete,
 {
     let (s, unread) = (main_stream(ACCOUNT, 1), main_stream("ledger", 1));
     recorded(&store, s, (0, 3), &[A, B, C]).await.unwrap();
     recorded(&store, unread, (0, 1), &[A]).await.unwrap();
     for (stream, head) in [(s, 3), (unread, 1)] {
-        let purged = store.purge(stream, head, &deleting(), &[A, B]).await;
-        assert_eq!(purged, Ok(head));
+        let deleted = store.delete(stream, head, &deleting(), &[A, B]).await;
+        assert_eq!(deleted, Ok(head));
     }
     assert_eq!(entries(&store, s).await, named([("a", 3), ("b", 3)]));
     assert_eq!(entries(&store, unread).await, [], "nobody hears of it");
     passes(&store, "a", s, (0, 4)).await.unwrap();
     assert_eq!(entries(&store, s).await, named([("b", 3)]));
     // Deleted again: nothing is removed, and what waits stays.
-    let again = store.purge(s, 4, &deleting(), &[A, B]).await;
+    let again = store.delete(s, 4, &deleting(), &[A, B]).await;
     assert_eq!(again, Ok(0));
     assert_eq!(entries(&store, s).await, named([("b", 3)]));
     passes(&store, "b", s, (0, 4)).await.unwrap();

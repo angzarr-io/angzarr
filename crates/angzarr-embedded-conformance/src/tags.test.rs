@@ -139,10 +139,10 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A build without the feature `purge`.
+/// A build without the feature `delete`.
 const NOT_A_DELETE_BUILD_HERE: Tag = Tag {
     name: "unbound_plain_build",
-    why: "this runner's kernel is built with `purge`; `just plain-purge` runs an application built without it",
+    why: "this runner's kernel is built with `delete`; `just plain-delete` runs an application built without it",
 };
 
 /// A delete that waits for the handlers it names.

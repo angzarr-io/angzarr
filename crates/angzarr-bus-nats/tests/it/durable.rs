@@ -285,7 +285,7 @@ async fn a_durable_consumer_is_given_what_it_missed() {
 
 /// Why: what the retention means for a handler that is attached and slow, which
 /// the crate says and nothing reports. Its window is full, so the server has yet
-/// to bring it root 2's event when that goes: here by a purge, as by age. It is
+/// to bring it root 2's event when that goes: here by a delete, as by age. It is
 /// never told of it, and nobody is; the stream's next event brings both. This
 /// holds the text to what happens.
 #[tokio::test]

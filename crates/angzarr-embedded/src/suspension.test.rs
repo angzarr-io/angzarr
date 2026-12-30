@@ -331,7 +331,7 @@ impl World {
     }
 
     /// Account `n`, at `head`, deleted.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn delete(&self, n: u128, head: u64) {
         crate::toys::deletes(&self.kernel, &*self.store, &cover("account", n), head).await;
     }
@@ -582,7 +582,7 @@ async fn a_stopped_stream_counts_on_though_its_next_try_meets_an_outage() {
 }
 
 /// Why (C-1717, ruling 431b): a deleted stream stops nothing any more.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_deleted_stream_does_not_count() {
     let summary = Summary::broken();
@@ -597,7 +597,7 @@ async fn a_deleted_stream_does_not_count() {
 
 /// Why (C-1717, ruling 431b): a handler that cannot forget a stream may well
 /// handle every event; its letter says what it did not delete.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_failure_on_a_streams_delete_does_not_count() {
     let summary = Summary::taking(|stream, page| {
@@ -842,7 +842,7 @@ async fn nothing_but_a_resume_lets_a_suspended_handler_go_on() {
     shop.world.open(4).await;
     shop.quiet().await;
     assert_eq!(summary.handed(), [], "an event of each");
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     {
         shop.world.delete(2, 1).await;
         shop.quiet().await;

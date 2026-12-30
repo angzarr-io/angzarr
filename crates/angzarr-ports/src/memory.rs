@@ -35,7 +35,7 @@ use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use crate::outbox::Hearer;
 use crate::outbox::{self as rules, Backlog, Waiting};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
@@ -136,7 +136,7 @@ impl Log {
         self.push_slot(Some(page));
     }
 
-    /// Push a page, or a hole where a purge removed one.
+    /// Push a page, or a hole where a delete removed one.
     fn push_slot(&mut self, page: Option<EventPage>) {
         if let Some((_, pages)) = self.chunks.last_mut() {
             if pages.len() < CHUNK {
@@ -151,7 +151,7 @@ impl Log {
         self.len += 1;
     }
 
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     /// Whether any event follows the last tombstone (or there is no
     /// tombstone and the log holds one).
     fn has_events_after_tombstone(&self) -> bool {
@@ -169,7 +169,7 @@ impl Log {
         })
     }
 
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     /// Delete the pages after the last tombstone (from the start, with
     /// none), leaving holes: sequences never move. How many were deleted.
     fn empty_after_tombstone(&mut self) -> u64 {
@@ -372,9 +372,9 @@ impl Data {
             Need::Standing(failure) => {
                 facts.standing = Some(self.standing(write, write.marks.len(), failure.stream));
             }
-            Need::Purged(failure) => {
+            Need::Deleted(failure) => {
                 let latest = self.log(&key(failure.stream)).last_tombstone();
-                facts.purged = Some(latest.unwrap_or_default() as u64);
+                facts.deleted = Some(latest.unwrap_or_default() as u64);
             }
         }
     }
@@ -495,15 +495,15 @@ impl Data {
         rows
     }
 
-    /// Remove every row of stream `k` a purge removes: its events (and
+    /// Remove every row of stream `k` a delete removes: its events (and
     /// so its command ids), its snapshot, and the
     /// dead letters on it, never the positions on it (decision 14.68).
     ///
     /// A stream that is deleted already keeps all of it. Each collection is
-    /// changed only if it holds a row of `k`, so a purge
+    /// changed only if it holds a row of `k`, so a delete
     /// copies no collection it leaves as it was.
-    #[cfg(feature = "purge")]
-    fn purge(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
+    #[cfg(feature = "delete")]
+    fn delete(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
         let k = &key(stream);
         let held = self.streams.get(k).filter(|log| !log.is_empty());
         if held.is_some_and(|log| !log.has_events_after_tombstone()) {
@@ -626,7 +626,7 @@ impl State {
     }
 
     /// Land an import's stream `k`: each page at its sequence and a hole
-    /// where a purge left one; its commands indexed; one touch.
+    /// where a delete left one; its commands indexed; one touch.
     fn land_imported(&mut self, k: Key, pages: &[EventPage]) {
         self.touched.push(Touched::wrote(cover(&k), pages));
         let data = Arc::make_mut(&mut self.data);
@@ -657,11 +657,11 @@ impl State {
             || !data.suspensions.is_empty()
     }
 
-    /// Purge stream `k` (see `Data::purge`), its commands with it.
-    #[cfg(feature = "purge")]
-    fn purge(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
+    /// Delete stream `k` (see `Data::delete`), its commands with it.
+    #[cfg(feature = "delete")]
+    fn delete(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
         let k = &key(stream);
-        let removed = Arc::make_mut(&mut self.data).purge(stream, meta, hearers);
+        let removed = Arc::make_mut(&mut self.data).delete(stream, meta, hearers);
         // What is left of the stream is its tombstones.
         let mut by_id: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
         for page in self.data.log(k).iter() {
@@ -673,7 +673,7 @@ impl State {
             }
         }
         self.commands.insert(k.clone(), by_id);
-        // A purge that removed no event lands nothing a follower reads.
+        // A delete that removed no event lands nothing a follower reads.
         if removed > 0 {
             let tombstone = self.data.log(k).last().cloned();
             self.touched
@@ -908,11 +908,11 @@ impl PositionStore for MemoryStore {
     }
 }
 
-#[cfg(feature = "purge")]
-impl crate::Purge for MemoryStore {
-    /// Under the store's lock, so the head checked is the head purged
+#[cfg(feature = "delete")]
+impl crate::Delete for MemoryStore {
+    /// Under the store's lock, so the head checked is the head deleted
     /// (14.43).
-    async fn purge(
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -924,26 +924,26 @@ impl crate::Purge for MemoryStore {
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));
         }
-        let deleted = state.purge(stream, meta, hearers);
+        let deleted = state.delete(stream, meta, hearers);
         Touched::within(&mut state.touched, crate::trace::taken().as_ref());
         self.committed(state);
         Ok(deleted)
     }
 }
 
-/// Without the `purge` feature purge is not enabled: the port refuses
-/// ([`StoreError::PurgeNotEnabled`]) and touches nothing, and the code that
+/// Without the `delete` feature delete is not enabled: the port refuses
+/// ([`StoreError::DeleteNotEnabled`]) and touches nothing, and the code that
 /// removes history is not compiled in.
-#[cfg(not(feature = "purge"))]
-impl crate::Purge for MemoryStore {
-    async fn purge(
+#[cfg(not(feature = "delete"))]
+impl crate::Delete for MemoryStore {
+    async fn delete(
         &self,
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
         _hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 }
 

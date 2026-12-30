@@ -701,15 +701,15 @@ impl PositionStore for PostgresStore {
     }
 }
 
-#[cfg(feature = "purge")]
-impl angzarr_ports::Purge for PostgresStore {
+#[cfg(feature = "delete")]
+impl angzarr_ports::Delete for PostgresStore {
     /// One transaction that has the stream to itself, as an append's: it lands
     /// wholly before or wholly after any write to the stream, or not at all.
     ///
     /// No read answers what it removed, but the bytes are the server's to
     /// overwrite: they stay in its files until a vacuum, in its write-ahead log
     /// and in every copy made of them until those go.
-    async fn purge(
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -721,7 +721,7 @@ impl angzarr_ports::Purge for PostgresStore {
             .written(
                 Locks::shared().and(&stream_name(stream), true),
                 async |ex| {
-                    let deleted = ex.purge(stream, expected, meta, hearers).await?;
+                    let deleted = ex.delete(stream, expected, meta, hearers).await?;
                     Touched::within(&mut ex.touched, trace.as_ref());
                     Ok(deleted)
                 },
@@ -730,19 +730,19 @@ impl angzarr_ports::Purge for PostgresStore {
     }
 }
 
-/// Without the `purge` feature purge is not enabled: the port refuses
-/// ([`StoreError::PurgeNotEnabled`]) with no statement sent, and the
+/// Without the `delete` feature delete is not enabled: the port refuses
+/// ([`StoreError::DeleteNotEnabled`]) with no statement sent, and the
 /// statements that remove history are not compiled.
-#[cfg(not(feature = "purge"))]
-impl angzarr_ports::Purge for PostgresStore {
-    async fn purge(
+#[cfg(not(feature = "delete"))]
+impl angzarr_ports::Delete for PostgresStore {
+    async fn delete(
         &self,
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
         _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 }
 

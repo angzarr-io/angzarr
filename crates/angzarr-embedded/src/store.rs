@@ -20,7 +20,7 @@
 //! an event a handler gave up among it ([`FailedEvent`], read back from a
 //! store that is a [`DeadLetterStore`]); and it asks for a handler's
 //! suspensions and lifts them ([`Store::runtime_store`]).
-//! The rest (purge, read units, watch) is the
+//! The rest (delete, read units, watch) is the
 //! application's, through the store directly.
 //!
 //! **Opaque.** A store keeps angzarr's pages as written and never decodes a
@@ -35,11 +35,11 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use std::pin::pin;
 use std::sync::Arc;
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 use angzarr_ports::trace::brought;
 use angzarr_ports::trace::{TraceContext, Traces, Untraced};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
@@ -62,9 +62,9 @@ pub use angzarr_ports::{
 
 use angzarr_ports::{Hearer, Touched, Waiting};
 
-/// The purge port, in every build; without the `purge` feature every
-/// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
-pub use angzarr_ports::Purge;
+/// The delete port, in every build; without the `delete` feature every
+/// store angzarr ships refuses it (`StoreError::DeleteNotEnabled`).
+pub use angzarr_ports::Delete;
 
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
 /// carries. A stream with no events reads as an empty slice at 0. It is an
@@ -300,25 +300,25 @@ impl<S: Store> StorePort<'_, S> {
             .await
     }
 
-    /// [`Purge::purge`] of `stream`, and what a commit leads to: the state kept
-    /// of it is forgotten, and the mark it left published. Without the `purge`
+    /// [`Delete::delete`] of `stream`, and what a commit leads to: the state kept
+    /// of it is forgotten, and the mark it left published. Without the `delete`
     /// feature it is refused, the store not asked, and the code that removes
     /// history is not compiled in.
-    #[cfg(feature = "purge")]
-    pub(crate) async fn purge(
+    #[cfg(feature = "delete")]
+    pub(crate) async fn delete(
         &mut self,
         stream: &Cover,
         expected: u64,
         meta: &EventMeta,
     ) -> Result<u64, StoreError>
     where
-        S: Purge,
+        S: Delete,
     {
         let at = StreamRef::try_from(stream)?;
         let trace = trace_steps::present(self.traces);
         let hearers = self.following(at.aggregate);
         let removed = {
-            let removed = pin!(self.store.purge(at, expected, meta, &hearers));
+            let removed = pin!(self.store.delete(at, expected, meta, &hearers));
             self.known(stream, &hearers, brought(trace.clone(), removed).await)?
         };
         self.state_deleted(stream);
@@ -340,18 +340,18 @@ impl<S: Store> StorePort<'_, S> {
         Ok(removed)
     }
 
-    /// Without the `purge` feature: refused, and the store not asked.
-    #[cfg(not(feature = "purge"))]
-    pub(crate) async fn purge(
+    /// Without the `delete` feature: refused, and the store not asked.
+    #[cfg(not(feature = "delete"))]
+    pub(crate) async fn delete(
         &mut self,
         _stream: &Cover,
         _expected: u64,
         _meta: &EventMeta,
     ) -> Result<u64, StoreError>
     where
-        S: Purge,
+        S: Delete,
     {
-        Err(StoreError::PurgeNotEnabled)
+        Err(StoreError::DeleteNotEnabled)
     }
 
     /// `stream`'s head: its next sequence.

@@ -54,7 +54,7 @@ impl Outbox {
     }
 
     /// Whoever they are for.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     pub(super) fn remove_all(
         &mut self,
         stream: crate::StreamRef<'_>,

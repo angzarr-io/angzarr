@@ -14,8 +14,8 @@ use std::time::Duration;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::BoxFuture;
-#[cfg(feature = "purge")]
-use angzarr_ports::Purge as _;
+#[cfg(feature = "delete")]
+use angzarr_ports::Delete as _;
 use angzarr_proto::unreachable;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use prost::Name as _;
@@ -721,7 +721,7 @@ impl World {
     where
         S: crate::Store
             + angzarr_ports::DeadLetterStore
-            + angzarr_ports::Purge
+            + angzarr_ports::Delete
             + crate::CommitNotify
             + 'static,
     {
@@ -1098,7 +1098,7 @@ fn lines_to(
 /// the one alert.
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
-    let over = [AngzarrReason::StreamEnded, AngzarrReason::StreamPurged];
+    let over = [AngzarrReason::StreamEnded, AngzarrReason::StreamDeleted];
     let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
     for (reason, (target, message)) in over.iter().flat_map(|one| messages.map(|m| (one, m))) {
         let rule = Rule::new((POLICY, "order"), move |value, _| match value {
@@ -1133,7 +1133,7 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
 
 /// Why (C-1487, BUS-STUCK-008): the same of a stream that was really deleted:
 /// its business code is not asked, and nothing of it begins again.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_again() {
     let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
@@ -1147,7 +1147,7 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         world.records("stock", 7, 1).await;
         world
             .store
-            .purge(sref(&stock), 1, &Default::default(), &[])
+            .delete(sref(&stock), 1, &Default::default(), &[])
             .await
             .expect("deleted");
         let left = pages(world.store.inner(), &stock);
@@ -1163,11 +1163,11 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         assert_eq!(pages(world.store.inner(), &stock), left, "only the mark");
         let told = lines_to(&logged, target, &cover("stock", 7));
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
-        let purged = AngzarrReason::StreamPurged.as_str_name();
-        assert_eq!(reasons.collect::<Vec<_>>(), [Some(purged)], "at {target}");
+        let deleted = AngzarrReason::StreamDeleted.as_str_name();
+        assert_eq!(reasons.collect::<Vec<_>>(), [Some(deleted)], "at {target}");
         assert_eq!(
             (world.letter(), world.alerts()),
-            ((0, purged.to_string(), 1), 1)
+            ((0, deleted.to_string(), 1), 1)
         );
     }
 }
@@ -1225,7 +1225,7 @@ fn to_and_fro() -> [Rule; 2] {
 async fn chains_that_cross_end<S>(store: Arc<S>)
 where
     S: crate::Store
-        + angzarr_ports::Purge
+        + angzarr_ports::Delete
         + angzarr_ports::DeadLetterStore
         + crate::CommitNotify
         + crate::ListStreams

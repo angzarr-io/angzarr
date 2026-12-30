@@ -115,7 +115,7 @@ for dev in "$fifo" "$absent"; do
     [ "$rc" = 143 ] || fail "$dev: a command killed by SIGTERM came back as $rc, want 143"
 done
 
-# `_tests`, the run behind test, test-purge, test-pkg, test-staged and the
+# `_tests`, the run behind test, test-delete, test-pkg, test-staged and the
 # hooks, its setup off (`test_setup`: nats-server-gate.selftest.sh tests it,
 # and a tree without the nats-server would fetch it here): a stub cargo records each call it is given (`metadata` is the real
 # one's: gates/harnessless.py lists the workspace with it), whether it ran under

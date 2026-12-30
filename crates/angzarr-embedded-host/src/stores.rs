@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_embedded::{
-    CommitNotify, DeadLetterStore, EventStore, ListStreams, Processed, Purge, Store, StoreError,
+    CommitNotify, DeadLetterStore, Delete, EventStore, ListStreams, Processed, Store, StoreError,
 };
 
 /// Where an application's streams are kept, by key: an `Arc` of one store
@@ -27,13 +27,13 @@ pub trait Stores: Send + Sync {
     /// [`App::shutdown`](crate::App::shutdown). A store that is an angzarr-ports
     /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
     /// the policies' record of what they processed and lists its streams,
-    /// so a catch-up tells a policy of a stream purged since (decision
+    /// so a catch-up tells a policy of a stream deleted since (decision
     /// 14.68). It deletes a stream that a handler deletes, in a build with the
-    /// `purge` feature ([`Purge`]).
+    /// `delete` feature ([`Delete`]).
     /// `'static`: a medium that refused a write is tested on tasks of the
     /// host's spawner, which hold the store (decision 14.200).
     type Store: Store
-        + Purge
+        + Delete
         + DeadLetterStore
         + Processed
         + ListStreams
@@ -108,7 +108,7 @@ pub trait Stores: Send + Sync {
 impl<S> Stores for Arc<S>
 where
     S: Store
-        + Purge
+        + Delete
         + DeadLetterStore
         + Processed
         + ListStreams
