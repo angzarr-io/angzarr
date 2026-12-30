@@ -57,7 +57,7 @@ use crate::warnings::Warning;
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "c1c46c9ef4c4198bf659e616da00d73f771602d9";
+pub const ANGZARR_EMBEDDED_REV: &str = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -68,7 +68,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "c1c46c9ef4c4198bf659e616da00d73f771602d9";
+pub const ANGZARR_BUILD_REV: &str = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`); not exposed is the default and is not
@@ -223,7 +223,7 @@ pub fn app(
         files.push(user(FILE_NAME, config));
         files.push(user(
             "src/driver.rs",
-            crate::headed(".rs", driver(&seed.name)),
+            crate::headed(".rs", driver(&seed.name, &components, host.as_ref())),
         ));
     }
     Ok(files)
@@ -906,12 +906,29 @@ fn build_script(files: &[&str], seed: &AppSeed, domain: Option<&DomainCrate>) ->
 /// `angzarr_build::generate()` reads.
 pub const PROTO_DIR: &str = "proto";
 
+/// How a command is sent to the first aggregate of `served`, in lines that start with
+/// `doc`; nothing where there is none.
+fn commands(served: &[&Component], doc: &str) -> String {
+    (served.iter())
+        .find(|c| c.kind == ComponentKind::Aggregate)
+        .map(|c| {
+            format!(
+                "\n{doc} Its commands: `{}Client::new(app)`, then the function named after\n\
+                 {doc} the command, a step for each of its fields, and `send(id)`.",
+                c.name
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// The user's driver, a stub.
-fn driver(name: &str) -> String {
+fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> String {
+    let served: Vec<&Component> = in_this_process(components, config).collect();
+    let commands = commands(&served, "//!");
     format!(
         "//! What {name} does once it is up. Written once by `angzarr scaffold app`\n\
-         //! and yours: send commands with `app.handle(book).await`, read\n\
-         //! a stream with `app.events(&cover).await`.\n\
+         //! and yours.{commands}\n\
+         //! A stream is read by `app.read_stream(&root).await`.\n\
          \n\
          use angzarr_app::{{App, AppError}};\n\
          \n\
@@ -992,13 +1009,10 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
 /// What an application without a driver does, a stub: a function of its main. Its
 /// components are `served`.
 fn work(served: &[&Component]) -> String {
-    let client = (served.iter())
-        .find(|c| c.kind == ComponentKind::Aggregate)
-        .map(|c| format!(" Its commands: `{}Client::new(app)`.", c.name))
-        .unwrap_or_default();
+    let commands = commands(served, "///");
     format!(
         "\n\
-         /// What the application does.{client}\n\
+         /// What the application does.{commands}\n\
          async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
              let _ = app;\n    \
              Ok(())\n\
