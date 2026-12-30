@@ -163,6 +163,7 @@ mod positions;
 mod publisher;
 mod reader;
 mod roots;
+mod second_look;
 mod traces;
 
 use std::future::Future;
@@ -198,6 +199,7 @@ use futures_channel::oneshot;
 use opening::{OfHandler, Opener};
 use reader::{locked, Mail, Reader, Through};
 use roots::Roots;
+use second_look::SecondLook;
 use traces::Traces;
 
 /// An event handler as the hub runs it. Its instances share it.
@@ -270,7 +272,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// what could not be read; `failures` how many attempts failed in a row
     /// before this one, and the tries of this one. Told once an attempt, an operator's
     /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
-    /// here.
+    /// here. Told too of a stream that is looked after and cannot be read
+    /// ([`Handler::waits_at`]), as many attempts as can be having failed.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
     }
@@ -291,6 +294,22 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// handler's host; nothing is done here.
     fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
         let _ = (stream, sequences);
+    }
+
+    /// Whether what waits for it is looked for every ten seconds, for as long as it runs:
+    /// where another copy may have saved an event for it, and be gone before it handled that.
+    fn is_looked_after(&self) -> bool {
+        false
+    }
+
+    /// Of one that is looked after, the event of `stream` that waits for a turn; none,
+    /// where only a person's act or a later event has the stream looked at again.
+    fn waits_at<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        let _ = stream;
+        Box::pin(std::future::ready(Ok(None)))
     }
 
     /// What waits for it since before the hub started cannot be read
@@ -574,20 +593,32 @@ where
     let (stop, stopped) = crate::stop();
     let (leave, left) = crate::stop();
     let running = component::start(name, step, limits, spawn, Arc::clone(&time));
+    let waits = Arc::new(OfHandler {
+        handler: Arc::clone(&parts.handler),
+        positions: Arc::clone(&parts.positions),
+    });
     let opener = Opener {
-        waits: Arc::new(OfHandler {
-            handler: Arc::clone(&parts.handler),
-            positions: Arc::clone(&parts.positions),
-        }),
+        waits: Arc::clone(&waits),
         retry,
         time: Arc::clone(&time),
         opening: running.opening(),
     };
     let (opens, opened) = opener.run(stopped.clone());
     spawn.spawn(Box::pin(opens));
+    let mut ended = vec![opened];
+    if parts.handler.is_looked_after() {
+        let second_look = SecondLook {
+            looked: waits,
+            time: Arc::clone(&time),
+            notices: running.notices(),
+        };
+        let (looks, looked) = second_look.run(stopped.clone());
+        spawn.spawn(Box::pin(looks));
+        ended.push(looked);
+    }
     Hub {
         running,
-        opened,
+        ended,
         handler: parts.handler,
         positions: parts.positions,
         mail,
@@ -603,8 +634,8 @@ where
 /// A started handler. Dropped, it stops: the steps running finish.
 pub struct Hub<H: Handler> {
     running: Running<Through, Called<H::Answer>>,
-    /// Ends with the task of the start.
-    opened: oneshot::Receiver<()>,
+    /// Each ends with a task: the start, and the second look, where there is one.
+    ended: Vec<oneshot::Receiver<()>>,
     handler: Arc<H>,
     positions: Arc<dyn Positions>,
     mail: Arc<Mail>,
@@ -832,7 +863,7 @@ impl<H: Handler> Hub<H> {
         self.leave();
         let Hub {
             running,
-            opened,
+            ended,
             feeds,
             ..
         } = self;
@@ -840,8 +871,10 @@ impl<H: Handler> Hub<H> {
         let stopped = running.stop();
         async move {
             let left = stopped.await.unhandled.len();
-            // However it ended: dropped, it has let go as well.
-            let _ = opened.await;
+            for ended in ended {
+                // However it ended: dropped, it has let go as well.
+                let _ = ended.await;
+            }
             left
         }
     }

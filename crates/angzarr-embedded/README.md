@@ -35,6 +35,27 @@ A host on another runtime, or with a clock of its own, implements `Time`
 (angzarr-ports), four short methods, as its documentation shows. A time that
 something else uses too is given as a clone or an `Arc`.
 
+## An ingester
+
+An **ingester** brings what an outside source tells, a bank's feed or a webhook, in as
+facts. Its program is the application's own, in whatever form: angzarr calls nothing of
+it. So the host registers its descriptor alone, before the start, and makes the generated
+client of it over the running application:
+
+```rust
+use angzarr_embedded::GeneratedDescriptors as _;
+
+registry.described_ingester(descriptors::DESCRIPTORS.descriptor("bank-feed")?)?;
+// App::builder(store, registry, time) as above, and then:
+let app = Arc::new(app);
+let bank = BankFeedClient::new(app.ingester("bank-feed")?);
+bank.record_paid(order).cents(100).send("nl:1").await?; // Ok: it is saved
+```
+
+An id names one fact among all that the ingester hands in; what else to know of it is said
+at the generated `send`. In its author's tests `testing::Intake` stands for the
+application.
+
 ## The model
 
 - An **aggregate** declares its state, commands, facts, events, rejections and

@@ -101,12 +101,23 @@ follows, and for a refusal: its **verdict**, whether the act was already done (H
 An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
 
-An ingester has one function, `drain`, which its author fills in: it opens the source, reads it, and hands in each record as
-a fact. It is given its **feeds**, which take only the facts that the declaration names; anything else does not compile. For a
-source that is read by position, a feed says where it stands, and each fact is handed in with the position after it. A source
-that keeps its own, as a webhook's sender does, names no feed. Whatever goes wrong is returned, and `drain` is begun again.
-What takes the facts in is *(planned)*; until then an ingester runs only against `testing::Intake`, the coordinator that an
-author's own tests put in its place. `Components` has no field for an ingester.
+An **ingester** has none. Its author writes any program, such as a web server or the reader of a queue, with as many tasks as they
+like, and angzarr calls nothing of it. The generator makes the client that it hands its facts in by, to its own coordinator: a function for each fact
+that the declaration names, in the form of an aggregate's client, and none for anything else. Done means saved, with the
+coordinator; the aggregate records it after that, so the answer holds no events. It says whether the fact was taken in or was known:
+the ingester keeps the ids that came in, for a while, and a repeat is not recorded again, whichever stream it names now.
+**Two facts from one record need two ids**, whatever their types: with one, the second is taken for a repeat. Two kinds of source:
+- **One that keeps its own place**, as a webhook's sender does: `bank.record_paid(order).cents(100).send("t-1")`.
+- **One read by position** is a **feed**, asked for by its name, which says where it stands. The place that it moves on to is said
+  before the fact, `statement.at(number).record_paid(order).cents(100).send("t-1")`, and both are saved, or neither.
+
+The client is cloned freely, and any number of tasks may send by it. A feed is read by one task: in two it does not compile. Of two that
+asked for the same feed, as two copies of the program in a release, the second to send is refused, nothing of its call is saved, and it
+asks again. Facts are handed in one at a time; a record that is two facts sends the first without the feed and the last with it.
+In one program its coordinator is the application's own: the host registers the ingester by its generated descriptor alone
+(`Registry::described_ingester`), and makes the client over `App::ingester`. In an author's own tests `testing::Intake` stands for it. A
+coordinator in a pod of the ingester's own is *(planned)*. `Components` has no field for an ingester, and the scaffold writes no file.
+
 In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
 them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.
 
@@ -254,7 +265,8 @@ makes none, reads no settings, and never sends again by itself; gRPC can do that
 **An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
 unless its type marks the parts of its id: then a caller may leave the id out, and the library makes it
 from them. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
-beside each generated function says: use the outside system's id if there is one. A sequence that the caller left out is
+beside each generated function says: use the outside system's id if there is one; and where the id may be left out, that two facts
+of one stream which are alike in those fields count as one. A sequence that the caller left out is
 not added either, since it would be judged as if chosen.
 
 Reading events back needs no library: that is a plain gRPC service. Business logic is functions from values to values,

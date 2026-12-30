@@ -185,7 +185,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// applied it records this checksum and refuses a build whose file differs
 /// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 30] = [
+const PINNED: [(&str, &str); 31] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -304,6 +304,10 @@ const PINNED: [(&str, &str); 30] = [
     (
         "0030_compensations.sql",
         "b0361368e6164e97ec6a8470069dabdb56eb3c14b5e9a3a4c98c001ac61b9b4aefaa28b385c084b659dd910316dabd5a",
+    ),
+    (
+        "0031_ingest_buffer.sql",
+        "588223b6a569cae36c5fb08f8e86a61eef68544a961a8095a349acc32fb60b32c37e6fdd45c443cf3d767a1817a4bbca",
     ),
 ];
 

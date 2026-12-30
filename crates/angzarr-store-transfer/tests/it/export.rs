@@ -193,7 +193,7 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 14,
+        SCHEMA_VERSION, 15,
         "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass and whether it is behind, and who has yet to have which event"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();

@@ -21,7 +21,7 @@ use angzarr_proto::CodedError;
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
 use super::DiagnosticToWire as _;
 
-/// What a policy, a reactor or an ingester declares it sends: its generated marker `M`
+/// What a policy or a reactor declares it sends: its generated marker `M`
 /// implements `Sends<C>` for each command or fact its `sends` lists, so one
 /// sending anything else does not compile. The marker also sends
 /// [`Unsendable`], so even a policy of one output is held by this bound,

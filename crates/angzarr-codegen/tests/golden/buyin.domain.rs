@@ -1887,18 +1887,11 @@ impl WalletClient {
     }
     /// The fact `CaptureHeld`.
     pub fn capture_held(&self, root: WalletRoot) -> CaptureHeldCall {
-        CaptureHeldCall {
-            call: self.0.call().to(root),
-            cents: ::std::default::Default::default(),
-            table: ::std::default::Default::default(),
-        }
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
     }
     /// The fact `RefundCaptured`.
     pub fn refund_captured(&self, root: WalletRoot) -> RefundCapturedCall {
-        RefundCapturedCall {
-            call: self.0.call().to(root),
-            cents: ::std::default::Default::default(),
-        }
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
     }
 }
 /// What `Deposit` answers: accepted, or one of its refusals.
@@ -2007,48 +2000,23 @@ impl HoldCall {
 }
 /// A call of `CaptureHeld`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
-pub struct CaptureHeldCall {
-    call: ::angzarr_embedded::markup::Call,
+pub struct CaptureHeldCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
     cents: Option<i64>,
     table: Option<Vec<u8>>,
 }
-#[allow(
-    clippy::should_implement_trait,
-    clippy::too_many_lines,
-    clippy::wrong_self_convention
-)]
-impl CaptureHeldCall {
-    pub fn cents(mut self, value: i64) -> Self {
-        self.cents = Some(value);
-        self
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for CaptureHeldCall<T> {
+    type Fact = CaptureHeld;
+    fn sent_by(by: T) -> Self {
+        CaptureHeldCall {
+            call: by,
+            cents: ::std::default::Default::default(),
+            table: ::std::default::Default::default(),
+        }
     }
-    pub fn table(mut self, value: Vec<u8>) -> Self {
-        self.table = Some(value);
-        self
-    }
-    /// Records it, once under `id`, its sender's name for it.
-    /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within the client's limit, 30
-    /// seconds unless it says otherwise, is a failure that says so: sending again
-    /// under the same id is safe.
-    pub async fn send(
-        self,
-        id: &str,
-    ) -> Result<
-        ::angzarr_embedded::Accepted<WalletEvent>,
-        ::angzarr_embedded::KernelError,
-    > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
-    }
-    /// As `send`, with what else `options` says about the sending.
-    pub async fn send_with(
-        self,
-        options: ::angzarr_embedded::SendOptions<&str>,
-    ) -> Result<
-        ::angzarr_embedded::Accepted<WalletEvent>,
-        ::angzarr_embedded::KernelError,
-    > {
-        let message = CaptureHeld {
+    fn made(self) -> Result<(T, CaptureHeld), ::angzarr_embedded::KernelError> {
+        let made = CaptureHeld {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.CaptureHeld",
                 "cents",
@@ -2060,25 +2028,25 @@ impl CaptureHeldCall {
                 self.table,
             )?,
         };
-        self.call.fact(message, options).await
+        Ok((self.call, made))
     }
-}
-/// A call of `RefundCaptured`: a step for each field, then `send` or `send_with`.
-#[must_use = "a call does nothing until it is sent"]
-pub struct RefundCapturedCall {
-    call: ::angzarr_embedded::markup::Call,
-    cents: Option<i64>,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl RefundCapturedCall {
+impl<T> CaptureHeldCall<T> {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
         self
     }
+    pub fn table(mut self, value: Vec<u8>) -> Self {
+        self.table = Some(value);
+        self
+    }
+}
+impl CaptureHeldCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within the client's limit, 30
@@ -2101,14 +2069,140 @@ impl RefundCapturedCall {
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = RefundCaptured {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl CaptureHeldCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the source may forget the record, and the place of its feed is
+    /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+    /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+    /// whatever its type and whichever stream it names now, and this one is not recorded.
+    ///
+    /// **WARNING: an id names one fact among all that this ingester hands in.**
+    /// Another under a known id is dropped, and only `Duplicate` says so:
+    /// - **Two feeds that both count from 1**: put the feed's name before the number,
+    ///   `"nl:1"` and `"de:1"`.
+    /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+    ///   `"tr_7:to"`.
+    /// - **A correction**: it needs an id of its own.
+    ///
+    /// The ids are kept for 30 days unless the host says otherwise, one that names a
+    /// person too. A repeat after that is sent again, and only an aggregate that has
+    /// recorded it in this stream still knows it.
+    ///
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been, as after a call given
+    /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+    /// feed, ask for the feed again; else send again with the same id.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::v1::DeliveryOutcome,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
+    }
+}
+/// A call of `RefundCaptured`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RefundCapturedCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+    cents: Option<i64>,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for RefundCapturedCall<T> {
+    type Fact = RefundCaptured;
+    fn sent_by(by: T) -> Self {
+        RefundCapturedCall {
+            call: by,
+            cents: ::std::default::Default::default(),
+        }
+    }
+    fn made(self) -> Result<(T, RefundCaptured), ::angzarr_embedded::KernelError> {
+        let made = RefundCaptured {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RefundCaptured",
                 "cents",
                 self.cents,
             )?,
         };
-        self.call.fact(message, options).await
+        Ok((self.call, made))
+    }
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl<T> RefundCapturedCall<T> {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+}
+impl RefundCapturedCall {
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl RefundCapturedCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the source may forget the record, and the place of its feed is
+    /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+    /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+    /// whatever its type and whichever stream it names now, and this one is not recorded.
+    ///
+    /// **WARNING: an id names one fact among all that this ingester hands in.**
+    /// Another under a known id is dropped, and only `Duplicate` says so:
+    /// - **Two feeds that both count from 1**: put the feed's name before the number,
+    ///   `"nl:1"` and `"de:1"`.
+    /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+    ///   `"tr_7:to"`.
+    /// - **A correction**: it needs an id of its own.
+    ///
+    /// The ids are kept for 30 days unless the host says otherwise, one that names a
+    /// person too. A repeat after that is sent again, and only an aggregate that has
+    /// recorded it in this stream still knows it.
+    ///
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been, as after a call given
+    /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+    /// feed, ask for the feed again; else send again with the same id.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::v1::DeliveryOutcome,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
     }
 }
 /// Calls to `buyin`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
@@ -2126,77 +2220,38 @@ impl BuyInClient {
     }
     /// The fact `RecordSeatRequested`.
     pub fn record_seat_requested(&self, root: BuyInRoot) -> RecordSeatRequestedCall {
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
+    }
+    /// The fact `RecordHeld`.
+    pub fn record_held(&self, root: BuyInRoot) -> RecordHeldCall {
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
+    }
+    /// The fact `RecordHoldRefused`.
+    pub fn record_hold_refused(&self, root: BuyInRoot) -> RecordHoldRefusedCall {
+        ::angzarr_embedded::markup::FactCall::sent_by(self.0.call().to(root))
+    }
+}
+/// A call of `RecordSeatRequested`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordSeatRequestedCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+    wallet: Option<Vec<u8>>,
+    cents: Option<i64>,
+    table: Option<Vec<u8>>,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for RecordSeatRequestedCall<T> {
+    type Fact = RecordSeatRequested;
+    fn sent_by(by: T) -> Self {
         RecordSeatRequestedCall {
-            call: self.0.call().to(root),
+            call: by,
             wallet: ::std::default::Default::default(),
             cents: ::std::default::Default::default(),
             table: ::std::default::Default::default(),
         }
     }
-    /// The fact `RecordHeld`.
-    pub fn record_held(&self, root: BuyInRoot) -> RecordHeldCall {
-        RecordHeldCall {
-            call: self.0.call().to(root),
-            cents: ::std::default::Default::default(),
-        }
-    }
-    /// The fact `RecordHoldRefused`.
-    pub fn record_hold_refused(&self, root: BuyInRoot) -> RecordHoldRefusedCall {
-        RecordHoldRefusedCall {
-            call: self.0.call().to(root),
-            short: ::std::default::Default::default(),
-        }
-    }
-}
-/// A call of `RecordSeatRequested`: a step for each field, then `send` or `send_with`.
-#[must_use = "a call does nothing until it is sent"]
-pub struct RecordSeatRequestedCall {
-    call: ::angzarr_embedded::markup::Call,
-    wallet: Option<Vec<u8>>,
-    cents: Option<i64>,
-    table: Option<Vec<u8>>,
-}
-#[allow(
-    clippy::should_implement_trait,
-    clippy::too_many_lines,
-    clippy::wrong_self_convention
-)]
-impl RecordSeatRequestedCall {
-    pub fn wallet(mut self, value: Vec<u8>) -> Self {
-        self.wallet = Some(value);
-        self
-    }
-    pub fn cents(mut self, value: i64) -> Self {
-        self.cents = Some(value);
-        self
-    }
-    pub fn table(mut self, value: Vec<u8>) -> Self {
-        self.table = Some(value);
-        self
-    }
-    /// Records it, once under `id`, its sender's name for it.
-    /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within the client's limit, 30
-    /// seconds unless it says otherwise, is a failure that says so: sending again
-    /// under the same id is safe.
-    pub async fn send(
-        self,
-        id: &str,
-    ) -> Result<
-        ::angzarr_embedded::Accepted<BuyInEvent>,
-        ::angzarr_embedded::KernelError,
-    > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
-    }
-    /// As `send`, with what else `options` says about the sending.
-    pub async fn send_with(
-        self,
-        options: ::angzarr_embedded::SendOptions<&str>,
-    ) -> Result<
-        ::angzarr_embedded::Accepted<BuyInEvent>,
-        ::angzarr_embedded::KernelError,
-    > {
-        let message = RecordSeatRequested {
+    fn made(self) -> Result<(T, RecordSeatRequested), ::angzarr_embedded::KernelError> {
+        let made = RecordSeatRequested {
             wallet: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordSeatRequested",
                 "wallet",
@@ -2213,25 +2268,29 @@ impl RecordSeatRequestedCall {
                 self.table,
             )?,
         };
-        self.call.fact(message, options).await
+        Ok((self.call, made))
     }
-}
-/// A call of `RecordHeld`: a step for each field, then `send` or `send_with`.
-#[must_use = "a call does nothing until it is sent"]
-pub struct RecordHeldCall {
-    call: ::angzarr_embedded::markup::Call,
-    cents: Option<i64>,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl RecordHeldCall {
+impl<T> RecordSeatRequestedCall<T> {
+    pub fn wallet(mut self, value: Vec<u8>) -> Self {
+        self.wallet = Some(value);
+        self
+    }
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
         self
     }
+    pub fn table(mut self, value: Vec<u8>) -> Self {
+        self.table = Some(value);
+        self
+    }
+}
+impl RecordSeatRequestedCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within the client's limit, 30
@@ -2254,32 +2313,82 @@ impl RecordHeldCall {
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = RecordHeld {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl RecordSeatRequestedCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the source may forget the record, and the place of its feed is
+    /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+    /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+    /// whatever its type and whichever stream it names now, and this one is not recorded.
+    ///
+    /// **WARNING: an id names one fact among all that this ingester hands in.**
+    /// Another under a known id is dropped, and only `Duplicate` says so:
+    /// - **Two feeds that both count from 1**: put the feed's name before the number,
+    ///   `"nl:1"` and `"de:1"`.
+    /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+    ///   `"tr_7:to"`.
+    /// - **A correction**: it needs an id of its own.
+    ///
+    /// The ids are kept for 30 days unless the host says otherwise, one that names a
+    /// person too. A repeat after that is sent again, and only an aggregate that has
+    /// recorded it in this stream still knows it.
+    ///
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been, as after a call given
+    /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+    /// feed, ask for the feed again; else send again with the same id.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::v1::DeliveryOutcome,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
+    }
+}
+/// A call of `RecordHeld`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordHeldCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+    cents: Option<i64>,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for RecordHeldCall<T> {
+    type Fact = RecordHeld;
+    fn sent_by(by: T) -> Self {
+        RecordHeldCall {
+            call: by,
+            cents: ::std::default::Default::default(),
+        }
+    }
+    fn made(self) -> Result<(T, RecordHeld), ::angzarr_embedded::KernelError> {
+        let made = RecordHeld {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHeld",
                 "cents",
                 self.cents,
             )?,
         };
-        self.call.fact(message, options).await
+        Ok((self.call, made))
     }
-}
-/// A call of `RecordHoldRefused`: a step for each field, then `send` or `send_with`.
-#[must_use = "a call does nothing until it is sent"]
-pub struct RecordHoldRefusedCall {
-    call: ::angzarr_embedded::markup::Call,
-    short: Option<i64>,
 }
 #[allow(
     clippy::should_implement_trait,
     clippy::too_many_lines,
     clippy::wrong_self_convention
 )]
-impl RecordHoldRefusedCall {
-    pub fn short(mut self, value: i64) -> Self {
-        self.short = Some(value);
+impl<T> RecordHeldCall<T> {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
         self
     }
+}
+impl RecordHeldCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within the client's limit, 30
@@ -2302,14 +2411,140 @@ impl RecordHoldRefusedCall {
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        let message = RecordHoldRefused {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl RecordHeldCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the source may forget the record, and the place of its feed is
+    /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+    /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+    /// whatever its type and whichever stream it names now, and this one is not recorded.
+    ///
+    /// **WARNING: an id names one fact among all that this ingester hands in.**
+    /// Another under a known id is dropped, and only `Duplicate` says so:
+    /// - **Two feeds that both count from 1**: put the feed's name before the number,
+    ///   `"nl:1"` and `"de:1"`.
+    /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+    ///   `"tr_7:to"`.
+    /// - **A correction**: it needs an id of its own.
+    ///
+    /// The ids are kept for 30 days unless the host says otherwise, one that names a
+    /// person too. A repeat after that is sent again, and only an aggregate that has
+    /// recorded it in this stream still knows it.
+    ///
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been, as after a call given
+    /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+    /// feed, ask for the feed again; else send again with the same id.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::v1::DeliveryOutcome,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
+    }
+}
+/// A call of `RecordHoldRefused`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordHoldRefusedCall<T = ::angzarr_embedded::markup::Call> {
+    call: T,
+    short: Option<i64>,
+}
+#[allow(clippy::too_many_lines)]
+impl<T> ::angzarr_embedded::markup::FactCall<T> for RecordHoldRefusedCall<T> {
+    type Fact = RecordHoldRefused;
+    fn sent_by(by: T) -> Self {
+        RecordHoldRefusedCall {
+            call: by,
+            short: ::std::default::Default::default(),
+        }
+    }
+    fn made(self) -> Result<(T, RecordHoldRefused), ::angzarr_embedded::KernelError> {
+        let made = RecordHoldRefused {
             short: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHoldRefused",
                 "short",
                 self.short,
             )?,
         };
-        self.call.fact(message, options).await
+        Ok((self.call, made))
+    }
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl<T> RecordHoldRefusedCall<T> {
+    pub fn short(mut self, value: i64) -> Self {
+        self.short = Some(value);
+        self
+    }
+}
+impl RecordHoldRefusedCall {
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, options).await
+    }
+}
+impl RecordHoldRefusedCall<::angzarr_embedded::markup::HandIn<'_>> {
+    /// Records it, once under `id`, its sender's name for it.
+    /// Once it is `Ok` the source may forget the record, and the place of its feed is
+    /// saved where it is of one. `Applied`: the fact is saved, and its aggregate records
+    /// it after that. `Duplicate`: the ingester has taken in one with this id before,
+    /// whatever its type and whichever stream it names now, and this one is not recorded.
+    ///
+    /// **WARNING: an id names one fact among all that this ingester hands in.**
+    /// Another under a known id is dropped, and only `Duplicate` says so:
+    /// - **Two feeds that both count from 1**: put the feed's name before the number,
+    ///   `"nl:1"` and `"de:1"`.
+    /// - **Two facts from one record**, of one type or of two: `"tr_7:from"` and
+    ///   `"tr_7:to"`.
+    /// - **A correction**: it needs an id of its own.
+    ///
+    /// The ids are kept for 30 days unless the host says otherwise, one that names a
+    /// person too. A repeat after that is sent again, and only an aggregate that has
+    /// recorded it in this stream still knows it.
+    ///
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is saved. After any other error it may have been, as after a call given
+    /// up at the client's limit, 30 seconds unless it says otherwise (`within`): of a
+    /// feed, ask for the feed again; else send again with the same id.
+    pub async fn send(
+        self,
+        id: &str,
+    ) -> Result<
+        ::angzarr_embedded::v1::DeliveryOutcome,
+        ::angzarr_embedded::KernelError,
+    > {
+        let (call, message) = ::angzarr_embedded::markup::FactCall::made(self)?;
+        call.fact(message, id).await
     }
 }
 /// Calls to `table`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.

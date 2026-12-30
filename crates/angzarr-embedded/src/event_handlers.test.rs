@@ -48,6 +48,7 @@ impl World {
     where
         S: crate::Store
             + angzarr_ports::DeadLetterStore
+            + angzarr_ports::buffer::Buffer
             + angzarr_ports::Delete
             + crate::CommitNotify
             + 'static,

@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use angzarr_ports::admission;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_ports::buffer::{Buffer, Ids, LineFacts, TakeIn, TakenIn};
 use angzarr_ports::outbox::Step;
 use angzarr_ports::{
     Begun, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
@@ -41,7 +42,8 @@ use angzarr_ports::{
     Slice, SnapshotStore, Standing, Start, StoreError, StreamRef, Suspended, Suspension, Time,
     Timestamp, Touched, Uuid, Write, Written,
 };
-use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
+use angzarr_store_sql::schema::{BufferedFacts, Outbox};
+use angzarr_store_sql::{buffer, Dialect, Listed, Session, SqlRunner, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
@@ -656,7 +658,7 @@ impl EventStore for PostgresStore {
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
         let mut ex = self.conn.exec().await?;
-        ex.open_streams(hearer, after, limit).await
+        ex.open_streams::<Outbox>(hearer, after, limit).await
     }
 
     async fn waiting(
@@ -672,7 +674,50 @@ impl EventStore for PostgresStore {
 
     async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
         let mut ex = self.conn.exec().await?;
-        ex.backlog(hearers).await
+        ex.backlog::<Outbox>(hearers).await
+    }
+}
+
+impl Buffer for PostgresStore {
+    /// One transaction, begun and committed inside the call.
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        let taken = async |ex: &mut Within<'_>| buffer::take_in(ex, taking, ids).await;
+        self.conn.written(Locks::shared(), taken).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        buffer::feed_place(&mut ex, line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<LineFacts, StoreError> {
+        self.conn
+            .moment(async |moment| buffer::buffered_facts(moment, line, (from, to)).await)
+            .await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.open_streams::<BufferedFacts>(ingester, after, limit)
+            .await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.backlog::<BufferedFacts>(ingesters).await
     }
 }
 

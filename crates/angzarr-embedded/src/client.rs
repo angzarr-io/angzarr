@@ -159,23 +159,15 @@ pub struct Call {
 impl Call {
     /// This call, to the stream at `root`.
     pub fn to<R: AggregateRoot>(self, root: R) -> Call {
-        self.at(R::AGGREGATE, root.uuid().clone())
+        let stream = root.stream();
+        Call { stream, ..self }
     }
 
     /// This call, to the stream that `message` names; an empty field names none,
     /// `ANGZARR_REASON_ROOT_FIELD_EMPTY`.
     pub fn naming<M: Rooted>(self, message: &M) -> Result<Call, KernelError> {
-        let root = message.root().map_err(|e| KernelError::Router(e.coded()))?;
-        Ok(self.at(M::AGGREGATE, root))
-    }
-
-    fn at(self, aggregate: &str, root: Uuid) -> Call {
-        let stream = Cover {
-            aggregate: aggregate.to_string(),
-            root: Some(root),
-            edition: None,
-        };
-        Call { stream, ..self }
+        let stream = stream_named_by(message)?;
+        Ok(Call { stream, ..self })
     }
 
     /// The command `message` sent with `options`: accepted, its events of type
@@ -253,22 +245,8 @@ impl Call {
     where
         M: DomainMessage,
     {
-        let id = options.id.into();
-        if id == Some("") {
-            return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
-        }
-        let origin = FactOrigin {
-            external_id: id.unwrap_or_default().to_string(),
-            ..FactOrigin::default()
-        };
-        // None sent, and it says none itself: its coordinator refuses it.
-        let marked = match id {
-            None => marked_fact_id(&self.stream, &message),
-            Some(_) => None,
-        };
-        let mut book = ReferenceBook::fact(self.stream.clone(), pack_message(message), origin);
+        let mut book = fact_book(&self.stream, message, options.id.into())?;
         if let Some(page) = &mut book.page {
-            page.fact_id = marked;
             page.correlation_id = options.correlation_id;
         }
         let deadline = Deadline::within(options.limit.unwrap_or(self.limit));
@@ -285,6 +263,42 @@ impl Call {
             .map(|accepted| Accepted::of(self.stream, accepted))
             .map_err(KernelError::Router)
     }
+}
+
+/// The stream that the `(root)` field of `message` names.
+pub(crate) fn stream_named_by<M: Rooted>(message: &M) -> Result<Cover, KernelError> {
+    let root = message.root().map_err(|e| KernelError::Router(e.coded()))?;
+    Ok(Cover {
+        aggregate: M::AGGREGATE.to_string(),
+        root: Some(root),
+        edition: None,
+    })
+}
+
+/// The fact `message` for `stream`, known by `id`, its sender's name for it, or without
+/// one by the parts of it that its type marks; by nothing where they are all empty,
+/// which its coordinator refuses. An empty id is no name: it is refused.
+pub(crate) fn fact_book<M: DomainMessage>(
+    stream: &Cover,
+    message: M,
+    id: Option<&str>,
+) -> Result<ReferenceBook, KernelError> {
+    if id == Some("") {
+        return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
+    }
+    let origin = FactOrigin {
+        external_id: id.unwrap_or_default().to_string(),
+        ..FactOrigin::default()
+    };
+    let marked = match id {
+        None => marked_fact_id(stream, &message),
+        Some(_) => None,
+    };
+    let mut book = ReferenceBook::fact(stream.clone(), pack_message(message), origin);
+    if let Some(page) = &mut book.page {
+        page.fact_id = marked;
+    }
+    Ok(book)
 }
 
 /// `answer`, of a call that named no handler.
@@ -316,6 +330,20 @@ fn refused<R: Refusals>(refusal: &Any) -> Result<R, KernelError> {
             &error.to_wire(),
         ))),
     }
+}
+
+/// A generated call of a fact, before it is sent, by `T`: a [`Call`] of its aggregate's
+/// coordinator, or an ingester's [`HandIn`](super::ingest::HandIn).
+pub trait FactCall<T>: Sized {
+    /// The fact.
+    type Fact: DomainMessage;
+
+    /// The call sent by `by`, no field given yet.
+    fn sent_by(by: T) -> Self;
+
+    /// What sends it, and the fact made of its fields: an error naming the first that it
+    /// must have and that nobody gave.
+    fn made(self) -> Result<(T, Self::Fact), KernelError>;
 }
 
 /// `value`, of the field `field` that `message` must have: an error naming it

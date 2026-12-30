@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::StopHandle;
+use angzarr_ports::buffer::Buffer;
 use angzarr_ports::metrics::{Metrics, OutboxWait, OutboxWaits};
 use angzarr_ports::{Backlog, Cause, RuntimeStore as _, Spawn, Store, StoreError, Time, Timestamp};
 use coded_diagnostic::{code, Diagnostic};
@@ -143,20 +144,20 @@ pub(crate) struct Measured {
 /// What the reading holds: the store is gone by the time that the end is told.
 struct Reading<S> {
     store: Arc<S>,
-    handlers: Vec<String>,
+    /// The ingesters, and everybody else who hears of events.
+    names: (Vec<String>, Vec<String>),
     metrics: Arc<dyn Metrics>,
     end: End,
 }
 
-impl<S: Store> Reading<S> {
+impl<S: Store + Buffer> Reading<S> {
     /// Read each time it is asked for, for ever.
     async fn goes_on(&self) {
-        let names: Vec<&str> = self.handlers.iter().map(String::as_str).collect();
         let read = &self.end.read;
         let mut fails = false;
         loop {
             read.asked().await;
-            let failed = self.reads(&names).await.err();
+            let failed = self.reads().await.err();
             if let Some(failure) = failed.as_ref().filter(|_| !fails) {
                 log::measures_unread(self.store.name(), failure);
             }
@@ -165,14 +166,21 @@ impl<S: Store> Reading<S> {
     }
 
     /// What the store holds of the handlers: what waits, and whether each is suspended.
-    async fn asks(
-        &self,
-        names: &[&str],
-    ) -> Result<(Vec<Backlog>, Vec<(String, bool)>), StoreError> {
-        let backlogs = self.store.backlog(names).await?;
-        let mut held = Vec::with_capacity(names.len());
+    async fn asks(&self) -> Result<(Vec<Backlog>, Vec<(String, bool)>), StoreError> {
+        let (ingesters, handlers) = &self.names;
+        let mut backlogs = Vec::new();
+        if !handlers.is_empty() {
+            let handlers: Vec<&str> = handlers.iter().map(String::as_str).collect();
+            backlogs = self.store.backlog(&handlers).await?;
+        }
+        if !ingesters.is_empty() {
+            let ingesters: Vec<&str> = ingesters.iter().map(String::as_str).collect();
+            backlogs.extend(self.store.buffer_backlog(&ingesters).await?);
+        }
+        let names = handlers.iter().chain(ingesters);
+        let mut held = Vec::new();
         // What sends to a broker is no handler, and nobody suspends it.
-        for name in names.iter().filter(|name| **name != PUBLISHER) {
+        for name in names.filter(|name| *name != PUBLISHER) {
             let suspensions = self.store.runtime_store().suspensions(name).await?;
             held.push((name.to_string(), !suspensions.is_empty()));
         }
@@ -181,10 +189,10 @@ impl<S: Store> Reading<S> {
 
     /// The numbers read once. Who asks meanwhile asks for the next.
     // @spec MANAGE-MEASURE-001
-    async fn reads(&self, names: &[&str]) -> Result<(), StoreError> {
+    async fn reads(&self) -> Result<(), StoreError> {
         let read = &self.end.read;
         let begun = read.time.steady();
-        let answer = pin!(self.asks(names));
+        let answer = pin!(self.asks());
         match select(answer, pin!(read.overdue(begun))).await {
             Either::Left((answer, _)) => {
                 let (backlogs, held) = answer?;
@@ -216,15 +224,15 @@ impl Drop for End {
 }
 
 impl Measured {
-    /// What `store` holds for `handlers`, for `metrics` to ask, read on `spawn`; none of
-    /// no handler.
-    pub(crate) fn start<S: Store + 'static>(
+    /// What `store` holds for `ingesters`, in its buffer, and for `handlers`, for `metrics` to
+    /// ask, read on `spawn`; none of nobody.
+    pub(crate) fn start<S: Store + Buffer + 'static>(
         store: Arc<S>,
-        handlers: Vec<String>,
+        (ingesters, handlers): (Vec<String>, Vec<String>),
         (metrics, time): (Arc<dyn Metrics>, Arc<dyn Time>),
         spawn: &dyn Spawn,
     ) -> Option<Measured> {
-        if handlers.is_empty() {
+        if handlers.is_empty() && ingesters.is_empty() {
             return None;
         }
         let read = Arc::new(Read {
@@ -241,7 +249,7 @@ impl Measured {
         };
         let reading = Reading {
             store,
-            handlers,
+            names: (ingesters, handlers),
             metrics: Arc::clone(&metrics),
             end,
         };

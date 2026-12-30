@@ -80,6 +80,8 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 coded-diagnostic = { workspace = true, features = ["build"] }
 # The shop's messages and clients: its programs run in tests/it.
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+# A write that fails, or that lands and is not answered for (tests/it/ingested.rs).
+angzarr-ports = { path = "../angzarr-ports", features = ["faulty"] }
 # A stream read as a client reads it.
 angzarr-store-remote = { path = "../angzarr-store-remote" }
 # The questions to a NATS server, which a test answers in its place.

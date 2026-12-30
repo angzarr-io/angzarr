@@ -108,7 +108,8 @@ const LIVE: &[&str] = &[
     "ANGZARR_REASON_CATCH_UP_SCOPE_UNREAD",
     "ANGZARR_REASON_CATCH_UP_REQUEST_INVALID",
     "ANGZARR_REASON_SUSPENSION_REQUEST_INVALID",
-    "ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED",
+    // An ingester's bad fact cannot be thrown out: its dead letter is the only copy.
+    "ANGZARR_REASON_DEAD_LETTER_ONLY_COPY",
     // Decision 14.172 as amended: a self-positioned projector's sequencing
     // faults, under the coordinator's own kinds.
     "ANGZARR_REASON_POSITION_MOVED",

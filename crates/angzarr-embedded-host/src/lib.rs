@@ -99,6 +99,7 @@ mod door;
 mod elsewhere;
 pub mod error;
 pub mod host;
+mod ingester;
 mod open;
 pub mod origins;
 mod output;

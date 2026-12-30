@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use angzarr_bus::Publish as _;
+use angzarr_ports::buffer::Buffer;
 use angzarr_ports::faulty::{At, Fault};
 use angzarr_ports::{
     BoxFuture, Cause, CommitNotify, DeadLetterStore, Delete, EventRead, PositionKey, Slice,
@@ -255,10 +256,10 @@ pub(super) fn trying(retries: u32, door: &Door, broker: &Broker, rule: Rule) -> 
 
 /// A store that a handler's records can be in.
 pub(super) trait Kept:
-    crate::Store + DeadLetterStore + Delete + CommitNotify + 'static
+    crate::Store + DeadLetterStore + Buffer + Delete + CommitNotify + 'static
 {
 }
-impl<S: crate::Store + DeadLetterStore + Delete + CommitNotify + 'static> Kept for S {}
+impl<S: crate::Store + DeadLetterStore + Buffer + Delete + CommitNotify + 'static> Kept for S {}
 
 /// SQLite's stores, each in a file of its own.
 pub(super) struct Files(test_dir::TestDir, AtomicUsize);

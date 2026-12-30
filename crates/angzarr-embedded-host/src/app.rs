@@ -86,14 +86,14 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, discard_unopened, end_unopened, known_edition,
     list_dead_letters, put_back_unopened, resume_unopened, CatchUp, CatchUpBehind, CatchUpError,
-    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack,
-    Registry, Scope, Settings, StateCache, StoreError, StreamRef, Suspension, Time, TimeLimit,
-    Which,
+    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Observed,
+    PutBack, Registry, Scope, Settings, StateCache, StoreError, StreamRef, Suspension, Time,
+    TimeLimit, Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
+    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse, IngestService,
     ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use coded_diagnostic::Report;
@@ -438,6 +438,28 @@ impl<R: Stores> App<R> {
             .await
     }
 
+    /// What the program of the ingester `name` hands its facts in to
+    /// ([`Kernel::ingester`]), in the store of `key`: the ingester's client is made with
+    /// it. Each call passes the door, as a client's does: the ingester has room for as many
+    /// ([`AppBuilder::calls_at_once`](crate::AppBuilder::calls_at_once)), and once the
+    /// application stops, nothing more is taken in. A call that is not answered by its
+    /// deadline is given up; what it handed in may be saved all the same.
+    ///
+    /// # Errors
+    ///
+    /// [`Misconfigured::UnknownComponent`] where no ingester is registered so.
+    pub fn ingester_in(
+        self: &Arc<Self>,
+        key: &R::Key,
+        name: &str,
+    ) -> Result<impl IngestService + Clone + use<R>, Misconfigured>
+    where
+        R: 'static,
+        R::Key: 'static,
+    {
+        crate::ingester::calls(self, key, name)
+    }
+
     /// `suspension` lifted, in process, from the event handler it names, in the
     /// store of `key` ([`Kernel::resume`]): what an operator does once the
     /// handler that angzarr suspended is repaired. It hands the handler nothing;
@@ -532,6 +554,23 @@ impl<R: Stores> App<R> {
         let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
         let component = self.registry().catalog().component_name(aggregate);
         let component = component.unwrap_or_else(|| aggregate.to_string());
+        let passed = self.passed_to(key, (component, cover), call, (refused, stored));
+        passed.await
+    }
+
+    /// [`App::passed`], to the component of this name, of the stream if it is of one.
+    pub(crate) async fn passed_to<T, E, F>(
+        &self,
+        key: &R::Key,
+        (component, cover): (String, Option<&Cover>),
+        call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
+        (refused, stored): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
         let place = self.door.enter(component).map_err(refused)?;
         let open = match self.open_in(key).await {
             Ok(open) => open,
@@ -1000,6 +1039,17 @@ impl<R: Stores<Key = ()>> App<R> {
         self.resume_suspension_in(&(), request).await
     }
 
+    /// [`App::ingester_in`] the one store.
+    pub fn ingester(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<impl IngestService + Clone + use<R>, Misconfigured>
+    where
+        R: 'static,
+    {
+        self.ingester_in(&(), name)
+    }
+
     /// [`App::component_readiness_in`] the one store.
     pub async fn component_readiness(
         &self,
@@ -1014,6 +1064,7 @@ where
     S: angzarr_embedded::Store
         + angzarr_embedded::Delete
         + DeadLetterStore
+        + angzarr_embedded::angzarr_ports::buffer::Buffer
         + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams

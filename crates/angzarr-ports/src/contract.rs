@@ -42,6 +42,9 @@
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_delete` | [`DeadLetterStore`], [`Delete`] | a store |
+//! | `buffer` (an ingester's facts) | [`Buffer`](crate::buffer::Buffer), [`DeadLetterStore`] | a store |
+//! | `shared_handles_buffer` | [`Buffer`](crate::buffer::Buffer) | two handles |
+//! | `buffer_export_import` | [`Buffer`](crate::buffer::Buffer), [`Import`], [`Export`] | a store |
 //! | `export` | [`Export`] | a store |
 //! | `export_delete` | [`Export`], [`Delete`] | a store |
 //! | `shared_handles_export` | [`Export`] | two handles |
@@ -129,13 +132,16 @@ use crate::store::Delete;
 use crate::store::{
     Append, Begun, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Start, Started, Store, Watch, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, SeenFact, Start, Started, Store, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "delete")]
 use crate::tombstone;
 use crate::trace::{brought, TraceContext};
 
+#[path = "buffer_contract.rs"]
+mod buffer;
+pub use buffer::*;
 #[path = "outbox_contract.rs"]
 mod outbox;
 #[path = "runtime_store_contract.rs"]
@@ -4229,12 +4235,27 @@ enum Exported {
     Position(Cover, String, u64),
     DeadLetter(Box<Letter>),
     Outbox(Cover, String, u64),
+    Feed(Cover, u64, Option<Vec<u8>>),
+    Fact(Cover, Box<EventPage>),
+    SeenFact(SeenFact),
     Suspension(Suspended),
 }
 
 /// An exported row's stored snapshot, which must decode.
 fn decoded_snapshot(stored: &[u8]) -> Snapshot {
     Snapshot::decode(stored).unwrap_or_else(|e| panic!("an exported snapshot does not decode: {e}"))
+}
+
+/// An exported row's stored page, which must decode and be the one at `sequence`.
+fn decoded_page(stored: &[u8], sequence: u64) -> Box<EventPage> {
+    let page = EventPage::decode(stored)
+        .unwrap_or_else(|e| panic!("an exported page does not decode: {e}"));
+    assert_eq!(
+        page.plain_sequence(),
+        sequence,
+        "a page is exported at the sequence it holds"
+    );
+    Box::new(page)
 }
 
 /// `rows`, decoded, panicking on a row that does not decode or does not
@@ -4246,16 +4267,7 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 stream,
                 sequence,
                 stored,
-            } => {
-                let page = EventPage::decode(stored.as_slice())
-                    .unwrap_or_else(|e| panic!("an exported page does not decode: {e}"));
-                assert_eq!(
-                    page.plain_sequence(),
-                    sequence,
-                    "a page is exported at the sequence it holds"
-                );
-                Exported::Page(stream, Box::new(page))
-            }
+            } => Exported::Page(stream, decoded_page(&stored, sequence)),
             ExportRow::Snapshot { stream, stored } => {
                 Exported::Snapshot(stream, decoded_snapshot(&stored))
             }
@@ -4275,6 +4287,17 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 hearer,
                 sequence,
             } => Exported::Outbox(stream, hearer, sequence),
+            ExportRow::Feed {
+                stream,
+                next,
+                place,
+            } => Exported::Feed(stream, next, place),
+            ExportRow::Fact {
+                stream,
+                sequence,
+                stored,
+            } => Exported::Fact(stream, decoded_page(&stored, sequence)),
+            ExportRow::SeenFact(seen) => Exported::SeenFact(seen),
             ExportRow::Suspension(suspended) => Exported::Suspension(suspended),
         })
         .collect()
@@ -4966,6 +4989,9 @@ pub const SHARED_HANDLES: &[&str] = &[
     #[cfg(feature = "delete")]
     "a_read_unit_keeps_the_head_and_snapshot_of_a_stream_deleted_after_it_began",
     "export_is_one_moment_while_a_writer_writes",
+    "two_copies_handing_in_at_one_place_land_one",
+    "two_copies_handing_in_of_no_feed_land_both",
+    "two_copies_handing_in_one_fact_take_it_in_once",
 ];
 
 /// One test per check of a section, under the caller's test attribute (its
@@ -5190,6 +5216,40 @@ macro_rules! store_contract {
             the_backlog_has_an_event_waiting_or_dead_and_never_both,
             a_mended_event_and_the_next_that_fails_leave_the_entries_behind_them,
             a_write_answers_of_its_own_stream_alone_and_no_dead_letter,
+        );
+    };
+    (buffer, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            facts_land_with_their_feeds_place_numbered_on,
+            a_feed_that_stands_elsewhere_takes_nothing_and_says_where,
+            a_feeds_place_moves_with_no_fact,
+            facts_of_no_feed_are_numbered_by_their_lines,
+            a_fact_in_the_buffer_is_no_event,
+            a_fact_sent_goes_in_the_write_of_the_position,
+            a_write_takes_from_the_buffer_only_where_it_says_so,
+            a_fact_refused_is_in_its_dead_letter_alone_and_is_read_there,
+            a_fact_left_behind_is_read_at_its_place,
+            a_fact_that_is_known_is_confirmed_and_not_taken_in_again,
+            a_feed_that_moved_learns_nothing,
+            what_is_known_goes_once_it_is_old,
+            a_fact_whose_dead_letter_is_thrown_out_is_new_again,
+            an_ingesters_open_lines_come_page_by_page,
+            the_buffers_backlog_is_each_ingesters_facts_and_the_oldest,
+        );
+    };
+    (shared_handles_buffer, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            two_copies_handing_in_at_one_place_land_one,
+            two_copies_handing_in_of_no_feed_land_both,
+            two_copies_handing_in_one_fact_take_it_in_once,
+        );
+    };
+    (buffer_export_import, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_export_has_the_facts_that_wait_and_where_the_feeds_stand,
+            an_imported_buffer_goes_on_where_it_was,
+            an_import_refuses_a_fact_twice_or_that_its_line_never_had,
+            an_import_into_a_store_holding_only_a_feed_is_refused,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use angzarr_bus::event_hub::{self, AnyFeed, Called, Events, Hub, Parts, Positions, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
+use angzarr_ports::buffer::Buffer;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
@@ -48,6 +49,7 @@ use coded_diagnostic::Report as Cause;
 use futures_util::future::{join_all, Shared};
 use futures_util::FutureExt as _;
 
+use super::buffered::Buffered;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::feeds::Keeping;
 use super::handle::Kernel;
@@ -57,6 +59,7 @@ use super::outbox_measures::Measured;
 use super::publish::{Publishing, PUBLISHER};
 use super::settings::Settings;
 use super::sources::Sources;
+use super::taken_by_none;
 use super::trace_steps;
 
 /// How many streams one handler works on at once.
@@ -424,7 +427,7 @@ impl EventHandlers {
     /// handlers on one, a save wakes the later alone.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Delete + DeadLetterStore + 'static,
+        S: Store + Delete + DeadLetterStore + Buffer + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         let hears = Hears {
@@ -443,10 +446,11 @@ impl EventHandlers {
         hears: &Hears,
     ) -> EventHandlers
     where
-        S: Store + Delete + DeadLetterStore + 'static,
+        S: Store + Delete + DeadLetterStore + Buffer + 'static,
     {
         let events = Sources::new(Arc::clone(store), kernel);
         let events = Arc::new(Events::new(Arc::new(events)));
+        let facts = Arc::new(Events::new(Arc::new(Buffered(Arc::clone(store)))));
         let starting = Starting {
             kernel,
             on,
@@ -454,7 +458,10 @@ impl EventHandlers {
             hears,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
-        let handlers = handlers.map(|handler| starting.handler(handler, &events));
+        let handlers = handlers.map(|handler| match handler.is_ingester() {
+            true => starting.handler(handler, &facts),
+            false => starting.handler(handler, &events),
+        });
         let mut running: Vec<_> = handlers.collect();
         let (disconnect, stop) = angzarr_bus::stop();
         let keeping = Keeping {
@@ -466,7 +473,13 @@ impl EventHandlers {
         };
         let connections = (running.iter()).flat_map(|(name, runs)| keeping.of(name, runs));
         let connections = connections.map(|kept| spawned(on.spawn, kept));
-        let disconnected = join_all(connections.collect::<Vec<_>>()).map(drop);
+        let mut beside: Vec<_> = connections.collect();
+        if !kernel.registry().catalog().ingesters().is_empty() {
+            let tells = taken_by_none::tell(kernel.clone(), Arc::clone(store));
+            let tells = first(Box::pin(tells), Box::pin(stop.fired()));
+            beside.push(spawned(on.spawn, Box::pin(tells)));
+        }
+        let disconnected = join_all(beside).map(drop);
         let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
         let disconnected = disconnected.shared();
         if let Some(publishing) = Publishing::of(kernel, store, on) {
@@ -475,7 +488,9 @@ impl EventHandlers {
                 Arc::new(publishing.runs(spawn, time, hears.woken))
             }));
         }
-        let names = running.iter().map(|(name, _)| name.clone()).collect();
+        let names = running.iter().map(|(name, _)| name.clone());
+        let ingesters = kernel.registry().catalog().ingesters();
+        let names = names.partition(|name| ingesters.contains(name));
         let settings = kernel.settings();
         let measures = (
             Arc::clone(settings.measured_by()),

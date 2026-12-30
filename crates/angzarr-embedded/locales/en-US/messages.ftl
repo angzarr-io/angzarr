@@ -68,6 +68,7 @@ events-not-sent-back = the call on stream { $stream } was accepted, and its answ
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode
 feed-position-unreadable = the place kept for the feed { $feed } is none that the ingester can read: it counts its places by another type than before
+ingest-outcomes-untold = of { $facts } facts handed in, the ingester's coordinator said of { $outcomes } whether it took them in: ask for the feed again, or send again under the same id
 underived-root = the root of an output of type { $input_type } could not be derived from its root field: { $ext_err_txt }
 not-snapshotted = a snapshot of { $anchor } was handed to a state that takes none, so it cannot be restored
 payload-invalid = a payload of type { $type_url } is not a valid value: { $reason }

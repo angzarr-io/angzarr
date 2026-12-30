@@ -1,5 +1,5 @@
 //! The door of an application ([`Door`]): what a call from outside passes on
-//! its way to an aggregate, and what a stop closes.
+//! its way to an aggregate, or into an ingester's buffer, and what a stop closes.
 //!
 //! - **Room**: each aggregate has as many calls under way as the application
 //!   gives it room for ([`AppBuilder::calls_at_once`](crate::AppBuilder::calls_at_once)).
@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
+use angzarr_embedded::angzarr_ports::buffer::{Buffer, Ids, LineFacts, TakeIn, TakenIn};
 use angzarr_embedded::angzarr_ports::{Arg as CauseArg, Cause, Uuid};
 use angzarr_embedded::angzarr_ports::{
     Begun, BoxFuture, Delete, EventStore, Head, Hearer, PositionKey, PositionStore, RuntimeStore,
@@ -497,6 +498,41 @@ impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
         hearers: &[&str],
     ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
         self.store.backlog(hearers).await
+    }
+}
+
+impl<S: Buffer + Send + Sync> Buffer for AtDoor<S> {
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        self.place.writes(self.store.take_in(taking, ids)).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<LineFacts, StoreError> {
+        self.store.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+        self.store.buffer_backlog(ingesters).await
     }
 }
 

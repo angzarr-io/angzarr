@@ -335,7 +335,8 @@ fn in_this_process<'a>(
         (children.iter())
             .any(|child| config_kind(c.kind) == Some(child.kind) && child.name == c.component_name)
     };
-    (application(components).into_iter()).filter(move |c| !elsewhere(c))
+    let runs = application(components).into_iter();
+    runs.filter(move |c| c.kind != ComponentKind::Ingester && !elsewhere(c))
 }
 
 /// What [`lint_app`] finds wrong with a host config against the protos,
@@ -932,9 +933,7 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
     modules.sort_unstable();
     modules.dedup();
     let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
-    // An ingester has its file, and no program here runs it.
-    let run = served.iter().filter(|c| c.kind != ComponentKind::Ingester);
-    let given = run.map(|c| {
+    let given = served.iter().map(|c| {
         let field = snake(&c.name);
         // As the scaffold wrote it: without a state it is a unit.
         let made = c.state.as_ref().map_or("", |_| "::default()");

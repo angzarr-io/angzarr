@@ -38,7 +38,7 @@ pub use attended::{Attended, Managed};
 
 #[path = "intake.rs"]
 mod intake;
-pub use intake::Intake;
+pub use intake::{Intake, TakenIn};
 
 use std::convert::Infallible;
 

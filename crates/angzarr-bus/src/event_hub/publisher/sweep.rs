@@ -19,11 +19,11 @@ use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
 use super::mail::{Failing, Left, Mail, Page, Sent};
-use super::second_look::Looked;
 use super::Publishing;
 use crate::component::{Answered, Asked, Behind, Outcome, Step};
 use crate::event_hub::events::lost;
 use crate::event_hub::opening::Waits;
+use crate::event_hub::second_look::Looked;
 use crate::event_hub::StreamKey;
 use crate::{Publish, PublishFailure, RetryPolicy};
 

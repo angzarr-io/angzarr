@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use angzarr_embedded::angzarr_ports::buffer::Buffer;
 use angzarr_embedded::{
     CommitNotify, DeadLetterStore, Delete, EventStore, ListStreams, Processed, Store, StoreError,
 };
@@ -30,11 +31,13 @@ pub trait Stores: Send + Sync {
     /// so a catch-up tells a policy of a stream deleted since (decision
     /// 14.68). It deletes a stream that a handler deletes, in a build with the
     /// `delete` feature ([`Delete`]).
+    /// It keeps the facts that an ingester took in until they are sent ([`Buffer`]).
     /// `'static`: a medium that refused a write is tested on tasks of the
     /// host's spawner, which hold the store (decision 14.200).
     type Store: Store
         + Delete
         + DeadLetterStore
+        + Buffer
         + Processed
         + ListStreams
         + CommitNotify
@@ -110,6 +113,7 @@ where
     S: Store
         + Delete
         + DeadLetterStore
+        + Buffer
         + Processed
         + ListStreams
         + CommitNotify

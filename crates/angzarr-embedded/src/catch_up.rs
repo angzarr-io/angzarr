@@ -321,9 +321,13 @@ impl Kernel {
         }
         let named = || component.to_string();
         match self.registry().kind_of(component) {
-            Some(ComponentKind::Projector | ComponentKind::Policy | ComponentKind::Reactor) => {
-                Ok(())
-            }
+            // An ingester reads no aggregate: nothing is ever behind for it.
+            Some(
+                ComponentKind::Projector
+                | ComponentKind::Policy
+                | ComponentKind::Reactor
+                | ComponentKind::Ingester,
+            ) => Ok(()),
             Some(ComponentKind::Aggregate) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }

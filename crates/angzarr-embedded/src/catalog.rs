@@ -556,11 +556,13 @@ impl Catalog {
         sent_and_taken(&self.ingesters.read(), takes)
     }
 
-    /// List ingester `name` as sending `sends`; refused, nothing listed,
-    /// when an aggregate listed here takes one of them as a command
+    /// List ingester `name` as sending `sends`; refused, nothing listed, when an aggregate,
+    /// here or elsewhere, is named so: what is kept of the ingester's facts is kept under its
+    /// name, as an aggregate's is. Refused too when an aggregate listed here takes one of them as a command
     /// ([`Misconfigured::IngesterSendsCommand`], naming the ingester and
     /// the command): an ingester records facts only.
     pub(crate) fn list_ingester(&self, name: &str, sends: &[String]) -> Result<(), Misconfigured> {
+        self.free(name)?;
         let mut sending = self.ingesters.write();
         let ingester = [(name.to_string(), sends.to_vec())];
         sent_and_taken(&ingester, |sent| self.takes_command(sent))?;
@@ -568,9 +570,24 @@ impl Catalog {
         Ok(())
     }
 
-    /// Refused when `aggregate` is handled somewhere already: here or remote.
+    /// The name of each ingester listed here, in registration order.
+    pub fn ingesters(&self) -> Vec<String> {
+        let ingesters = self.ingesters.read();
+        ingesters.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// What ingester `name` sends; `None` where none is listed so.
+    pub(crate) fn sends_of(&self, name: &str) -> Option<Vec<String>> {
+        let ingesters = self.ingesters.read();
+        let found = ingesters.iter().find(|(ingester, _)| ingester == name);
+        found.map(|(_, sends)| sends.clone())
+    }
+
+    /// Refused when `aggregate` is handled somewhere already, here or remote, or is an
+    /// ingester's name.
     fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
-        match self.is_here(aggregate) || self.remotes.contains(aggregate) {
+        let taken = self.is_here(aggregate) || self.remotes.contains(aggregate);
+        match taken || self.sends_of(aggregate).is_some() {
             true => Err(Misconfigured::DuplicateComponent {
                 component: aggregate.to_string(),
             }),
@@ -583,11 +600,10 @@ impl Catalog {
     /// position is keyed by it, so two readers of one name would share one
     /// position, each skipping the events the other handled.
     pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
-        let ingests = |(ingester, _): &Sending| ingester == name;
         match name == super::PUBLISHER
             || self.owns_as(name)
             || self.reader_kind(name).is_some()
-            || self.ingesters.read().iter().any(ingests)
+            || self.sends_of(name).is_some()
         {
             true => Err(Misconfigured::DuplicateComponent {
                 component: name.to_string(),

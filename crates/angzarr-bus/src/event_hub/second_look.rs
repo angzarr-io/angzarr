@@ -11,6 +11,14 @@
 //! nothing is looked for, and what was seen is forgotten: once it is back, whoever waited for it
 //! goes first. Away it is only while it cannot be reached, and a stream here still waits for it:
 //! one that is full, or refuses an event, is there, for the queue of one handler may be full alone.
+//!
+//! A publisher has it, and a handler whose events nobody tells the other copies of
+//! ([`Handler::is_looked_after`]). Its stream may be in hand here: told of once more, it is
+//! handed nothing twice, and what holds it goes on.
+//!
+//! One stream that cannot be read is passed over, or a damaged row would keep every other from
+//! its turn. Whoever waits is told of it as it is seen so first, and again once the looks come
+//! round to it. A store that is away ends the look.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,8 +30,8 @@ use angzarr_proto::v1::Cover;
 use futures_channel::oneshot;
 
 use crate::component::Notices;
-use crate::event_hub::opening::{until, Waits, STREAMS};
-use crate::event_hub::StreamKey;
+use crate::event_hub::opening::{until, OfHandler, Waits, STREAMS};
+use crate::event_hub::{Handler, StreamKey};
 use crate::Stop;
 
 const EVERY: Duration = Duration::from_secs(10);
@@ -41,6 +49,44 @@ pub(super) trait Looked: Waits {
         &'a self,
         stream: &'a StreamKey,
     ) -> BoxFuture<'a, Result<Option<u64>, StoreError>>;
+
+    /// `stream` was passed over, for `error`: what waits there cannot be read. A sweep reads
+    /// the same and says so itself.
+    fn passed_over(&self, stream: &StreamKey, error: &StoreError) {
+        let _ = (stream, error);
+    }
+}
+
+/// Whether the store that answered `error` is of no use to any other read now.
+fn is_gone(error: &StoreError) -> bool {
+    matches!(
+        error.first(),
+        StoreError::Unavailable { .. } | StoreError::Lost { .. } | StoreError::FormatChanged
+    )
+}
+
+impl<H: Handler> Looked for OfHandler<H> {
+    /// What is away is so for an event or two, whose streams are held.
+    fn is_away(&self) -> bool {
+        false
+    }
+
+    fn has(&self, _: &StreamKey) -> bool {
+        false
+    }
+
+    fn lowest<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        self.handler.waits_at(stream)
+    }
+
+    /// No wait mends it, so nobody need see it fail again first.
+    fn passed_over(&self, stream: &StreamKey, error: &StoreError) {
+        let error = self.handler.coded(error);
+        self.handler.held(stream, None, &error, u32::MAX);
+    }
 }
 
 /// See the module.
@@ -50,8 +96,8 @@ pub(super) struct SecondLook<W, Req, Resp> {
     pub(super) notices: Notices<Req, Resp>,
 }
 
-/// The lowest event that waited on each stream at the last look.
-type Seen = HashMap<StreamKey, u64>;
+/// The lowest event that waited on each stream at the last look; none, it could not be read.
+type Seen = HashMap<StreamKey, Option<u64>>;
 
 /// Where the looks are.
 #[derive(Default)]
@@ -154,10 +200,19 @@ where
             if self.looked.has(&key) {
                 continue;
             }
-            let Some(lowest) = self.looked.lowest(&key).await? else {
-                continue;
+            let before = place.seen.get(&key);
+            let lowest = match self.looked.lowest(&key).await {
+                Ok(Some(lowest)) => Some(lowest),
+                Ok(None) => continue,
+                Err(error) if is_gone(&error) => return Err(error),
+                Err(error) => {
+                    if before != Some(&None) {
+                        self.looked.passed_over(&key, &error);
+                    }
+                    None
+                }
             };
-            if place.seen.get(&key) == Some(&lowest) {
+            if lowest.is_some() && before == Some(&lowest) {
                 left.push((self.time.draw(), stream, head));
             }
             now.insert(key, lowest);

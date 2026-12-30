@@ -29,9 +29,9 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Head,
-    Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, Standing, StoreError,
-    StreamRef, Touched, Uuid, Why, Write, Written,
+    Backoff, BoxFuture, Cause, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower,
+    Head, Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, Standing,
+    StoreError, StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -553,6 +553,10 @@ pub(crate) struct Ledger {
     pub(crate) one_a_call: bool,
     /// Nobody has the traces that messages bring.
     pub(crate) untraced: bool,
+    /// Nobody tells the other copies of what is saved for it.
+    pub(crate) looked_after: bool,
+    /// Where it waits on the ledger of this root cannot be read.
+    pub(crate) hidden: Mutex<Option<u8>>,
 }
 
 /// The aggregate the handler does not read.
@@ -594,6 +598,8 @@ impl Ledger {
             removes_nothing: AtomicBool::new(false),
             one_a_call: false,
             untraced: false,
+            looked_after: false,
+            hidden: Mutex::default(),
         }
     }
 
@@ -917,6 +923,28 @@ impl Handler for Ledger {
         })
     }
 
+    fn is_looked_after(&self) -> bool {
+        self.looked_after
+    }
+
+    fn waits_at<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        Box::pin(async move {
+            if locked(&self.hidden).is_some_and(|root| *stream.cover() == ledger(root)) {
+                let cause = Cause::new("bus-test-damaged-row", []);
+                return Err(StoreError::dead_letter_unreadable(
+                    stream.cover().clone(),
+                    cause,
+                ));
+            }
+            let (handler, stream) = (COMPONENT, stream.at());
+            let stands = self.disk.position(PositionKey { handler, stream }).await?;
+            Ok(Some(stands))
+        })
+    }
+
     fn held(&self, _: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         locked(&self.held).push((next, error.key.clone(), failures));
     }
@@ -1205,6 +1233,17 @@ impl World {
         let mut world = World::new();
         let ledger = Ledger {
             untraced: true,
+            ..Ledger::new(Arc::clone(&world.disk))
+        };
+        world.ledger = Arc::new(ledger);
+        world
+    }
+
+    /// The handler, whose events nobody tells the other copies of.
+    pub(crate) fn looked_after() -> World {
+        let mut world = World::new();
+        let ledger = Ledger {
+            looked_after: true,
             ..Ledger::new(Arc::clone(&world.disk))
         };
         world.ledger = Arc::new(ledger);

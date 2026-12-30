@@ -21,6 +21,7 @@
 //! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a delete never touches: the tombstone is its next event | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`Store::runtime_store`] | a coordinator's store ([`Store`]) |
+//! | [`Buffer`](buffer::Buffer) | an ingester's facts until each is sent, and where its feeds stand | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and listed store-wide in the order of their [`LetterId`]s | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
@@ -94,6 +95,7 @@
 //! [Ports and adapters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#ports-and-adapters
 
 pub mod admission;
+pub mod buffer;
 mod error;
 pub mod import;
 pub mod jitter;
@@ -136,8 +138,8 @@ pub use store::Delete;
 pub use store::{
     Append, Begun, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow,
     FailedEvent, Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Standing, Start,
-    Started, Store, Watch, Why, Write, Written, UNNAMED_STORE,
+    Pending, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SeenFact, SnapshotStore,
+    Standing, Start, Started, Store, Watch, Why, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};

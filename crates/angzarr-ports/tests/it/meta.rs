@@ -32,7 +32,7 @@ use angzarr_ports::Delete;
 use angzarr_ports::{
     Append, Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow,
-    Imported, Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
+    Imported, Letter, LetterId, ListStreams, Mark, Pending, PositionKey, PositionStore, Processed,
     ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Start, Started, StoreError,
     StreamRef, Touched, Uuid, Watch, Write, Written,
 };
@@ -641,6 +641,7 @@ impl Bent<'_> {
             marks: &self.positions,
             failure: self.failure,
             taken: self.taken,
+            pending: Pending::Outbox,
             trace: self.trace,
         }
     }
@@ -1703,9 +1704,11 @@ fn row_stream(row: &ExportRow) -> Option<&Cover> {
         ExportRow::Page { stream, .. }
         | ExportRow::Snapshot { stream, .. }
         | ExportRow::Position { stream, .. }
-        | ExportRow::Outbox { stream, .. } => Some(stream),
+        | ExportRow::Outbox { stream, .. }
+        | ExportRow::Feed { stream, .. }
+        | ExportRow::Fact { stream, .. } => Some(stream),
         ExportRow::DeadLetter { letter, .. } => Some(&letter.stream),
-        ExportRow::Suspension(_) => None,
+        ExportRow::SeenFact(_) | ExportRow::Suspension(_) => None,
     }
 }
 
@@ -2053,7 +2056,10 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
             sequence,
         } => Some(format!("o{stream:?}{hearer} {sequence}")),
         ImportRow::Suspension(s) => Some(format!("u{s:?}")),
-        ImportRow::Page { .. } => None,
+        ImportRow::Page { .. }
+        | ImportRow::Feed { .. }
+        | ImportRow::Fact { .. }
+        | ImportRow::SeenFact(_) => None,
     };
     let keys: Vec<Option<String>> = rows.iter().map(key).collect();
     (rows.into_iter().enumerate())
@@ -2156,6 +2162,7 @@ macro_rules! passes {
     };
 }
 
+mod buffer;
 mod outbox;
 mod rows;
 
@@ -2916,6 +2923,9 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
         a_read_unit_sees_the_store_as_it_began,
         a_read_unit_heads_and_snapshots_as_it_began,
         export_is_one_moment_while_a_writer_writes,
+        two_copies_handing_in_at_one_place_land_one,
+        two_copies_handing_in_of_no_feed_land_both,
+        two_copies_handing_in_one_fact_take_it_in_once,
     );
     #[cfg(feature = "delete")]
     isolated!(
@@ -4042,6 +4052,7 @@ fn every_store_check_has_a_broken_store_that_fails_it() {
     let suite = include_str!("../../src/contract.rs");
     let here = [
         include_str!("meta.rs"),
+        include_str!("meta/buffer.rs"),
         include_str!("meta/outbox.rs"),
         include_str!("meta/rows.rs"),
     ]

@@ -6,7 +6,7 @@
 //! its service, each the spec's own, as its generated trait: an aggregate's
 //! [`CommandHandlerService`] and, for a typed [`Aggregate`], its factory; a
 //! policy's [`PolicyService`]; a reactor's [`ReactorService`]; a projector's
-//! [`ProjectorService`]; an ingester's [`IngesterService`]; a remote
+//! [`ProjectorService`]; an ingester by its descriptor alone; a remote
 //! aggregate's [`CommandHandlerCoordinatorService`]. What a registration
 //! is given is the same whether the component runs in this process or
 //! answers over gRPC. Every registration answers `Result<_,`
@@ -23,8 +23,7 @@ use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb::{
-    self, CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
-    UpcasterService,
+    self, CommandHandlerService, PolicyService, ProjectorService, ReactorService, UpcasterService,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
@@ -77,20 +76,6 @@ pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
     pub(crate) handler: Projector,
-}
-
-/// A registered ingester (decision 14.173), as its descriptor declares
-/// it: its name and the facts it may record, with the component the
-/// runtime pulls from, shared, so the serve that pulls from it holds the
-/// registry's own ([`Ingest`](super::Ingest)).
-#[derive(Clone)]
-pub(crate) struct IngesterEntry {
-    /// Its name: its facts' description.
-    pub(crate) name: String,
-    /// The full names of the facts it may record (its descriptor's
-    /// `sends`).
-    pub(crate) sends: Vec<String>,
-    pub(crate) handler: Arc<dyn IngesterService>,
 }
 
 /// A registered policy or reactor (decision 14.173), as a policy's step
@@ -221,8 +206,6 @@ pub struct Registry {
     /// The registered policies, in registration order: the one list.
     policies: Vec<PolicyEntry>,
     projectors: Vec<ProjectorEntry>,
-    /// The registered ingesters, in registration order.
-    ingesters: Vec<IngesterEntry>,
     /// Every component's descriptor as it was registered, in that order.
     descriptors: Vec<ComponentDescriptor>,
     /// Another program does what its component answers ([`Registry::of_a_served_one`]).
@@ -329,7 +312,7 @@ impl Registry {
         if let Some(kind) = catalog.reader_kind(name) {
             return Some(kind);
         }
-        if self.ingester(name).is_some() {
+        if catalog.sends_of(name).is_some() {
             return Some(ComponentKind::Ingester);
         }
         catalog.owns_as(name).then_some(ComponentKind::Aggregate)
@@ -679,41 +662,24 @@ impl Registry {
         self.push_reader(registered, entry)
     }
 
-    /// Register `ingester` (decision 14.173), an outside feed's reader
-    /// that records what it reads as facts, on its `IngesterService` (one
-    /// in another process, or one written by hand), as `descriptor`, its
-    /// generated descriptor, declares it: its name and its sends, the facts
-    /// it may record. It is run by a serve the host hands its task
-    /// ([`Ingest::serve`](super::Ingest::serve)), never inside a call.
+    /// Register an ingester (decision 14.224), whose program hands an outside feed's records
+    /// in as facts, as `descriptor`, its generated descriptor, declares it: its name and its
+    /// sends, the facts it may record. angzarr calls nothing of it.
     /// Refused for a descriptor that is not an ingester's
-    /// ([`Misconfigured::DescriptorNoKind`]), a name registered
-    /// already, and sends naming a command an aggregate registered here
-    /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
-    /// facts only. The check holds whichever registers first: an aggregate
-    /// registered after the ingester is refused the same way, and so is an
-    /// aggregate's new descriptor ([`Description::replace`]). Any other
-    /// type its sends name it may not record is refused as it answers it,
-    /// its bug.
+    /// ([`Misconfigured::DescriptorNoKind`]), a name that a component or an aggregate has
+    /// already ([`Misconfigured::DuplicateComponent`]), and sends naming a command that an
+    /// aggregate registered here takes ([`Misconfigured::IngesterSendsCommand`]). The checks
+    /// hold whichever registers first: an aggregate registered after the ingester is refused
+    /// the same way, and so is an aggregate's new descriptor ([`Description::replace`]).
     pub fn described_ingester(
         &mut self,
         descriptor: ComponentDescriptor,
-        ingester: impl IngesterService + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::ingester_of(&descriptor)?;
         self.catalog.unnamed(&descriptor.name)?;
         (self.catalog).list_ingester(&descriptor.name, &declared.sends)?;
-        self.descriptors.push(descriptor.clone());
-        self.ingesters.push(IngesterEntry {
-            name: descriptor.name,
-            sends: declared.sends,
-            handler: Arc::new(ingester),
-        });
+        self.descriptors.push(descriptor);
         Ok(self)
-    }
-
-    /// The ingester registered as `name`.
-    pub(crate) fn ingester(&self, name: &str) -> Option<&IngesterEntry> {
-        self.ingesters.iter().find(|entry| entry.name == name)
     }
 
     /// The policy (or reactor) registered as `name`.
@@ -967,3 +933,7 @@ fn its_own(aggregate: &str, upcaster: &Upcaster) -> Result<(), Misconfigured> {
 #[cfg(test)]
 #[path = "registry.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ingester.test.rs"]
+mod ingesters;

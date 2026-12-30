@@ -23,8 +23,8 @@ use sea_query::{
 
 use crate::rows;
 use crate::schema::{
-    BulkLoad, DeadLetters, EntryTable, Events, Keyed, Outbox, Positions, RuntimeState, Snapshots,
-    StoreIdentity,
+    BulkLoad, DeadLetters, EntryTable, Events, Feeds, Keyed, Outbox, Positions, RuntimeState,
+    SeenFacts, Snapshots, StoreIdentity,
 };
 use crate::Dialect;
 
@@ -465,7 +465,7 @@ fn stored_id(id: LetterId) -> i64 {
 
 /// One row if the store holds anything an import refuses to land over: an
 /// event, a snapshot, a position above 0, a pending
-/// dead letter or any runtime state.
+/// dead letter, a feed, a seen fact or any runtime state.
 pub fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
     let positions = one()
@@ -480,6 +480,8 @@ pub fn holds_any_row() -> SelectStatement {
                 .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
                 .add(Expr::exists(positions))
                 .add(Expr::exists(one().from(DeadLetters::Table).to_owned()))
+                .add(Expr::exists(one().from(Feeds::Table).to_owned()))
+                .add(Expr::exists(one().from(SeenFacts::Table).to_owned()))
                 .add(Expr::exists(one().from(RuntimeState::Table).to_owned())),
         )
         .to_owned()
@@ -645,10 +647,13 @@ pub fn leave_behind(owner: &str, failed: &FailedEvent<'_>) -> UpdateStatement {
 }
 
 /// Delete the dead letter `id`.
+///
+/// Rows `(handler, event)`: whose it was, and on what.
 pub fn delete_letter(id: LetterId) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
         .cond_where(Cond::all().add(Expr::col(DeadLetters::Id).eq(stored_id(id))))
+        .returning(Query::returning().columns([DeadLetters::Handler, DeadLetters::Event]))
         .to_owned()
 }
 

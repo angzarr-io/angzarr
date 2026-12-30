@@ -41,8 +41,20 @@ pub(crate) enum SqliteMaster {
 }
 
 /// Each table of the store's, at the build's last migration, with its columns.
-pub(crate) const TABLES: [(&str, &[&str]); 10] = [
+pub(crate) const TABLES: [(&str, &[&str]); 13] = [
     ("backfills", &["name", "done"]),
+    (
+        "buffered_facts",
+        &[
+            "domain",
+            "edition",
+            "root",
+            "sequence",
+            "recorded_at",
+            "page",
+            "wire",
+        ],
+    ),
     ("bulk_load", &["id"]),
     (
         "dead_letters",
@@ -81,6 +93,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
             "wire",
         ],
     ),
+    ("feeds", &["domain", "edition", "root", "next", "place"]),
     (
         "outbox",
         &[
@@ -109,6 +122,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
         "runtime_state",
         &["kind", "domain", "edition", "root", "component", "since"],
     ),
+    ("seen_facts", &["domain", "fact_id", "seen_at"]),
     (
         "snapshots",
         &["domain", "edition", "root", "snapshot", "wire"],
@@ -118,9 +132,10 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
 ];
 
 /// The indexes and triggers of those tables.
-pub(crate) const RULES: [&str; 14] = [
+pub(crate) const RULES: [&str; 16] = [
     "a_first_event_handled_takes_its_letter",
     "a_moved_position_takes_its_letter",
+    "buffered_facts_wire_newest",
     "dead_letters_by_handler",
     "dead_letters_that_can_pass",
     "dead_letters_that_count",
@@ -131,6 +146,7 @@ pub(crate) const RULES: [&str; 14] = [
     "events_run_on",
     "events_wire_newest",
     "outbox_by_event",
+    "seen_facts_by_age",
     "snapshots_wire_newest_insert",
     "snapshots_wire_newest_update",
 ];

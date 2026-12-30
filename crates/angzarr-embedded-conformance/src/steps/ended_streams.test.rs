@@ -417,6 +417,9 @@ fn the_end(w: &Coordinator) -> EventRef {
 
 /// The last request to end or to delete a stream, refused.
 pub(crate) fn refused(w: &Coordinator) -> CodedError {
+    if let Some(refused) = w.apps.ingesting.refused() {
+        return refused.clone();
+    }
     match (&w.apps.ended, &w.deleted) {
         (Some(ended), _) => ended.clone().expect_err("refused"),
         (None, deleted) => (deleted.clone().expect("asked")).expect_err("refused"),

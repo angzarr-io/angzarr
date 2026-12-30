@@ -172,27 +172,62 @@ fn an_idempotent_reactor_that_nobody_refuses_compiles_with_its_act_alone() {
     assert_eq!(compile(&reactor("LabelPrinter", &[act])), None);
 }
 
+/// A function of an ingester's program: `body`, given its client and a root.
+fn ingesting(body: &str) -> Option<String> {
+    compile(&format!(
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
+         use angzarr_build_surface_app::angzarr_embedded::KernelError;\n\
+         fn spawned(_: impl Send + 'static) {{}}\n\
+         pub async fn ingest(bank: BankFeedClient, order: OrderRoot) -> Result<(), KernelError> {{\n    \
+             {body}\n\
+         }}\n"
+    ))
+}
+
 /// Why (C-1301): what an ingester's proto does not list, its coordinator refuses once it
-/// runs, a record at a time. The compiler says it first; what is listed compiles, so
-/// nothing else is wrong with the rest.
+/// runs, a record at a time. The compiler says it first: its client has no function for
+/// it. What is listed compiles, so nothing else is wrong with the rest.
 #[test]
 fn an_ingester_hands_in_only_what_its_proto_lists() {
-    let handing_in = |fact: &str| {
-        compile(&format!(
-            "use angzarr_build_surface_app::domain::surface::v1::*;\n\
-             pub async fn hand_in(feeds: &Feeds<BankFeedSends>, order: OrderRoot) \
-             -> Result<(), IngestError> {{\n    \
-                 Ok(feeds.hand_in({fact}.to(order).id(\"t-1\")).await?)\n\
-             }}\n"
-        ))
-    };
-    assert_eq!(handing_in("RecordPaid { cents: 1 }"), None);
-    let undeclared = handing_in("RecordLabel {}").expect("an undeclared fact is refused");
+    let listed = "bank.record_paid(order).cents(1).send(\"t-1\").await?;\n    Ok(())";
+    assert_eq!(ingesting(listed), None);
+    let unlisted = ingesting("bank.record_label(order).send(\"t-1\").await");
+    let unlisted = unlisted.expect("an undeclared fact is refused");
     assert!(
-        undeclared.contains("BankFeedSends` does not list")
-            && undeclared.contains("::RecordLabel` to its `sends` in its .proto"),
-        "{undeclared}"
+        unlisted.contains("no method named `record_label`")
+            && unlisted.contains("::BankFeedClient`"),
+        "{unlisted}"
     );
+}
+
+/// Why (decision 308): a payment sent without the bank's id for it could not be told from
+/// its repeat, and its author would learn that from the coordinator, in production.
+#[test]
+fn a_fact_whose_type_marks_no_parts_of_its_id_does_not_compile_without_one() {
+    for none in ["", "None"] {
+        let body = format!("bank.record_paid(order).cents(1).send({none}).await?;\n    Ok(())");
+        let error = ingesting(&body).expect("an id is required");
+        assert!(error.contains("&str"), "{error}");
+    }
+}
+
+/// Why (ruling 784): two tasks that moved one feed on would each say where it stands. The
+/// client may go to any number of tasks, and so may a feed, to one.
+#[test]
+fn one_feed_in_two_tasks_does_not_compile() {
+    let one = "let mut feed = bank.feed::<u64>(\"statement\").await?;\n    \
+               spawned(async move { feed.at(1).record_paid(order).cents(1).send(\"t-1\").await });\n    \
+               spawned(async move { bank.clone() });\n    Ok(())";
+    assert_eq!(ingesting(one), None);
+    let two = "let mut feed = bank.feed::<u64>(\"statement\").await?;\n    \
+               let first = feed.at(1);\n    let second = feed.at(2);\n    \
+               first.record_paid(order.clone()).cents(1).send(\"t-1\").await?;\n    \
+               second.record_paid(order).cents(1).send(\"t-2\").await?;\n    Ok(())";
+    let error = ingesting(two).expect("it is borrowed");
+    assert!(error.contains("E0499"), "{error}");
+    let cloned = ingesting("let _ = bank.feed::<u64>(\"statement\").await?.clone();\n    Ok(())");
+    let error = cloned.expect("a feed has no clone");
+    assert!(error.contains("no method named `clone`"), "{error}");
 }
 
 /// What `angzarr scaffold rust` writes of `protos`, found under `own` with
@@ -231,16 +266,14 @@ fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(Stri
 /// Why (test 8 of ruling 477): the scaffold is what an author starts from. One
 /// that does not build would have them mend code that they did not write.
 #[test]
-fn a_reactors_and_an_ingesters_scaffold_compiles() {
+fn a_reactors_scaffold_compiles_and_an_ingester_has_none() {
     let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("proto");
     // One proto of a crate of two packages does not show where its own is.
     let domain = &[("surface.v1", "crate::domain::surface::v1")];
     let files = scaffolded(&protos, &["surface/v1/shipping.proto"], domain);
-    for file in [
-        "default_shipment_booker.rs",
-        "default_label_printer.rs",
-        "default_bank_feed.rs",
-    ] {
+    let file = "default_bank_feed.rs";
+    assert!(!files.iter().any(|(name, _)| name == file));
+    for file in ["default_shipment_booker.rs", "default_label_printer.rs"] {
         let (_, source) = files.iter().find(|(name, _)| name == file).expect(file);
         let source = source.replace("crate::domain", "angzarr_build_surface_app::domain");
         assert_eq!(compile(&source), None, "{file}");

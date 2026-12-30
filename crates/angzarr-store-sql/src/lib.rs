@@ -32,6 +32,7 @@
 // what is here is returned through those methods.
 #![allow(clippy::result_large_err)]
 
+pub mod buffer;
 mod error;
 pub mod format;
 pub mod rows;

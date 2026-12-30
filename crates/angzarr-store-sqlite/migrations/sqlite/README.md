@@ -62,6 +62,7 @@ as the refusal's message says.
 | 0028 | A dead letter that holds nothing up (`dead_letters.behind`), and why a try failed as a list of reasons. |
 | 0029 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
 | 0030 | Whether a compensation may be out for the event that a handler stands at (`positions.compensates`; angzarr-ports' `PositionStore::note_compensation`). |
+| 0031 | The ingesters' buffer (`feeds`, `buffered_facts`, `seen_facts`; angzarr-ports' `Buffer`). |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
 position is at. A failure there again counts on the dead letter it finds
@@ -140,6 +141,11 @@ dead letter whose handler has gone on past the event holds nothing up, so a stre
 have several, and the write that moves the position leaves them. It makes the table anew,
 each dead letter as it was, and keeps the last id given. Why each failed becomes a list
 (`DiagnosticList`) of the one reason that it held (`Diagnostic`).
+
+Migration 0031 adds the ingesters' buffer (angzarr-ports' `Buffer`): `feeds`, a row for
+each line that ever got a fact, with the number of its next one and where its feed stands,
+`buffered_facts`, the facts that wait to be sent, and `seen_facts`, the id of
+each fact that came in. All begin empty.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 deletes left it, which 0010's trigger refuses: one starting at its tombstone.

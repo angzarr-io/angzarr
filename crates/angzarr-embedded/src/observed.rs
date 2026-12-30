@@ -55,13 +55,14 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use angzarr_ports::buffer::{Buffer, Ids, LineFacts, TakeIn, TakenIn};
 use angzarr_ports::metrics::{Metrics, LOAD, OTHER, WRITE};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Begun, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head,
-    Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    RuntimeStore, SignedDuration, Slice, SnapshotStore, Standing, Start, StoreError, StreamRef,
-    Suspended, Suspension, Timestamp, Unavailability, Uuid, Watch, Write, Written,
+    Backlog, Begun, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower,
+    Head, Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore,
+    ReadUnit, RuntimeStore, SignedDuration, Slice, SnapshotStore, Standing, Start, StoreError,
+    StreamRef, Suspended, Suspension, Timestamp, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
@@ -476,6 +477,47 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
 
     async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
         self.asked(OTHER, self.store.discard(id)).await
+    }
+}
+
+impl<S: Buffer> Buffer for Observed<S> {
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        let taken = self.timed(WRITE, self.store.take_in(taking, ids)).await;
+        let landed = match (&taking, &taken) {
+            (TakeIn::Feed(..), Ok(TakenIn::Saved { .. })) => Landed::Work,
+            (_, Ok(TakenIn::Saved { touched, .. })) if !touched.is_empty() => Landed::Work,
+            _ => Landed::Nothing,
+        };
+        self.landed(taken, landed)
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.asked(OTHER, self.store.feed_place(line)).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<LineFacts, StoreError> {
+        let facts = self.store.buffered_facts(line, from, to);
+        self.asked(OTHER, facts).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let open = self.store.open_lines(ingester, after, limit);
+        self.asked(OTHER, open).await
+    }
+
+    async fn buffer_backlog(&self, ingesters: &[&str]) -> Result<Vec<Backlog>, StoreError> {
+        self.asked(OTHER, self.store.buffer_backlog(ingesters))
+            .await
     }
 }
 

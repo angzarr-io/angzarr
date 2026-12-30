@@ -27,7 +27,7 @@
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Store`](crate::Store)'s runtime state,
-//! [`Delete`](crate::Delete), [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`Delete`](crate::Delete), [`Buffer`], [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use coded_diagnostic::code;
 
+use crate::buffer::{Buffer, Ids, LineFacts, TakeIn, TakenIn};
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     Begun, ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
@@ -101,6 +102,8 @@ pub enum At {
     /// A read of the outbox ([`EventStore::open_streams`], [`EventStore::waiting`],
     /// [`EventStore::backlog`]).
     Outbox,
+    /// Facts taken in ([`Buffer::take_in`]).
+    TakeIn,
     /// A look for a command's events ([`EventStore::find_command`]).
     Lookup,
     /// The answer of a snapshot read ([`SnapshotStore::read_snapshot`]), the caller not
@@ -205,6 +208,8 @@ struct Script<S> {
     listings: u32,
     /// Reads of what waits for each handler made.
     backlogs: u32,
+    /// Reads of the outbox made ([`At::Outbox`]).
+    outbox_reads: u32,
     /// What the next reads of the outbox wait for, each.
     held_outbox: VecDeque<BoxFuture<'static, ()>>,
     /// What the next notes of a compensation wait for, each.
@@ -235,6 +240,7 @@ impl<S> Default for Script<S> {
             failing_outbox: 0,
             listings: 0,
             backlogs: 0,
+            outbox_reads: 0,
             held_outbox: VecDeque::new(),
             held_notes: VecDeque::new(),
         }
@@ -242,10 +248,10 @@ impl<S> Default for Script<S> {
 }
 
 /// `written`, once `late` has ended.
-async fn late_after(
-    written: Result<Written, StoreError>,
+async fn late_after<T>(
+    written: Result<T, StoreError>,
     late: Option<crate::BoxFuture<'static, ()>>,
-) -> Result<Written, StoreError> {
+) -> Result<T, StoreError> {
     if let Some(until) = late {
         until.await;
     }
@@ -357,7 +363,8 @@ impl<S> FaultyStore<S> {
         });
     }
 
-    /// The next write is answered once `until` has ended, and lands before: whoever
+    /// The next write, or next call of a [`Buffer`] that takes facts in or says where a
+    /// feed stands, is answered once `until` has ended, and lands before: whoever
     /// is told of a commit may be done with it before its writer goes on.
     pub fn answer_late(&self, until: impl std::future::Future<Output = ()> + Send + 'static) {
         self.script().late = Some(Box::pin(until));
@@ -432,6 +439,13 @@ impl<S> FaultyStore<S> {
     /// `until` has ended.
     pub fn hold_note(&self, until: impl Future<Output = ()> + Send + 'static) {
         self.script().held_notes.push_back(Box::pin(until));
+    }
+
+    /// How often a stream was read, and how often the outbox: which streams have something
+    /// that waits, what waits on one, and how much ([`At::Outbox`]).
+    pub fn reads(&self) -> (u32, u32) {
+        let script = self.script();
+        (script.reads, script.outbox_reads)
     }
 
     /// How often it was asked what waits for each handler ([`EventStore::backlog`]).
@@ -542,6 +556,7 @@ impl<S: EventStore> FaultyStore<S> {
         }
         self.interleave(At::Outbox);
         let mut script = self.script();
+        script.outbox_reads += 1;
         let fails = script.failing_outbox > 0;
         script.failing_outbox = script.failing_outbox.saturating_sub(1);
         match fails {
@@ -586,6 +601,57 @@ impl<S: EventStore> FaultyStore<S> {
             true => Err(unavailable()),
             false => Ok(written),
         }
+    }
+}
+
+/// The store underneath's buffer: what is taken in is refused or its answer lost as a write
+/// is ([`FaultyStore::fail`]), and its reads fail and wait as the outbox's do.
+impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
+    async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
+        self.interleave(At::TakeIn);
+        let late = self.script().late.take();
+        let lost = judged(self.next_fault(), Cover::default(), 0)?;
+        let taken = late_after(self.inner.take_in(taking, ids).await, late).await?;
+        match lost {
+            true => Err(unavailable()),
+            false => Ok(taken),
+        }
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        let late = self.script().late.take();
+        if let Some(error) = self.read_fails() {
+            return Err(error);
+        }
+        late_after(self.inner.feed_place(line).await, late).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<LineFacts, StoreError> {
+        self.interleave(At::Read);
+        if let Some(error) = self.read_fails() {
+            return Err(error);
+        }
+        self.inner.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.outbox_read().await?;
+        self.inner.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(&self, ingesters: &[&str]) -> Result<Vec<crate::Backlog>, StoreError> {
+        self.outbox_read().await?;
+        self.inner.buffer_backlog(ingesters).await
     }
 }
 
@@ -705,6 +771,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
         self.interleave(At::Outbox);
+        self.script().outbox_reads += 1;
         self.inner.waiting(stream, hearer, from, limit).await
     }
 

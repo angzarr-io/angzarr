@@ -19,6 +19,7 @@ impl<T: QueryStatementWriter + Send> SqlStatement for T {}
 pub trait Stored: Send {
     fn text(&self, at: usize) -> Result<String, sqlx::Error>;
     fn bytes(&self, at: usize) -> Result<Vec<u8>, sqlx::Error>;
+    fn bytes_or_none(&self, at: usize) -> Result<Option<Vec<u8>>, sqlx::Error>;
     fn number(&self, at: usize) -> Result<i64, sqlx::Error>;
     fn number_or_none(&self, at: usize) -> Result<Option<i64>, sqlx::Error>;
     /// The name of the column at `at`.
@@ -37,6 +38,9 @@ where
         self.try_get(at)
     }
     fn bytes(&self, at: usize) -> Result<Vec<u8>, sqlx::Error> {
+        self.try_get(at)
+    }
+    fn bytes_or_none(&self, at: usize) -> Result<Option<Vec<u8>>, sqlx::Error> {
         self.try_get(at)
     }
     fn number(&self, at: usize) -> Result<i64, sqlx::Error> {

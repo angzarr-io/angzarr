@@ -104,15 +104,16 @@
 //! ([`Registry::described_projector`]), handed a stream's events in order. A reaction's trigger edge, which
 //! no event records, is the reaction's own causation, for tracing.
 //!
-//! An ingester ([`Registry::described_ingester`], decision 14.173) is
-//! woken by an outside feed, never by these events: [`Ingest::serve`],
-//! a loop the host runs on a task of its own, pulls its records and
-//! records each as an external fact, keyed by the record's own id.
+//! An ingester ([`Registry::described_ingester`], decision 14.224) is
+//! woken by an outside feed, never by these events: its program hands the
+//! records in as facts, each keyed by the record's own id ([`Kernel::ingester`]).
+//! They are saved in its buffer and sent on from there, in the feed's order.
 
 mod aggregate;
 mod answer;
 mod attempts;
 mod book;
+mod buffered;
 mod catalog;
 mod check;
 mod client;
@@ -131,7 +132,7 @@ mod handle;
 mod hatch;
 mod hearers;
 mod ingest;
-mod ingester;
+mod ingesters;
 pub mod local;
 pub mod log;
 pub mod markup;
@@ -160,6 +161,7 @@ mod store;
 mod stream;
 mod suspension;
 mod sync;
+mod taken_by_none;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod trace_steps;
@@ -275,8 +277,7 @@ pub use angzarr_router;
 /// written by hand implements ([`GeneratedDescriptors`]'s module has an
 /// example). Their messages are in [`angzarr_router::cpb`].
 pub use angzarr_router::cpb::{
-    CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
-    UpcasterService,
+    CommandHandlerService, PolicyService, ProjectorService, ReactorService, UpcasterService,
 };
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
 /// sequence and its metadata, what [`Aggregate::apply`] is given.
@@ -310,7 +311,6 @@ pub use handle::{
     DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
-pub use ingester::{Ingest, Ingesting};
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
@@ -394,6 +394,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.push(Box::new(markup::AnswerUnwritten {
         at: "src/default_wallet.rs:12",
+    }));
+    samples.push(Box::new(ingest::OutcomesUntold {
+        facts: 1,
+        outcomes: 0,
     }));
     samples.push(Box::new(ingest::UnreadablePosition {
         feed: "account-1".to_string(),
@@ -569,12 +573,6 @@ fn kernel_samples() -> Vec<KernelError> {
         KernelError::SyncProjectorNotSubscribed {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),
-        },
-        KernelError::PositionUnanswered {
-            ingester: "payments".to_string(),
-            cause: Report::of(&PayloadError::UnknownType {
-                type_url: "/toy.v9.Bonus".to_string(),
-            }),
         },
     ]
 }

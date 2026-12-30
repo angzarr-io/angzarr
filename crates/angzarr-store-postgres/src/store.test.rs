@@ -1,7 +1,7 @@
 //! What a write waits for before it reads. What needs a server is tests/it's.
 
 use angzarr_ports::contract::{fails, main_stream, page};
-use angzarr_ports::{Append, Mark, SignedDuration, Write};
+use angzarr_ports::{Append, Mark, Pending, SignedDuration, Write};
 
 use super::{millis, named, stream_name, Locks};
 
@@ -37,6 +37,7 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
         marks: &marks,
         failure: Some(failure.failed()),
         owner: "h",
+        pending: Pending::Outbox,
         trace: None,
     };
     let position = |stream| named("angzarr position", "h", stream);

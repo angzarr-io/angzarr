@@ -69,13 +69,23 @@ fn accepted_sync(synced: HandledSync, cover: Option<Cover>) -> AcceptedSync {
     }
 }
 
-/// What `call` answers by `deadline`, on `time`. A call that is given up has
-/// written nothing, or its write is finished without it (`crate::door`): sent
-/// again under the same id, it is one all the same.
+/// What `call` answers by `deadline`, on `time` ([`by`]).
 async fn within<T>(
     time: &dyn Time,
     deadline: Deadline,
     call: impl Future<Output = Result<T, Failure<Infallible>>>,
+) -> Result<T, CodedError> {
+    let call = async { call.await.map_err(|failure| failed(&failure)) };
+    by(time, deadline, call).await
+}
+
+/// What `call` answers by `deadline`, on `time`. A call that is given up has
+/// written nothing, or its write is finished without it (`crate::door`): sent
+/// again under the same id, it is one all the same.
+pub(crate) async fn by<T>(
+    time: &dyn Time,
+    deadline: Deadline,
+    call: impl Future<Output = Result<T, CodedError>>,
 ) -> Result<T, CodedError> {
     let timed = deadline
         .span()
@@ -88,11 +98,11 @@ async fn within<T>(
         });
     let mut call = std::pin::pin!(call);
     let Some((mut timer, fell)) = timed else {
-        return call.await.map_err(|failure| failed(&failure));
+        return call.await;
     };
     std::future::poll_fn(|cx| {
         if let Poll::Ready(answer) = call.as_mut().poll(cx) {
-            return Poll::Ready(answer.map_err(|failure| failed(&failure)));
+            return Poll::Ready(answer);
         }
         (timer.as_mut().poll(cx)).map(|()| Err(CodedError::deadline_passed(fell)))
     })

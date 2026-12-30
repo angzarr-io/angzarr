@@ -124,6 +124,11 @@ impl Desk {
         (self.script.lock().unwrap()).insert(format!("{stream:?}"), script);
     }
 
+    /// What reached any stream, in order.
+    pub(super) fn all_reached(&self) -> Vec<Reached> {
+        self.reached.lock().unwrap().clone()
+    }
+
     /// What reached `stream`, each time it did.
     pub(super) fn reached(&self, stream: &Cover) -> Vec<Reached> {
         let reached = self.reached.lock().unwrap();
@@ -740,6 +745,7 @@ impl World {
     where
         S: crate::Store
             + angzarr_ports::DeadLetterStore
+            + angzarr_ports::buffer::Buffer
             + angzarr_ports::Delete
             + crate::CommitNotify
             + 'static,
@@ -1246,6 +1252,7 @@ where
     S: crate::Store
         + angzarr_ports::Delete
         + angzarr_ports::DeadLetterStore
+        + angzarr_ports::buffer::Buffer
         + crate::CommitNotify
         + crate::ListStreams
         + crate::Processed

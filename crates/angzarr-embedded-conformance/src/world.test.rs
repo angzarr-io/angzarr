@@ -1034,6 +1034,7 @@ impl Coordinator {
         if let Some(source) = &self.apps.source {
             source.register(&mut registry);
         }
+        self.apps.ingesting.register(&mut registry);
         self.apps.objects.register(&mut registry);
         if let Some(listed) = &self.apps.listed {
             listed.register(&mut registry);
@@ -1235,6 +1236,7 @@ impl Coordinator {
         S: angzarr_embedded::Store
             + angzarr_embedded::Delete
             + angzarr_embedded::DeadLetterStore
+            + angzarr_embedded::angzarr_ports::buffer::Buffer
             + angzarr_embedded::CommitNotify
             + Clone
             + 'static,

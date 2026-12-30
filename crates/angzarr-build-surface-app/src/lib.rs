@@ -11,11 +11,12 @@ angzarr_embedded::include_generated!();
 
 /// The bank that the ingester reads: outside, played in memory.
 pub mod bank;
+/// The ingester: a program of its author's own.
+pub mod bank_feed;
 /// The carrier that the reactors book with: outside, played in memory.
 pub mod carrier;
 pub mod default_alarm_policy;
 pub mod default_balances;
-pub mod default_bank_feed;
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
 pub mod default_label_printer;
@@ -56,7 +57,8 @@ pub fn components() -> Components {
 
 /// The application's registration: the generated components, then the
 /// tally, written by hand, by its proto name, its declarations its
-/// generated descriptor's.
+/// generated descriptor's; and the bank feed, by its descriptor alone, whose program
+/// hands in to this application.
 pub fn register_all(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
@@ -66,6 +68,7 @@ pub fn register_all(
         angzarr_embedded::Upcaster::new("tally-upcaster", "tally"),
         tally::handlers,
     )?;
+    registry.described_ingester(descriptors::DESCRIPTORS.descriptor("bank-feed")?)?;
     Ok(())
 }
 

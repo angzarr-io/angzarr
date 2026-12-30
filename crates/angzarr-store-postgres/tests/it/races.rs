@@ -38,6 +38,8 @@ impl Held {
                  CREATE CONSTRAINT TRIGGER held_positions AFTER INSERT OR UPDATE ON positions \
                  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold(); \
                  CREATE CONSTRAINT TRIGGER held_dead_letters AFTER INSERT ON dead_letters \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold(); \
+                 CREATE CONSTRAINT TRIGGER held_feeds AFTER INSERT OR UPDATE ON feeds \
                  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold();",
             )
             .await;
@@ -348,6 +350,79 @@ async fn two_appends_at_one_length_land_one() {
     assert_eq!(read.expect("reads").pages, [page(0, 1)]);
 }
 
+/// C-2513. Two copies of an ingester hand in at one place: one's facts land, and the other
+/// is told where the feed stands, its facts nowhere, whether or not the feed had a row to
+/// wait for.
+#[tokio::test]
+async fn two_copies_that_hand_in_at_one_place_land_one() {
+    use crate::buffer::{hands_in, stands};
+    use angzarr_ports::buffer::TakenIn;
+    let mut held = Held::new().await;
+    for (from, through, waits) in [(None, "p1", 2), (Some("p1"), "p2", 4)] {
+        let hand = |n| move |store| async move { hands_in(&store, n, (from, through)).await };
+        let (first, second) = held.race(hand(2), hand(1)).await;
+        assert!(matches!(first, Ok(TakenIn::Saved { .. })), "{first:?}");
+        let Ok(TakenIn::Moved { stands: at }) = second else {
+            panic!("it is told: {second:?}");
+        };
+        assert_eq!(at.as_deref(), Some(through.as_bytes()));
+        let left = stands(&held.database.open().await).await;
+        let waits = (0..waits).collect();
+        assert_eq!(left, (Some(through.to_string()), waits, 0));
+    }
+}
+
+/// C-2591. A webhook's sender waits too long and sends again, to another copy, while the
+/// first is held in its commit: the second waits for it, and is told that the fact is known.
+/// The lines are two, as for two streams, or the line's own row would make them take turns.
+#[tokio::test]
+async fn two_copies_that_hand_in_one_fact_take_it_in_once() {
+    use crate::buffer::{outcomes, tells};
+    use angzarr_ports::angzarr_proto::v1::DeliveryOutcome::{Applied, Duplicate};
+    let mut held = Held::new().await;
+    let hand = |line, facts: [u8; 2]| move |store| async move { tells(&store, line, facts).await };
+    let (first, second) = held.race(hand(1, [1, 2]), hand(2, [3, 2])).await;
+    assert_eq!(outcomes(first), [Applied, Applied]);
+    assert_eq!(outcomes(second), [Applied, Duplicate]);
+}
+
+/// Why: two calls that name the same facts, or the same lines, in opposite orders wait for
+/// each other for ever if each takes them as it names them: the server ends one, and its
+/// source is told of a fault that there is none of. Both are held before the middle one of
+/// three, where each would have taken its own first and not yet the other's.
+#[tokio::test]
+async fn calls_that_name_the_same_in_opposite_orders_do_not_wait_for_each_other() {
+    use crate::buffer::{outcomes, tells_lines};
+    use angzarr_ports::angzarr_proto::v1::DeliveryOutcome::{Applied, Duplicate};
+    let mut held = Held::new().await;
+    held.database
+        .run(
+            "CREATE FUNCTION hold_row() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN PERFORM pg_advisory_xact_lock_shared(1); RETURN NEW; END $$; \
+             CREATE TRIGGER held_middle BEFORE INSERT ON seen_facts FOR EACH ROW \
+             WHEN (get_byte(NEW.fact_id, 0) = 2) EXECUTE FUNCTION hold_row(); \
+             CREATE TRIGGER held_middle BEFORE INSERT ON feeds FOR EACH ROW \
+             WHEN (get_byte(NEW.root, 0) = 2) EXECUTE FUNCTION hold_row();",
+        )
+        .await;
+    let facts = |of| move |store| async move { tells_lines(&store, of).await };
+    let (first, second) = held
+        .race(facts([(4, [1, 2, 3])]), facts([(5, [3, 2, 1])]))
+        .await;
+    assert_eq!(outcomes(first), [Applied; 3]);
+    assert_eq!(outcomes(second), [Duplicate; 3]);
+
+    let lines = |of| move |store| async move { tells_lines(&store, of).await };
+    let (first, second) = held
+        .race(
+            lines([(1, [11]), (2, [12]), (3, [13])]),
+            lines([(3, [23]), (2, [22]), (1, [21])]),
+        )
+        .await;
+    assert_eq!(outcomes(first), [Applied; 3]);
+    assert_eq!(outcomes(second), [Applied; 3]);
+}
+
 /// Two instances of one handler finish one event: one moves the position, and the
 /// other is refused, naming where it is, whether or not the position had a row to
 /// wait for.
@@ -552,7 +627,7 @@ async fn a_write_behind_a_newer_releases_migration_is_refused() {
     held.waiting(1).await;
     sqlx::raw_sql(
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-         VALUES (6, 'later', true, '\\x00', 0); COMMIT",
+         VALUES (7, 'later', true, '\\x00', 0); COMMIT",
     )
     .execute(&mut newer)
     .await

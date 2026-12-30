@@ -487,6 +487,45 @@ impl Delete for Yielding {
     }
 }
 
+impl angzarr_embedded::angzarr_ports::buffer::Buffer for Yielding {
+    async fn take_in(
+        &self,
+        taking: angzarr_embedded::angzarr_ports::buffer::TakeIn<'_>,
+        ids: angzarr_embedded::angzarr_ports::buffer::Ids,
+    ) -> Result<angzarr_embedded::angzarr_ports::buffer::TakenIn, StoreError> {
+        self.store.take_in(taking, ids).await
+    }
+
+    async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.feed_place(line).await
+    }
+
+    async fn buffered_facts(
+        &self,
+        line: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_embedded::angzarr_ports::buffer::LineFacts, StoreError> {
+        self.store.buffered_facts(line, from, to).await
+    }
+
+    async fn open_lines(
+        &self,
+        ingester: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_lines(ingester, after, limit).await
+    }
+
+    async fn buffer_backlog(
+        &self,
+        ingesters: &[&str],
+    ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+        self.store.buffer_backlog(ingesters).await
+    }
+}
+
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
@@ -754,7 +793,12 @@ fn ends_the_call(w: &mut Coordinator) {
 /// runtime that this is called on.
 pub(crate) fn started<S>(kernel: &angzarr_embedded::Kernel, store: &Arc<S>) -> EventHandlers
 where
-    S: angzarr_embedded::Store + Delete + DeadLetterStore + CommitNotify + 'static,
+    S: angzarr_embedded::Store
+        + Delete
+        + DeadLetterStore
+        + angzarr_embedded::angzarr_ports::buffer::Buffer
+        + CommitNotify
+        + 'static,
 {
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),
@@ -903,7 +947,8 @@ fn reports_failed(w: &Coordinator, order: &str, at: u64) {
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
     let status = crate::tests::answer::status(&status);
-    if let Some(error) = w.dlq.refused() {
+    let refused = w.apps.ingesting.refused().or(w.dlq.refused());
+    if let Some(error) = refused {
         assert_eq!((error.code, &*error.key), (status, &*reason));
         return;
     }

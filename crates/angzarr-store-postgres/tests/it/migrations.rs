@@ -18,7 +18,7 @@ async fn an_open_with_a_migration_pending_is_refused_and_changes_nothing() {
     let connections = database.connections(2).await;
     let refused = PostgresStore::open(connections.clone(), Settings::default()).await;
     assert!(
-        matches!(refused, Err(StoreError::MigrationsPending { pending: 5 })),
+        matches!(refused, Err(StoreError::MigrationsPending { pending: 6 })),
         "refused, naming how many are pending"
     );
     let schema = PostgresSchema::new(connections.clone());
@@ -29,7 +29,7 @@ async fn an_open_with_a_migration_pending_is_refused_and_changes_nothing() {
     let applied = schema.run().await.expect("the run applies the set");
     assert_eq!(
         applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5]
+        [1, 2, 3, 4, 5, 6]
     );
     PostgresStore::open(connections, Settings::default())
         .await
@@ -53,7 +53,7 @@ async fn migrators_racing_apply_the_set_once() {
     for run in runs {
         applied += run.await.expect("joined").expect("each run succeeds").len();
     }
-    assert_eq!(applied, 5, "each migration applied once");
+    assert_eq!(applied, 6, "each migration applied once");
 }
 
 /// A database a newer build migrated is refused at open, never written
@@ -65,7 +65,7 @@ async fn a_database_newer_than_the_build_is_refused() {
         .run(
             "INSERT INTO _sqlx_migrations \
              (version, description, success, checksum, execution_time) \
-             VALUES (6, 'later', true, '\\x00', 0)",
+             VALUES (7, 'later', true, '\\x00', 0)",
         )
         .await;
     let refused = PostgresStore::open(database.connections(1).await, Settings::default()).await;
@@ -73,8 +73,8 @@ async fn a_database_newer_than_the_build_is_refused() {
         matches!(
             refused,
             Err(StoreError::NewerThanBuild {
-                applied: 6,
-                build: 5
+                applied: 7,
+                build: 6
             })
         ),
         "refused as newer"
@@ -89,9 +89,9 @@ async fn an_undo_is_refused_as_irreversible() {
     let schema = PostgresSchema::new(database.connections(1).await);
     assert!(matches!(
         schema.undo_to(0).await,
-        Err(StoreError::MigrationIrreversible { version: 5 })
+        Err(StoreError::MigrationIrreversible { version: 6 })
     ));
-    assert_eq!(schema.applied().await.expect("reads").len(), 5);
+    assert_eq!(schema.applied().await.expect("reads").len(), 6);
 }
 
 /// A dead letter's id is never given to another, one that is gone included: who
@@ -150,7 +150,7 @@ async fn migrators_racing_take_turns_under_any_default_isolation() {
     for run in runs {
         applied += run.await.expect("joined").expect("each run succeeds").len();
     }
-    assert_eq!(applied, 5);
+    assert_eq!(applied, 6);
 }
 
 /// The columns of a dead letter as every release before 0003 kept it, but for its id's.
@@ -229,7 +229,7 @@ async fn with_letters_of_each_kind() -> (Database, Vec<Letter>) {
 async fn an_upgrade_keeps_each_dead_letter_and_gives_no_id_again() {
     let (database, letters) = with_letters_of_each_kind().await;
     let schema = PostgresSchema::new(database.connections(1).await);
-    assert_eq!(schema.run().await.expect("the upgrade").len(), 3);
+    assert_eq!(schema.run().await.expect("the upgrade").len(), 4);
     let store = database.open().await;
     assert_eq!(every_letter(&store).await, letters);
     put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1, 1))

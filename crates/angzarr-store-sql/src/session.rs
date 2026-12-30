@@ -11,15 +11,15 @@ use angzarr_ports::import::ImportPlan;
 use angzarr_ports::outbox::{self, Backlog, Entries};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    Append, Begun, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey,
+    Append, Begun, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, Pending, PositionKey,
     SignedDuration, Slice, Standing, Start, Started, StoreError, StoredInstant as _, StreamRef,
     Suspended, Suspension, Timestamp, Uuid, Waiting, Write, Written,
 };
 
 use crate::error::{bad_column, RowError};
-use crate::schema::Outbox;
+use crate::schema::{BufferedFacts, EntryTable, Outbox};
 use crate::statements::StoredKey;
-use crate::{rows, statements, Dialect, SqlRunner, SqlStatement, Stored};
+use crate::{buffer, rows, statements, Dialect, SqlRunner, SqlStatement, Stored};
 
 /// The value that `read` finds in `row`'s column `at`; one of a type that the
 /// store does not write there is damage, naming the column.
@@ -78,7 +78,7 @@ fn at<'k>(handler: &'k str, stream: StreamRef<'k>) -> PositionKey<'k> {
 
 /// How many pages one insert statement takes: each binds up to ten
 /// values, well under either database's limit on a statement's variables.
-const INSERT_CHUNK: usize = 256;
+pub(crate) const INSERT_CHUNK: usize = 256;
 
 /// How many selects one statement joins: SQLite takes no more than 500.
 const UNION: usize = 256;
@@ -505,8 +505,8 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// What `write` does to the outbox ([`outbox::step`]), and what then waits on the
-    /// stream it wrote. What goes is of its owner alone, by key: no other hearer's write
+    /// What `write` does to the outbox ([`outbox::step`]), or to the buffer where its owner's
+    /// entries are there ([`Pending`]), and what then waits on the stream it wrote. What goes is of its owner alone, by key: no other hearer's write
     /// waits for it.
     fn keep_outbox(
         &mut self,
@@ -515,8 +515,11 @@ pub trait Session: SqlRunner {
         async move {
             let step = outbox::step(write);
             for gone in &step.gone {
-                self.execute(statements::remove_entries::<Outbox>(gone))
-                    .await?;
+                let remove = match write.pending {
+                    Pending::Outbox => statements::remove_entries::<Outbox>(gone),
+                    Pending::Buffer => statements::remove_entries::<BufferedFacts>(gone),
+                };
+                self.execute(remove).await?;
             }
             let Some(events) = write.events else {
                 return Ok(Vec::new());
@@ -591,15 +594,15 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The streams on which something waits for `hearer`: one statement.
-    fn open_streams(
+    /// The streams on which something in `T` waits for `hearer`: one statement.
+    fn open_streams<T: EntryTable>(
         &mut self,
         hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + Send {
         async move {
-            let rows = self.rows(statements::open_streams::<Outbox>(hearer, after, limit));
+            let rows = self.rows(statements::open_streams::<T>(hearer, after, limit));
             let rows = rows.await?;
             let open = |row: &Self::Row| {
                 let (_, stream) = stored_stream(row)?;
@@ -609,15 +612,15 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// What each of `hearers` has yet to do: one statement.
-    fn backlog(
+    /// What each of `hearers` has yet to do of what is in `T`: one statement.
+    fn backlog<T: EntryTable>(
         &mut self,
         hearers: &[&str],
     ) -> impl Future<Output = Result<Vec<Backlog>, StoreError>> + Send {
         async move {
             let rows = match hearers {
                 [] => Vec::new(),
-                hearers => self.rows(statements::backlog::<Outbox>(hearers)).await?,
+                hearers => self.rows(statements::backlog::<T>(hearers)).await?,
             };
             let mut found: BTreeMap<String, Backlog> = BTreeMap::new();
             for row in &rows {
@@ -761,9 +764,19 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The dead letter `id` removed, if it is there.
+    /// The dead letter `id` removed, if it is there, and an ingester's fact in it known no
+    /// more.
     fn discard(&mut self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        async move { Ok(self.execute(statements::delete_letter(id)).await? > 0) }
+        async move {
+            let rows = self.rows(statements::delete_letter(id)).await?;
+            let Some(gone) = rows.first() else {
+                return Ok(false);
+            };
+            let handler = gone.text(0).map_err(Self::Dialect::unavailable)?;
+            let event = gone.bytes(1).map_err(Self::Dialect::unavailable)?;
+            buffer::forget(self, &handler, &event).await?;
+            Ok(true)
+        }
     }
 
     /// `suspended` put in place, unless it is already.
@@ -939,8 +952,10 @@ pub trait Session: SqlRunner {
                     sequence: stored_position::<Self::Dialect>(row, 4)?,
                 })
             })?;
+            buffer::export(self, &mut gathered).await?;
             let held = self.suspensions(statements::export_suspensions()).await?;
             let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
+            rows.extend(buffer::export_seen(self).await?);
             rows.extend(held.into_iter().map(ExportRow::Suspension));
             Ok(rows)
         }
@@ -950,7 +965,7 @@ pub trait Session: SqlRunner {
     /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
     /// streams' pages under the bulk-load mark, each stream
     /// touched once; then its snapshots, positions, dead
-    /// letters, entries in the outbox and suspensions.
+    /// letters, entries in the outbox, ingesters' lines and suspensions.
     fn land_import(
         &mut self,
         plan: &ImportPlan,
@@ -987,6 +1002,7 @@ pub trait Session: SqlRunner {
                 let entries: Result<Vec<_>, _> = entries.iter().map(|one| one.of()).collect();
                 self.add_entries(&entries?).await?;
             }
+            buffer::import(self, plan).await?;
             for suspended in &plan.suspensions {
                 self.suspend(suspended).await?;
             }
@@ -1119,14 +1135,15 @@ fn stored_snapshot(stream: StreamRef<'_>, row: &impl Stored) -> Result<Snapshot,
 
 /// Each stream's export rows, gathered table by table: a stream's pages
 /// first, then its snapshot, its positions, its
-/// dead letters and its entries in the outbox, as the tables are read in that order.
+/// dead letters, its entries in the outbox and its row and facts of an ingester's, as the
+/// tables are read in that order.
 #[derive(Default)]
-struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
+pub(crate) struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
 
 impl Gathered {
     /// Add one row of each of `rows`, its stream from its first columns
     /// and the rest made by `make`.
-    fn add<R: Stored>(
+    pub(crate) fn add<R: Stored>(
         &mut self,
         rows: Vec<R>,
         mut make: impl FnMut(Cover, &R) -> Result<ExportRow, StoreError>,
