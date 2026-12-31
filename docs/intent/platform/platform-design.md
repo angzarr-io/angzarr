@@ -65,7 +65,19 @@ Whatever is needed and missing stops the start, but for a key store; what is opt
 One host can give both, and so can a Kubernetes cluster. A service that freezes a process between calls, as Lambda does unless its instances are managed, gives neither, so a coordinator cannot run there as designed. A Cloud Run service can be kept running, and is told ten seconds before a stop. **Business logic** needs less: it only answers gRPC calls, so it can run wherever those reach it. Running coordinators on a platform that stops them between calls is `[open]`, and nothing is designed for it.
 
 ## One process, or many
-**Each component has a coordinator of its own, always.** In one program the coordinators share a process and nothing else: each has its own tasks, and calls another only by its gRPC service, without the network ([location transparency](../../prior-art.md#location-transparency)). So a component that hangs or is away holds up only the streams it was working on, and whoever waits for its answer. A crash of the program stops them all. Logic that hangs inside the program is given up on at its limit. If it only waits, it is ended there. If it blocks its thread, it cannot be ended: it keeps the thread, and nothing more of its stream is given to the logic until it ends. Commands of one stream that were under way together can each keep one, and many such streams can take them all. What may hang belongs in a child.
+**Each component has a coordinator of its own, always.** In one program the coordinators share a process and nothing else: each has its own tasks, and calls another only by its gRPC service, without the network ([location transparency](../../prior-art.md#location-transparency)). So a component that hangs or is away holds up only the streams it was working on, and whoever waits for its answer. Logic that hangs inside the program is given up on at its limit. If it only waits, it is ended there. If it blocks its thread, it cannot be ended: it keeps the thread, and nothing more of its stream is given to the logic until it ends. Commands of one stream that were under way together can each keep one, and many such streams can take them all. What may hang belongs in a child.
+
+**angzarr stays up when a component goes down**, in each form by another means:
+
+| Form | What a crash of the business logic ends | How it comes back |
+|---|---|---|
+| Pods | Its own program. The coordinator is another program, and runs on. | Kubernetes starts that container again, and no other |
+| One application with children | That child. The application and its other components run on. | The application launches the child again, at once if it ended by itself; one that stays unhealthy is so far given up after three starts, with an alert (Decisions) |
+| All in one program | The one call: a panic is caught, and is that call's failure. | There is nothing to start again |
+
+In the last form nothing stands between the logic and angzarr. Logic that ends the whole program ends every component in it, and so does any panic where the application's own Cargo profile says `panic = "abort"`. The event that did it is given again at each start, with no dead letter, until a corrected release.
+
+**What does not go on meanwhile** is what depends on that component's answer. Commands and facts to an aggregate that is away are answered UNAVAILABLE, and may be sent again. An event waits if its handler is away, or the target of its message, and so do the later events of its stream; no try is counted for that time, and it goes on by itself afterwards. An event that crashes the logic each time is no outage: the coordinator, where it is not in the program that ended, keeps the count while the logic is away, and after the few tries the event is a dead letter (Bus).
 
 **Any language** (Rust now, the others *(planned)*). One application may mix Rust components inside the program with children in any language, which are sent bytes. The logic cannot tell the difference.
 

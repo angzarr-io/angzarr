@@ -2,7 +2,9 @@
 
 angzarr inside your application's own process: one program, its events in memory
 or in SQLite, and no server to deploy. "Embedded" means embedded in your
-application, not firmware. What it promises is in the
+application, not firmware. When a part of your code panics, or a part in a child process
+ends, the rest goes on; only logic that ends the whole program, as every panic does
+under `panic = "abort"`, stops it all. What it promises is in the
 [high-level design](../high-level-design.md) and
 [Platform](../intent/platform/platform-design.md); this page is a map of the
 crates.

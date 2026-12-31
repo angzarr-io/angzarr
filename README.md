@@ -4,7 +4,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 
 ## What It Is
 
-You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
+You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs. When a part of your code goes down, angzarr stays up: the other parts go on, whoever sends that part a command is told to try again, and events for it wait until it is back ([where this ends](docs/intent/platform/platform-design.md#one-process-or-many)).
 
 - **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
