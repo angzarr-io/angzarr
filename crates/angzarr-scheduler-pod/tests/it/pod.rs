@@ -15,6 +15,8 @@ use angzarr_scheduler::scheduler_of;
 use angzarr_store_postgres::sqlx;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
+use tracing::Dispatch;
+use tracing::dispatcher::with_default;
 
 use crate::ports::free;
 use crate::program::{Lines, Program, channel, health, until};
@@ -214,21 +216,28 @@ impl Place {
     /// A copy here on `time`, whose aggregates are `shop`'s, once it is ready. It ends
     /// with what is returned, as a program that is killed: nothing in it is told.
     pub async fn on_time(&self, shop: &Shop, time: Arc<dyn Time>) -> Copy {
+        let copy = self.told_to(Dispatch::none(), shop, time);
+        self.is_ready().await;
+        copy
+    }
+
+    /// The same, not waited for, whose main thread tells `hears` what it says.
+    pub fn told_to(&self, hears: Dispatch, shop: &Shop, time: Arc<dyn Time>) -> Copy {
         let told = self.finding(shop);
         let (alive, killed) = oneshot::channel::<()>();
         std::thread::spawn(move || {
             let runtime = Runtime::new().expect("a runtime");
             let program = angzarr_scheduler_pod::program();
-            let ended = runtime.block_on(async {
+            let ends = async {
                 tokio::select! {
                     ended = program.run(&told, None, time) => Some(ended),
                     _ = killed => None,
                 }
-            });
+            };
+            let ended = with_default(&hears, || runtime.block_on(ends));
             runtime.shutdown_background();
             assert!(ended.is_none(), "it ends: {ended:?}");
         });
-        self.is_ready().await;
         Copy(alive)
     }
 
@@ -256,13 +265,16 @@ impl Place {
         told
     }
 
-    async fn is_ready(&self) {
+    pub async fn is_ready(&self) {
         until("the scheduler is ready", async || {
-            health(self.management, "angzarr-readiness")
-                .await?
-                .then_some(())
+            self.says_ready().await.then_some(())
         })
         .await;
+    }
+
+    /// Whether the copy here says that it is ready.
+    pub async fn says_ready(&self) -> bool {
+        health(self.management, "angzarr-readiness").await == Some(true)
     }
 
     /// The alarm `name` of the payment, set for `at`, by a client.
