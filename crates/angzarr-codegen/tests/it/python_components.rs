@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, complete,
-    refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
+    UseError, complete, refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -953,7 +953,7 @@ fn test_a_projectors_input_aggregate_is_its_one_source() {
 }
 
 /// A map of an enum converts each value through the enum, a map of a
-/// scalar as it is; a well-known type is never a plain type of the aggregate.
+/// scalar as it is.
 #[test]
 fn test_a_map_converts_each_value_by_its_kind() {
     let files = till();
@@ -972,7 +972,38 @@ fn test_a_map_converts_each_value_by_its_kind() {
         domain.contains("    drawers: dict[str, Drawer] = field(default_factory=dict)\n"),
         "{domain}"
     );
-    assert!(!domain.contains("class Timestamp"), "{domain}");
+}
+
+/// Why: a field whose type has no form in Python yet, a time first of all, was written as
+/// a name that nothing defines, and the scaffold said that it was done. It is refused,
+/// whatever holds it, and the author is told which field it is; and so are two types
+/// that would be one class, of which the second replaced the first in silence.
+#[test]
+fn test_a_type_that_has_no_form_in_python_is_refused_by_its_field() {
+    const FILE: &str = "pytypes/v1/unwritten.proto";
+    let set = descriptors(&[FILE]);
+    let refused = |name: &str| scaffold_python(&set, &[FILE], &app(name)).unwrap_err();
+    let unwritten = |message: &str, field: &str, type_name: &str| {
+        CodegenError::Use(UseError::PythonTypeUnwritten {
+            message: format!("pytypes.v1.{message}"),
+            field: field.to_string(),
+            type_name: format!("google.protobuf.{type_name}"),
+        })
+    };
+    let time = unwritten("Reading", "taken_at", "Timestamp");
+    assert_eq!(refused("kettle"), time);
+    let map = unwritten("Bake", "steps", "Duration");
+    assert_eq!(refused("oven"), map);
+    let choice = unwritten("Seared", "nothing", "NullValue");
+    assert_eq!(refused("grill"), choice);
+    let taken = CodegenError::Proto(ProtoError::NameTaken {
+        name: "StackRow".to_string(),
+        first: "pytypes.v1.Stack.Row".to_string(),
+        second: "pytypes.v1.StackRow".to_string(),
+    });
+    assert_eq!(refused("rack"), taken);
+    let protos = angzarr_codegen::python_protos(&set, &[FILE], &app("oven"));
+    assert_eq!(protos, Err(map));
 }
 
 /// A policy whose target takes facts only sends those facts, each as a

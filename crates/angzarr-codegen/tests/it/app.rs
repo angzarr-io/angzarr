@@ -14,8 +14,8 @@ use crate::common;
 
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
-    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, app,
-    child_components, in_process_components, lint_app, remote_aggregates,
+    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile,
+    UseError, app, child_components, in_process_components, lint_app, remote_aggregates,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
@@ -34,6 +34,7 @@ const BLACKJACK: &[&str] = &[
 /// other component of it is judged against.
 const TABLE_AND_PLAYER: &[&str] = &[BLACKJACK[0], BLACKJACK[1], BLACKJACK[2]];
 const SHOP: &[&str] = &["shop/v1/shop.proto"];
+const BARE: &[&str] = &["bare/v1/bare.proto"];
 
 fn seed(name: &str) -> AppSeed {
     AppSeed {
@@ -160,11 +161,13 @@ fn a_driver_and_a_main_name_the_client_that_a_command_is_sent_by() {
 /// that has one already.
 #[test]
 fn an_application_that_needs_a_config_or_has_one_gets_the_form_with_it() {
+    let python = AppSeed {
+        languages: vec![("bare".to_string(), "python".to_string())],
+        ..seed("bare")
+    };
+    let files = app(&descriptors(BARE), BARE, &python, None, None, false).unwrap();
+    assert_eq!(paths(&files), CONFIGURED);
     let seeds = [
-        AppSeed {
-            languages: vec![("carts".to_string(), "python".to_string())],
-            ..seed("shop")
-        },
         AppSeed {
             expose: vec![("carts".to_string(), Exposure::Loopback)],
             ..seed("shop")
@@ -661,14 +664,31 @@ fn the_types_and_the_components_are_a_librarys_which_the_main_uses() {
     assert_eq!(used(&seed("shop"), Some(&named)), of("till"));
 }
 
-/// Why: where every component is a child process's, the program still starts them.
+/// Why: a part that no Python project can serve was found out only once the application
+/// was written around it. The cart's state holds a time, which has no form in Python yet.
 #[test]
-fn a_main_without_a_component_of_its_own_takes_only_components() {
+fn a_seed_with_a_part_in_python_that_cannot_be_written_is_refused() {
     let seeded = AppSeed {
         languages: vec![("carts".to_string(), "python".to_string())],
         ..seed("shop")
     };
-    let files = app(&descriptors(SHOP), SHOP, &seeded, None, None, false).unwrap();
+    let refused = app(&descriptors(SHOP), SHOP, &seeded, None, None, false);
+    let unwritten = UseError::PythonTypeUnwritten {
+        message: "shop.v1.CartState".to_string(),
+        field: "opened_at".to_string(),
+        type_name: "google.protobuf.Timestamp".to_string(),
+    };
+    assert_eq!(refused, Err(CodegenError::Use(unwritten)));
+}
+
+/// Why: where every component is a child process's, the program still starts them.
+#[test]
+fn a_main_without_a_component_of_its_own_takes_only_components() {
+    let seeded = AppSeed {
+        languages: vec![("bare".to_string(), "python".to_string())],
+        ..seed("shop")
+    };
+    let files = app(&descriptors(BARE), BARE, &seeded, None, None, false).unwrap();
     let main = &file(&files, "src/main.rs").source;
     assert!(
         main.contains("\nuse shop::Components;\n\nmod driver;\n"),

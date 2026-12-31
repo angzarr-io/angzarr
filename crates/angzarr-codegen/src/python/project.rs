@@ -13,7 +13,7 @@ use super::layout::{head, wrap};
 use super::logic::logic_name;
 use super::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, ProtoInput, PythonApp,
-    Unit, capital, module_dir, roots,
+    Unit, capital, is_foreign, module_dir, roots,
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
@@ -230,9 +230,7 @@ pub(super) fn proto_paths(units: &[Unit]) -> BTreeSet<String> {
         .map(|m| m.parent_file())
         .collect();
     while let Some(file) = reached.pop() {
-        let package = file.package_name();
-        let ours = !FRAMEWORK_PACKAGES.contains(&package) && !package.starts_with("google.");
-        if ours && files.insert(file.name().to_string()) {
+        if !is_foreign(file.package_name()) && files.insert(file.name().to_string()) {
             reached.extend(file.dependencies());
         }
     }

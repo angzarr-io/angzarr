@@ -425,6 +425,31 @@ fn an_application_with_a_part_in_python_is_written_with_its_project() {
     assert_eq!(disk::read(&logic), mine);
 }
 
+/// Why: a time has no form in Python yet. The author is told so, by the field, and finds
+/// no half of a project, whichever command he wrote it by.
+#[test]
+fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
+    let dir = TestDir::new("angzarr-cli-python-types");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    let include = fixtures.display().to_string();
+    for command in [
+        "scaffold python --component kettle",
+        "scaffold app --lang rust --lang kettle=python",
+    ] {
+        let line = command
+            .split(' ')
+            .chain(["--format", "text", "--dir", "made", "-I"]);
+        let line: Vec<&str> = line
+            .chain([&*include, "pytypes/v1/unwritten.proto"])
+            .collect();
+        let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+        assert_eq!(exit, Some(48), "{err}");
+        let told = "the field taken_at of pytypes.v1.Reading is a google.protobuf.Timestamp";
+        assert!(err.contains(told), "{err}");
+        assert!(!dir.path().join("made").exists(), "{command}");
+    }
+}
+
 /// Why: the config is the author's, who moves a project where he wants it: a second one
 /// at the first place would be launched by nothing, and edited by somebody for nothing.
 #[test]

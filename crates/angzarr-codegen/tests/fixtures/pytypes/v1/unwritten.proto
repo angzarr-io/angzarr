@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+// Fields of the types that the generated Python has no form for, each in an aggregate
+// or a policy of its own, as each project is refused for the first that it reaches.
+package pytypes.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/v1/options.proto";
+
+message Kettle {
+  option (io.angzarr.v1.component) = {
+    component_name: "kettle"
+    aggregate: {aggregate: "kettle"}
+  };
+  message Takes {
+    Boil boil = 1;
+  }
+}
+
+message Boil {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Boiled boiled = 1;
+  }
+}
+
+message Boiled {
+  repeated Reading readings = 1;
+}
+
+message Reading {
+  google.protobuf.Timestamp taken_at = 1;
+}
+
+message Oven {
+  option (io.angzarr.v1.component) = {
+    component_name: "oven"
+    aggregate: {aggregate: "oven"}
+  };
+  message Takes {
+    Bake bake = 1;
+  }
+}
+
+message Bake {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Baked baked = 1;
+  }
+
+  map<string, google.protobuf.Duration> steps = 1;
+}
+
+message Baked {}
+
+message Grill {
+  option (io.angzarr.v1.component) = {
+    component_name: "grill"
+    aggregate: {aggregate: "grill"}
+  };
+  message Takes {
+    Sear sear = 1;
+  }
+}
+
+message Sear {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Seared seared = 1;
+  }
+}
+
+message Seared {
+  google.protobuf.NullValue nothing = 1;
+}
+
+// Two types that would be one class.
+message Rack {
+  option (io.angzarr.v1.component) = {
+    component_name: "rack"
+    aggregate: {aggregate: "rack"}
+  };
+  message Takes {
+    Stack stack = 1;
+  }
+}
+
+message Stack {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Stacked stacked = 1;
+  }
+  message Row {}
+
+  Row row = 1;
+}
+
+message Stacked {
+  StackRow row = 1;
+}
+
+message StackRow {}

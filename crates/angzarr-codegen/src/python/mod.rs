@@ -249,11 +249,41 @@ fn served_units(
         .map(|c| unit(c, &pool))
         .collect::<Result<Vec<_>, _>>()?;
     refuse_python_names(&units)?;
+    refuse_unwritten_types(&units)?;
     Ok(units)
 }
 
+/// Refuses what [`scaffold_python`] refuses of `app`, and writes nothing.
+pub(crate) fn servable(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<(), CodegenError> {
+    served_units(descriptor_set, files, app).map(drop)
+}
+
+/// Refuses a field of the units' plain types whose own type is none of them
+/// ([`reached`]): one of google's, a time first of all, or of angzarr's.
+fn refuse_unwritten_types(units: &[Unit]) -> Result<(), UseError> {
+    for message in units.iter().flat_map(|unit| reached(unit).0) {
+        for field in message.fields() {
+            let type_name = match element_kind(&field) {
+                Kind::Message(m) if !is_plain(&m) => m.full_name().to_string(),
+                Kind::Enum(e) if is_foreign(e.package_name()) => e.full_name().to_string(),
+                _ => continue,
+            };
+            return Err(UseError::PythonTypeUnwritten {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+                type_name,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a type the units reach whose local name the generated domain
-/// layer, or Python, reserves.
+/// layer, or Python, reserves, or another has too: one module declares them all.
 fn refuse_python_names(units: &[Unit]) -> Result<(), ProtoError> {
     for unit in units {
         let (messages, enums) = reached(unit);
@@ -268,12 +298,27 @@ fn refuse_python_names(units: &[Unit]) -> Result<(), ProtoError> {
             .collect();
         model::refuse_reserved(names.iter().cloned())?;
         if let Some((full, local)) = names
-            .into_iter()
+            .iter()
             .find(|(_, local)| PYTHON_RESERVED.contains(&local.as_str()))
         {
             return Err(ProtoError::ReservedName {
                 message: full.to_string(),
-                name: local,
+                name: local.clone(),
+            });
+        }
+        refuse_taken(&names)?;
+    }
+    Ok(())
+}
+
+/// Refuses two of `names`, each a type's full name and its local one, of one local name.
+fn refuse_taken(names: &[(&str, String)]) -> Result<(), ProtoError> {
+    for (at, (second, name)) in names.iter().enumerate() {
+        if let Some((first, _)) = names[..at].iter().find(|(_, local)| local == name) {
+            return Err(ProtoError::NameTaken {
+                name: name.clone(),
+                first: first.to_string(),
+                second: second.to_string(),
             });
         }
     }
@@ -638,16 +683,24 @@ fn element_kind(field: &prost_reflect::FieldDescriptor) -> Kind {
     }
 }
 
+/// Whether `package` is angzarr's own or one of google's.
+fn is_foreign(package: &str) -> bool {
+    FRAMEWORK_PACKAGES.contains(&package) || package.starts_with("google.")
+}
+
+/// Whether `message` may be a plain type: any but a foreign one, and those of angzarr's
+/// that a field may hold ([`HELD`]).
+fn is_plain(message: &MessageDescriptor) -> bool {
+    !is_foreign(message.package_name()) || HELD.contains(&message.full_name())
+}
+
 /// Every message and enum of the unit's plain types, every one its
 /// [`roots`] reach, in the order they are reached, each once by its full
-/// name (a policy's target commands are read from a pool of their own);
-/// angzarr's own and google's excepted, but for those of angzarr's that a field
-/// may hold ([`HELD`]).
+/// name (a policy's target commands are read from a pool of their own); each
+/// message one that may be ([`is_plain`]).
 fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
     let mut messages: Vec<MessageDescriptor> = Vec::new();
     let mut enums: Vec<EnumDescriptor> = Vec::new();
-    let foreign =
-        |package: &str| FRAMEWORK_PACKAGES.contains(&package) || package.starts_with("google.");
     let mut queue = roots(unit);
     let mut i = 0;
     while i < queue.len() {
@@ -656,7 +709,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
         if messages
             .iter()
             .any(|m| m.full_name() == message.full_name())
-            || (foreign(message.package_name()) && !HELD.contains(&message.full_name()))
+            || !is_plain(&message)
         {
             continue;
         }
@@ -664,7 +717,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
             match element_kind(&field) {
                 Kind::Message(m) => queue.push(m),
                 Kind::Enum(e)
-                    if !foreign(e.package_name())
+                    if !is_foreign(e.package_name())
                         && !enums.iter().any(|known| known.full_name() == e.full_name()) =>
                 {
                     enums.push(e)

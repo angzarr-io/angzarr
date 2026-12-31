@@ -185,6 +185,7 @@ pub fn app(
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     are_there(&components, seed)?;
+    in_python(descriptor_set, files, seed)?;
     let seeded = || crate::headed(FILE_NAME, seeded_config(&components, seed));
     let config_text = match config {
         Some(text) => Some(text.to_string()),
@@ -271,6 +272,21 @@ fn are_there(components: &[Component], seed: &AppSeed) -> Result<(), AppError> {
         name: name.clone(),
         known: known.collect::<Vec<_>>().join(", "),
     })
+}
+
+/// Refused: a component that `seed` has in Python and that no Python project can serve
+/// ([`crate::scaffold_python`]), before a file of the application is written around it.
+fn in_python(descriptor_set: &[u8], files: &[&str], seed: &AppSeed) -> Result<(), CodegenError> {
+    let python = |(_, language): &&(String, String)| language == "python";
+    for (name, _) in seed.languages.iter().filter(python) {
+        let app = crate::PythonApp {
+            aggregate: name.clone(),
+            protos: crate::ProtoInput::Includes,
+            program_version: String::new(),
+        };
+        crate::python::servable(descriptor_set, files, &app)?;
+    }
+    Ok(())
 }
 
 /// The host config `text`, refused where it has lints.
