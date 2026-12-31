@@ -7,7 +7,7 @@
 
 use super::direct_tests::{
     closes, does, message, notes, noting, three, Desk, Does, Fails, Live, Message, Rule, World,
-    HOUR, POLICY,
+    GONE, HOUR, POLICY,
 };
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::angzarr_router::Deadline;
@@ -683,6 +683,79 @@ async fn a_target_that_fails_for_good_is_sent_the_message_once() {
         world.records("order", 1, 11).await;
         left_alone(&live).await;
         assert_eq!(world.recorded("stock", 7), [10, 11]);
+    }
+}
+
+/// A policy of the order that sends each event's value to a stock of its own: a
+/// deleted stream's to stock 8.
+fn to_its_stock() -> Rule {
+    Rule::new(
+        (POLICY, "order"),
+        |value, _: &crate::v1::Cover| match value {
+            GONE => vec![does("stock", 8, 1)],
+            value => vec![does("stock", u128::from(value), value)],
+        },
+    )
+}
+
+/// Why (C-2620): with the stream deleted nobody needs what the event led to, and its target
+/// may stay away for ever. What the delete itself leads to is a message as any other: it
+/// waits for its own target, and is alerted by its own sequence.
+// @spec BUS-AWAY-001
+#[cfg(feature = "delete")]
+#[tokio::test(start_paused = true)]
+async fn a_deleted_stream_waits_for_the_target_of_its_delete_alone() {
+    let world = World::usual([to_its_stock()]);
+    for stock in [10, 8] {
+        world
+            .desk
+            .answers(&cover("stock", stock), [Does::Away; 10_000]);
+    }
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    tokio::time::sleep(HOUR).await;
+    assert!(world.alerts() >= 2, "alerted again and again");
+    let order = cover("order", 1);
+    crate::toys::deletes(&world.kernel, &*world.store, &order, 1).await;
+    tokio::time::sleep(HOUR).await;
+    let last = world.reports.failed().pop().expect("it waits");
+    assert_eq!(last.sequence, Some(1), "the delete's");
+    assert_eq!(world.stands_at(1), 0);
+
+    world.desk.answers(&cover("stock", 8), []);
+    left_alone(&live).await;
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.recorded("stock", 8), [1]);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-2288): nobody knows whether a save landed whose answer was lost, so its handlers
+/// look, and people are alerted for as long as the store is away, of the event that may be
+/// there. It is handled once if it is, and nothing waits if it was never saved.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn a_look_for_a_save_with_no_known_outcome_is_alerted_and_ends() {
+    for (before, lands) in [(0, true), (0, false), (1, true), (1, false)] {
+        let world = World::usual([to_its_stock()]);
+        let live = world.started().await;
+        if before == 1 {
+            world.records("order", 1, 9).await;
+        }
+        live.quiet().await;
+        let first = match lands {
+            true => Fault::LandsThenFails,
+            false => Fault::Unavailable,
+        };
+        let away = std::iter::repeat_n(Fault::Unavailable, 12);
+        world.store.fail(std::iter::once(first).chain(away));
+        let sent = world.sends(&cover("order", 1), 10).await;
+        // Its own second try finds what landed.
+        assert_eq!(sent.is_ok(), lands);
+        left_alone(&live).await;
+        assert!(world.alerts() > 0, "the store was away for long");
+        let told = world.reports.failed().pop().expect("it waited").sequence;
+        assert_eq!(told, Some(before));
+        assert_eq!(world.stands_at(1), before + u64::from(lands));
     }
 }
 

@@ -457,7 +457,6 @@ async fn started(
                     locked(&suspended).push((*subscription).to_string());
                 }
                 bus::Report::Disconnected { .. } => {}
-                bus::Report::Released { .. } => {}
             }
         })
         .start()

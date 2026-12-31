@@ -442,9 +442,7 @@ impl Holds {
                         holds.add(failed, how);
                     }
                 }
-                Report::Suspended { .. }
-                | Report::Disconnected { .. }
-                | Report::Released { .. } => {}
+                Report::Suspended { .. } | Report::Disconnected { .. } => {}
             }
             told(report);
         })

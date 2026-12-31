@@ -150,12 +150,6 @@
 //!   under [`BUS`], once at a start, naming the ingester ([`SUBSCRIPTION`]), the store
 //!   ([`STORE_NAME`]), the aggregate (`aggregate`) and how many wait for it (`waiting`).
 //!
-//! - an event that raised an alert since what it needs was away, and waits no more
-//!   (`angzarr_bus::Report::Released`; BUS-AWAY-002), whatever the host's report
-//!   callback does with it: at info under [`BUS`], naming the handler
-//!   ([`SUBSCRIPTION`]), the stream ([`STREAM`]), the sequence ([`SEQUENCE`]) and what
-//!   became of it ([`OUTCOME`]: `released`).
-//!
 //! - an operator's act, a catch-up, dead letters put back, one thrown out or a
 //!   stream's delete, once it has ended
 //!   (MANAGE-ANSWER-001),
@@ -312,7 +306,7 @@ pub const AGGREGATE: &str = "aggregate";
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
 /// (`covered`, `rerun` or `given_up`), of an event
-/// its handler failed on (`tried`, `dead_lettered`, `held` or `released`), or of a command
+/// its handler failed on (`tried`, `dead_lettered` or `held`), or of a command
 /// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
 /// `failed` or `unanswered`), or of an ingester's fact whose only copy was thrown out
 /// (`lost`).
@@ -1366,20 +1360,6 @@ pub fn handler_disconnected((store, name): (&str, &str), cause: &Report, alert: 
         reason = %cause.code(),
         error = %cause,
         "a handler's events do not come: its connection is made again",
-    );
-}
-
-/// The event of `stream` at `sequence`, whose waiting at `handler` raised an alert,
-/// waits no more, at info under [`BUS`].
-pub fn event_released(handler: &str, stream: &Cover, sequence: u64) {
-    tracing::info!(
-        target: BUS,
-        parent: None,
-        subscription = %handler,
-        stream = %cover_text(stream),
-        sequence = %sequence,
-        outcome = "released",
-        "an event that waited for something that was away waits no more",
     );
 }
 

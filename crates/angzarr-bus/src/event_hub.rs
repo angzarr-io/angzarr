@@ -291,12 +291,10 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
         let _ = (stream, next, error, failures);
     }
 
-    /// The handler's position on `stream` is `next`, as a turn read it or its step
-    /// saved it; unless `waits`, no event is there to be handled. So whoever told that
-    /// the stream is held ([`Handler::held`]) knows when it no longer waits. For the
-    /// handler's host; nothing is done here.
-    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
-        let _ = (stream, next, waits);
+    /// A turn of `stream` found no event there to be handled: another copy may have
+    /// handled the rest, or a delete took it. Nothing is done here.
+    fn nothing_waits(&self, stream: &StreamKey) {
+        let _ = stream;
     }
 
     /// A message of a broker's came for each of the events at `sequences` of `stream`

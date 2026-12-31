@@ -44,8 +44,8 @@ pub(crate) fn unheard() -> OnReport {
 }
 
 /// `host`, the host's report callback, what it is told logged first
-/// (`angzarr_embedded::log::item_failed`, `handler_suspended`, `handler_disconnected`
-/// and `event_released`), so no alert rests on the callback: a host that gave none is
+/// (`angzarr_embedded::log::item_failed`, `handler_suspended` and
+/// `handler_disconnected`), so no alert rests on the callback: a host that gave none is
 /// told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
@@ -66,13 +66,6 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
                 alert,
             } => {
                 angzarr_embedded::log::handler_disconnected((store, subscription), cause, *alert);
-            }
-            angzarr_bus::Report::Released {
-                subscription,
-                stream,
-                sequence,
-            } => {
-                angzarr_embedded::log::event_released(subscription, stream, *sequence);
             }
         }
         host(report);

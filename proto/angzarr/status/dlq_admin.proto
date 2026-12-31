@@ -232,9 +232,10 @@ service DlqAdminService {
     };
   }
 
-  // Replay a dead-letter entry through the command bus. The
-  // original row is left in place — operators delete explicitly
-  // after confirming the replay's downstream outcome.
+  // Send the command of a dead-letter entry to its aggregate's
+  // coordinator again, as a new command. The original row is left
+  // in place — operators delete explicitly after confirming the
+  // replay's downstream outcome.
   rpc ReplayDeadLetter(ReplayDeadLetterRequest) returns (ReplayDeadLetterResponse) {
     option (google.api.http) = {
       post: "/api/dlq/{id}/replay"
