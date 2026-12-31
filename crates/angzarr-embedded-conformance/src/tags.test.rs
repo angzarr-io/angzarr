@@ -279,7 +279,7 @@ const UNBOUND_HANDLER_KIND: Tag = Tag {
 /// A trace that goes from one program to another.
 const UNBOUND_TRACE_OF_TWO: Tag = Tag {
     name: "unbound_trace_of_two_programs",
-    why: "no step here sends a client's command over gRPC or NATS in a trace; held by angzarr-embedded-host's forwarding.test.rs (gRPC, two Apps), angzarr-coordinator-grpc's arrival and subscribe tests and angzarr-bus-nats's tests/it/commands.rs",
+    why: "no step here sends a client's command over gRPC in a trace; held by angzarr-embedded-host's forwarding.test.rs (two Apps) and angzarr-coordinator-grpc's arrival and subscribe tests",
 };
 
 /// What business logic traces itself, in a process of its own.
@@ -609,12 +609,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2121#6", PENDING_FROM_TIME),
     // tracing.feature
     ("C-2400#2", UNBOUND_TRACE_OF_TWO),
-    ("C-2400#3", UNBOUND_TRACE_OF_TWO),
     ("C-2402#2", UNBOUND_TRACE_OF_A_CHILD),
     ("C-2402#3", UNBOUND_TRACE_OF_A_CHILD),
     ("C-2403#2", UNBOUND_TRACE_OF_TWO),
     ("C-2403#3", UNBOUND_TRACE_OF_TWO),
-    ("C-2403#4", UNBOUND_TRACE_OF_TWO),
     ("C-2406", UNBOUND_BROKER_TOLD),
     ("C-2407#1", UNBOUND_TRACE_TIMES),
     ("C-2407#4", NO_SUCH_STEP),

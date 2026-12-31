@@ -346,7 +346,7 @@ fn goes_away(w: &mut Coordinator) {
 /// It is back, and has all that waited for it.
 fn comes_back(w: &mut Coordinator) {
     if let Some(mut bus) = w.apps.bus.take() {
-        bus.server_comes_back(w);
+        bus.server_comes_back();
         w.apps.bus = Some(bus);
     }
     if let Some(bus) = w.apps.rabbit.take() {

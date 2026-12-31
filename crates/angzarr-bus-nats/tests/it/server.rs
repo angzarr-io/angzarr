@@ -26,7 +26,7 @@ const PIN: &str = include_str!("../../nats-server.pin");
 /// The line nats-server logs its client address on.
 const LISTENING: &str = "Listening for client connections on ";
 
-/// Its configuration file, in its directory: there only if a test wrote one.
+/// Its configuration file, in its directory: empty unless a test sets something.
 const SETTINGS: &str = "nats.conf";
 
 /// How long the server may take to say where it listens.
@@ -43,7 +43,7 @@ impl NatsServer {
     /// Start one. Panics, naming the recipe, if the pinned binary was not
     /// fetched.
     pub fn start() -> NatsServer {
-        NatsServer::on(TestDir::new("nats"))
+        NatsServer::set_to("")
     }
 
     /// Start one that reads `settings`, lines of its configuration file.
@@ -123,11 +123,9 @@ fn spawned(store: &TestDir) -> Child {
     });
     let settings = store.path().join(SETTINGS);
     for binary in binaries {
-        let mut command = Command::new(&binary);
-        if settings.exists() {
-            command.arg("-c").arg(&settings);
-        }
-        let spawned = command
+        let spawned = Command::new(&binary)
+            .arg("-c")
+            .arg(&settings)
             .args(["-a", "127.0.0.1", "-p", "-1", "-js", "-sd"])
             .arg(store.path())
             .stdin(Stdio::null())
