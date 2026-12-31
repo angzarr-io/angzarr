@@ -88,6 +88,8 @@ struct Ends {
     to: Option<mpsc::UnboundedSender<TcpStream>>,
     /// A handle on each connection that was made.
     made: Vec<std::net::TcpStream>,
+    /// The next connection brings nothing back.
+    loses: bool,
 }
 
 impl Line {
@@ -97,7 +99,10 @@ impl Line {
         let connects = tower::service_fn(move |_: Uri| {
             let line = line.clone();
             async move {
-                let (ours, theirs) = connected().await;
+                let (ours, theirs) = match line.next_loses() {
+                    true => one_way().await,
+                    false => connected().await,
+                };
                 match line.leads(theirs) {
                     true => Ok(TokioIo::new(ours)),
                     false => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
@@ -143,6 +148,16 @@ impl Line {
         }
     }
 
+    /// What is sent over the next connection arrives, and no answer comes back,
+    /// until that one [drops](Line::drops).
+    pub(crate) fn loses_the_next_answers(&self) {
+        locked(&self.0).loses = true;
+    }
+
+    fn next_loses(&self) -> bool {
+        std::mem::take(&mut locked(&self.0).loses)
+    }
+
     /// How many connections were made.
     pub(crate) fn made(&self) -> usize {
         locked(&self.0).made.len()
@@ -163,9 +178,7 @@ pub(crate) struct Reached {
     by: Arc<Vec<(Uuid, RemoteCoordinator<Channel>)>>,
     /// Whether the platform has no connection for it now.
     away: Arc<AtomicBool>,
-    /// The next answer does not arrive.
-    loses: Arc<AtomicBool>,
-    /// What each message that was recorded was answered, the lost one too.
+    /// What each message that was recorded was answered, where the answer arrived.
     answers: Arc<Mutex<Vec<DeliveryOutcome>>>,
 }
 
@@ -177,6 +190,24 @@ pub(crate) async fn connected() -> (TcpStream, TcpStream) {
     let (opened, accepted) = tokio::join!(TcpStream::connect(at), listener.accept());
     let (accepted, _) = accepted.expect("accepted");
     (opened.expect("connected"), accepted)
+}
+
+/// [`connected`], with what who accepted sends lost on the way. Once that end is shut,
+/// so is the other.
+async fn one_way() -> (TcpStream, TcpStream) {
+    let (ours, mut near) = connected().await;
+    let (mut far, theirs) = connected().await;
+    tokio::spawn(async move {
+        let (mut sent, _back) = near.split();
+        let (mut answers, mut arrives) = far.split();
+        let mut lost = tokio::io::sink();
+        // Whichever ends first, the connection is over.
+        tokio::select! {
+            _ = tokio::io::copy(&mut sent, &mut arrives) => {}
+            _ = tokio::io::copy(&mut answers, &mut lost) => {}
+        }
+    });
+    (ours, theirs)
 }
 
 /// The channel over `end` and no other connection, counting on `asked` how
@@ -329,29 +360,18 @@ impl Reached {
             aggregate: aggregate.to_string(),
             by: Arc::new(by),
             away: Arc::default(),
-            loses: Arc::default(),
             answers: Arc::default(),
         }
     }
 
-    pub(crate) fn loses_the_next_answer(&self) {
-        self.loses.store(true, Ordering::SeqCst);
-    }
-
-    /// What each message that was recorded was answered.
+    /// What each message that was recorded was answered, where the answer arrived.
     pub(crate) fn answers(&self) -> Vec<DeliveryOutcome> {
         locked(&self.answers).clone()
     }
 
-    /// `accepted` arrives, unless it is lost on the way.
-    async fn answered(&self, accepted: Option<&Accepted>) {
-        let Some(accepted) = accepted else {
-            return;
-        };
+    /// `accepted` arrived.
+    fn answered(&self, accepted: &Accepted) {
         locked(&self.answers).push(accepted.delivery());
-        if self.loses.swap(false, Ordering::SeqCst) {
-            std::future::pending::<()>().await;
-        }
     }
 
     /// From here on there is a connection, or none.
@@ -397,11 +417,9 @@ impl CommandHandlerCoordinatorService for Reached {
         Box::pin(async move {
             self.connects()?;
             let answer = self.to(book.cover.as_ref()).handle(book, deadline).await?;
-            let accepted = match &answer.answer {
-                Some(command_result::Answer::Accepted(accepted)) => Some(accepted),
-                _ => None,
-            };
-            self.answered(accepted).await;
+            if let Some(command_result::Answer::Accepted(accepted)) = &answer.answer {
+                self.answered(accepted);
+            }
             Ok(answer)
         })
     }
@@ -414,7 +432,7 @@ impl CommandHandlerCoordinatorService for Reached {
         Box::pin(async move {
             self.connects()?;
             let accepted = self.to(book.cover.as_ref()).record(book, deadline).await?;
-            self.answered(Some(&accepted)).await;
+            self.answered(&accepted);
             Ok(accepted)
         })
     }
