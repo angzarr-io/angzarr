@@ -48,7 +48,8 @@ pub async fn rabbitmqctl(args: &[&str]) -> String {
     let mut all = vec![
         "exec",
         "--user",
-        "rabbitmq",
+        // The server's own, by its number: `scripts/test-rabbitmq.sh` says why.
+        "999",
         &container,
         "rabbitmqctl",
         "-q",
