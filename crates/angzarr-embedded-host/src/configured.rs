@@ -1,12 +1,13 @@
 //! [`Configured`]: an application's parts from its config, its components held to
 //! it, for whoever has the store that it is started on.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
     Catalog, Misconfigured, OnRetryable, Register, Registry, SnapshotPolicy, Time,
 };
+use angzarr_proto::time::Timestamp;
 use angzarr_proto::v1::ComponentKind;
 use coded_diagnostic::Report;
 
@@ -28,6 +29,10 @@ pub struct Configured {
     exposure: Exposure,
     retry: OnRetryable,
     suspend_after: NonZeroU32,
+    /// Of the entries that say it.
+    streams_at_once: Vec<(String, NonZeroU16)>,
+    /// Of the entries that say it.
+    handle_from: Vec<(String, Timestamp)>,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
     /// What the config says is in the program: it is there when the application starts.
@@ -46,7 +51,7 @@ impl Configured {
     /// as the application starts ([`HostError::NotRegistered`]), for a package may bring it
     /// until then ([`Configured::registry`]); [`contained`] tells what can be known before
     /// `host` is started. The kernel's settings are the config's
-    /// (`retry` and `store.snapshots`). On a refusal the host's children are
+    /// (`retry`, `store.snapshots`, and each entry's `streams_at_once` and `handle_from`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn of(
         config: &HostConfig,
@@ -60,6 +65,12 @@ impl Configured {
                 registry,
                 retry: on_retryable(&config.retry),
                 suspend_after: config.retry.suspend_after,
+                streams_at_once: (config.components.iter())
+                    .filter_map(|(name, entry)| Some((name.clone(), entry.streams_at_once?)))
+                    .collect(),
+                handle_from: (config.components.iter())
+                    .filter_map(|(name, entry)| Some((name.clone(), entry.handle_from?)))
+                    .collect(),
                 snapshots: snapshot_policy(&config.store.snapshots),
                 wedged_write_factor: config.store.wedged_write_factor,
                 in_program: (config.components.iter())
@@ -75,14 +86,22 @@ impl Configured {
     /// `time`, the host's ([`App::builder`]), every other setting the
     /// builder's default until set, and the host's spawner still to be given ([`AppBuilder::spawn_on`]).
     pub fn stores<R: Stores>(self, stores: R, time: impl Time + 'static) -> AppBuilder<R> {
-        App::builder(stores, self.registry, time)
+        let app = App::builder(stores, self.registry, time)
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
             .suspend_after(self.suspend_after.get())
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
-            .in_program(self.in_program)
+            .in_program(self.in_program);
+        let given = self.streams_at_once.into_iter();
+        let app = given.fold(app, |app, (component, streams)| {
+            app.component_streams_at_once(component, streams.get())
+        });
+        let given = self.handle_from.into_iter();
+        given.fold(app, |app, (component, start)| {
+            app.component_handles_from(component, start)
+        })
     }
 
     /// Its aggregates, by name: those that a setting of one may be of

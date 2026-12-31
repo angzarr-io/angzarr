@@ -34,6 +34,8 @@ angzarr-build-buyin-app = { path = "../angzarr-build-buyin-app" }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # A client in another program: a channel, and the services' clients.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+# What such a client reads a stream through.
+angzarr-store-remote = { path = "../angzarr-store-remote" }
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

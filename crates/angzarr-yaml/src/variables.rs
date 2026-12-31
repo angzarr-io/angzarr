@@ -570,6 +570,9 @@ impl de::Error for Untraced {
 /// The text that a [`Trace`] answers: one that a type of addresses takes too.
 const TEXT: &str = "127.0.0.1:0";
 
+/// And what it answers a newtype by the name of [`Expected::Instant`].
+const INSTANT: &str = "1970-01-01T00:00:00Z";
+
 /// A deserializer that has no document: it answers each type with a value that it takes (1,
 /// the first word of an enum, one entry for a list or a mapping, every field of a struct),
 /// and notes where it was asked for a setting, and for which.
@@ -693,10 +696,16 @@ impl<'de> Deserializer<'de> for Trace<'_> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Untraced> {
-        visitor.visit_newtype_struct(self)
+        if name != Expected::Instant.token() {
+            return visitor.visit_newtype_struct(self);
+        }
+        self.found.at.replace(self.path.clone());
+        self.found(Takes::Scalar(Expected::Instant));
+        let text: de::value::StrDeserializer<'_, Untraced> = INSTANT.into_deserializer();
+        visitor.visit_newtype_struct(text)
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Untraced> {

@@ -956,6 +956,49 @@ fn a_facts_events_read_back_with_its_origin() {
     assert!(Stream::<Account>::new(root(9), None).unwrap().is_empty());
 }
 
+/// The root of an account.
+struct AccountRoot(crate::v1::Uuid);
+
+impl crate::markup::AggregateRoot for AccountRoot {
+    type Event = AccountEvent;
+
+    const AGGREGATE: &'static str = "account";
+
+    fn of(uuid: crate::v1::Uuid) -> Self {
+        AccountRoot(uuid)
+    }
+
+    fn uuid(&self) -> &crate::v1::Uuid {
+        &self.0
+    }
+}
+
+/// Why (ruling 878): whoever has a store and a root has the stream's events, without
+/// asking for pages and decoding them: those of that root alone, in their order. A
+/// stream that nobody wrote to has none, and a store that does not answer is no empty
+/// stream.
+#[test]
+fn a_root_names_the_events_that_are_read_of_a_store() {
+    let registry = Arc::new(registry());
+    let store = MemoryStore::new();
+    for (n, cents) in [(1, 3), (2, 7), (1, 5)] {
+        let fact = crate::toys::AccountFact::PaymentReceived(cents).into_any();
+        let fact = crate::toys::fact(cover("account", n), fact, &format!("pi_{cents}"));
+        crate::toys::record::<Account>(&store, &registry, fact, at(5)).unwrap();
+    }
+    let store = crate::testing::FaultyStore::new(store);
+    let read = |n| crate::read_stream(&store, &AccountRoot(root(n))).ready();
+
+    let stream = cover("account", 1);
+    let events = read(1).unwrap();
+    assert_eq!(events.len(), 2);
+    let decoded = crate::decode_events(&stream, &pages(&store, &stream)).unwrap();
+    assert_eq!(events, decoded);
+    assert_eq!(read(9).unwrap(), []);
+    store.fail_read(1);
+    assert!(matches!(read(1), Err(KernelError::Store(_))));
+}
+
 /// A stream resumed from a snapshot hands the router the snapshot at the
 /// sequence just before its first held event, so its state is the
 /// snapshot's with every held event folded on: a withdrawal of all of it

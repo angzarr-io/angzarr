@@ -208,8 +208,8 @@ where
         Ok(())
     }
 
-    /// One turn of `stream`, which was told of up to `head`.
-    async fn turn(&self, stream: &StreamKey, head: u64) -> Outcome {
+    /// One turn of `stream`.
+    async fn turn(&self, stream: &StreamKey) -> Outcome {
         let away = |error: StoreError| (None, (self.publishing.coded)(&error));
         let page = match self.page(stream).await {
             Ok(page) => page,
@@ -223,17 +223,10 @@ where
         if let Err(error) = self.settled(stream, &sent.taken).await {
             return self.held(stream, away(error));
         }
-        let was_held = self.mail().is_held(stream);
         let left = self.mail().end(stream, &page, sent);
         match left {
             Left::More => Outcome::At { next: 0, end: 1 },
-            Left::Nothing => {
-                if was_held {
-                    let next = page.events.last().map_or(head, |last| last + 1);
-                    (self.publishing.over)(stream, next);
-                }
-                Outcome::At { next: 0, end: 0 }
-            }
+            Left::Nothing => Outcome::At { next: 0, end: 0 },
             Left::Refused((at, error)) => self.held(stream, (Some(at), error)),
         }
     }
@@ -269,7 +262,7 @@ where
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            let how = self.turn(&stream, behind.head).await;
+            let how = self.turn(&stream).await;
             if self.mail().has_use_for_more() {
                 self.starting().take().into_iter().for_each(Waker::wake);
             }

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
 use angzarr_yaml::versioned::LoadProblem;
@@ -85,7 +85,12 @@ fn a_current_file_loads() {
             env: BTreeMap::new(),
             inherit_env: true,
         }),
-        expose: None,
+        ..ComponentConfig::default()
+    };
+    let policy = ComponentConfig {
+        streams_at_once: NonZeroU16::new(20),
+        handle_from: Some("2027-01-01T00:00:00Z".parse().unwrap()),
+        ..ComponentConfig::default()
     };
     let dealer = ComponentConfig {
         launch: Some(strings(&["./bin/dealer"])),
@@ -100,6 +105,7 @@ fn a_current_file_loads() {
                 entry("agg-table", table),
                 entry("policy-table-player", ComponentConfig::default()),
                 entry("agg-player", player),
+                entry("policy-table-dealer", policy),
                 entry("agg-dealer", dealer),
             ],
             supervision: Supervision {
@@ -391,7 +397,14 @@ fn an_upcaster_without_a_launch_is_a_program_of_no_command() {
 /// program, in silence.
 #[test]
 fn a_key_with_nothing_after_it_is_refused_by_its_name() {
-    for key in ["launch", "dir", "upcaster", "expose"] {
+    for key in [
+        "launch",
+        "dir",
+        "upcaster",
+        "expose",
+        "streams_at_once",
+        "handle_from",
+    ] {
         let body = format!("components:\n  agg-player:\n    {key}:\n");
         let (_, path) = refused_at(&body);
         assert_eq!(path, format!("components.agg-player.{key}"));
@@ -559,6 +572,37 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     assert_eq!(retry(""), Ok(RetryConfig::default()));
     let (_, none) = refused_at("retry:\n  suspend_after: 0\n");
     assert!(none.starts_with("retry.suspend_after"), "{none}");
+}
+
+/// Why (BUS-FEED-008): a handler that worked on no stream would stand still without a
+/// word, and one that is to work on more than any program can would take the program down
+/// as it starts. The file is refused where it says that.
+#[test]
+fn a_number_of_streams_at_once_that_cannot_be_is_refused_at_its_key() {
+    for wrong in ["0", "many", "18446744073709551615"] {
+        let body = format!("components: {{a: {{streams_at_once: {wrong}}}}}\n");
+        let (_, at) = refused_at(&body);
+        assert!(at.starts_with("components.a.streams_at_once"), "{at}");
+    }
+}
+
+/// Why: a start time without its zone is another instant on each machine, and one that is
+/// read as none would hand a new reactor the whole history. Its author is told what is
+/// taken, where he wrote it.
+#[test]
+fn a_start_time_that_is_no_instant_is_refused_at_its_key() {
+    for wrong in ["2027-01-01T00:00:00", "2027-01-01", "soon", "7"] {
+        let body = format!("components: {{a: {{handle_from: {wrong}}}}}\n");
+        let (_, at) = refused_at(&body);
+        assert_eq!(at, "components.a.handle_from");
+        let told = read(&body).unwrap_err().to_string();
+        assert!(told.contains("date-and-time"), "{told}");
+    }
+    for zoned in ["2027-01-01T01:00:00+01:00", "'2027-01-01T00:00:00Z'"] {
+        let config = read(&format!("components: {{a: {{handle_from: {zoned}}}}}\n")).unwrap();
+        let from = config.components[0].1.handle_from;
+        assert_eq!(from, Some("2027-01-01T00:00:00Z".parse().unwrap()));
+    }
 }
 
 /// `store` names the SQLite file, or none on disk.

@@ -90,8 +90,6 @@ mod business_failures;
 pub(crate) mod business_process;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
-#[path = "steps/command_buses.test.rs"]
-mod command_buses;
 #[path = "steps/compensated.test.rs"]
 pub(crate) mod compensated;
 #[path = "steps/configuration.test.rs"]
@@ -160,6 +158,8 @@ pub(crate) mod nothing_written;
 pub(crate) mod objects;
 #[path = "steps/on_tasks.test.rs"]
 mod on_tasks;
+#[path = "steps/other_processes.test.rs"]
+pub(crate) mod other_processes;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/over.test.rs"]
@@ -202,6 +202,8 @@ pub(crate) mod store_each;
 mod store_transfer;
 #[path = "steps/streams.test.rs"]
 mod streams;
+#[path = "steps/streams_at_once.test.rs"]
+pub(crate) mod streams_at_once;
 #[path = "steps/subscriptions.test.rs"]
 pub(crate) mod subscriptions;
 #[path = "steps/suspension.test.rs"]
@@ -270,8 +272,9 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         ingesting::STEPS,
         own_database::STEPS,
         stops::STEPS,
+        streams_at_once::STEPS,
         catch_up::STEPS,
-        command_buses::STEPS,
+        other_processes::STEPS,
         configuration::STEPS,
         conflict::STEPS,
         dead_letter_queue::STEPS,

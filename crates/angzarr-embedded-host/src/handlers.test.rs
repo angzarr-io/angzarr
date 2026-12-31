@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 
 use crate::counted::{current, Living};
 use crate::seating::{cover, pages, registry, seating, seating_descriptor, send, SAT_DOWN, SEATED};
-use crate::App;
+use crate::{App, HostError};
 
 const VIEW: &str = "projector-seating-view";
 
@@ -612,8 +612,40 @@ async fn a_start_time_for_what_is_no_policy_or_reactor_is_refused_at_start() {
             .component_handles_from(component, Timestamp::UNIX_EPOCH);
         let refused = app.start().await.err().map(|error| error.to_string());
         let component = component.to_string();
-        let named = Misconfigured::UnknownComponent { component }.to_string();
+        let named = Misconfigured::NoStartTime { component }.to_string();
         assert_eq!(refused.is_none(), taken, "{refused:?}");
         assert!(refused.is_none_or(|refused| refused.contains(&named)));
+    }
+}
+
+/// Why (BUS-FEED-008): a number under a name that is misspelt would leave the handler at
+/// eight without a word, and an aggregate, which handles no events, has no such number.
+/// None at all would leave the handler at a standstill.
+#[tokio::test]
+async fn streams_at_once_for_what_handles_no_events_and_none_at_once_are_refused_at_start() {
+    let policy = seating_descriptor().name;
+    let no_handler = |component: &str| {
+        let component = component.to_string();
+        Some(Misconfigured::HandlesNoEvents { component })
+    };
+    let limit = format!("component_streams_at_once({VIEW})");
+    let cases = [
+        (&*policy, 1, None),
+        (VIEW, 300, None),
+        (VIEW, 0, Some(Misconfigured::ZeroLimit { limit })),
+        ("projector-veiw", 20, no_handler("projector-veiw")),
+        ("table", 20, no_handler("table")),
+    ];
+    for (component, streams, wanted) in cases {
+        let store = Arc::new(MemoryStore::new());
+        let registry = registered(&View::default());
+        let app = App::builder(store, registry, crate::TokioTime::new())
+            .spawn_on(current())
+            .component_streams_at_once(component, streams);
+        let refused = app.start().await.err();
+        let wanted = wanted.map(|why| HostError::Register {
+            cause: coded_diagnostic::Report::of(&why),
+        });
+        assert_eq!(refused, wanted, "{component}: {streams}");
     }
 }

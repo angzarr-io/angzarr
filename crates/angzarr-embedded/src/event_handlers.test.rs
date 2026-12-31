@@ -2,6 +2,7 @@
 //! and what it does not, what a start leaves alone, and what a stop
 //! leaves. The clock is tokio's, stopped: it moves only when every task waits.
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_ports::{BoxFuture, Cause, EventStore as _, StoreError, Touched};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
-use super::{EventHandlers, OnTasks, Telling, INSTANCES};
+use super::{EventHandlers, OnTasks, Telling};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
@@ -24,7 +25,7 @@ use crate::toys::Named;
 use crate::toys::{at, cover, ledger_root, nth, registry, Account};
 use crate::v1::handler_result;
 use crate::v1::Cover;
-use crate::{KernelError, Observed, OnRetryable};
+use crate::{KernelError, Observed, OnRetryable, Settings, DEFAULT_STREAMS_AT_ONCE};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -95,11 +96,19 @@ impl World {
 
     /// Both kinds of handler of the account.
     fn both(view: &Scripted, policy: &Scripted) -> World {
+        World::both_so(view, policy, |settings| settings)
+    }
+
+    fn both_so(
+        view: &Scripted,
+        policy: &Scripted,
+        set: impl FnOnce(Settings) -> Settings,
+    ) -> World {
         let mut registry = registry();
         let view = View(view.clone());
         registry.handler_projector(&["account"], view).unwrap();
         registry.component_policy(Books(policy.clone())).unwrap();
-        World::new(registry, |settings| settings)
+        World::new(registry, set)
     }
 
     /// What catching `handler` up on the account came to.
@@ -748,6 +757,46 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     assert_eq!(key().cover(), &account());
 }
 
+// ----------------------------------------------------- how many streams at once
+
+/// Every task has gone as far as it can: the stopped clock moves for nothing less.
+async fn all_wait() {
+    tokio::time::sleep(HOUR).await;
+}
+
+/// Why (BUS-FEED-008): a handler that mails waits for its server nearly all the time, so
+/// only a higher number gets more done, and one whose service takes one call at a time
+/// needs a lower one. More than was said would swamp that service. The number is one
+/// handler's own.
+#[tokio::test(start_paused = true)]
+async fn a_handler_works_on_as_many_streams_at_once_as_its_host_says() {
+    const STREAMS: usize = 30;
+    let kept = DEFAULT_STREAMS_AT_ONCE.get();
+    assert_eq!(kept, 8);
+    for (said, at_once) in [(None, kept), (Some(1), 1), (Some(20), 20)] {
+        let (view, policy) = (Scripted::default(), Scripted::default());
+        let world = World::both_so(&view, &policy, |settings| match said {
+            None => settings,
+            Some(said) => settings.component_streams_at_once(PROJECTOR, some(said)),
+        });
+        let (gate, _hung) = (busy(&view), busy(&policy));
+        let _handlers = world.running().await;
+        for root in 1..=STREAMS as u128 {
+            opened(&world, root).await;
+        }
+        all_wait().await;
+        assert_eq!(view.handed().len(), at_once, "said {said:?}");
+        assert_eq!(policy.handed().len(), kept, "the other handler");
+        gate.notify_one();
+        all_wait().await;
+        assert_eq!(view.handed().len(), at_once + 1, "one ended, one begun");
+    }
+}
+
+fn some(streams: usize) -> NonZeroUsize {
+    NonZeroUsize::new(streams).expect("not zero")
+}
+
 // ----------------------------------------------------------- a full disk
 
 /// A store whose disk is `faulty`'s to fill, its conditions `world`'s.
@@ -817,8 +866,16 @@ async fn a_caller_is_told_that_the_disk_filled_and_the_event_goes_on_without_him
 /// handed nothing (C-1190); and who asks for what is handled is told that it is.
 #[tokio::test(start_paused = true)]
 async fn a_call_on_a_full_disk_is_answered_with_what_its_own_write_met() {
+    called_on_a_full_disk(DEFAULT_STREAMS_AT_ONCE).await;
+    called_on_a_full_disk(NonZeroUsize::MIN).await;
+}
+
+/// The projector works on `at_once` streams at once.
+async fn called_on_a_full_disk(at_once: NonZeroUsize) {
     let view = Scripted::default();
-    let world = World::projecting(&view);
+    let world = World::projecting_so(&view, |settings| {
+        settings.component_streams_at_once(PROJECTOR, at_once)
+    });
     let (disk, store) = on_disk(&world);
     let handlers = world.running_over(&store).await;
     world.commit(1).await;
@@ -832,7 +889,7 @@ async fn a_call_on_a_full_disk_is_answered_with_what_its_own_write_met() {
     assert!(is_away(&turned), "waits itself: {turned:?}");
     assert_eq!(disk.probes(), tried + 1, "attempted");
     // The last finds every place taken.
-    for root in 2..=INSTANCES.get() as u128 + 1 {
+    for root in 2..=at_once.get() as u128 + 1 {
         opened(&world, root).await;
         let turned = called(&world, &cover("account", root), 1).await;
         assert!(is_away(&turned), "account {root}: {turned:?}");

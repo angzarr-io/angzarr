@@ -1,7 +1,8 @@
 //! Other processes that hold streams of an aggregate that the scenario's App
 //! sends to: each an App of its own ([`crate::tests::hosted`]) on its own
 //! file, served as an embedded application is served, over one connection
-//! that either side opened. The App registers the aggregate as elsewhere
+//! that either side opened ([`Process::holding`]), or over whichever one its
+//! callers open by the way to it ([`Line`]). The App registers the aggregate as elsewhere
 //! (`Registry::remote`), and hands in what picks the connection for a stream
 //! ([`Reached`]). All of them run in this one program: what crosses a
 //! connection is all that they share.
@@ -14,15 +15,16 @@ use std::time::Duration;
 use angzarr_coordinator::{Allowlist, Arrival, BodyKind, ReadOp};
 use angzarr_coordinator_grpc::{Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
-    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, HandleSyncRequest,
-    RecordSyncRequest, StreamAdminService,
+    command_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult,
+    CommandSyncResult, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
+    HandleSyncRequest, RecordSyncRequest, StreamAdminService,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
-    CommandBook, Cover, DeleteStreamRequest, EventBook, EventPage, ReferenceBook, Uuid,
+    CommandBook, Cover, DeleteStreamRequest, DeliveryOutcome, EventBook, EventPage, ReferenceBook,
+    Uuid,
 };
 use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
@@ -36,14 +38,15 @@ use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
 use angzarr_proto_transport_distributed::v1::subscribe_response::What;
 use angzarr_proto_transport_distributed::v1::{Query, SubscribeRequest, SubscribeResponse};
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tonic::codegen::tokio_stream::wrappers::TcpListenerStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tonic::codegen::tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Streaming;
 
 use crate::tests::clock::ManualClock;
-use crate::tests::hosted::{self, SAFETY_NET, TEN_SECONDS};
+use crate::tests::hosted::{self, Stopping, SAFETY_NET, TEN_SECONDS};
 use crate::tests::policy::locked;
 use crate::tests::queries::Allowed;
 use crate::tests::world::Coordinator;
@@ -57,20 +60,115 @@ pub(crate) enum OpenedBy {
     Other,
 }
 
-/// Another process, which holds one stream, and the connection to it.
+/// Another process, which holds some streams, and the connection to it.
 pub(crate) struct Process {
     pub(crate) world: Box<Coordinator>,
     /// It serves for as long as this is held.
-    _served: Option<Running>,
-    /// Where it will listen, if it does not run yet, and to whom: nobody else can have
-    /// the address, and a connection there is refused.
-    address: Option<(TcpSocket, Allowlist)>,
-    /// How often its connection was asked for: again, once it is lost.
+    served: Option<Running>,
+    /// Who may send it what, once it runs.
+    allowed: Allowlist,
+    /// The way to it, where its callers open the connection.
+    pub(crate) line: Line,
+    /// How often its one connection was asked for: again, once it is lost.
     asked: Arc<AtomicUsize>,
-    /// What reaches it.
+    /// What reaches it, and what that calls over.
     client: RemoteCoordinator<Channel>,
-    root: Uuid,
+    pub(crate) channel: Channel,
+    roots: Vec<Uuid>,
 }
+
+/// The way to a process, where nobody listens until it is [open](Line::opens): a
+/// connection that is lost is made again, while there is one to be had.
+#[derive(Clone, Default)]
+pub(crate) struct Line(Arc<Mutex<Ends>>);
+
+#[derive(Default)]
+struct Ends {
+    /// Who takes the other end of each connection.
+    to: Option<mpsc::UnboundedSender<TcpStream>>,
+    /// A handle on each connection that was made.
+    made: Vec<std::net::TcpStream>,
+    /// The next connection brings nothing back.
+    loses: bool,
+}
+
+impl Line {
+    /// What calls over it. It connects at its first call.
+    pub(crate) fn channel(&self) -> Channel {
+        let line = self.clone();
+        let connects = tower::service_fn(move |_: Uri| {
+            let line = line.clone();
+            async move {
+                let (ours, theirs) = match line.next_loses() {
+                    true => one_way().await,
+                    false => connected().await,
+                };
+                match line.leads(theirs) {
+                    true => Ok(TokioIo::new(ours)),
+                    false => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
+                }
+            }
+        });
+        Endpoint::from_static("http://process.invalid").connect_with_connector_lazy(connects)
+    }
+
+    /// Whether somebody took `end`.
+    fn leads(&self, end: TcpStream) -> bool {
+        let mut ends = locked(&self.0);
+        let Some(to) = ends.to.clone() else {
+            return false;
+        };
+        let end = end.into_std().expect("a connection");
+        let handle = end.try_clone().expect("a handle on it");
+        let end = TcpStream::from_std(end).expect("a connection");
+        let taken = to.send(end).is_ok();
+        if taken {
+            ends.made.push(handle);
+        }
+        taken
+    }
+
+    /// Whoever is served what this gives has the other ends from now on.
+    pub(crate) fn opens(&self) -> Ending {
+        let (to, ends) = mpsc::unbounded_channel();
+        locked(&self.0).to = Some(to);
+        UnboundedReceiverStream::new(ends).map(Ok)
+    }
+
+    /// Nobody can connect any more.
+    pub(crate) fn closes(&self) {
+        locked(&self.0).to = None;
+    }
+
+    /// Every connection drops, and can be made again.
+    pub(crate) fn drops(&self) {
+        for one in &locked(&self.0).made {
+            // One that is over already is no connection.
+            let _over = one.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// What is sent over the next connection arrives, and no answer comes back,
+    /// until that one [drops](Line::drops).
+    pub(crate) fn loses_the_next_answers(&self) {
+        locked(&self.0).loses = true;
+    }
+
+    fn next_loses(&self) -> bool {
+        std::mem::take(&mut locked(&self.0).loses)
+    }
+
+    /// How many connections were made.
+    pub(crate) fn made(&self) -> usize {
+        locked(&self.0).made.len()
+    }
+}
+
+/// The ends of a line's connections, as a server takes them.
+pub(crate) type Ending = tonic::codegen::tokio_stream::adapters::Map<
+    UnboundedReceiverStream<TcpStream>,
+    fn(TcpStream) -> std::io::Result<TcpStream>,
+>;
 
 /// The connection for each stream of an aggregate held elsewhere, as the
 /// App's platform says it.
@@ -80,6 +178,8 @@ pub(crate) struct Reached {
     by: Arc<Vec<(Uuid, RemoteCoordinator<Channel>)>>,
     /// Whether the platform has no connection for it now.
     away: Arc<AtomicBool>,
+    /// What each message that was recorded was answered, where the answer arrived.
+    answers: Arc<Mutex<Vec<DeliveryOutcome>>>,
 }
 
 /// A connection within this machine: the end of who connected, and that of who
@@ -90,6 +190,24 @@ pub(crate) async fn connected() -> (TcpStream, TcpStream) {
     let (opened, accepted) = tokio::join!(TcpStream::connect(at), listener.accept());
     let (accepted, _) = accepted.expect("accepted");
     (opened.expect("connected"), accepted)
+}
+
+/// [`connected`], with what who accepted sends lost on the way. Once that end is shut,
+/// so is the other.
+async fn one_way() -> (TcpStream, TcpStream) {
+    let (ours, mut near) = connected().await;
+    let (mut far, theirs) = connected().await;
+    tokio::spawn(async move {
+        let (mut sent, _back) = near.split();
+        let (mut answers, mut arrives) = far.split();
+        let mut lost = tokio::io::sink();
+        // Whichever ends first, the connection is over.
+        tokio::select! {
+            _ = tokio::io::copy(&mut sent, &mut arrives) => {}
+            _ = tokio::io::copy(&mut answers, &mut lost) => {}
+        }
+    });
+    (ours, theirs)
 }
 
 /// The channel over `end` and no other connection, counting on `asked` how
@@ -123,11 +241,16 @@ fn taking(aggregate: &str, commands: &[&str], facts: &[&str]) -> (Box<Coordinato
     (world, allowed)
 }
 
-/// What reaches the process that holds `stream` over `channel`.
-fn client(w: &mut Coordinator, channel: Channel, stream: &Cover) -> RemoteCoordinator<Channel> {
+/// What reaches, over `channel`, the process that holds streams of `aggregate`.
+fn client(w: &mut Coordinator, channel: Channel, aggregate: &str) -> RemoteCoordinator<Channel> {
     let client = CommandHandlerCoordinatorServiceClient::new(channel);
     let time = Arc::clone(&w.hosted().clock);
-    RemoteCoordinator::new(&stream.aggregate, client, time)
+    RemoteCoordinator::new(aggregate, client, time)
+}
+
+fn roots(streams: &[Cover]) -> Vec<Uuid> {
+    let root = |stream: &Cover| stream.root.clone().expect("a rooted stream");
+    streams.iter().map(root).collect()
 }
 
 impl Process {
@@ -151,42 +274,59 @@ impl Process {
         let channel = w.hosted().block_outside(channel);
         Process {
             world,
-            _served: Some(served),
-            address: None,
+            served: Some(served),
+            allowed: Allowlist::none(),
+            line: Line::default(),
             asked,
-            client: client(w, channel, stream),
-            root: stream.root.clone().expect("a rooted stream"),
+            client: client(w, channel.clone(), &stream.aggregate),
+            channel,
+            roots: roots(std::slice::from_ref(stream)),
         }
     }
 
-    /// Another process, whose aggregate takes `command` and is to hold `stream`. It does
-    /// not run: who sends to it knows its address, where nobody listens.
-    pub(crate) fn away(w: &mut Coordinator, stream: &Cover, command: &str) -> Process {
-        let (world, allowed) = taking(&stream.aggregate, &[command], &[]);
-        let address = TcpSocket::new_v4().expect("a socket");
-        let free = "127.0.0.1:0".parse().expect("an address");
-        address.bind(free).expect("a free port");
-        let at = address.local_addr().expect("an address");
-        let endpoint = Endpoint::from_shared(format!("http://{at}")).expect("an address");
-        let channel = w.hosted().block_outside(async { endpoint.connect_lazy() });
+    /// Another process, whose aggregate takes `command` and is to hold `streams`, all of
+    /// that one. It does not run: nobody is at the end of the way to it.
+    pub(crate) fn away(w: &mut Coordinator, streams: &[Cover], command: &str) -> Process {
+        let aggregate = &streams[0].aggregate;
+        let (world, allowed) = taking(aggregate, &[command], &[]);
+        let line = Line::default();
+        let channel = w.hosted().block_outside(async { line.channel() });
         Process {
             world,
-            _served: None,
-            address: Some((address, allowed)),
+            served: None,
+            allowed,
+            line,
             asked: Arc::default(),
-            client: client(w, channel, stream),
-            root: stream.root.clone().expect("a rooted stream"),
+            client: client(w, channel.clone(), aggregate),
+            channel,
+            roots: roots(streams),
         }
     }
 
     /// It runs from now on.
     pub(crate) fn starts(&mut self) {
-        let (address, allowed) = self.address.take().expect("it is away");
+        assert!(self.served.is_none(), "it is away");
+        let served = (self.world).served_on(&self.line, self.allowed.clone());
+        self.served = Some(served);
+    }
+
+    /// It is asked to stop, `within` of its clock: its App turns away what comes from
+    /// now on.
+    pub(crate) fn stopping(&mut self, within: Duration) -> Stopping {
+        self.world.hosted().stopping(within)
+    }
+
+    /// `stopping`, to its end: what it had taken is answered, and the process ends.
+    pub(crate) fn stops(&mut self, stopping: Stopping) {
+        let served = self.served.take().expect("it runs");
         let hosted = self.world.hosted();
-        let time = Arc::clone(&hosted.clock);
-        let listens = hosted.block_outside(async { address.listen(16) });
-        let ends = TcpListenerStream::new(listens.expect("it listens"));
-        self._served = Some(self.world.started().served(ends, allowed, time));
+        let (line, outside) = (&self.line, &*hosted);
+        let (ended, stopped) = stopping.ended(|| {
+            line.closes();
+            outside.block_outside(served.shutdown_within(TEN_SECONDS))
+        });
+        assert!(ended, "the application stops");
+        stopped.expect("its server stops");
     }
 
     /// It was reached over the one connection that the platform supplied, and
@@ -200,12 +340,38 @@ impl Process {
 impl Reached {
     /// The connection to each of `processes` for the stream it holds.
     pub(crate) fn over(aggregate: &str, processes: &[Process]) -> Reached {
-        let by = processes.iter().map(|p| (p.root.clone(), p.client.clone()));
+        let to = |p: &Process| {
+            let client = p.client.clone();
+            let roots = p.roots.clone().into_iter();
+            roots.map(move |root| (root, client.clone()))
+        };
+        Reached::by(aggregate, processes.iter().flat_map(to).collect())
+    }
+
+    /// `stream`, held by the process that `channel` leads to, reached from that of `w`.
+    pub(crate) fn along(w: &mut Coordinator, channel: Channel, stream: &Cover) -> Reached {
+        let client = client(w, channel, &stream.aggregate);
+        let root = stream.root.clone().expect("a rooted stream");
+        Reached::by(&stream.aggregate, vec![(root, client)])
+    }
+
+    fn by(aggregate: &str, by: Vec<(Uuid, RemoteCoordinator<Channel>)>) -> Reached {
         Reached {
             aggregate: aggregate.to_string(),
-            by: Arc::new(by.collect()),
+            by: Arc::new(by),
             away: Arc::default(),
+            answers: Arc::default(),
         }
+    }
+
+    /// What each message that was recorded was answered, where the answer arrived.
+    pub(crate) fn answers(&self) -> Vec<DeliveryOutcome> {
+        locked(&self.answers).clone()
+    }
+
+    /// `accepted` arrived.
+    fn answered(&self, accepted: &Accepted) {
+        locked(&self.answers).push(accepted.delivery());
     }
 
     /// From here on there is a connection, or none.
@@ -250,7 +416,11 @@ impl CommandHandlerCoordinatorService for Reached {
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
         Box::pin(async move {
             self.connects()?;
-            self.to(book.cover.as_ref()).handle(book, deadline).await
+            let answer = self.to(book.cover.as_ref()).handle(book, deadline).await?;
+            if let Some(command_result::Answer::Accepted(accepted)) = &answer.answer {
+                self.answered(accepted);
+            }
+            Ok(answer)
         })
     }
 
@@ -261,7 +431,9 @@ impl CommandHandlerCoordinatorService for Reached {
     ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
         Box::pin(async move {
             self.connects()?;
-            self.to(book.cover.as_ref()).record(book, deadline).await
+            let accepted = self.to(book.cover.as_ref()).record(book, deadline).await?;
+            self.answered(&accepted);
+            Ok(accepted)
         })
     }
 
@@ -495,6 +667,17 @@ impl Coordinator {
             _served: served,
             client: EventQueryServiceClient::new(channel),
         }
+    }
+
+    /// The App, started, served to whoever comes by `line`.
+    pub(crate) fn served_on(&mut self, line: &Line, allowed: Allowlist) -> Running {
+        let time = Arc::clone(&self.hosted().clock);
+        self.started().served(line.opens(), allowed, time)
+    }
+
+    /// The `at`th process beside the scenario's own.
+    pub(crate) fn elsewhere(&mut self, at: usize) -> &mut Coordinator {
+        &mut self.apps.processes[at].world
     }
 
     /// [`hosted::Running::served_over`], of the App, started.

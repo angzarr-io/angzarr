@@ -18,20 +18,15 @@ use angzarr_embedded::{Letter, Publishes, Registry, Remote};
 use angzarr_embedded_host::{AppBuilder, RemoteCoordinator};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_store_remote::RemoteStore;
-use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tonic::codegen::tokio_stream::wrappers::UnboundedReceiverStream;
-use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::service::Interceptor;
-use tonic::transport::{Channel, Endpoint, Uri};
+use tonic::transport::Channel;
 use tonic::{GrpcMethod, Request, Status};
 
 use crate::tests::buses::Bus;
 use crate::tests::clock::ManualClock;
 use crate::tests::hosted::{until, until_passing, Store, TEN_SECONDS};
 use crate::tests::policy::locked;
-use crate::tests::processes::connected;
+use crate::tests::processes::Line;
 use crate::tests::rabbit::Rabbit;
 use crate::tests::server::NatsServer;
 use crate::tests::told_broker::{Said, Watched};
@@ -45,6 +40,7 @@ pub(crate) type Events = Arc<dyn Publishes + Send + Sync>;
 pub(crate) struct Apart {
     /// Its App, and the aggregates that it has itself, if any.
     pub(crate) world: Box<Coordinator>,
+    /// The way to the scenario's own process.
     line: Line,
     /// The scenario's own App, served to it.
     served: Option<Running>,
@@ -57,29 +53,6 @@ pub(crate) struct Apart {
     /// What the broker said and was told, where a scenario asks
     /// ([`Apart::watches_its_broker`]).
     pub(crate) noted: Arc<Mutex<Vec<Said>>>,
-}
-
-/// The way to the scenario's own process: a connection that is lost is opened
-/// again, while that process is served.
-#[derive(Clone, Default)]
-struct Line(Arc<Mutex<Option<mpsc::UnboundedSender<TcpStream>>>>);
-
-impl Line {
-    fn channel(&self) -> Channel {
-        let line = self.clone();
-        let connects = tower::service_fn(move |_: Uri| {
-            let line = line.clone();
-            async move {
-                let (ours, theirs) = connected().await;
-                let to = locked(&line.0).clone();
-                match to.is_some_and(|to| to.send(theirs).is_ok()) {
-                    true => Ok(TokioIo::new(ours)),
-                    false => Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),
-                }
-            }
-        });
-        Endpoint::from_static("http://process.invalid").connect_with_connector_lazy(connects)
-    }
 }
 
 /// Keeps the name of each call that it lets through.
@@ -264,12 +237,7 @@ impl Coordinator {
         for sent in self.reactors.sends() {
             allowed = allowed.send(BodyKind::Fact, format!("/{sent}"));
         }
-        let time = Arc::clone(&self.hosted().clock);
-        let (to, ends) = mpsc::unbounded_channel();
-        let ends = UnboundedReceiverStream::new(ends).map(Ok);
-        let served = self.hosted().running().served(ends, allowed, time);
-        *locked(&line.0) = Some(to);
-        served
+        self.served_on(line, allowed)
     }
 
     /// The handlers of the scenario, as they are now, are those of `apart`, and
@@ -307,7 +275,7 @@ impl Coordinator {
     /// The handlers' process loses the scenario's own, which cannot be reached.
     pub(crate) fn loses_the_line(&mut self) {
         let apart = self.apart();
-        *locked(&apart.line.0) = None;
+        apart.line.closes();
         let served = apart.served.take().expect("served");
         let runs = self.hosted().running();
         let stopped = runs.begin(served.shutdown_within(TEN_SECONDS));

@@ -131,6 +131,13 @@ pub enum Misconfigured {
     /// ([`Settings::logic_without_limit`](super::Settings::logic_without_limit)).
     /// The spec has no key for it.
     ZeroLimit { limit: String },
+    /// A number of streams at once ([`Settings::component_streams_at_once`](super::Settings::component_streams_at_once))
+    /// for `component`, which handles no events here: an aggregate, an upcaster or an
+    /// ingester, or no component at all. The spec has no key for it.
+    HandlesNoEvents { component: String },
+    /// A start time ([`Settings::component_handles_from`](super::Settings::component_handles_from))
+    /// for `component`, which is no policy and no reactor here. The spec has no key for it.
+    NoStartTime { component: String },
     /// `component` has a NUL character in its name, or in that of an aggregate it
     /// names: not every store can hold it. The spec has no key for it.
     NameWithNul { component: String },
@@ -149,6 +156,8 @@ impl Diagnostic for Misconfigured {
         use Misconfigured as M;
         let key = match self {
             M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
+            M::HandlesNoEvents { .. } => return coded_diagnostic::code!("handles-no-events"),
+            M::NoStartTime { .. } => return coded_diagnostic::code!("no-start-time"),
             M::NameWithNul { .. } => return coded_diagnostic::code!("name-with-nul"),
             M::Unnamed => return coded_diagnostic::code!("unnamed"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
@@ -260,7 +269,11 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
-            M::NameWithNul { component } => vec![text("component", component)],
+            M::NameWithNul { component }
+            | M::HandlesNoEvents { component }
+            | M::NoStartTime { component } => {
+                vec![text("component", component)]
+            }
             M::ZeroLimit { limit } => vec![text("limit", limit)],
             M::IngesterSendsCommand {
                 component,

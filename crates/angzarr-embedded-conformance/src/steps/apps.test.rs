@@ -49,16 +49,16 @@ pub(crate) struct Apps {
     /// and, in that one, where the events are.
     pub(crate) apart: Option<crate::tests::apart::Apart>,
     pub(crate) source: Option<std::sync::Arc<crate::tests::apart::Source>>,
-    /// The command bus and who joined it, where a scenario has one, and what
-    /// reaches the aggregate that this process sends to over it.
+    /// The App, served to the other processes, where they send to it.
+    pub(crate) served: Option<angzarr_coordinator_grpc::Running>,
+    /// Two processes whose connections dropped.
+    pub(crate) dropped: Option<crate::tests::other_processes::Dropped>,
+    /// The event bus over NATS, where a scenario has one.
     pub(crate) bus: Option<crate::tests::buses::Bus>,
-    pub(crate) sends_over: Option<crate::tests::buses::SentOver>,
     /// The event bus over RabbitMQ, where a scenario sees what it was sent.
     pub(crate) rabbit: Option<crate::tests::rabbit::Rabbit>,
     /// A broker that does not take one event.
     pub(crate) unwilling: Option<std::sync::Arc<crate::tests::event_buses::Unwilling>>,
-    /// Commands on their way over it.
-    pub(crate) sent: Vec<crate::tests::buses::Sent>,
     /// Why its platform is told that it does not start.
     pub(crate) refused: Option<Report>,
     /// The alarms of a scenario of the scheduler.
@@ -99,13 +99,14 @@ pub(crate) struct Apps {
     pub(crate) after_a_crash: crate::tests::after_a_crash::AfterACrash,
     /// What the application's settings are read from.
     pub(crate) configured: crate::tests::configuration::Configured,
+    /// The handler that works on so many streams at once.
+    pub(crate) at_once: crate::tests::streams_at_once::AtOnce,
     /// The handler that is to be told of a message, by name.
     pub(crate) told: Option<String>,
 }
 
-/// How many streams one handler handles at once (angzarr-embedded's
-/// `INSTANCES`).
-pub(crate) const INSTANCES: usize = 8;
+/// How many streams one handler handles at once, whose platform says nothing.
+pub(crate) const INSTANCES: usize = angzarr_embedded::DEFAULT_STREAMS_AT_ONCE.get();
 
 /// The names of the events the App records on `order`, one after another, each
 /// by a command of its own made before the first is sent.

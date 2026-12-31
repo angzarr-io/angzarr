@@ -66,6 +66,9 @@ pub struct AppBuilder<R: Stores> {
     /// The policies and reactors that have a start time
     /// ([`AppBuilder::component_handles_from`]).
     pub(crate) start_times: BTreeMap<String, Timestamp>,
+    /// How many streams each handler that was given a number works on at once
+    /// ([`AppBuilder::component_streams_at_once`]).
+    pub(crate) streams_at_once: BTreeMap<String, u16>,
     /// The age that dead letters are put back at
     /// ([`AppBuilder::put_back_after`]).
     pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
@@ -248,7 +251,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Settings::component_handles_from`]): a fixed instant, the same at every start
     /// of the application, never the time of the start. Until given, it is handed the
     /// whole history. A stream that it has begun goes on from its position. Any other
-    /// name is refused at start ([`Misconfigured::UnknownComponent`]), a projector's
+    /// name is refused at start ([`Misconfigured::NoStartTime`]), a projector's
     /// too, which needs the whole history.
     ///
     /// **Warning:** give it before the component first runs. Given later, a stream whose
@@ -261,6 +264,20 @@ impl<R: Stores> AppBuilder<R> {
         start: Timestamp,
     ) -> AppBuilder<R> {
         self.start_times.insert(component.into(), start);
+        self
+    }
+
+    /// Has one policy, projector or reactor, `component` by the name it is registered as,
+    /// work on `streams` streams at once, one event of each
+    /// ([`Settings::component_streams_at_once`]): 8 until given. Any other component's
+    /// name, or one that nothing here has, is refused at start
+    /// ([`Misconfigured::HandlesNoEvents`]), and so is zero ([`Misconfigured::ZeroLimit`]).
+    pub fn component_streams_at_once(
+        mut self,
+        component: impl Into<String>,
+        streams: u16,
+    ) -> AppBuilder<R> {
+        self.streams_at_once.insert(component.into(), streams);
         self
     }
 
@@ -423,8 +440,9 @@ impl<R: Stores> AppBuilder<R> {
     /// triggers ([`App::catch_up`]).
     ///
     /// A time limit of zero, a limit for a component that is not there
-    /// ([`AppBuilder::component_within`]) or a start time for what is no policy or
-    /// reactor ([`AppBuilder::component_handles_from`]), an age of zero
+    /// ([`AppBuilder::component_within`]), a start time for what is no policy or
+    /// reactor ([`AppBuilder::component_handles_from`]), a number of streams at once for
+    /// what handles no events ([`AppBuilder::component_streams_at_once`]), an age of zero
     /// ([`AppBuilder::put_back_after`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
     /// fails the start with why, a handler's a [`Misconfigured`]
@@ -474,6 +492,11 @@ impl<R: Stores> AppBuilder<R> {
         for (component, start) in self.start_times {
             settings = settings.component_handles_from(component, start);
         }
+        for (component, streams) in self.streams_at_once {
+            if let Some(streams) = NonZeroUsize::new(streams.into()) {
+                settings = settings.component_streams_at_once(component, streams);
+            }
+        }
         let app = App {
             host: self.host,
             may_block: self.may_block,
@@ -515,12 +538,31 @@ impl<R: Stores> AppBuilder<R> {
         Some(HostError::NotRegistered { aggregate })
     }
 
-    /// The first setting that was not meant: of a component that is not there, or a
-    /// limit of zero.
+    /// The first setting that was not meant: of a component that is not there or does no
+    /// such thing, or a limit of zero.
     fn wrong_setting(&self) -> Option<Misconfigured> {
         let unknown = self.unknown_component();
         let unknown = unknown.map(|component| Misconfigured::UnknownComponent { component });
-        unknown.or_else(|| self.zero_limit())
+        let no_handler = || self.no_start_time().or_else(|| self.no_handler());
+        (unknown.or_else(no_handler)).or_else(|| self.zero_limit())
+    }
+
+    /// The first component given a start time, and no policy or reactor.
+    fn no_start_time(&self) -> Option<Misconfigured> {
+        use ComponentKind::{Policy, Reactor};
+        let registry = self.settings.registry();
+        let begins = |name: &str| matches!(registry.kind_of(name), Some(Policy | Reactor));
+        let component = self.start_times.keys().find(|name| !begins(name))?.clone();
+        Some(Misconfigured::NoStartTime { component })
+    }
+
+    /// The first component given a number of streams at once, and no event handler.
+    fn no_handler(&self) -> Option<Misconfigured> {
+        let registry = self.settings.registry();
+        let handles = |name: &str| registry.event_handlers().any(|one| one == name);
+        let mut given = self.streams_at_once.keys();
+        let component = given.find(|name| !handles(name))?.clone();
+        Some(Misconfigured::HandlesNoEvents { component })
     }
 
     /// The count that `setting` was `given`, none for zero, which the start refuses
@@ -547,26 +589,29 @@ impl<R: Stores> AppBuilder<R> {
         let zeroes = zeroes.map(|name| (name.to_string(), Some(Duration::ZERO)));
         let each = self.components_within.iter();
         let each = each.map(|(name, set)| (format!("component_within({name})"), *set));
-        let mut limits = whole.into_iter().chain(zeroes).chain(each);
+        let none = self
+            .streams_at_once
+            .iter()
+            .filter(|(_, streams)| **streams == 0);
+        let none = none.map(|(name, _)| {
+            let setting = format!("component_streams_at_once({name})");
+            (setting, Some(Duration::ZERO))
+        });
+        let mut limits = whole.into_iter().chain(zeroes).chain(each).chain(none);
         let (limit, _) = limits.find(|(_, set)| *set == Some(Duration::ZERO))?;
         Some(Misconfigured::ZeroLimit { limit })
     }
 
     /// The first component given a limit that the application does not run, or
-    /// whose calls have none; or given a start time, and no policy or reactor.
+    /// whose calls have none.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
         let limits = |name: &&String| {
             let kind = registry.kind_of(name);
             kind.is_some_and(|kind| kind != ComponentKind::Ingester)
         };
-        let begins = |name: &&String| {
-            use ComponentKind::{Policy, Reactor};
-            matches!(registry.kind_of(name), Some(Policy | Reactor))
-        };
-        let limited = self.components_within.keys().filter(|name| !limits(name));
-        let started = self.start_times.keys().filter(|name| !begins(name));
-        limited.chain(started).next().cloned()
+        let mut limited = self.components_within.keys();
+        limited.find(|name| !limits(name)).cloned()
     }
 }
 

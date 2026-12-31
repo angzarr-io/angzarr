@@ -3,7 +3,7 @@
 
 use crate::{Timestamp, WireTime};
 use angzarr_ports::tombstone;
-use angzarr_ports::StoredInstant;
+use angzarr_ports::{EventRead, StoredInstant, StreamRef};
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventPage, FactOrigin, Snapshot, Uuid};
 use coded_diagnostic::Report;
@@ -11,6 +11,7 @@ use coded_diagnostic::Report;
 use super::aggregate::{restored, Aggregate, State};
 use super::check::{known_edition, Malformed};
 use super::error::{unreadable, KernelError, ReplayError};
+use super::outputs::AggregateRoot;
 use super::payload::{pack, Payload};
 use super::registry::Registry;
 use angzarr_router::PageContext;
@@ -197,6 +198,30 @@ pub fn decode_events<E: Payload>(
         .filter(|page| angzarr_router::stream_event(page).is_some() && !tombstone::is(page))
         .map(|page| Envelope::decode(stream, page))
         .collect()
+}
+
+/// Every event of the stream that `root` names, read from `store`, each of its
+/// aggregate's own type, with where and when it was recorded. A stream that nobody wrote
+/// to, or that is deleted, has none.
+///
+/// It is for a client in another program, whose `store` (angzarr-store-remote's
+/// `RemoteStore`) is answered each event in the form that it has now. A database's own
+/// store has them as they were written, and nothing here upcasts them: the application
+/// itself reads by its `App::read_stream`.
+///
+/// A connection that stays open and falls silent ends by the time limit that the host sets
+/// on its channel (tonic's `Endpoint::http2_keep_alive_interval`); without one, this waits.
+///
+/// # Errors
+///
+/// The store does not answer, or an event cannot be read: it is never left out.
+pub async fn read_stream<A: AggregateRoot>(
+    store: &impl EventRead,
+    root: &A,
+) -> Result<Vec<Envelope<A::Event>>, KernelError> {
+    let stream = root.stream();
+    let read = store.read(StreamRef::try_from(&stream)?, 0, None).await?;
+    decode_events(&stream, &read.pages)
 }
 
 /// `events` folded by `apply`, in their order, from a fresh state: what an

@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use angzarr_embedded::Misconfigured;
 use angzarr_embedded_host_config::angzarr_yaml::variables::{Given, Taken};
 use angzarr_embedded_host_config::variables::{undecided, InProgram};
 use angzarr_proto_transport_embedded::v1::reason_args;
@@ -117,12 +118,39 @@ impl Origins {
     /// What `error` may be about.
     fn about<'a>(&'a self, error: &'a HostError) -> About<'a> {
         match error {
+            HostError::Register { cause } => self.no_handler(cause),
             HostError::Store { .. } if self.in_memory => About {
                 whole: &["store.in_memory"],
                 ..About::default()
             },
             error => about(error),
         }
+    }
+
+    /// The component that a variable gave a setting that event handlers have, and that
+    /// `cause` says is none that has it.
+    fn no_handler(&self, cause: &Report) -> About<'_> {
+        let given = self.given.iter().filter_map(|given| {
+            let of_one = given.key.strip_prefix("components.")?;
+            of_one.rsplit_once('.')
+        });
+        let mut refused = given.filter_map(|(name, setting)| {
+            let component = name.to_string();
+            let (refusal, of_it): (_, &[&str]) = match setting {
+                "streams_at_once" => (
+                    Misconfigured::HandlesNoEvents { component },
+                    &["streams_at_once"],
+                ),
+                "handle_from" => (Misconfigured::NoStartTime { component }, &["handle_from"]),
+                _ => return None,
+            };
+            (Report::of(&refusal) == *cause).then(|| About {
+                component: name,
+                of_it,
+                ..About::default()
+            })
+        });
+        refused.next().unwrap_or_default()
     }
 }
 

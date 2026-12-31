@@ -237,6 +237,26 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
             "[secret]",
             "do not register it",
         ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_STREAMS_AT_ONCE",
+            "20",
+            "handles no events",
+        ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_STREAMS_AT_ONCE",
+            "0",
+            "integer-from-1",
+        ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_HANDLE_FROM",
+            "2027-01-01T00:00:00Z",
+            "no policy and no reactor",
+        ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_HANDLE_FROM",
+            "secret",
+            "date-and-time",
+        ),
     ] {
         let with_child = listed();
         let text = match variable.contains("PLAYER") || variable.contains("SUPERVISION") {
@@ -271,6 +291,7 @@ async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown
         let values = match setting.takes.as_str() {
             "text" => vec!["xyzzy", "no/xyzzy/such", &long[1..long.len() - 1]],
             "list" => vec!["[]", "[xyzzy]", "[no/xyzzy, a]", &long],
+            "date-and-time" => vec!["2027-01-01T00:00:00Z", "2027-01-01", "xyzzy"],
             "number" => vec!["-73519", "0", "73519.5", ".nan", ".inf", "xyzzy"],
             words if words.contains(',') => words.split(',').chain(["xyzzy"]).collect(),
             _ => vec![

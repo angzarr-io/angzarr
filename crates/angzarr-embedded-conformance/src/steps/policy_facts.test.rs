@@ -12,13 +12,11 @@ use cucumber::codegen::Regex;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Answer, Delivered};
-use crate::tests::command_buses::joins;
 use crate::tests::failed_messages::{away, from_orders, goes_on_by_itself, outlasts_its_target};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
 use crate::tests::processes::{OpenedBy, Process, Reached};
-use crate::tests::server::NatsServer;
 use crate::tests::streams::sequence_of;
 use crate::tests::world::{placed, root, Coordinator, Remote};
 
@@ -51,14 +49,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"inventory" "[\w-]+", which its messages reach over <command path>, cannot be reached when order "([\w-]+)" records (\w+) and then (\w+)$"#,
         |w, c| {
             match &*w.row["command path"] {
-                "NATS" => nobody_listens(w),
                 "gRPC" => elsewhere(w, "inv-7"),
                 _ => w.holds_for("command path", "in process"),
             }
             Box::pin(async move {
-                if w.apps.bus.is_none() {
-                    connected(w, false);
-                }
+                connected(w, false);
                 if w.hosted.is_some() {
                     outlasts_its_target(w);
                 }
@@ -69,15 +64,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^"inventory" "([\w-]+)" can be reached again, and order "([\w-]+)" records (\w+)$"#,
+        r#"^"inventory" "[\w-]+" can be reached again, and order "([\w-]+)" records (\w+)$"#,
         |w, c| {
             Box::pin(async move {
-                let stream = w.cover("inventory", c.text(0));
-                match w.apps.bus {
-                    Some(_) => w.other(0).listens(&stream),
-                    None => connected(w, true),
-                }
-                records(w, c.text(1), c.text(2)).await;
+                connected(w, true);
+                records(w, c.text(0), c.text(1)).await;
                 if w.hosted.is_some() {
                     goes_on_by_itself(w);
                 }
@@ -90,10 +81,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let of = |event| sequence_of(w, "order-1", event);
             let events = [of(c.text(1)), of(c.text(2)), of(c.text(3))];
             let inventory = w.cover("inventory", c.text(0));
-            let held = match (&w.apps.bus, w.apps.processes.first()) {
-                (Some(_), _) => w.elsewhere(0).pages(&inventory),
-                (None, Some(process)) => process.world.pages(&inventory),
-                (None, None) => w.pages(&inventory),
+            let held = match w.apps.processes.first() {
+                Some(process) => process.world.pages(&inventory),
+                None => w.pages(&inventory),
             };
             let causes: Vec<u64> = held.iter().map(caused_at).collect();
             assert_eq!(causes, events);
@@ -354,15 +344,6 @@ fn connected(w: &mut Coordinator, connected: bool) {
 pub(crate) fn reached(w: &mut Coordinator, aggregate: &str, reached: bool) {
     let refuse = (!reached).then(|| away().into());
     w.business(aggregate).every(|answer| answer.refuse = refuse);
-}
-
-/// The inventory is another process's, which does not listen on its command bus.
-fn nobody_listens(w: &mut Coordinator) {
-    for event in ["OrderPlaced", "OrderConfirmed", "OrderShipped"] {
-        w.business("order").sent(&format!("Record{event}"));
-    }
-    w.joins_a_bus(NatsServer::start(), "inventory");
-    joins(w);
 }
 
 /// The sequence of the event that caused `page`'s input.

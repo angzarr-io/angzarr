@@ -825,6 +825,29 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     out
 }
 
+/// How `?` makes a `Bug` of the error of what a handler writes to. angzarr-build-kinds-app
+/// has the code of it, which so compiles (a test holds the two together).
+const ANOTHER_ERROR: &str = r#"// With this, once in the program, `?` makes a `Bug` of a file's error. The error of a
+// database, or of any other crate, is done alike.
+//
+// impl From<std::io::Error> for Bug {
+//     fn from(error: std::io::Error) -> Bug {
+//         Bug::new("file-failed").arg("ext_err_txt", error)
+//     }
+// }
+//
+// Add `.retryable(RetryableStatus::Unavailable)` where a later try may succeed.
+
+"#;
+
+/// Whether the author of a component of `kind` is shown [`ANOTHER_ERROR`]: it writes
+/// outside, and the `Bug` of its `layer` is this crate's, for Rust takes no such impl for
+/// another crate's.
+fn meets_other_errors(kind: ComponentKind, layer: &str) -> bool {
+    matches!(kind, ComponentKind::Projector | ComponentKind::Reactor)
+        && layer.starts_with("crate::")
+}
+
 /// A component's implementation, as the scaffold writes it: `methods`, its
 /// interface's required methods, over the state it holds: an aggregate's
 /// declared state, its domain type at its package's layer where that type has a
@@ -884,6 +907,9 @@ fn impl_source(
             prost_type(state.name())
         ),
     });
+    if meets_other_errors(component.kind, home.path(domain)) {
+        out.push_str(ANOTHER_ERROR);
+    }
     out.push_str(&format!("impl {interface} for {name} {{\n"));
     let body: Vec<String> = methods
         .iter()

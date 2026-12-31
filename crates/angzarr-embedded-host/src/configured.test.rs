@@ -2,6 +2,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{Answer, Registry};
 use angzarr_proto::time::SignedDuration;
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 use test_dir::TestDir;
@@ -512,6 +513,71 @@ mod listing {
         )
         .await;
         assert!(app.is_ok(), "{:?}", app.err());
+    }
+
+    /// Why (BUS-FEED-008): whoever writes how many streams a handler works on at once must
+    /// get that many, and one who writes it for a component that handles no events is
+    /// told, not left to believe it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handler_works_on_the_streams_at_once_of_its_entry_and_no_other_component_has_any() {
+        let ran_with = async |of: &str, streams: u16| {
+            let entries = ["left", "left-view"].map(|name| {
+                let (name, mut entry) = in_program(name);
+                entry.streams_at_once = NonZeroU16::new(streams).filter(|_| of == name);
+                (name, entry)
+            });
+            let with = With {
+                projector: true,
+                ..With::default()
+            };
+            ran(entries.to_vec(), with).await
+        };
+        let of = |app: SqliteApp| kernel(&app).settings().streams_at_once("left-view");
+        let app = ran_with("left-view", 20).await;
+        assert_eq!(of(app.expect("it starts")).get(), 20);
+        let app = ran_with("left-view", 0).await;
+        assert_eq!(of(app.expect("it starts")).get(), 8, "unless said");
+        let component = "left".to_string();
+        let cause = Report::of(&Misconfigured::HandlesNoEvents { component });
+        let refused = ran_with("left", 20).await.err();
+        assert_eq!(refused, Some(HostError::Register { cause }));
+    }
+
+    /// Why: a policy that is added to an application with a history must begin where its
+    /// entry says, and not send every old command; whoever writes that for what has no
+    /// start time is told, not left to believe it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_policy_handles_from_the_date_of_its_entry_and_no_projector_or_aggregate_does() {
+        let from: Timestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        let entries = |of: &str| {
+            let entries = ["left", "right", "left-right", "left-view"].map(|name| {
+                let (name, mut entry) = in_program(name);
+                entry.handle_from = Some(from).filter(|_| of == name);
+                (name, entry)
+            });
+            entries.to_vec()
+        };
+        let with = With {
+            right: true,
+            policy: true,
+            projector: true,
+        };
+        let app = ran(entries("left-right"), with).await;
+        assert!(app.is_ok(), "{:?}", app.err());
+        let config = crate::fake_child::config(vec![entries("left-right").remove(2)]);
+        let configured = Configured::of(&config, Host::none(), nothing).await;
+        let store = Arc::new(angzarr_ports::memory::MemoryStore::new());
+        let builder = configured
+            .expect("its entry is fit")
+            .stores(store, crate::TokioTime::new());
+        let given: Vec<_> = builder.start_times.into_iter().collect();
+        assert_eq!(given, [("left-right".to_string(), from)]);
+        for component in ["left", "left-view"] {
+            let refused = ran(entries(component), with).await.err();
+            let component = component.to_string();
+            let cause = Report::of(&Misconfigured::NoStartTime { component });
+            assert_eq!(refused, Some(HostError::Register { cause }));
+        }
     }
 
     /// Why (component-options.md, component_name): an entry names a component by

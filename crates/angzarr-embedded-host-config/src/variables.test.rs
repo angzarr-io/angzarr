@@ -32,6 +32,10 @@ fn table() -> String {
             "number" => ("", "a number".to_string()),
             "list" => ("", "a list".to_string()),
             "text" => ("", "text".to_string()),
+            "date-and-time" => {
+                let such = "a date and time with its zone, as `2027-01-01T00:00:00Z`";
+                ("", such.to_string())
+            }
             other => panic!("the page has no words for {other}"),
         };
         format!("{table}| `{key}` | `{variable}{more}` | {takes} |\n")

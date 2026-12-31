@@ -11,9 +11,8 @@
 //!
 //! - **While the broker is away**, or does not take an event, it goes on trying. It gives nothing
 //!   up, and leaves no dead letter. The host is told of each try of a stream that left something,
-//!   with an alert once the few quick ones are spent, and once more as nothing is left there
-//!   that was alerted ([`Report::Released`](angzarr_bus::Report::Released)). No measure counts the tries: what waits
-//!   is in the outbox's, under this name.
+//!   with an alert once the few quick ones are spent. No measure counts the tries: what
+//!   waits is in the outbox's, under this name.
 //! - **What a crash or a stop left** is sent at the next start, or by another copy that runs.
 //!   Nobody catches the publisher up: it has no place on a stream that could be behind.
 //! - **In its present form.** An old event is upcast first, for its handler
@@ -22,6 +21,7 @@
 //!   from here, and meets the failure there, so no other stream waits for it.
 
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::event_hub::{self, AnyFeed, Publisher, StreamKey};
@@ -33,7 +33,7 @@ use angzarr_router::Deadline;
 use coded_diagnostic::{Diagnostic, Report};
 
 use crate::event_handler::held;
-use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State, INSTANCES};
+use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State};
 use crate::handle::Kernel;
 use crate::v1::{Cover, EventPage};
 use crate::DiagnosticToWire as _;
@@ -41,6 +41,12 @@ use crate::DiagnosticToWire as _;
 /// The name by which events wait for the publisher in a store, and that its reports give. No
 /// component can have it.
 pub const PUBLISHER: &str = "angzarr.publisher";
+
+/// Of how many streams the publisher sends events at once.
+const AT_ONCE: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(streams) => streams,
+    None => NonZeroUsize::MIN,
+};
 
 /// A [`Publish`] as the settings hold it: object-safe, the broker's error
 /// erased once, here ([`PublishFailure`]). Every [`Publish`] is one.
@@ -145,27 +151,10 @@ impl<S: EventStore + 'static> Publishing<S> {
     pub(crate) fn of(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> Option<Publishing<S>> {
         let to = Arc::clone(kernel.settings().publishes()?);
         let (told, quick) = (Arc::clone(&on.told), kernel.retryable().max_retries);
-        let alerts = Arc::clone(kernel.memory().alerts());
-        let raised = Arc::clone(&alerts);
-        let hears = Arc::clone(&told);
         let left = move |stream: &StreamKey, at: Option<u64>, error: &CodedError, failures: u32| {
             let alert = failures > quick;
-            if alert {
-                raised.raised(PUBLISHER, stream.cover(), at);
-            }
             let failed = held(PUBLISHER, (stream, at), error, alert);
             told(&angzarr_bus::Report::Failed(&failed));
-        };
-        // @spec BUS-AWAY-002
-        let over = move |stream: &StreamKey, next: u64| {
-            let stream = stream.cover();
-            if let Some(sequence) = alerts.released(PUBLISHER, stream, (next, false)) {
-                hears(&angzarr_bus::Report::Released {
-                    subscription: PUBLISHER,
-                    stream,
-                    sequence,
-                });
-            }
         };
         Some(Publishing(event_hub::Publishing {
             to: Outlet {
@@ -173,11 +162,10 @@ impl<S: EventStore + 'static> Publishing<S> {
                 to,
             },
             store: Arc::clone(store),
-            instances: INSTANCES,
+            instances: AT_ONCE,
             retry: on.retry,
             coded: |error| CodedError::from_diagnostic(Code::Unavailable, &error.to_wire()),
             held: Arc::new(left),
-            over: Arc::new(over),
         }))
     }
 

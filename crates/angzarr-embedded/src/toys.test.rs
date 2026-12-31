@@ -2120,7 +2120,6 @@ impl crate::toys::DeclaredPolicy for Unlucky {
 pub struct Reports {
     kept: Kept,
     lost: std::sync::Arc<std::sync::Mutex<Vec<Lost>>>,
-    released: Released,
     told: crate::Telling,
 }
 
@@ -2128,7 +2127,6 @@ pub struct Reports {
 type Lost = (String, bool);
 
 type Kept = std::sync::Arc<std::sync::Mutex<Vec<angzarr_bus::Failed>>>;
-type Released = std::sync::Arc<std::sync::Mutex<Vec<(String, crate::v1::Cover, u64)>>>;
 
 impl Reports {
     /// Nothing reported yet.
@@ -2137,8 +2135,6 @@ impl Reports {
         let lost = std::sync::Arc::<std::sync::Mutex<Vec<Lost>>>::default();
         let keeping = std::sync::Arc::clone(&kept);
         let losing = std::sync::Arc::clone(&lost);
-        let released = Released::default();
-        let releasing = std::sync::Arc::clone(&released);
         let told = move |report: &angzarr_bus::Report<'_>| {
             let failed = match report {
                 angzarr_bus::Report::Failed(failed) => failed,
@@ -2150,15 +2146,6 @@ impl Reports {
                         .push((cause.code().to_string(), *alert));
                     return;
                 }
-                angzarr_bus::Report::Released {
-                    subscription,
-                    stream,
-                    sequence,
-                } => {
-                    let told = (subscription.to_string(), (*stream).clone(), *sequence);
-                    releasing.lock().expect("no test panicked").push(told);
-                    return;
-                }
             };
             let mut kept = keeping
                 .lock()
@@ -2168,7 +2155,6 @@ impl Reports {
         Reports {
             kept,
             lost,
-            released,
             told: std::sync::Arc::new(told),
         }
     }
@@ -2187,12 +2173,6 @@ impl Reports {
     /// What became of every event that failed, in order.
     pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
         self.that(|failed| failed.outcome != angzarr_bus::Outcome::Tried)
-    }
-
-    /// Each event told of as waiting no more, in order: its handler, stream and
-    /// sequence.
-    pub fn released(&self) -> Vec<(String, crate::v1::Cover, u64)> {
-        self.released.lock().expect("no test panicked").clone()
     }
 
     /// What became of those that failed at handler `name`, in order.

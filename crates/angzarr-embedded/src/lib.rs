@@ -321,7 +321,7 @@ pub use publish::{Publishes, PUBLISHER};
 pub use registry::{Logic, Register, RegisterAs, Registry, UpcastersChecked};
 pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
-pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
+pub use settings::{Settings, DEFAULT_STREAMS_AT_ONCE, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::{
@@ -332,7 +332,7 @@ pub use store::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
-pub use stream::{decode_events, Envelope, Stream};
+pub use stream::{decode_events, read_stream, Envelope, Stream};
 pub use suspension::resume_unopened;
 pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use unwritten::Unwritten;
@@ -459,6 +459,12 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         component: "ledger".to_string(),
     }));
     samples.push(Box::new(Misconfigured::Unnamed));
+    samples.push(Box::new(Misconfigured::NoStartTime {
+        component: "stock".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::HandlesNoEvents {
+        component: "stock".to_string(),
+    }));
     samples.push(Box::new(Misconfigured::ZeroLimit {
         limit: "component_within(bookkeeping)".to_string(),
     }));

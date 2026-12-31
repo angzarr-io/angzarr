@@ -62,8 +62,7 @@ impl AlarmList {
 
     /// Makes `change`, of the event that `ctx` is of.
     async fn keep(&self, change: Change, ctx: &ProjectionContext) -> Result<(), StoreError> {
-        let root = ctx.stream().root.clone().unwrap_or_default();
-        let scheduler = SchedulerAggregateRoot::of(root);
+        let scheduler = SchedulerAggregateRoot::of(ctx.source_root().clone());
         match change {
             Change::Set(armed) => {
                 let alarm = SetAlarm {

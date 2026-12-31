@@ -22,6 +22,10 @@ components:                   # each by its own name, as the program registers i
     upcaster:                 # what brings its old events to their present form
       launch: [uv, run, --locked, python, -m, player, agg-player-upcaster]
       dir: aggregates/player
+  policy-table-dealer:
+    streams_at_once: 20       # its events of so many streams at once; 8 unless
+                              # said; a projector's and a reactor's too
+    handle_from: 2027-01-01T00:00:00Z   # nothing older; a reactor's too
   agg-dealer:
     launch: [./bin/dealer]
 

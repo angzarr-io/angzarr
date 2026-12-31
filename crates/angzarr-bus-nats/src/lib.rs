@@ -1,103 +1,10 @@
-//! angzarr over [NATS]. An aggregate has two buses there:
-//! - its **command bus** in ([`CommandSender`], [`CommandReceiver`]): a command
-//!   or a fact is carried to the process that has the stream, and its answer
-//!   back ([request and reply]). NATS keeps neither;
-//! - its **event bus** out, over JetStream: the publish side ([`Publish`]) and
-//!   the feed that tells an event handler's hub of another process's events, a
-//!   [durable subscriber] ([`DurableFeed`], opened by [`NatsTransport::feed`]).
+//! angzarr's event bus over [NATS] JetStream: the publish side ([`Publish`]) and the
+//! feed that tells an event handler's hub of another process's events, a
+//! [durable subscriber] ([`DurableFeed`], opened by [`NatsTransport::feed`]).
 //!
 //! Native only: an application wires it in; `angzarr-embedded`'s core does
 //! not depend on it, and stays wasm-clean. The host connects to the server, runs
 //! what is to be run and gives the time.
-//!
-//! # The command bus
-//!
-//! The program that sends registers the aggregate as elsewhere:
-//!
-//! ```
-//! # use std::sync::Arc;
-//! # use angzarr_embedded::{Misconfigured, Registry, Remote, Time};
-//! use angzarr_bus_nats::CommandSender;
-//!
-//! # fn registered(nats: async_nats::Client, time: Arc<dyn Time>) -> Result<Registry, Misconfigured> {
-//! let mut registry = Registry::new();
-//! registry.remote("run", Remote::new(CommandSender::new(nats, time)))?;
-//! # Ok(registry)
-//! # }
-//! ```
-//!
-//! The one that has the streams listens for its whole aggregate, or for each
-//! stream that it holds, and runs what it is given on a task of its own. `app`
-//! is its `Arc<App>`, `stop` whatever ends when the program is to stop:
-//!
-//! ```
-//! # use std::future::Future;
-//! # use angzarr_bus_nats::NatsError;
-//! # use angzarr_embedded::{CommandHandlerCoordinatorService, v1::Cover};
-//! use angzarr_bus_nats::CommandReceiver;
-//!
-//! # async fn received(
-//! #     nats: async_nats::Client,
-//! #     app: impl CommandHandlerCoordinatorService + 'static,
-//! #     run: Cover,
-//! #     stop: impl Future<Output = ()> + Send + 'static,
-//! # ) -> Result<(), NatsError> {
-//! let receiver = CommandReceiver::new(nats, app);
-//! let commands = receiver.stream(&run).await?;
-//! let serving = tokio::spawn(commands.serve(stop));
-//! // After `stop`: once the calls under way are answered, and at most 10 seconds
-//! // more, whatever becomes of NATS. Then the application is shut down.
-//! let _ended = serving.await;
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! What a caller is told of each failure is [`CommandSender`]'s table.
-//!
-//! **Which one receiver.** Receivers of one stream share it: the server gives
-//! each message to one of them, whichever. So while two programs hold one
-//! stream's store in turn, the new one listens once the old one has stopped.
-//!
-//! **Who may send.** The command bus asks for no credential of its own: whoever
-//! may publish on a stream's subjects may command that stream, under any
-//! provenance. The server's permissions are its only gate, and hold because a
-//! message that names another stream than its subject is refused. The subject is
-//! `angzarr-commands.<aggregate>.<edition>.<root>.<call>`: `~` before the
-//! aggregate's name (each byte but a letter, a digit or `-` as `_` and two
-//! lowercase hex digits), `_` for no edition, `~` before the root's lowercase
-//! hex, and `Handle`, `HandleSync`, `Record` or `RecordSync`. A connection needs:
-//! - **to send**: to publish on `angzarr-commands.~seat.>`, or on
-//!   `angzarr-commands.~seat._.~<root>.*` for one stream, which [`command_subject`]
-//!   writes; and to subscribe to its inbox, `_INBOX.>`. Give each connection an inbox prefix of its own
-//!   (`ConnectOptions::custom_inbox_prefix`), or one reads another's answers;
-//! - **to receive**: to subscribe to the same subjects, in the queue `angzarr`;
-//!   to publish and subscribe on its own inbox, where a stop hears that nothing
-//!   more can come ([`Commands::serve`]); and to publish its answers, either on
-//!   its senders' inboxes, or by `allow_responses`, its `expires` (two minutes
-//!   unless it is set) longer than a call may take.
-//!
-//! What the server forbids, it tells the client later, and the client its host
-//! (`async_nats::Event::ServerError`): a sender's call ends with its limit, and a
-//! receiver that may not listen hears nothing.
-//!
-//! **What a sender can have a receiver publish.** The one that asks names the
-//! subject of its answer. The receiver answers nothing under the command bus's
-//! own prefix, and publishes on any other that the server lets it. Under
-//! `allow_responses` that is every subject, one that its permissions `deny` too:
-//! so a sender can put an answer on a subject that is forbidden to it, an
-//! event's say. What bounds it is permission on the senders' inboxes in place of
-//! `allow_responses`: then an answer goes to an inbox or nowhere.
-//!
-//! **A connection that is lost during a call.** `allow_responses` is the
-//! connection's: a receiver whose connection is made anew before it answers may
-//! no longer answer, though within `expires`. Its sender waits out its limit and
-//! sends the message again, under the same id. Permission on the senders'
-//! inboxes has no such gap.
-//!
-//! **Size.** The server's `max_payload`, 1 MiB unless its host raises it, holds
-//! for a message and for its answer, each with its headers. A stream's names may
-//! make a subject of 3840 bytes: a server takes a line of 4096
-//! (`max_control_line`).
 //!
 //! # The event bus
 //!
@@ -141,9 +48,8 @@
 //! that is announced names the format that its content has in the store. A deleted stream's last
 //! event is angzarr's own message, so it is `protobuf`.
 //!
-//! **The trace** that a message belongs to, a question of the command bus as well as an
-//! event, is in the headers of W3C Trace Context, `traceparent` and `tracestate`, where
-//! whoever sends it stands in one ([`angzarr_ports::trace`]).
+//! **The trace** that an event belongs to is in the headers of W3C Trace Context,
+//! `traceparent` and `tracestate`, where whoever sends it stands in one ([`angzarr_ports::trace`]).
 //!
 //! **What it cannot read** is a copy that says nothing of its event, which may be
 //! whole in the store: it is no failure of the event's. Such a message is asked for
@@ -210,12 +116,6 @@
 //!
 //! # Dependencies
 //!
-//! - `angzarr-proto-transport-distributed`: `CommandHandlerCoordinatorService`,
-//!   which the command bus is asked by and calls, and its messages;
-//!   `angzarr-proto-status`: how an error crosses, as over gRPC;
-//!   `angzarr-coordinator-base`: this crate's errors as coded ones.
-//! - `tonic` (its codegen alone, no transport): the status in which
-//!   `angzarr-proto-status` has an error.
 //! - `async-nats`, NATS's official Rust client (owner ruling:
 //!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
 //!   `ring`.
@@ -223,7 +123,7 @@
 //!   one is waited for;
 //!   async-nats runs on tokio already.
 //! - `futures-util`: `StreamExt::next` over the messages that async-nats
-//!   yields as a `futures` stream, and the calls that a receiver has under way.
+//!   yields as a `futures` stream.
 //! - `prost`: the protobuf bytes of what a message carries.
 //! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]), and the
 //!   host's measures, which a [`ConnectionWatch`] tells.
@@ -234,15 +134,11 @@
 //!   away is one under [`CONNECTION`].
 //!
 //! [NATS]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#nats
-//! [request and reply]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#request-reply
 //! [durable subscriber]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#durable-subscriber
 
-mod commands;
 mod durable;
 mod error;
 mod pulls;
-mod receiver;
-mod sender;
 mod subject;
 mod trace;
 mod watch;
@@ -267,9 +163,6 @@ use prost::Message as _;
 
 pub use durable::{DurableFeed, Ticket};
 pub use error::NatsError;
-pub use receiver::{CommandReceiver, Commands};
-pub use sender::CommandSender;
-pub use subject::command_subject;
 pub use watch::ConnectionWatch;
 
 use pulls::Pulls;

@@ -1,10 +1,10 @@
 //! A message whose target is away: its event waits, and nothing has failed
-//! (handler_failure.feature, C-2456 to C-2459), until it goes through (C-2480, C-2481);
-//! a catch-up goes on past it (catch_up.feature, C-2482). The target is another process,
+//! (handler_failure.feature, C-2456 to C-2459), until the target fails for good or the stream is deleted (C-2619,
+//! C-2620); a catch-up goes on past it (catch_up.feature, C-2482). The target is another process,
 //! whose coordinator answers for it, or that cannot be reached.
 //!
 //! Behind a broker (C-2459) three processes run, the handlers' own between the one that
-//! publishes and the target, whose address refuses connections until it is started.
+//! publishes and the target, to which there is no connection until it is started.
 //! Elsewhere each time that a held stream is given again is one step here, so that six hours
 //! are a few of them; the pauses between are the bus's own tests'.
 
@@ -330,7 +330,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // C-2480, C-2481
+    // C-2619, C-2620
     given(
         r#"^a policy "(\w+)" of aggregate "order", which answers OrderPlaced with a command for "inventory", which is stopping$"#,
         |w, c| {
@@ -340,71 +340,42 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the OrderPlaced event of order "([\w-]+)" waits for that, and has raised (more than one alert|an alert|no alert)$"#,
+        r#"^the OrderPlaced event of order "([\w-]+)" waits for that, and has raised an alert$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(0));
-                if c.text(1) == "no alert" {
-                    // Stopping for the first of its few quick tries alone, which are
-                    // one step here: it is back within that step.
-                    let stopping = w.remotes.remove("inventory").expect("stopping");
-                    let stopping = stopping.for_so_many(1);
-                    w.remotes.insert("inventory".to_string(), stopping);
-                }
                 w.record(&order, PLACED, None).await;
-                let more = if c.text(1) == "more than one alert" {
-                    AGAIN
-                } else {
-                    0
-                };
-                for _ in 0..more {
-                    w.hears_of(std::slice::from_ref(&order)).await;
-                }
-                let raised = usize::from(c.text(1) != "no alert");
-                assert_eq!(w.alerts().len(), raised + more, "{:?}", w.alerts());
-                assert_eq!(w.released(), []);
+                assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             })
         },
     ),
     when(
-        r#"^"inventory" is started again, and <what follows>$"#,
+        r#"^"inventory" is started again, and fails on the command, a permanent failure$"#,
         |w, _| {
             Box::pin(async move {
-                let fails = match &*w.row["what follows"] {
-                    "takes the command" => None,
-                    "fails on the command, a permanent failure" => {
-                        Some((root(STOCK), internal("STOCK_MISCOUNTED")))
-                    }
-                    other => panic!("nothing follows so: {other}"),
-                };
-                started_again(w, fails).await;
+                started_again(w, Some((root(STOCK), internal("STOCK_MISCOUNTED")))).await;
+            })
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" is deleted while "inventory" is still stopping$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(0));
+                deletes(w, &order).await;
             })
         },
     ),
     then(
-        r#"^the application is told once that "(\w+)" no longer waits at that event of order "([\w-]+)"$"#,
+        r#"^"(\w+)" handles that it is, and no alert is raised by that$"#,
         |w, c| {
-            let order = w.cover("order", c.text(1));
-            assert_eq!(w.released(), [(c.arg(0), order, 0)]);
+            let order = w.order();
+            let mark = w.pages(&order).pop().expect("its mark");
+            assert_eq!(w.position(c.text(0), &order), mark.plain_sequence() + 1);
+            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             done()
         },
     ),
-    then(r"^no alert is raised by that$", |w, _| {
-        assert_eq!(w.alerts().len(), 1 + AGAIN, "{:?}", w.alerts());
-        done()
-    }),
-    then(
-        r#"^the application is not told that the waiting of order "[\w-]+" has ended$"#,
-        |w, _| {
-            assert_eq!(w.released(), []);
-            done()
-        },
-    ),
-    then(r#"^"(\w+)" has handled the event$"#, |w, c| {
-        assert_eq!(w.position(c.text(0), &w.order()), 1);
-        assert_eq!(w.letters(), []);
-        done()
-    }),
     then(
         r"^one dead letter holds the event, and an alert is raised$",
         |w, _| {
@@ -420,21 +391,6 @@ fn ends(w: &Coordinator, order: &str, outcome: CatchUpOutcome, position: u64) {
     let caught = caught_of(w, order);
     let ended = (caught.outcome(), caught.position);
     assert_eq!(ended, (outcome, Some(Sequence::at(position))), "{caught:?}");
-}
-
-/// What `happens` to the event of the order that waits for "inventory" (C-2480).
-pub(crate) async fn to_a_waiting_event(w: &mut Coordinator, happens: &str) {
-    match happens {
-        "\"inventory\" is started again" => started_again(w, None).await,
-        "order \"order-1\" is deleted, and \"OrderToInventory\" has handled that it is" => {
-            let order = w.order();
-            deletes(w, &order).await;
-            let mark = w.pages(&order).pop().expect("its mark");
-            let position = w.position(&last_policy(w).name, &order);
-            assert_eq!(position, mark.plain_sequence() + 1);
-        }
-        other => panic!("nothing happens so: {other}"),
-    }
 }
 
 /// "inventory" is there again, and answers its messages so (`fails`), or takes them;
@@ -511,7 +467,7 @@ fn apart_from_its_target(w: &mut Coordinator, name: &str, stream: &str) {
     // The clock goes faster than any connection.
     outlasts_its_target(handlers);
     handlers.hosted().retry_on = Some(SOON);
-    let target = Process::away(handlers, &stream, RESERVE);
+    let target = Process::away(handlers, &[stream], RESERVE);
     handlers.apps.processes = vec![target];
     let reached = Reached::over("inventory", &handlers.apps.processes);
     handlers.apps.reached = Some(reached);

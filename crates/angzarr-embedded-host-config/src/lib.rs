@@ -27,6 +27,10 @@
 //!                               # form, a program too; `dir`, `env` and
 //!                               # `inherit_env` as above
 //!       launch: [uv, run, --locked, python, -m, player, agg-player-upcaster]
+//!   policy-table-dealer:
+//!     streams_at_once: 20       # its events of so many streams at once; 8 unless
+//!                               # said; a projector's and a reactor's too
+//!     handle_from: 2027-01-01T00:00:00Z   # nothing older; a reactor's too
 //!   agg-dealer:
 //!     launch: [./bin/dealer]
 //! supervision:
@@ -110,11 +114,12 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use angzarr_yaml::decode::{Expected, Range};
 use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
+use jiff::Timestamp;
 use serde::Deserialize;
 
 pub use angzarr_yaml;
@@ -463,6 +468,18 @@ pub struct ComponentConfig {
     /// The child's `inherit_env` ([`Launch::inherit_env`]), true when unsaid.
     #[serde(deserialize_with = "said")]
     pub inherit_env: Option<bool>,
+    /// A policy's, a projector's or a reactor's: how many streams it works on at once, one
+    /// event of each. At least 1; unset, the kernel's own 8
+    /// (`angzarr_embedded::DEFAULT_STREAMS_AT_ONCE`). A host refuses it for any other kind.
+    #[serde(deserialize_with = "said")]
+    pub streams_at_once: Option<NonZeroU16>,
+    /// A policy's or a reactor's: from when on it handles what is recorded, a fixed date
+    /// and time with its zone, as `2027-01-01T00:00:00Z`, the same at every start; unset,
+    /// the whole history, with a reactor's acts. It is given before the component first
+    /// runs (angzarr-embedded-host's `AppBuilder::component_handles_from` says what a later
+    /// one does). A host refuses it for any other kind.
+    #[serde(deserialize_with = "instant")]
+    pub handle_from: Option<Timestamp>,
     /// The program that brings the component's old events, and the commands and facts sent
     /// to it, to their present form (decision 14.39), a child beside the component wherever
     /// that runs. An upcaster that is compiled in is registered beside its aggregate and
@@ -738,6 +755,18 @@ fn address<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<SocketAdd
     };
     text.parse().map(Some).map_err(|_| {
         serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &Expected::Address)
+    })
+}
+
+/// A date and time with its zone, which is there, as [`said`] is.
+fn instant<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Timestamp>, D::Error> {
+    /// By [`Expected::Instant`]'s token.
+    #[derive(Deserialize)]
+    #[serde(rename = "date-and-time")]
+    struct Text(String);
+    let Text(text) = Text::deserialize(from)?;
+    text.parse().map(Some).map_err(|_| {
+        serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &Expected::Instant)
     })
 }
 

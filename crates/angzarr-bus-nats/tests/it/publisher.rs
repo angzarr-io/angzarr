@@ -68,7 +68,6 @@ impl Sends {
             retry: every(Duration::from_millis(10)),
             coded: |error: &dyn Diagnostic| failure(error.code()),
             held: Arc::new(|_: &StreamKey, _: Option<u64>, _: &CodedError, _: u32| {}),
-            over: Arc::new(|_: &StreamKey, _: u64| {}),
         };
         let publisher = Publisher::start(PUBLISHER, publishing, &tasks, time());
         Sends {

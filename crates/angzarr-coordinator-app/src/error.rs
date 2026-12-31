@@ -122,6 +122,8 @@ pub enum AppError {
     AggregateHandlesNone { component: String },
     /// A start time for an ingester, which handles no events.
     IngesterHandlesNone { component: String },
+    /// A number of streams at once for an aggregate or an ingester, which handle no events.
+    NoHandler { component: String },
     /// A program whose components are inside has none.
     NothingInside,
     /// `migrate` was told to stop before it was done.
@@ -228,6 +230,7 @@ impl Diagnostic for AppError {
             AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
             AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
             AppError::IngesterHandlesNone { .. } => code!("handle-from-ingester"),
+            AppError::NoHandler { .. } => code!("streams-at-once-no-handler"),
             AppError::NothingInside => code!("nothing-inside"),
             AppError::MigrationStopped { .. } => code!("migration-stopped"),
             AppError::MigrationDenied { .. } => code!("migration-denied"),
@@ -246,7 +249,8 @@ impl Diagnostic for AppError {
             AppError::MigrationStopped { program } => vec![("program", program.as_str().into())],
             AppError::ProjectorHandlesAll { component }
             | AppError::AggregateHandlesNone { component }
-            | AppError::IngesterHandlesNone { component } => {
+            | AppError::IngesterHandlesNone { component }
+            | AppError::NoHandler { component } => {
                 vec![("component", component.as_str().into())]
             }
             AppError::BusNotConnected | AppError::NothingInside => Vec::new(),

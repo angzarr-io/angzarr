@@ -195,6 +195,25 @@ async fn deposit() -> Result<(), AppError> {
 }
 ```
 
+It reads a stream by its root, as the application does by `app.read_stream(&alice)`, and
+folds the events alike. For that it takes `angzarr-store-remote` too:
+
+```rust
+use angzarr_app::AppError;
+use angzarr_build_buyin_app::default_wallet::DefaultWallet;
+use angzarr_build_buyin_app::domain::{Wallet as _, WalletRoot};
+use angzarr_embedded::{markup::AggregateRoot as _, read_stream};
+use angzarr_store_remote::RemoteStore;
+use tonic::transport::Endpoint;
+
+async fn balance() -> Result<i64, AppError> {
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let store = RemoteStore::new(channel);
+    let events = read_stream(&store, &WalletRoot::natural("alice")?).await?;
+    Ok(DefaultWallet::fold(&events).balance())
+}
+```
+
 ## The log
 
 Angzarr's libraries write their log by `tracing`: an open port, an event that a handler
@@ -216,6 +235,30 @@ application's environment, unless its `inherit_env` is `false`. It does not inhe
 variables that a setting was taken from `[proposed]`: a child that is an angzarr
 application itself would open your database. Give a child what it needs in its `env`.
 
+## Streams at once
+
+A policy, a projector and a reactor handle one event of each of so many streams at the same
+time, `streams_at_once`: 8 unless you say otherwise, and any whole number from 1 to 65535.
+An aggregate and an upcaster handle no events, and the application does not start where one is given a number.
+
+- **What it costs:** each takes about 1.8 KB of memory from the start on, whether or not
+  there is work for it.
+- **A backlog stays where it is:** a copy of a pod that is added later takes over none of
+  the events that the first one already holds, up to 256.
+- **With 1, a handler must not wait for itself:** one whose own code sends a command and
+  waits until the handler has seen what came of it on another stream stands still.
+
+## Handle from
+
+A policy and a reactor handle the whole history: a reactor that mails receipts, added to an
+application that has run, mails every old one. `handle_from` in its entry is the date and time,
+with its zone, from which on it handles what is recorded: `handle_from: 2027-01-01T00:00:00Z`.
+An aggregate, a projector and an upcaster take none, and the application does not start where
+one is given.
+
+**Warning:** give it before the component first runs, and never change it after that. Given
+later, an event that failed as the very first of its stream is passed over, and never handled.
+
 ## Every setting
 
 What each one does is explained in the documentation of the crate
@@ -231,6 +274,8 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 | `components.<name>.dir` | `ANGZARR_COMPONENTS_<NAME>_DIR` | text |
 | `components.<name>.env` | `ANGZARR_COMPONENTS_<NAME>_ENV_<KEY>` | text, for the variable `<KEY>` |
 | `components.<name>.inherit_env` | `ANGZARR_COMPONENTS_<NAME>_INHERIT_ENV` | `true`, `false` |
+| `components.<name>.streams_at_once` | `ANGZARR_COMPONENTS_<NAME>_STREAMS_AT_ONCE` | a whole number |
+| `components.<name>.handle_from` | `ANGZARR_COMPONENTS_<NAME>_HANDLE_FROM` | a date and time with its zone, as `2027-01-01T00:00:00Z` |
 | `components.<name>.upcaster.launch` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_LAUNCH` | a list |
 | `components.<name>.upcaster.dir` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_DIR` | text |
 | `components.<name>.upcaster.env` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_ENV_<KEY>` | text, for the variable `<KEY>` |

@@ -393,10 +393,7 @@ impl Holds {
                     let given_up = matches!(failed.outcome, Outcome::DeadLettered { .. });
                     holds.add(&failed.subscription, &failed.stream, given_up);
                 }
-                Report::Failed(_)
-                | Report::Suspended { .. }
-                | Report::Disconnected { .. }
-                | Report::Released { .. } => {}
+                Report::Failed(_) | Report::Suspended { .. } | Report::Disconnected { .. } => {}
             }
             told(report);
         })

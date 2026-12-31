@@ -181,8 +181,6 @@ pub(crate) struct Coordinator {
     /// no caller's answer (decision 14.171), so a step reads it here, as
     /// a host's observer sees it.
     pub(crate) failed: Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
-    /// Each event whose waiting is over, as the host was told.
-    released: Arc<Mutex<Vec<(String, Cover, u64)>>>,
     /// The observer telling [`Coordinator::failed`].
     pub(crate) told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
@@ -594,8 +592,6 @@ impl Coordinator {
         let told = failed.clone();
         let suspended = Arc::<Mutex<Vec<String>>>::default();
         let alerted = suspended.clone();
-        let released = Arc::<Mutex<Vec<(String, Cover, u64)>>>::default();
-        let ending = released.clone();
         Coordinator {
             store: MemoryStore::new(),
             hosted: None,
@@ -620,7 +616,6 @@ impl Coordinator {
             inputs: 0,
             row: BTreeMap::new(),
             failed: failed.clone(),
-            released,
             told: Arc::new(move |report| {
                 use crate::tests::policy::locked;
                 use angzarr_embedded::angzarr_bus::{Failed, Report};
@@ -630,14 +625,6 @@ impl Coordinator {
                         locked(&alerted).push(subscription.to_string());
                     }
                     Report::Disconnected { .. } => {}
-                    Report::Released {
-                        subscription,
-                        stream,
-                        sequence,
-                    } => {
-                        let of = (subscription.to_string(), (*stream).clone(), *sequence);
-                        locked(&ending).push(of);
-                    }
                 }
             }),
             policies: Vec::new(),
@@ -1031,10 +1018,6 @@ impl Coordinator {
         if let Some(reached) = &self.apps.reached {
             let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
             reached.register(&mut registry, within);
-        }
-        if let Some(bus) = &self.apps.sends_over {
-            let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
-            bus.register(&mut registry, within);
         }
         if let Some(source) = &self.apps.source {
             source.register(&mut registry);
@@ -1504,12 +1487,6 @@ impl Coordinator {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let held = |outcome| matches!(outcome, Outcome::Held { .. });
         (failed.iter()).any(|failed| failed.stream == *stream && held(failed.outcome))
-    }
-
-    /// Each event of which the host was told that it waits no more: its handler,
-    /// stream and sequence.
-    pub(crate) fn released(&self) -> Vec<(String, Cover, u64)> {
-        crate::tests::policy::locked(&self.released).clone()
     }
 
     /// The reasons alerted on: an event given up or held for a while, as the

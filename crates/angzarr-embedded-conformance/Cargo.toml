@@ -48,9 +48,8 @@ angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-featu
 # What a served call answered, read back from its status.
 angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
-# The command bus between the Apps of a scenario (src/buses.test.rs), over a real
-# nats-server: each process's connection to it is its host's, async-nats's at the
-# adapter's version.
+# The event bus of a scenario's App (src/buses.test.rs), over a real nats-server:
+# its connection is its host's, async-nats's at the adapter's version.
 angzarr-bus-nats = { path = "../angzarr-bus-nats" }
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 # The same over RabbitMQ (src/rabbit.test.rs): lapin's `tokio` is the runtime of the

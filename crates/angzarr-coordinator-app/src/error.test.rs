@@ -45,6 +45,9 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         AppError::IngesterHandlesNone {
             component: "payments".to_string(),
         },
+        AppError::NoHandler {
+            component: "order".to_string(),
+        },
         AppError::bus(&fmt::Error),
         AppError::system(&fmt::Error),
         AppError::NotTold {
