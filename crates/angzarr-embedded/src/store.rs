@@ -48,6 +48,7 @@ use tracing::Instrument as _;
 use super::failures::RuntimeMemory;
 use super::hearers::OutboxHearers;
 use super::log;
+use super::on_heap::on_heap;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
 use super::trace_steps;
@@ -237,12 +238,12 @@ impl<S: Store> StorePort<'_, S> {
             ..Write::by(&stream.aggregate)
         };
         let mut due = state.stored();
-        let written = self.store.write(write(due)).instrument(step.clone());
+        let written = on_heap(|| self.store.write(write(due))).instrument(step.clone());
         let written = match written.await {
             Err(refused)
                 if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
             {
-                let written = self.store.write(write(None)).instrument(step.clone());
+                let written = on_heap(|| self.store.write(write(None))).instrument(step.clone());
                 let written = trace_steps::written(&step, written.await);
                 let written = self.known(stream, &hearers, written)?;
                 log::snapshot_left_out(stream, &refused);
@@ -263,9 +264,8 @@ impl<S: Store> StorePort<'_, S> {
         stream: &Cover,
         from: u64,
     ) -> Result<Slice, StoreError> {
-        self.store
-            .read(StreamRef::try_from(stream)?, from, None)
-            .await
+        let stream = StreamRef::try_from(stream)?;
+        on_heap(|| self.store.read(stream, from, None)).await
     }
 
     /// [`Delete::delete`] of `stream`: the state kept of it is forgotten. Without the `delete`
@@ -331,9 +331,8 @@ impl<S: Store> StorePort<'_, S> {
             angzarr_ports::Uuid::try_from(command_id).map_err(|_| StoreError::MalformedStream {
                 stream: Box::new(stream.clone()),
             })?;
-        self.store
-            .find_command(StreamRef::try_from(stream)?, command_id)
-            .await
+        let stream = StreamRef::try_from(stream)?;
+        on_heap(|| self.store.find_command(stream, command_id)).await
     }
 
     /// Whether `stream` still has its event at `sequence`: a delete takes it.
@@ -348,7 +347,8 @@ impl<S: Store> StorePort<'_, S> {
         &mut self,
         stream: &Cover,
     ) -> Result<Option<Snapshot>, StoreError> {
-        self.store.read_snapshot(StreamRef::try_from(stream)?).await
+        let stream = StreamRef::try_from(stream)?;
+        on_heap(|| self.store.read_snapshot(stream)).await
     }
 
     /// Whether other copies of the program may use the store.

@@ -75,6 +75,7 @@ use super::handle::{Kernel, Known, Reacted};
 use super::hatch::Projector;
 use super::log;
 use super::observed::damaged;
+use super::on_heap::on_heap;
 use super::open_calls::Step;
 use super::projector::event_call;
 use super::registry::PolicyEntry;
@@ -541,7 +542,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             Receives::Projector(_) | Receives::Ingester(_) => false,
         };
         if !starts {
-            return self.stepped((book, page), at, None).await;
+            return on_heap(|| self.stepped((book, page), at, None)).await;
         }
         let starts = Starts {
             store: &*self.store,
@@ -569,7 +570,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 return handled;
             }
         }
-        let work = pin!(self.stepped((book, page), at, Some(held.acting())));
+        let work = on_heap(|| self.stepped((book, page), at, Some(held.acting())));
         let handled = match select(work, pin!(held.kept())).await {
             Either::Left((handled, _)) => handled,
             Either::Right((left, _)) => return self.not_begun(book, left).await,
@@ -669,7 +670,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 }
             }
             step.begins_again();
-            let (error, tries) = match self.acted((book, page), (step, &at)).await {
+            let (error, tries) = match on_heap(|| self.acted((book, page), (step, &at))).await {
                 Handled::Away(error, tries) | Handled::NeedAway(error, tries)
                     if self.refused(&error) =>
                 {
@@ -900,7 +901,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             failure: Some(failure),
             ..Write::by(self.name())
         };
-        match self.store.write(write).await {
+        match on_heap(|| self.store.write(write)).await {
             Ok(written) => {
                 if let Some(watch) = self.kernel.watch(self.name()) {
                     watch.letter_kept(attempts.stream, attempts.sequence);
@@ -957,7 +958,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             failure: Some(failure),
             ..Write::by(self.name())
         };
-        match self.store.write(write).await {
+        match on_heap(|| self.store.write(write)).await {
             Ok(_) => {
                 attempts.tell(&tried.error, Outcome::DeadLettered { behind: true });
                 match book.is_behind() {
@@ -1014,7 +1015,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             },
         };
         let step = (now, attempts, known);
-        let step = Box::pin((self.kernel).react_served(&*self.store, policy, at, step));
+        let step = on_heap(|| (self.kernel).react_served(&*self.store, policy, at, step));
         step.await
     }
 }
@@ -1160,7 +1161,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
             if step.calls().is_behind(&step) {
                 return self.after_the_suspects(&book, &step).await;
             }
-            let handled = Box::pin(self.given_alone((&book, page), (&step, missed))).await;
+            let handled = on_heap(|| self.given_alone((&book, page), (&step, missed))).await;
             match &handled {
                 _ if book.is_behind() => {}
                 Handled::To { next, .. } => self.deliveries.handled(book.stream.cover(), *next),

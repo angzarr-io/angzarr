@@ -258,13 +258,17 @@ struct Built {
     alarms: Option<Alarms>,
 }
 
-/// The stack of each of a runtime's threads: three quarters of what tokio gives one.
+/// The stack of each of a runtime's threads: 1 MiB, half of what tokio gives a worker,
+/// and all that Windows gives a main thread.
 ///
 /// Why: a handler's command goes from the handler through the kernel to the store in one
-/// poll, and a program built without optimisation keeps each step's future on the stack
-/// as it goes. A step that is not boxed where the steps under it are large ends such a
-/// program, an application's under development as well, with a stack overflow.
-const STACK: usize = 1536 * 1024;
+/// poll, and a program built without optimisation keeps on the stack each step's future that
+/// is not made on the heap. An application under development meets that before any other,
+/// with its own logic and store on the same stack. The deepest step of these scenarios uses
+/// about three quarters of this, which leaves a step room to grow a little; one that has the
+/// futures of those under it on the stack again overflows it every time, and not on some
+/// interleaving only.
+const STACK: usize = 1024 * 1024;
 
 /// A runtime of `workers` threads, whose every task logs to `logged`, if it is
 /// said: what serves a connection starts tasks of its own.
@@ -459,11 +463,13 @@ impl Hosted {
     /// The projector that is held goes on to what the next call records, and is done
     /// with it before the call takes up its wait: the store's answer comes then. An
     /// operator tells it of the event, for the save itself tells of it with that answer.
+    /// The answer to the call's own write, for a policy may be writing what the event
+    /// before led to.
     pub(crate) fn overtaken(&self, stream: Cover, last: u64) {
         let (handler, held) = self.overtakes.clone().expect("it is held");
         let running = self.running();
         let app = Arc::clone(&running.app);
-        running.store.answer_late(async move {
+        running.store.answer_late_on(stream.clone(), async move {
             held.goes_on.notify_one();
             let caught = caught_up_on(app, handler, Scope::Stream(stream)).await;
             let past: Vec<_> = caught.iter().filter_map(|one| one.position).collect();
