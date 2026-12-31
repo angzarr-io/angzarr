@@ -169,3 +169,42 @@ fn an_event_after_an_end_is_the_handler_s_bug() {
         );
     }
 }
+
+/// Declarations that list no aggregate.
+struct Unlisted;
+
+impl Declarations for Unlisted {
+    fn declares_refusal(&self, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn undeclared_event<'e>(
+        &self,
+        _: &str,
+        _: &str,
+        _: bool,
+        _: impl IntoIterator<Item = &'e str>,
+    ) -> Option<(String, String)> {
+        None
+    }
+
+    fn commute(&self, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
+}
+
+/// Why: what stands under `component` is a component's name, and of an aggregate that
+/// nobody lists only its streams' name is known. The answer is refused as not
+/// registered, by that name, and never passes for want of a component to name.
+#[test]
+fn an_answer_of_an_unlisted_aggregate_names_the_aggregate() {
+    for answered in [&[DELETED][..], &[ENDED, "Done"]] {
+        assert_eq!(
+            events(&Unlisted, "agg", "Cmd", false, answered.iter().copied()),
+            Err(Verdict::of(
+                AngzarrReason::AggregateNotRegistered,
+                [(args::AGGREGATE, "agg".to_string())],
+            ))
+        );
+    }
+}
