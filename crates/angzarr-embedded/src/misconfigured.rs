@@ -49,10 +49,15 @@ pub enum Misconfigured {
     DescriptorNoAggregate { component: String, kind: String },
     /// A component (`component`, as it is registered; `kind`, its kind)
     /// given the descriptor of another component of its kind: one naming
-    /// another aggregate, other sources or other outputs than its code reads
+    /// another component (`described`, the name in it), another aggregate, other
+    /// sources or other outputs than its code reads
     /// or sends to (decision 14.157):
     /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
-    DescriptorNotItsComponent { component: String, kind: String },
+    DescriptorNotItsComponent {
+        component: String,
+        kind: String,
+        described: String,
+    },
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
@@ -195,10 +200,18 @@ impl Diagnostic for Misconfigured {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorNoAggregate { component, kind }
-            | M::DescriptorNotItsComponent { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
+            ],
+            M::DescriptorNotItsComponent {
+                component,
+                kind,
+                described,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::COMPONENT_KIND, kind),
+                text(args::DESCRIBED_COMPONENT, described),
             ],
             M::InputAggregateAbsent {
                 component,

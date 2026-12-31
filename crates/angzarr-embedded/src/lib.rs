@@ -726,6 +726,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::DescriptorNotItsComponent {
             component: component(),
             kind: kind(v1::ComponentKind::Policy),
+            described: "table".to_string(),
         },
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),

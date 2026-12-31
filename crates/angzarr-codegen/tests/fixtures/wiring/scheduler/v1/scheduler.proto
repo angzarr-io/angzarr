@@ -9,7 +9,7 @@ import "io/angzarr/v1/options.proto";
 
 message Scheduler {
   option (io.angzarr.v1.component) = {
-    component_name: "scheduler"
+    component_name: "agg-scheduler"
     aggregate: {aggregate: "scheduler"}
   };
   message Takes {

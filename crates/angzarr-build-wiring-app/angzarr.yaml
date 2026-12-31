@@ -3,18 +3,10 @@
 # Each crate contributes its own register(); the host composes them. The
 # wiring crate's registers a reactor too, which a config lists none of.
 schema_version: 7
-component:
-  - name: approvals
-    language: rust
-    kind: aggregate
-  - name: scheduler
-    language: rust
-    kind: aggregate
-  - name: policy-approvals-scheduler
-    language: rust
-    kind: policy
-  - name: policy-scheduler-approvals
-    language: rust
-    kind: policy
+components:
+  approvals: {}
+  agg-scheduler: {}
+  policy-approvals-scheduler: {}
+  policy-scheduler-approvals: {}
 store:
   in_memory: true

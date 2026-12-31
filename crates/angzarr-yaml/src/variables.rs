@@ -9,14 +9,14 @@
 //! | In the document | Its variable |
 //! |---|---|
 //! | `retry.max_retries` | `ANGZARR_RETRY_MAX_RETRIES` |
-//! | `dir` of the `component` named `gift-card` | `ANGZARR_COMPONENT_GIFT_CARD_DIR` |
+//! | `dir` under `components.gift-card` | `ANGZARR_COMPONENTS_GIFT_CARD_DIR` |
 //! | `every` under `snapshots.aggregate.table` | `ANGZARR_SNAPSHOTS_AGGREGATE_TABLE_EVERY` |
 //! | `TOKEN` under a mapping of texts, `env` | `ANGZARR_ENV_TOKEN`, the key as it is |
 //!
-//! - **A list of mappings** is reached by each one's `name`. A variable adds no entry
-//!   and takes none away, and cannot change a `name`.
-//! - **A mapping of mappings** is reached by each key: those that the document has, and
-//!   those that the caller names.
+//! - **A mapping of mappings** is reached by each key that the document has there. A
+//!   variable adds no entry and takes none away, but in one mapping, whose keys the
+//!   caller names.
+//! - **A list of mappings** is not reached: no name says which entry is meant.
 //! - **What a variable holds** is what the document's scalar would hold, as it is,
 //!   whatever characters are in it. A list is written as in the document, in one line:
 //!   `[-m, player.serve]`. An empty variable is not set.
@@ -36,9 +36,6 @@ use serde::de::{self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess
 use crate::decode::{DecodeError, DecodeProblem, Expected, PathSeg};
 use crate::Value;
 
-/// The key that names an entry of a list.
-const NAME: &str = "name";
-
 /// Every setting of a document's type, and the name of its variable.
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -57,7 +54,7 @@ struct Setting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Key(&'static str),
-    /// One entry of a list, by its `name`.
+    /// One entry of a list, which no variable names.
     Listed,
     /// One entry of a mapping whose keys are not the type's.
     Keyed,
@@ -78,9 +75,9 @@ enum Takes {
 /// One setting as a person reads it ([`Settings::listed`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
-    /// Its key in the document: `component.<name>.dir`.
+    /// Its key in the document: `components.<name>.dir`.
     pub key: String,
-    /// Its variable: `ANGZARR_COMPONENT_<NAME>_DIR`.
+    /// Its variable: `ANGZARR_COMPONENTS_<NAME>_DIR`.
     pub variable: String,
     /// What it takes, as [`VariableProblem::Refused`] says it.
     pub takes: String,
@@ -104,7 +101,7 @@ pub struct Taken {
 /// A setting that a variable gave: not what that held, which may be a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Given {
-    /// Its key in the document, an entry on the way by its name: `component.player.dir`.
+    /// Its key in the document, an entry on the way by its key: `components.player.dir`.
     pub key: String,
     /// The variable.
     pub variable: String,
@@ -134,8 +131,7 @@ pub enum VariableProblem {
 
 impl Settings {
     /// The settings of `T`, their variables beginning with `prefix` and `_`. Refused: two
-    /// that would share one variable, and one that has none, as an entry of a list
-    /// without a `name` has.
+    /// that would share one variable, and one that has none, as an entry of a list has.
     pub fn of<'de, T: de::Deserialize<'de>>(prefix: &str) -> Result<Settings, VariableError> {
         let found = Found::default();
         let traced = T::deserialize(Trace {
@@ -149,11 +145,10 @@ impl Settings {
             },
         };
         traced.map_err(|_| unnamed(&found.at.borrow()))?;
-        let mut settings = found.settings.into_inner();
-        if let Some(lost) = settings.iter().find(|s| !reachable(s, &settings)) {
+        let settings = found.settings.into_inner();
+        if let Some(lost) = settings.iter().find(|s| !reachable(s)) {
             return Err(unnamed(&lost.path));
         }
-        settings.retain(|s| !s.path.ends_with(&[Step::Listed, Step::Key(NAME)]));
         let named = settings.iter().map(|s| template(prefix, &s.path));
         apart(&named.collect::<Vec<_>>())?;
         open_ended(prefix, &settings)?;
@@ -173,16 +168,16 @@ impl Settings {
     }
 
     /// `variables` laid over `document`, a mapping. A key of a mapping whose keys are not
-    /// the type's is one that `document` has there, or one of `keys`. A variable that
-    /// names no setting changes nothing ([`Taken::unknown`]). Refused: two entries of a list
-    /// whose names give the same variables, whether or not one is set; a variable that is
-    /// set and would be that of two settings; and one that holds no list where one goes, or
-    /// no UTF-8.
+    /// the type's is one that `document` has there; of the one mapping that is at the first
+    /// of `keys`, it may be one of the second too. A variable that names no setting changes
+    /// nothing ([`Taken::unknown`]). Refused: two entries of any other mapping whose keys
+    /// give the same variables, whether or not one is set; a variable that is set and would
+    /// be that of two settings; and one that holds no list where one goes, or no UTF-8.
     pub fn over(
         &self,
         document: &mut Value,
         variables: &BTreeMap<OsString, OsString>,
-        keys: &[String],
+        keys: (&str, &[String]),
     ) -> Result<Taken, VariableError> {
         let placed = self.placed(document, keys)?;
         let mut taken = Taken::default();
@@ -195,9 +190,14 @@ impl Settings {
         Ok(taken)
     }
 
-    /// The settings of `document`. Refused: two of a list's entries that are one by their
-    /// variables, since no variable could then say which is meant.
-    fn placed(&self, document: &Value, keys: &[String]) -> Result<Vec<Placed>, VariableError> {
+    /// The settings of `document`. Refused: two entries that are one by their variables,
+    /// since no variable could then say which is meant; but for those of the caller's own
+    /// mapping, of which only a variable that is set is.
+    fn placed(
+        &self,
+        document: &Value,
+        keys: (&str, &[String]),
+    ) -> Result<Vec<Placed>, VariableError> {
         let mut placed = Vec::new();
         for setting in &self.settings {
             let start = Placed {
@@ -207,9 +207,10 @@ impl Settings {
             };
             let from = placed.len();
             place(Some(document), &setting.path, start, keys, &mut placed);
-            if setting.path.contains(&Step::Listed) {
-                let named = placed[from..].iter().map(|p| p.named.clone());
-                apart(&named.collect::<Vec<_>>())?;
+            let named: Vec<_> = placed[from..].iter().map(|p| p.named.clone()).collect();
+            let callers = format!("{}.", keys.0);
+            if !named.iter().any(|one| one.key.starts_with(&callers)) {
+                apart(&named)?;
             }
         }
         Ok(placed)
@@ -298,32 +299,17 @@ fn template(prefix: &str, path: &[Step]) -> Listed {
     })
 }
 
-/// Whether each entry on the way to `setting` can be named: an entry of a list has a
-/// `name` among `all`, and what is in an entry is named in it.
-fn reachable(setting: &Setting, all: &[Setting]) -> bool {
-    let has_name = |at: usize| {
-        let name = [&setting.path[..=at], &[Step::Key(NAME)]].concat();
-        all.iter()
-            .any(|s| s.path == name && s.takes == Takes::Scalar(Expected::String))
-    };
-    setting
-        .path
-        .iter()
-        .enumerate()
-        .all(|(at, step)| match step {
-            Step::Key(_) => true,
-            Step::Listed => has_name(at),
-            Step::Keyed => at + 1 < setting.path.len(),
-        })
+/// Whether each entry on the way to `setting` can be named: none is a list's, and what is
+/// in an entry is named in it.
+fn reachable(setting: &Setting) -> bool {
+    !setting.path.contains(&Step::Listed) && setting.path.last() != Some(&Step::Keyed)
 }
 
-/// Refused: two of `named` that share one variable. An entry that a document has twice is
-/// one name: that it is there twice is not told here.
+/// Refused: two of `named` that share one variable.
 fn apart(named: &[Listed]) -> Result<(), VariableError> {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     for place in named {
-        let one = *seen.entry(&place.variable).or_insert(&place.key);
-        if one != place.key {
+        if let Some(one) = seen.insert(&place.variable, &place.key) {
             return Err(shared(&place.variable, one, &place.key));
         }
     }
@@ -358,7 +344,7 @@ fn place(
     value: Option<&Value>,
     steps: &[Step],
     here: Placed,
-    keys: &[String],
+    keys: (&str, &[String]),
     placed: &mut Vec<Placed>,
 ) {
     let Some((step, rest)) = steps.split_first() else {
@@ -378,18 +364,13 @@ fn place(
             PathSeg::Key(key.to_string()),
             key,
         ),
-        Step::Listed => {
-            let items = value.and_then(Value::as_seq).unwrap_or_default();
-            for (at, item) in items.iter().enumerate() {
-                if let Some(name) = item.get(NAME).and_then(Value::as_str) {
-                    entry(Some(item), PathSeg::Item(at), name);
-                }
-            }
-        }
+        // No setting is there ([`reachable`]).
+        Step::Listed => {}
         Step::Keyed => {
             let has = value.and_then(Value::as_map).unwrap_or_default();
             let has: BTreeMap<&str, &Value> = has.iter().map(|(k, v)| (k.as_str(), v)).collect();
-            let more = keys.iter().map(String::as_str);
+            let own = keys.1.iter().filter(|_| here.named.key == keys.0);
+            let more = own.map(String::as_str);
             let more = more.filter(|key| !has.contains_key(key));
             let more: std::collections::BTreeSet<&str> = more.collect();
             for (key, value) in &has {
@@ -471,10 +452,7 @@ fn list(text: &str) -> Option<Value> {
 /// has something else on the way: its decode says so.
 fn place_in<'a>(document: &'a mut Value, path: &[PathSeg]) -> Option<&'a mut Value> {
     path.iter().try_fold(document, |at, step| match step {
-        PathSeg::Item(item) => match at {
-            Value::Seq(items) => items.get_mut(*item),
-            _ => None,
-        },
+        PathSeg::Item(_) => None,
         PathSeg::Key(key) => {
             if *at == Value::Null {
                 *at = Value::Map(Vec::new());
@@ -770,11 +748,11 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
             expected: text("true,false"),
         },
         VariableProblem::Shared {
-            one: text("component.gift-card.dir"),
-            other: text("component.gift_card.dir"),
+            one: text("components.gift-card.dir"),
+            other: text("components.gift_card.dir"),
         },
         VariableProblem::Unnamed {
-            key: text("component.<name>"),
+            key: text("components.<name>"),
         },
     ];
     let sample = |problem| {

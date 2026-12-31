@@ -3,32 +3,16 @@
 //! children, its [`loader`]), and read
 //! strictly ([`parse`]): a config that does not load is refused as
 //! [`HostError::ConfigInvalid`], its cause the reader's error naming the
-//! key path where it goes wrong. What the schema cannot know is here: the
-//! languages the running application loads.
+//! key path where it goes wrong.
 //!
-//! `language` is a closed set, populated by the languages loaded
-//! ([`Languages`]): the built-in Rust (in process) and Python (a child,
-//! `uv run --locked`), and any the application loads before it starts
-//! ([`crate::Configured::of`]); one not loaded is refused with its key
-//! path and the languages loaded ([`HostError::UnknownLanguage`]). A loaded
-//! language with no default launch command needs each component's
-//! `launch`.
-//!
-//! A component's language picks where it runs and its default launch
-//! command, and nothing else: the host speaks one protocol to every child
-//! (readiness by gRPC health on a Unix socket, then gRPC there), so a language is loaded
-//! with no more than its name ([`Language::child`]) and, if it has one, its
-//! default launch ([`Language::launched_by`]).
-//!
-//! A child's descriptor must agree with its `kind`
-//! ([`HostError::KindMismatch`]); a sidecar has none, and is up while its
-//! health reports SERVING. An in-process component (Rust, no `launch`) is
-//! registered by the application's `register`, and
-//! [`Configured::of`](crate::Configured::of) holds the two to each other: one listed that `register` did not
-//! register ([`HostError::NotRegistered`]), and one registered that no
-//! `component` entry lists ([`HostError::NotListed`]), are refused, by name
-//! and kind; an in-process upcaster's `upcasts` is an aggregate registered
-//! here.
+//! The host speaks one protocol to every child
+//! (readiness by gRPC health on a Unix socket, then gRPC there), in whatever language it
+//! is written: a component with a `launch` is a child, which says itself what kind it is.
+//! One without is in the program, and
+//! [`Configured::of`](crate::Configured::of) holds the two to each other: a component of
+//! the program that no entry lists is refused ([`HostError::NotListed`]), and an
+//! entry of what is not in it ([`HostError::NotRegistered`]), as the application starts,
+//! for a package may bring it once the store is there.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -37,13 +21,13 @@ use std::sync::Arc;
 
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::{Catalog, OnRetryable, SignedDuration, SnapshotPolicy, Spawn, TimeLimit};
-use angzarr_embedded_host_config::angzarr_yaml::variables::{Taken, VariableError};
+use angzarr_embedded_host_config::angzarr_yaml::variables::VariableError;
 pub use angzarr_embedded_host_config::variables::InProgram;
 use angzarr_embedded_host_config::variables::{strange, Unread};
 pub use angzarr_embedded_host_config::{
-    loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
-    HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
-    StoreConfig, Supervision, Unplaced, CURRENT, FILE_NAME, IN_PROCESS_LANGUAGE, KEY, KIND,
+    loader, stamped, AggregateSnapshots, ComponentConfig, Expose, Fraction, HostConfig, Launch,
+    Multiplier, Program, RetryConfig, SnapshotsConfig, StoreConfig, Supervision, CURRENT,
+    FILE_NAME, KEY, KIND,
 };
 use coded_diagnostic::Report;
 use file_system::Fs;
@@ -54,7 +38,7 @@ pub use crate::origins::Origins;
 /// `text`, a config's YAML, read strictly through the [`loader`]: one that
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
 /// and, as its cause, the reader's error (its code, the source, and for a
-/// decode the key path: `component[1].kind`, `retry.retries`). A text has no
+/// decode the key path: `components.agg-game.expose`, `retry.retries`). A text has no
 /// folder: a relative path in it is the working directory's until the caller
 /// places it
 /// ([`HostConfig::in_folder`]). A config in a file is [`read`], which does.
@@ -176,7 +160,6 @@ impl File {
         fs: &dyn Fs,
         variables: &BTreeMap<OsString, OsString>,
         here: &InProgram,
-        languages: &Languages,
     ) -> Result<WithVariables, HostError> {
         let source = self.path.display().to_string();
         let read = HostConfig::from_yaml_and(&self.text, &source, variables, here);
@@ -195,9 +178,6 @@ impl File {
                     None => invalid(&source, Report::of(&small)),
                 },
             );
-        }
-        if let Some(refused) = language_by_variable(&config, &taken, languages) {
-            return Err(by_variable(refused));
         }
         let (folder, on_disk) = folder_of(fs, &self.path)?;
         let config = config.in_folder(&folder, &on_disk);
@@ -218,23 +198,6 @@ fn invalid(path: &str, cause: Report) -> HostError {
 
 fn by_variable(refused: VariableError) -> HostError {
     invalid(&refused.variable, Report::of(&refused))
-}
-
-/// The variable that gave a component of `config` a language that is not loaded. One that
-/// the file gave is the host's to refuse ([`HostError::UnknownLanguage`]).
-fn language_by_variable(
-    config: &HostConfig,
-    taken: &Taken,
-    languages: &Languages,
-) -> Option<VariableError> {
-    let loaded = languages.names().collect::<Vec<_>>().join(",");
-    let components = config.components.iter();
-    components
-        .filter(|component| languages.get(&component.language).is_none())
-        .find_map(|component| {
-            let key = format!("component.{}.language", component.name);
-            taken.refused_at(&key, &loaded)
-        })
 }
 
 /// The config of an application whose store is in memory.
@@ -290,9 +253,7 @@ pub fn exposure(config: &HostConfig, catalog: &Catalog) -> Exposure {
     };
     Exposure::new(catalog.aggregates().filter_map(|aggregate| {
         let owner = catalog.component_name(aggregate)?;
-        let mut entries = config.components.iter();
-        let entry =
-            entries.find(|c| c.kind == ComponentKindConfig::Aggregate && c.name == owner)?;
+        let entry = config.component(&owner)?;
         let reach = match entry.expose.unwrap_or(unsaid) {
             Expose::None => Reach::None,
             Expose::Loopback => Reach::Loopback,
@@ -328,47 +289,6 @@ pub fn snapshot_policy(snapshots: &SnapshotsConfig) -> SnapshotPolicy {
         SnapshotPolicy::every(snapshots.every),
         |policy, (aggregate, own)| policy.aggregate(aggregate.clone(), own.every),
     )
-}
-
-/// Whether every component of `config` is in one of `languages`: the first
-/// that is not is refused as [`HostError::UnknownLanguage`], naming the
-/// component and the languages loaded.
-pub(crate) fn languages_known(languages: &Languages, config: &HostConfig) -> Result<(), HostError> {
-    (config.components.iter())
-        .try_for_each(|component| language_of(languages, component).map(|_| ()))
-}
-
-/// Where `component` runs, by its language of `languages`
-/// ([`Language::placement`]).
-pub(crate) fn placement(
-    languages: &Languages,
-    component: &ComponentConfig,
-) -> Result<Placement, HostError> {
-    language_of(languages, component)?
-        .placement(component)
-        .map_err(|unplaced| match unplaced {
-            Unplaced::NoLaunch => HostError::NoLaunch {
-                aggregate: component.name.clone(),
-                language: component.language.clone(),
-            },
-            Unplaced::EmptyLaunch => HostError::EmptyLaunch {
-                aggregate: component.name.clone(),
-            },
-        })
-}
-
-/// The language `component` is written in, of `languages`.
-fn language_of<'a>(
-    languages: &'a Languages,
-    component: &ComponentConfig,
-) -> Result<&'a Language, HostError> {
-    languages
-        .get(&component.language)
-        .ok_or_else(|| HostError::UnknownLanguage {
-            component: component.name.clone(),
-            language: component.language.clone(),
-            loaded: languages.names().collect::<Vec<_>>().join(","),
-        })
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ fn main() -> Result<(), angzarr_build::BuildError> {
     angzarr_build::Generation::new()
         .include(angzarr_project::proto_dir())
         .proto("io/angzarr/scheduler/v1/scheduler.proto")
-        .by_hand("scheduler")
+        .by_hand("agg-scheduler")
         .by_hand("projector-scheduler-list")
         .by_hand("policy-scheduler-delivery")
         .generate()

@@ -7,13 +7,13 @@
 //!
 //! The steps, in order ([`Step`]): launch it; wait for its gRPC health to
 //! report SERVING on the socket the host chose, within the start limit (there
-//! is no handshake line: decision 14.80); describe it, its descriptor of the
-//! kind its entry says and valid; hand it one input ([`Input`]: a command for
+//! is no handshake line: decision 14.80); describe it, its descriptor valid and by the
+//! name of its entry; hand it one input ([`Input`]: a command for
 //! an aggregate, an event for a policy or a projector), which it must
 //! answer, not refuse; and stop it, after which it must have exited by itself,
 //! with status 0, on its stdin's end. A step that fails ends the probe: the
 //! child is stopped, and every step after it is not run. An upcaster sidecar is
-//! described, its descriptor the upcaster arm (its rules are checked against
+//! described, its descriptor the upcaster arm, of its component (its rules are checked against
 //! its component's once it is registered, decision 14.155), and takes no input:
 //! that step is not run for it.
 
@@ -22,16 +22,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::{KernelError, Spawn, Time};
-use angzarr_proto::v1 as pb;
+use angzarr_embedded::{KernelError, Misconfigured, Spawn, Time};
+use angzarr_proto::v1::{self as pb, component_descriptor::Kind};
 use angzarr_router::cpb::{self, CommandHandlerService, PolicyService, ProjectorService};
 use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 use file_system::Fs;
 
-use crate::config::{
-    placement, ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision,
-};
+use crate::config::{Program, Supervision};
 use crate::error::HostError;
 use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
@@ -49,7 +47,7 @@ pub enum Step {
     /// (`EMBEDDED_REASON_CHILD_NOT_SERVING`).
     Serving,
     /// `ComponentService.Describe` answered with a valid descriptor of
-    /// its entry's kind.
+    /// its entry's name.
     Describe,
     /// One input handled: answered, not refused and not unreachable.
     /// An aggregate's typed refusal fails it ([`HostError::ProbeRefused`]):
@@ -72,7 +70,8 @@ pub enum Outcome {
 }
 
 /// What the probe hands the child to handle: a command for an aggregate,
-/// as its `HandleCall`; an event for a policy or a projector.
+/// as its `HandleCall`; an event for a policy or a projector. One of no aggregate is of the
+/// child's own, or of the first that it reads.
 #[derive(Clone, Debug)]
 pub enum Input {
     Command(Box<cpb::HandleCall>),
@@ -163,8 +162,7 @@ const STEPS: [Step; 5] = [
     Step::Shutdown,
 ];
 
-/// Probe `component`, launched as its language in `languages` launches it
-/// (its `launch`, else its language's default and its `entry`), under
+/// Probe `program`, launched as its `launch` says, under
 /// `supervision`'s time limits (its socket in `supervision`'s
 /// `socket_dir` when it names one, else in `socket_dir`, as the host's
 /// are: [`crate::Host::launcher`]; its file on `fs`, the host's
@@ -181,8 +179,7 @@ const STEPS: [Step; 5] = [
 /// ([`HostError::ProbeStopped`]), and the child is stopped as after any failure,
 /// never left behind. A child being stopped already is waited for.
 pub async fn probe(
-    component: &ComponentConfig,
-    languages: &Languages,
+    program: &Program,
     supervision: &Supervision,
     socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
@@ -194,9 +191,9 @@ pub async fn probe(
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
+    let component = program.name.as_str();
     let routed = supervisor(
-        component,
-        languages,
+        program,
         supervision,
         socket_dir,
         output,
@@ -224,11 +221,11 @@ pub async fn probe(
         ran(step, Ok(()));
     }
     let call_timeout = Duration::from_millis(supervision.call_timeout_ms.get());
-    let handled = match component.kind {
-        ComponentKindConfig::Upcaster => {
-            let described = sidecar_described(&component.name, &up, (call_timeout, &*time));
-            let described =
-                unless(stopped.as_mut(), (&component.name, "describe"), described).await;
+    let handled = match &program.upcasts {
+        Some(upcasts) => {
+            let timed = (call_timeout, &*time);
+            let described = sidecar_described(component, upcasts, &up, timed);
+            let described = unless(stopped.as_mut(), (component, "describe"), described).await;
             let refused = described.is_err();
             ran(Step::Describe, described);
             if refused {
@@ -237,10 +234,10 @@ pub async fn probe(
             }
             None
         }
-        kind => {
+        None => {
             ran(Step::Describe, Ok(()));
-            let handled = handle(kind, &component.name, &up, (call_timeout, time), input);
-            Some(unless(stopped.as_mut(), (&component.name, "handle"), handled).await)
+            let handled = handle(component, &up, (call_timeout, time), input);
+            Some(unless(stopped.as_mut(), (component, "handle"), handled).await)
         }
     };
     match handled {
@@ -254,7 +251,7 @@ pub async fn probe(
     }
     let exit = supervisor.stop_child(&mut up).await;
     drop(up);
-    ran(Step::Shutdown, shut_down(&component.name, exit));
+    ran(Step::Shutdown, shut_down(component, exit));
     not_run_after(steps)
 }
 
@@ -301,17 +298,33 @@ fn not_run_after(mut steps: Vec<(Step, Outcome)>) -> Probed {
 }
 
 /// The upcaster sidecar `up`, `component`, described within the call
-/// timeout, on the host's time given with it: its descriptor the upcaster arm.
+/// timeout, on the host's time given with it: its descriptor the upcaster arm, of the
+/// component that it `upcasts` for.
 async fn sidecar_described(
     component: &str,
+    upcasts: &str,
     up: &Up,
     (call_timeout, time): (Duration, &dyn Time),
 ) -> Result<(), Report> {
     let descriptor = crate::host::describe(&up.channel, call_timeout, time)
         .await
         .map_err(|status| Report::of(&crate::host::described_not(component, &status)))?;
-    crate::host::check_kind(component, ComponentKindConfig::Upcaster, &descriptor)
-        .map_err(|refused| Report::of(&refused))
+    let cause = match descriptor.kind {
+        Some(Kind::Upcaster(of)) if [&*descriptor.name, &*of.component] == [upcasts; 2] => {
+            return Ok(())
+        }
+        Some(Kind::Upcaster(of)) => Misconfigured::UpcasterNotItsComponent {
+            component: upcasts.to_string(),
+            described_component: match descriptor.name == upcasts {
+                true => of.component,
+                false => descriptor.name,
+            },
+        },
+        _ => Misconfigured::DescriptorNoKind {
+            component: descriptor.name,
+        },
+    };
+    Err(Report::of(&cause))
 }
 
 /// The step a refusal of [`Supervisor::come_up`] fails.
@@ -324,33 +337,25 @@ fn failed_at(refused: &HostError) -> Step {
         HostError::Describe { .. }
         | HostError::DescribeUnreached { .. }
         | HostError::ProbeStopped { .. }
-        | HostError::KindMismatch { .. }
         | HostError::Descriptor { .. } => Step::Describe,
         _ => Step::Launch,
     }
 }
 
-/// A supervisor of `component` that is never asked to restart it, its
+/// A supervisor of `program` that is never asked to restart it, its
 /// child's output routed by `output` and copied on `spawn`, on `time`.
 fn supervisor(
-    component: &ComponentConfig,
-    languages: &Languages,
+    program: &Program,
     supervision: &Supervision,
     given: &Path,
     output: Arc<dyn ChildOutput>,
     (fs, spawn, time): (Arc<dyn Fs>, Arc<dyn Spawn>, Arc<dyn Time>),
 ) -> Result<Supervisor, HostError> {
-    let Placement::Remote(launch) = placement(languages, component)? else {
-        return Err(HostError::NoLaunch {
-            aggregate: component.name.clone(),
-            language: component.language.clone(),
-        });
-    };
     let socket_dir = socket_dir(&*fs, supervision.socket_dir.as_deref(), given)?;
     Ok(Supervisor {
-        aggregate: component.name.clone(),
-        kind: component.kind,
-        launch,
+        aggregate: program.name.clone(),
+        sidecar: program.upcasts.is_some(),
+        launch: program.launch.clone(),
         supervision: supervision.clone(),
         socket_dir,
         fs,
@@ -365,26 +370,25 @@ fn supervisor(
     })
 }
 
-/// `input` handled by the child `up`, of `kind`, through the host's remote
-/// handler of that kind: answered, or why not (the router's error, as the
+/// `input` handled by the child `up`, through the host's remote
+/// handler of the kind that it describes itself as: answered, or why not (the router's error, as the
 /// kernel carries it, or the aggregate's typed refusal,
 /// [`HostError::ProbeRefused`]). An input of another kind than the child
 /// handles is not handed ([`HostError::ProbeInput`]).
-async fn handle(
-    kind: ComponentKindConfig,
-    name: &str,
-    up: &Up,
-    timed: Timed,
-    input: Input,
-) -> Result<(), Report> {
+async fn handle(name: &str, up: &Up, timed: Timed, input: Input) -> Result<(), Report> {
     let link = std::sync::Arc::new(Link::default());
     *link
         .channel
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel.clone());
     let (name, descriptor) = (name.to_string(), up.descriptor.clone());
+    let kind = descriptor.kind.clone();
     let answered = match (kind, input) {
-        (ComponentKindConfig::Aggregate, Input::Command(command)) => {
+        (Some(Kind::Aggregate(own)), Input::Command(mut command)) => {
+            let covers = [&mut command.command.cover, &mut command.history.cover];
+            for cover in covers.into_iter().flatten() {
+                named(cover, std::slice::from_ref(&own.aggregate));
+            }
             let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, timed)
                 .handle(&command, Deadline::NONE)
                 .await;
@@ -400,26 +404,37 @@ async fn handle(
             }
             answer.map(drop)
         }
-        (ComponentKindConfig::Policy, Input::Event(event)) => {
+        (Some(Kind::Policy(own)), Input::Event(mut event)) => {
+            named(&mut event.cover, &own.input_aggregates);
             RemotePolicyHandler::new(name, descriptor, link, timed)
                 .react(&event, Deadline::NONE)
                 .await
                 .map(drop)
         }
-        (ComponentKindConfig::Projector, Input::Event(event)) => {
+        (Some(Kind::Projector(own)), Input::Event(mut event)) => {
+            named(&mut event.cover, &own.input_aggregates);
             RemoteProjectorHandler::new(name, descriptor, link, timed)
                 .project(&event, Deadline::NONE)
                 .await
                 .map(drop)
         }
-        (kind, _) => {
+        _ => {
+            let kind = angzarr_embedded::kind_of(&descriptor).as_str_name();
+            let kind = kind.trim_start_matches("COMPONENT_KIND_");
             return Err(Report::of(&HostError::ProbeInput {
                 component: name,
-                kind: kind.as_str().to_string(),
-            }))
+                kind: kind.to_lowercase(),
+            }));
         }
     };
     answered.map_err(|coded| Report::of(&KernelError::Router(coded)))
+}
+
+/// `cover`, if it names no aggregate, of the first that a component `reads` or owns.
+fn named(cover: &mut pb::Cover, reads: &[String]) {
+    if cover.aggregate.is_empty() {
+        cover.aggregate = reads.first().cloned().unwrap_or_default();
+    }
 }
 
 #[cfg(test)]

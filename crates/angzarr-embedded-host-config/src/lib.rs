@@ -1,7 +1,6 @@
 //! The schema of an angzarr-embedded application's host config,
-//! `angzarr.yaml` ([`FILE_NAME`]): EVERY component of the application,
-//! in-process and remote, what kind each is, the language each is written
-//! in, and how each remote one is launched. The CLI writes it once, beside
+//! `angzarr.yaml` ([`FILE_NAME`]): the application's components, and how each one that is
+//! a program of its own is launched. The CLI writes it once, beside
 //! the thin `main.rs` it generates, and it is the user's from then on;
 //! angzarr-embedded-host runs it, and the CLI's `lint app` holds the
 //! generated code to it. Both read it here, through one [`loader`].
@@ -11,36 +10,25 @@
 //! listen: 127.0.0.1:50051       # a client's calls are taken here; no port
 //!                               # unless it is said
 //! management_listen: 127.0.0.1:50052  # an operator's calls, likewise
-//! component:
-//!   - name: table
-//!     kind: aggregate              # required: aggregate, policy, projector or upcaster
-//!     language: rust            # in-process: registered by main.rs, not launched
+//! components:                   # each by its own name, as the program registers
+//!                               # it, or as the launched one describes itself
+//!   agg-table:                  # no `launch`: it runs inside this program
 //!     expose: loopback          # reachable through the host's listener from
 //!                               # this machine; ip from the network; none from
 //!                               # nowhere. By default ip with `listen`, else none
-//!   - name: policy-table-player
-//!     kind: policy              # in-process too: main.rs registers it
-//!     language: rust
-//!   - name: player
-//!     kind: aggregate
-//!     language: python          # launched as `uv run --locked -m player.serve`
-//!     entry: [-m, player.serve]
+//!   policy-table-player: {}     # inside this program too
+//!   agg-scheduler: {}           # and what a package of it brings
+//!   agg-player:                 # a program of its own: its whole launch command
+//!     launch: [uv, run, --locked, python, -m, player, agg-player]
 //!     dir: aggregates/player    # from this file's folder
 //!     inherit_env: false        # `env` alone (true, the default: the
 //!                               # host's environment beneath `env`)
-//!   - name: table-player
-//!     kind: policy              # a PolicyService child
-//!     language: python
-//!     entry: [-m, table_player.serve]
-//!   - name: table-upcaster
-//!     kind: upcaster            # the table's inputs are upcast through it
-//!     upcasts: table
-//!     language: python
-//!     entry: [-m, table_upcaster.serve]
-//!   - name: dealer
-//!     kind: aggregate
-//!     language: go              # loaded by the application, with no default:
-//!     launch: [./bin/dealer]    # the launch command is given
+//!     upcaster:                 # what brings its old events to their present
+//!                               # form, a program too; `dir`, `env` and
+//!                               # `inherit_env` as above
+//!       launch: [uv, run, --locked, python, -m, player, agg-player-upcaster]
+//!   agg-dealer:
+//!     launch: [./bin/dealer]
 //! supervision:
 //!   handshake_timeout_ms: 10000
 //!   health_check_interval_ms: 5000  # a grpc.health.v1 Check of each child,
@@ -97,17 +85,16 @@
 //!   has, never half-read. A file with no stamp (an empty or comment-only
 //!   file among them) is read as the current version.
 //! - **Strict.** Every mapping refuses a key it does not know, a missing
-//!   required key (a component's `name`, `language` or `kind`) is refused,
-//!   and so is a value outside a closed set (`kind`, `expose`)
+//!   required key (an upcaster's `launch`) is refused,
+//!   and so is a value outside a closed set (`expose`)
 //!   or of the wrong type (a `retry.max_race_runs` of 0 among them): each as an
 //!   [`angzarr_yaml::versioned::LoadError`] whose problem names the key
-//!   path where it goes wrong (`component[1].kind`, `retry.retries`).
-//! - **`language`** is a closed set too, but of the languages the running
-//!   application loads ([`Languages`]: the built-in ones, and its own),
-//!   which this schema cannot know: angzarr-embedded-host checks it. Where a
-//!   component runs is its language's to say ([`Language::placement`]).
+//!   path where it goes wrong (`components.agg-table.expose`, `retry.retries`).
+//! - **Where a component runs** is what its `launch` says: a child with it, inside the
+//!   application's program without. What kind of component it is, it says itself.
 //! - **Paths.** Every relative path in the file (`store.path`,
-//!   `supervision.socket_dir`, a component's `dir` and its `launch`'s program)
+//!   `supervision.socket_dir`, the `dir` of a component or an upcaster, and the program of
+//!   its `launch`)
 //!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
 //! - **Ports.** `listen` and `management_listen` are opened by the application's program,
@@ -120,12 +107,6 @@
 //! - **Variables.** Each key has an environment variable, made of its name, which goes
 //!   before the file ([`HostConfig::from_yaml_and`]): `retry.max_retries` is
 //!   `ANGZARR_RETRY_MAX_RETRIES`. The host hands them in; this crate reads none.
-//!
-//! A component's `kind` is required, with no default: `aggregate` (a
-//! child serves `CommandHandlerService`), `policy` (`PolicyService`), `projector`
-//! (`ProjectorService`) or `upcaster` (an upcaster, naming the aggregate it
-//! `upcasts`; a child is a sidecar, decision 14.39, serving
-//! `UpcasterService` and gRPC health).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -138,9 +119,7 @@ use serde::Deserialize;
 
 pub use angzarr_yaml;
 
-mod language;
 pub mod variables;
-pub use language::{Language, Languages, Launch, Placement, Unplaced, IN_PROCESS_LANGUAGE};
 
 /// The config's file name, in the application's root.
 pub const FILE_NAME: &str = "angzarr.yaml";
@@ -177,10 +156,11 @@ pub struct HostConfig {
     /// reaches it does what an operator can, and is not asked who they are.
     #[serde(default, deserialize_with = "address")]
     pub management_listen: Option<SocketAddr>,
-    /// Every component of the application, in-process and remote: the
-    /// `component` entries.
-    #[serde(rename = "component", default)]
-    pub components: Vec<ComponentConfig>,
+    /// The components of the application, those inside its program and those launched, each
+    /// by its own name, in the file's order: a source's policies run in it. None listed,
+    /// they are those of the program.
+    #[serde(default, deserialize_with = "in_order")]
+    pub components: Vec<(String, ComponentConfig)>,
     /// How the host waits for, restarts and stops its children.
     #[serde(default)]
     pub supervision: Supervision,
@@ -224,17 +204,88 @@ impl HostConfig {
         if let Some(dir) = &mut self.supervision.socket_dir {
             *dir = folder.join(&*dir);
         }
-        for component in &mut self.components {
-            if let Some(dir) = &mut component.dir {
-                *dir = on_disk.join(&*dir);
-            }
-            let launch = component.launch.iter_mut();
-            for program in launch.filter_map(|launch| launch.first_mut()) {
-                *program = placed(on_disk, program);
+        for (_, component) in &mut self.components {
+            let launch = component.launch.as_deref_mut().unwrap_or_default();
+            in_place(on_disk, &mut component.dir, launch);
+            if let Some(upcaster) = &mut component.upcaster {
+                in_place(on_disk, &mut upcaster.dir, &mut upcaster.command);
             }
         }
         self
     }
+
+    /// The entry of the component `name`.
+    pub fn component(&self, name: &str) -> Option<&ComponentConfig> {
+        let mut entries = self.components.iter();
+        let (_, entry) = entries.find(|(its, _)| its == name)?;
+        Some(entry)
+    }
+
+    /// Every program that it has launched, a component's before its upcaster's.
+    pub fn programs(&self) -> Vec<Program> {
+        let of = |(name, entry): &(String, ComponentConfig)| {
+            let component = entry.launch.clone().map(|command| Program {
+                name: name.clone(),
+                upcasts: None,
+                launch: Launch {
+                    command,
+                    dir: entry.dir.clone(),
+                    env: entry.env.clone(),
+                    inherit_env: entry.inherit_env,
+                },
+            });
+            let upcaster = entry.upcaster.clone().map(|launch| Program {
+                name: format!("{name}-upcaster"),
+                upcasts: Some(name.clone()),
+                launch,
+            });
+            component.into_iter().chain(upcaster)
+        };
+        self.components.iter().flat_map(of).collect()
+    }
+}
+
+/// One program that a config has launched ([`HostConfig::programs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// The component's name; its upcaster's is that with `-upcaster` after it.
+    pub name: String,
+    /// Of an upcaster, the component whose it is.
+    pub upcasts: Option<String>,
+    pub launch: Launch,
+}
+
+/// `dir`, and the program of `launch`, as [`HostConfig::in_folder`] takes them from
+/// `folder`.
+fn in_place(folder: &Path, dir: &mut Option<PathBuf>, launch: &mut [String]) {
+    if let Some(dir) = dir {
+        *dir = folder.join(&*dir);
+    }
+    if let Some(program) = launch.first_mut() {
+        *program = placed(folder, program);
+    }
+}
+
+/// The entries of a mapping, in the document's order.
+fn in_order<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Vec<(String, ComponentConfig)>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = Vec<(String, ComponentConfig)>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            serde::de::Expected::fmt(&Expected::Mapping, f)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            std::iter::from_fn(|| map.next_entry().transpose()).collect()
+        }
+    }
+    from.deserialize_map(Entries)
 }
 
 /// `program` as [`HostConfig::in_folder`] takes it from `folder`: as it is when
@@ -249,7 +300,7 @@ fn placed(folder: &Path, program: &str) -> String {
 }
 
 /// The text of a config at the [`CURRENT`] version holding `body`, the
-/// YAML of its mappings (`component:`, `store:` and the rest), which
+/// YAML of its mappings (`components:`, `store:` and the rest), which
 /// must not stamp a version itself: the stamp, then `body`.
 pub fn stamped(body: &str) -> String {
     format!("{KEY}: {CURRENT}\n{body}")
@@ -376,44 +427,59 @@ pub struct AggregateSnapshots {
     pub every: NonZeroU64,
 }
 
-/// A component's `inherit_env` when its entry leaves it out: the host's
-/// environment is inherited.
-fn inherits() -> bool {
-    true
-}
-
-/// One `component` entry.
+/// One component's entry, whose key is the component's own name: the one it is registered
+/// by, or describes itself by. Every key has a default, so an entry may be `{}`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct ComponentConfig {
-    /// The component's one name (decision 14.87), which need not be the
-    /// aggregate it owns: its description says that.
-    pub name: String,
-    /// The language it is written in: one of the languages the application
-    /// loads (`rust`, `python`, and any it adds), lowercase.
-    pub language: String,
-    /// What it is, required: `aggregate` (an aggregate or a process
-    /// manager; a child serves `CommandHandlerService`), `policy`
-    /// (`PolicyService`), `projector` (`ProjectorService`), `reactor`
-    /// (`ReactorService`) or `upcaster` (a child is a sidecar, serving `UpcasterService` and
-    /// gRPC health).
-    pub kind: ComponentKindConfig,
-    /// An upcaster's: the aggregate whose payloads it upcasts (decision
-    /// 14.39); unset for every other kind.
-    #[serde(default)]
-    pub upcasts: Option<String>,
-    /// The command that starts its child, program first. Overrides the
-    /// language's default (and its `entry`) entirely. A program that is a
+    /// The whole command that starts it as a child, program first; without one it runs
+    /// inside the application's program. A program that is a
     /// relative path is taken from the config file's folder by a host that
     /// reads the file, from the working directory in a config parsed from
     /// text ([`HostConfig::in_folder`]); its arguments pass as they are.
-    #[serde(default)]
     pub launch: Option<Vec<String>>,
-    /// The arguments after the language's default launch command: the
-    /// module or entry point (`[-m, player.serve]`, `[player-serve]`).
-    /// Unused when `launch` is given.
-    #[serde(default)]
-    pub entry: Vec<String>,
+    /// The child's `dir` ([`Launch::dir`]).
+    pub dir: Option<PathBuf>,
+    /// The child's `env` ([`Launch::env`]).
+    pub env: BTreeMap<String, String>,
+    /// The child's `inherit_env` ([`Launch::inherit_env`]).
+    pub inherit_env: bool,
+    /// The program that brings the component's old events, and the commands and facts sent
+    /// to it, to their present form (decision 14.39), a child beside the component wherever
+    /// that runs. An upcaster that is compiled in is registered beside its aggregate and
+    /// stands nowhere here.
+    pub upcaster: Option<Launch>,
+    /// Who may send it commands from outside the application, through the
+    /// host's one listener (`CommandHandlerCoordinatorService`, routed by
+    /// `cover.aggregate`, the aggregate this component owns): nobody (`none`),
+    /// this machine only (`loopback`) or the network (`ip`). Unsaid, it is as far as
+    /// [`HostConfig::listen`] is reached, whose address is then the one choice; and
+    /// without that, nobody. Only an aggregate may be exposed.
+    pub expose: Option<Expose>,
+}
+
+impl Default for ComponentConfig {
+    fn default() -> Self {
+        ComponentConfig {
+            launch: None,
+            dir: None,
+            env: BTreeMap::new(),
+            inherit_env: inherits(),
+            upcaster: None,
+            expose: None,
+        }
+    }
+}
+
+/// How a program of its own is launched: an upcaster's entry, and what a component's comes
+/// to ([`HostConfig::programs`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    /// The whole command, program first ([`ComponentConfig::launch`]). An upcaster's entry
+    /// that says none has an empty one, which the host refuses as any other.
+    #[serde(rename = "launch", default)]
+    pub command: Vec<String>,
     /// The child's working directory; the application's when absent. A
     /// relative one is taken from the config file's folder by a host that
     /// reads the file, from the working directory in a config parsed from
@@ -432,17 +498,14 @@ pub struct ComponentConfig {
     /// `HOME` (one launched through `uv` does) is given them in `env`.
     #[serde(default = "inherits")]
     pub inherit_env: bool,
-    /// Who may send it commands from outside the application, through the
-    /// host's one listener (`CommandHandlerCoordinatorService`, routed by
-    /// `cover.aggregate`, the aggregate this component owns): nobody (`none`),
-    /// this machine only (`loopback`) or the network (`ip`). Unsaid, it is as far as
-    /// [`HostConfig::listen`] is reached, whose address is then the one choice; and
-    /// without that, nobody. Only an aggregate may be exposed.
-    #[serde(default)]
-    pub expose: Option<Expose>,
 }
 
-/// A `component` entry's `expose`: from how far a command may reach the
+/// An entry's `inherit_env` when it leaves it out: the host's environment is inherited.
+fn inherits() -> bool {
+    true
+}
+
+/// An entry's `expose`: from how far a command may reach the
 /// component through the host's listener. Ordered: an exposure admits
 /// every request a narrower one does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -464,40 +527,6 @@ impl Expose {
             Expose::None => "none",
             Expose::Loopback => "loopback",
             Expose::Ip => "ip",
-        }
-    }
-}
-
-/// A `component` entry's `kind`, required: what the component is, and for
-/// a child, which of angzarr's component services it serves. A child's
-/// descriptor's kind must agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComponentKindConfig {
-    /// An aggregate (`CommandHandlerService`).
-    Aggregate,
-    /// A policy (`PolicyService`).
-    Policy,
-    /// A projector (`ProjectorService`).
-    Projector,
-    /// A reactor (`ReactorService`).
-    Reactor,
-    /// An upcaster sidecar (`UpcasterService` and gRPC health, decision
-    /// 14.39) for the aggregate its component `upcasts`: no descriptor, no
-    /// coordinator of its own.
-    Upcaster,
-}
-
-impl ComponentKindConfig {
-    /// Its form in the file: `aggregate`, `policy`, `projector`,
-    /// `reactor` or `upcaster`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ComponentKindConfig::Aggregate => "aggregate",
-            ComponentKindConfig::Policy => "policy",
-            ComponentKindConfig::Projector => "projector",
-            ComponentKindConfig::Reactor => "reactor",
-            ComponentKindConfig::Upcaster => "upcaster",
         }
     }
 }

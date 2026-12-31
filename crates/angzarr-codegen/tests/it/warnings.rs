@@ -100,16 +100,10 @@ fn a_projector_of_another_crates_events_is_named_once_and_only_where_nothing_emi
 #[test]
 fn an_application_lacking_the_source_of_a_policy_it_lists_is_told() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: order\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: inventory\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: policy-to-inventory\
-                  \n    kind: policy\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  order: {}\
+                  \n  inventory: {}\
+                  \n  policy-to-inventory: {}\
                   \n";
     let set = common::descriptors(&[HALFWAY]);
     let linted = angzarr_codegen::lint_app("angzarr.yaml", config, &set, &[HALFWAY]).unwrap();

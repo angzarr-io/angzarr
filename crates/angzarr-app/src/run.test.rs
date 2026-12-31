@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use angzarr_embedded::{BoxFuture, Registry};
-use angzarr_embedded_host::config::{Language, stamped};
+use angzarr_embedded_host::config::stamped;
 use angzarr_embedded_host::file_system::{Os, Perms, Rooted};
 use angzarr_embedded_host::{TokioSpawn, TokioTime, os};
 use test_dir::TestDir;
@@ -113,36 +113,22 @@ async fn a_config_in_hand_runs_as_its_file_does() {
 
     let in_hand = config::read(&*disk(), &path).expect("sound");
     let spawn = Arc::new(TokioSpawn::current());
-    let (languages, time) = (Languages::builtin(), TokioTime::new());
-    let in_hand = run_with(in_hand, SOCKETS, languages, disk(), spawn, time, nothing).await;
+    let in_hand = run_with(in_hand, SOCKETS, disk(), spawn, TokioTime::new(), nothing).await;
     assert!(store.exists(), "the same");
     in_hand.expect("it runs").stop().await.unwrap();
 }
 
-/// A component in a language the application did not load is refused before anything
-/// starts, with its key path and the languages loaded; the application that loads the
-/// language goes on, here to a component that nobody registered (owner ruling: `language`
-/// is a closed set, populated by the languages loaded).
+/// Why: an entry of a component that is nowhere is known only when the application starts,
+/// and its store is open by then: the start fails by the name, and the file is left whole.
 #[tokio::test]
-async fn a_language_not_loaded_is_refused_and_one_loaded_is_known() {
+async fn an_entry_of_a_component_that_is_nowhere_fails_the_run_and_leaves_no_store_open() {
     let dir = TestDir::new("angzarr-app-run");
-    let body = "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
-                store:\n  in_memory: true\n";
-    let path = written(&dir, body);
-    let unknown = HostError::UnknownLanguage {
-        component: "table".to_string(),
-        language: "rustacean".to_string(),
-        loaded: "python,rust".to_string(),
+    let path = written(&dir, "components: {table: {}}\nstore:\n  path: app.db\n");
+    let nowhere = HostError::NotRegistered {
+        aggregate: "table".to_string(),
     };
-    assert_eq!(ran(&path).await.err(), Some(unknown));
-    let languages = Languages::builtin().with(Language::in_process("rustacean"));
-    let (spawn, time) = (Arc::new(TokioSpawn::current()), TokioTime::new());
-    let known = run_with_languages(&path, SOCKETS, languages, disk(), spawn, time, nothing);
-    let known = known.await.err();
-    assert!(
-        matches!(known, Some(HostError::NotRegistered { .. })),
-        "{known:?}"
-    );
+    assert_eq!(ran(&path).await.err(), Some(nowhere));
+    assert!(!dir.join("app.db-wal").exists(), "it is closed");
 }
 
 /// The runtime's own tasks, counted.

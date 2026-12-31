@@ -7,104 +7,6 @@ use std::path::Path;
 
 use super::*;
 
-fn aggregate(name: &str, language: &str) -> ComponentConfig {
-    ComponentConfig {
-        name: name.to_string(),
-        language: language.to_string(),
-        kind: ComponentKindConfig::Aggregate,
-        upcasts: None,
-        launch: None,
-        entry: Vec::new(),
-        dir: None,
-        env: BTreeMap::new(),
-        inherit_env: true,
-        expose: Default::default(),
-    }
-}
-
-/// `language` is a closed set, the languages loaded: the built-in ones and
-/// those the application loads before it starts (owner ruling).
-/// One outside it is refused with its key path and the languages loaded,
-/// in name order; loading it admits it.
-#[test]
-fn a_language_not_loaded_is_refused_naming_its_component_and_the_loaded_languages() {
-    let text = stamped(
-        "component:\n  - name: table\n    kind: aggregate\n    language: rust\n  \
-         - name: dealer\n    kind: aggregate\n    language: go\n    launch: [./bin/dealer]\n",
-    );
-    let config = parse(&text, "angzarr.yaml").unwrap();
-    assert_eq!(
-        languages_known(&Languages::builtin(), &config),
-        Err(HostError::UnknownLanguage {
-            component: "dealer".to_string(),
-            language: "go".to_string(),
-            loaded: "python,rust".to_string(),
-        })
-    );
-    let loaded = Languages::builtin().with(Language::child("go"));
-    assert_eq!(languages_known(&loaded, &config), Ok(()));
-}
-
-/// A component the table cannot place is refused by name, with what it
-/// lacks: a launch its language has no default for, or a launch's words.
-#[test]
-fn a_component_with_no_placement_is_refused_by_name() {
-    let go = Languages::builtin().with(Language::child("go"));
-    assert_eq!(
-        placement(&go, &aggregate("dealer", "go")),
-        Err(HostError::NoLaunch {
-            aggregate: "dealer".to_string(),
-            language: "go".to_string(),
-        })
-    );
-    let mut player = aggregate("player", "python");
-    player.launch = Some(Vec::new());
-    assert_eq!(
-        placement(&Languages::builtin(), &player),
-        Err(HostError::EmptyLaunch {
-            aggregate: "player".to_string(),
-        })
-    );
-}
-
-/// Only an aggregate is served through the host's listener: a policy, a
-/// projector or an upcaster given an `expose` is refused at start, before
-/// any child starts, whatever its language. An aggregate's is accepted.
-#[test]
-fn exposing_anything_but_an_aggregate_is_refused_at_start() {
-    for kind in [
-        ComponentKindConfig::Policy,
-        ComponentKindConfig::Projector,
-        ComponentKindConfig::Upcaster,
-    ] {
-        for expose in [Expose::Loopback, Expose::Ip] {
-            let mut component = aggregate("table-player", "rust");
-            component.kind = kind;
-            component.upcasts = Some("table".to_string());
-            component.expose = Some(expose);
-            let config = HostConfig {
-                components: vec![component],
-                ..HostConfig::default()
-            };
-            assert_eq!(
-                crate::Host::start_blocking(config).err(),
-                Some(HostError::NotExposable {
-                    aggregate: "table-player".to_string(),
-                    kind: crate::error::component_kind(kind).to_string(),
-                }),
-                "{kind:?} exposed {expose:?}"
-            );
-        }
-    }
-    let mut table = aggregate("table", "rust");
-    table.expose = Some(Expose::Ip);
-    let host = crate::Host::start_blocking(HostConfig {
-        components: vec![table],
-        ..HostConfig::default()
-    });
-    assert!(host.is_ok(), "{:?}", host.err());
-}
-
 /// A config is read through the schema's loader, strictly: one that does
 /// not load is refused as invalid, naming the file and, as its cause, the
 /// reader's error with the key path where it goes wrong.
@@ -194,10 +96,12 @@ mod strict {
 
     #[test]
     fn a_valid_config_reads() {
-        let text =
-            stamped("component:\n  - name: player\n    kind: aggregate\n    language: python\n");
+        let text = stamped("components: {agg-player: {}}\n");
         let config = parse(&text, "angzarr.yaml").unwrap();
-        assert_eq!(config.components, [aggregate("player", "python")]);
+        assert_eq!(
+            config.components,
+            [crate::fake_child::in_program("agg-player")]
+        );
     }
 
     /// An unknown key, at its path, under the reader's code, naming the
@@ -307,11 +211,9 @@ fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
     let folder = std::path::Path::new("/shop");
     fs.create_dir_all(folder, mode).unwrap();
     let text = stamped(
-        "component:\n  \
-         - {name: a, kind: aggregate, language: python, dir: children/a}\n  \
-         - {name: b, kind: aggregate, language: python, launch: [./b.sh, ./arg], dir: /else}\n  \
-         - {name: c, kind: aggregate, language: python, launch: [uv, run]}\n  \
-         - {name: d, kind: aggregate, language: python, launch: [/bin/d]}\n",
+        "components:\n  a: {dir: children/a, upcaster: {launch: [./u], dir: ups}}\n  \
+         b: {launch: [./b.sh, ./arg], dir: /else}\n  c: {launch: [uv, run]}\n  \
+         d: {launch: [/bin/d]}\n",
     );
     let path = folder.join("angzarr.yaml");
     let perms = file_system::Perms::Exact(os::Mode::FILE);
@@ -319,13 +221,17 @@ fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
     let config = read(&fs, &path).unwrap();
     let on_disk = fs.real_path(folder).unwrap();
     let placed = |rest: &str| on_disk.join(rest);
-    let dirs: Vec<_> = config.components.iter().map(|c| c.dir.clone()).collect();
+    let dirs: Vec<_> = config
+        .components
+        .iter()
+        .map(|(_, c)| c.dir.clone())
+        .collect();
     assert_eq!(
         dirs,
         [Some(placed("children/a")), Some("/else".into()), None, None]
     );
     let programs: Vec<_> = (config.components.iter())
-        .filter_map(|c| c.launch.as_ref())
+        .filter_map(|(_, c)| c.launch.as_ref())
         .map(|launch| (std::path::PathBuf::from(&launch[0]), launch.get(1).cloned()))
         .collect();
     assert_eq!(
@@ -336,6 +242,9 @@ fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
             ("/bin/d".into(), None),
         ]
     );
+    let upcaster = config.components[0].1.upcaster.as_ref().unwrap();
+    assert_eq!(upcaster.dir, Some(placed("ups")));
+    assert_eq!(Path::new(&upcaster.command[0]), placed("./u"));
 }
 
 /// One rule for every path in the file (ruling 632): the store's, named or
@@ -382,8 +291,8 @@ fn a_linked_configs_paths_are_taken_from_the_links_folder() {
     let (folder, dated) = (Path::new("/shop"), Path::new("/shop/..2026_12_27"));
     fs.create_dir_all(dated, os::Mode::DIR).unwrap();
     let text = stamped(
-        "store: {path: app.db}\nsupervision: {socket_dir: run}\ncomponent:\n  \
-         - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n",
+        "store: {path: app.db}\nsupervision: {socket_dir: run}\ncomponents:\n  \
+         a: {dir: a, launch: [./a.sh]}\n",
     );
     let perms = file_system::Perms::Exact(os::Mode::FILE);
     let target = dated.join("angzarr.yaml");
@@ -396,9 +305,9 @@ fn a_linked_configs_paths_are_taken_from_the_links_folder() {
     assert_eq!(config.supervision.socket_dir, Some(folder.join("run")));
     let on_disk = fs.real_path(folder).unwrap();
     let child = &config.components[0];
-    assert_eq!(child.dir, Some(on_disk.join("a")));
+    assert_eq!(child.1.dir, Some(on_disk.join("a")));
     let program = on_disk.join("./a.sh").display().to_string();
-    assert_eq!(child.launch, Some(vec![program]));
+    assert_eq!(child.1.launch, Some(vec![program]));
 }
 
 /// A config named by its file name alone is in the filesystem's working
@@ -407,8 +316,7 @@ fn a_linked_configs_paths_are_taken_from_the_links_folder() {
 fn a_config_named_without_a_folder_is_in_the_working_directory() {
     let dir = test_dir::TestDir::new("angzarr-config-bare");
     let fs = file_system::Os::new(os::host(), &dir).unwrap();
-    let body = "component:\n  \
-                - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n";
+    let body = "components: {a: {dir: a, launch: [./a.sh]}}\n";
     let path = Path::new("angzarr.yaml");
     let perms = file_system::Perms::Exact(os::Mode::FILE);
     fs.write_atomic(path, stamped(body).as_bytes(), perms)
@@ -417,9 +325,9 @@ fn a_config_named_without_a_folder_is_in_the_working_directory() {
     let store = fs.real_path(&config.store.path).unwrap();
     assert_eq!(store, dir.join("angzarr.db"));
     let child = &config.components[0];
-    assert_eq!(child.dir, Some(dir.join("a")));
+    assert_eq!(child.1.dir, Some(dir.join("a")));
     let program = dir.join("./a.sh").display().to_string();
-    assert_eq!(child.launch, Some(vec![program]));
+    assert_eq!(child.1.launch, Some(vec![program]));
 }
 
 /// The spec's message for a config that does not load names its path alone, so
@@ -438,7 +346,7 @@ mod with_variables {
     use super::*;
     use coded_diagnostic::Diagnostic as _;
 
-    const CHILD: &str = "component:\n  - {name: a, kind: aggregate, language: python}\n";
+    const CHILD: &str = "components: {a: {launch: [a]}}\n";
 
     /// `file`, if there is one, at /shop/angzarr.yaml, and `variables` before it.
     fn read(
@@ -465,7 +373,7 @@ mod with_variables {
             .iter()
             .map(|(name, held)| (name.into(), held.into()));
         let here = InProgram::default();
-        File::at(fs, path)?.read(fs, &variables.collect(), &here, &Languages::builtin())
+        File::at(fs, path)?.read(fs, &variables.collect(), &here)
     }
 
     /// Why: an operator who moves a line from the file to a variable must get the same
@@ -478,14 +386,17 @@ mod with_variables {
         assert_eq!(bare.config.store.path, Path::new("/shop/angzarr.db"));
         let given = [
             ("ANGZARR_STORE_PATH", "data/a.db"),
-            ("ANGZARR_COMPONENT_A_DIR", "child"),
+            ("ANGZARR_COMPONENTS_A_DIR", "child"),
         ];
         let read = read(&fs, Some(CHILD), &given).unwrap();
         assert_eq!(read.config.store.path, Path::new("/shop/data/a.db"));
         let on_disk = fs.real_path(Path::new("/shop/child")).unwrap();
-        assert_eq!(read.config.components[0].dir, Some(on_disk));
+        assert_eq!(read.config.components[0].1.dir, Some(on_disk));
         let variables: Vec<_> = read.origins.variables().collect();
-        assert_eq!(variables, ["ANGZARR_COMPONENT_A_DIR", "ANGZARR_STORE_PATH"]);
+        assert_eq!(
+            variables,
+            ["ANGZARR_COMPONENTS_A_DIR", "ANGZARR_STORE_PATH"]
+        );
         assert_eq!(read.strange, [""; 0]);
     }
 
@@ -515,7 +426,7 @@ mod with_variables {
         for (variable, held) in [
             ("ANGZARR_RETRY_MAX_RETRIES", "often"),
             ("ANGZARR_STORE_WEDGED_WRITE_FACTOR", "1"),
-            ("ANGZARR_COMPONENT_A_LANGUAGE", "cobol"),
+            ("ANGZARR_COMPONENTS_A_EXPOSE", "all"),
         ] {
             let refused = "angzarr-yaml-variable-refused".to_string();
             assert_eq!(
@@ -529,8 +440,6 @@ mod with_variables {
         assert_eq!(told("retries: 1\n", &[]).0, file);
         let mended = ("ANGZARR_STORE_WEDGED_WRITE_FACTOR", "4");
         assert!(read(&fs, Some(small), &[mended]).is_ok());
-        let cobol = CHILD.replace("python", "cobol");
-        assert!(read(&fs, Some(&cobol), &[]).is_ok(), "the host's to refuse");
     }
 
     /// Why: only an absent file is none. One that is there and cannot be read holds

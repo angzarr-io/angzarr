@@ -10,7 +10,7 @@ use super::*;
 use crate::app::tests::{
     fixtures, kernel, nothing, player_config, run_config, sit_down, written, SqliteApp,
 };
-use crate::fake_child::{mode, SOCKETS};
+use crate::fake_child::{in_program, mode, Entry, SOCKETS};
 
 /// `body` stamped at the current version, read as a config.
 fn of(body: &str) -> HostConfig {
@@ -163,7 +163,7 @@ async fn a_childs_socket_is_on_the_filesystem_the_host_gives() {
     let host = Host::launcher(config.clone(), sockets, given, time.clone());
     let host = host.spawn_on(crate::counted::current());
     let host = host.start().await.expect("the child serves");
-    let configured = Configured::of(&config, &Languages::builtin(), host, nothing).await;
+    let configured = Configured::of(&config, host, nothing).await;
     let store = Arc::new(angzarr_ports::memory::MemoryStore::new());
     let app = configured.expect("sound").stores(store, time);
     let app = app.spawn_on(crate::counted::current()).start().await;
@@ -226,22 +226,13 @@ mod exposure {
 
     use super::fixtures::*;
     use super::*;
-    use crate::config::{ComponentConfig, Expose};
+    use crate::config::Expose;
 
-    /// An in-process component's entry, exposed `expose`.
-    fn in_process(name: &str, expose: Expose) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind: crate::config::ComponentKindConfig::Aggregate,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose: Some(expose),
-        }
+    /// The entry of a component in the program, exposed `expose`.
+    fn in_process(name: &str, expose: impl Into<Option<Expose>>) -> Entry {
+        let (name, mut entry) = in_program(name);
+        entry.expose = expose.into();
+        (name, entry)
     }
 
     /// An aggregate answering every input with no events; its kind is its
@@ -312,10 +303,9 @@ mod exposure {
             (port, Some(Expose::None), Reach::None),
             (port, Some(Expose::Loopback), Reach::Loopback),
         ] {
-            let quiet = in_process("quiet", Expose::None);
             let mut config = HostConfig {
                 listen,
-                components: vec![ComponentConfig { expose, ..quiet }],
+                components: vec![in_process("quiet", expose)],
                 ..HostConfig::default()
             };
             config.store.in_memory = true;
@@ -336,10 +326,11 @@ mod exposure {
     /// says, in process or each a child.
     async fn of_owners(as_far: [Expose; 3], children: bool) -> Exposure {
         let entry = |((name, owns), expose): ((&str, &str), Expose)| match children {
-            true => ComponentConfig {
-                expose: Some(expose),
-                ..crate::fake_child::aggregate(owns, name, mode::SERVE)
-            },
+            true => {
+                let (name, mut entry) = crate::fake_child::aggregate(owns, name, mode::SERVE);
+                entry.expose = Some(expose);
+                (name, entry)
+            }
             false => in_process(name, expose),
         };
         let mut config =
@@ -388,20 +379,45 @@ mod exposure {
     /// by its name: an entry whose component no host has described yet.
     #[tokio::test]
     async fn an_entry_whose_component_is_not_known_exposes_nothing() {
-        let child = ComponentConfig {
-            expose: Some(Expose::Ip),
-            ..crate::fake_child::aggregate("player", "player", mode::SERVE)
-        };
-        let config = crate::fake_child::config(vec![child]);
-        let languages = Languages::builtin();
-        let configured = Configured::of(&config, &languages, Host::none(), nothing);
+        let (name, mut child) = crate::fake_child::aggregate("player", "player", mode::SERVE);
+        child.expose = Some(Expose::Ip);
+        let config = crate::fake_child::config(vec![(name, child)]);
+        let configured = Configured::of(&config, Host::none(), nothing);
         assert_eq!(configured.await.unwrap().exposure, Exposure::default());
+    }
+
+    /// Why: only an aggregate is served to callers from outside, so an `expose` on anything
+    /// else opens nothing, and whoever wrote it believes that it does: the application does
+    /// not start, whether the component is in the program or a child, which says what it is
+    /// only once it is asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exposing_anything_but_an_aggregate_is_refused() {
+        use crate::described::Described as _;
+        use crate::fake_child::{aggregate, kind, with, INPUT_ENV, KIND_ENV};
+        let env = [(KIND_ENV, kind::POLICY), (INPUT_ENV, "left")];
+        let child = with(aggregate("left-right", "left-right", mode::SERVE), &env);
+        for (name, mut entry) in [in_program("left-right"), child] {
+            entry.expose = Some(Expose::Loopback);
+            let in_process = entry.launch.is_none();
+            let config = crate::fake_child::config(vec![in_program("left"), (name, entry)]);
+            let register = move |registry: &mut Registry| {
+                registry.command_handler("left", Quiet, descriptor("left"))?;
+                if in_process {
+                    registry.dispatch_policy(super::listing::idle_policy("left-right"))?;
+                }
+                Ok(())
+            };
+            let refused = HostError::NotExposable {
+                aggregate: "left-right".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
+            };
+            assert_eq!(run_config(&config, register).await.err(), Some(refused));
+        }
     }
 }
 
-/// Every component is listed (owner ruling): an in-process
-/// component's entry names what the application's `register`
-/// registers, and [`Configured::of`] holds the two to each other, by name and kind. A
+/// An entry without a `launch` names what the program contains, and
+/// [`Configured::of`] and the start hold the two to each other, by name. A
 /// listed one nobody registered is refused, and so is one registered and
 /// listed nowhere; the children started are stopped.
 mod listing {
@@ -415,28 +431,11 @@ mod listing {
 
     use super::fixtures::*;
     use super::*;
-    use crate::config::{ComponentConfig, ComponentKindConfig};
 
     /// A policy from "left" to "right" that answers nothing: what a listing
     /// test registers, its one event giving it its source.
-    fn idle_policy(name: &str) -> PolicyDispatch {
+    pub(super) fn idle_policy(name: &str) -> PolicyDispatch {
         PolicyDispatch::new(name).on_event("left", MET.trim_start_matches('/'), |_, _| Ok(vec![]))
-    }
-
-    /// An in-process `component` entry of `kind`.
-    fn listed(name: &str, kind: ComponentKindConfig) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose: None,
-        }
     }
 
     /// A projector that projects nothing.
@@ -470,7 +469,7 @@ mod listing {
 
     /// `components` and an in-memory store, run with `left` registered
     /// and what `with` adds.
-    async fn ran(components: Vec<ComponentConfig>, with: With) -> Result<SqliteApp, HostError> {
+    async fn ran(components: Vec<Entry>, with: With) -> Result<SqliteApp, HostError> {
         let mut config = HostConfig {
             components,
             ..HostConfig::default()
@@ -496,16 +495,9 @@ mod listing {
     /// Every kind listed and registered in process runs.
     #[tokio::test(flavor = "multi_thread")]
     async fn every_listed_in_process_component_registered_runs() {
-        let mut upcaster = listed("left-upcaster", ComponentKindConfig::Upcaster);
-        upcaster.upcasts = Some("left".to_string());
+        let names = ["left", "right", "left-right", "left-view"];
         let app = ran(
-            vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-                listed("left-right", ComponentKindConfig::Policy),
-                listed("left-view", ComponentKindConfig::Projector),
-                upcaster,
-            ],
+            names.map(in_program).to_vec(),
             With {
                 right: true,
                 policy: true,
@@ -523,7 +515,7 @@ mod listing {
     async fn an_aggregates_component_is_listed_by_its_own_name() {
         let run = async |name: &str| {
             let mut config = HostConfig {
-                components: vec![listed(name, ComponentKindConfig::Aggregate)],
+                components: vec![in_program(name)],
                 ..HostConfig::default()
             };
             config.store.in_memory = true;
@@ -538,53 +530,55 @@ mod listing {
         assert_eq!(run("agg-left").await, Ok(()));
         assert_eq!(
             run("left").await,
-            Err(HostError::NotRegistered {
-                aggregate: "left".to_string(),
+            Err(HostError::NotListed {
+                aggregate: "agg-left".to_string(),
                 kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
     }
 
-    /// A listed in-process component nobody registered, of each kind, is
-    /// refused by its name and kind.
+    /// Why: an entry that names nothing is a component that its author believes to run.
+    /// Whoever would launch it has to say so, and a name that is misspelt is found here.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_listed_component_nobody_registered_is_refused() {
-        let left = || listed("left", ComponentKindConfig::Aggregate);
-        for (component, kind) in [
-            (
-                listed("right", ComponentKindConfig::Aggregate),
-                "COMPONENT_KIND_AGGREGATE",
-            ),
-            (
-                listed("left-right", ComponentKindConfig::Policy),
-                "COMPONENT_KIND_POLICY",
-            ),
-            (
-                listed("left-view", ComponentKindConfig::Projector),
-                "COMPONENT_KIND_PROJECTOR",
-            ),
-            (
-                listed("left-mail", ComponentKindConfig::Reactor),
-                "COMPONENT_KIND_REACTOR",
-            ),
-        ] {
-            let name = component.name.clone();
-            assert_eq!(
-                ran(vec![left(), component], With::default()).await.err(),
-                Some(HostError::NotRegistered {
-                    aggregate: name,
-                    kind: kind.to_string(),
-                }),
-                "{kind}"
-            );
+        let components = vec![in_program("left"), in_program("right")];
+        assert_eq!(
+            ran(components, With::default()).await.err(),
+            Some(HostError::NotRegistered {
+                aggregate: "right".to_string(),
+            })
+        );
+    }
+
+    /// Why: a package's components are there once the store is, and may be listed as any
+    /// other (`agg-scheduler: {}`): what is not there is known only at the start.
+    #[tokio::test]
+    async fn what_a_package_brings_may_be_listed() {
+        let config = crate::fake_child::config(vec![in_program("left")]);
+        for brought in [true, false] {
+            let configured = Configured::of(&config, Host::none(), nothing).await;
+            let mut configured = configured.expect("nothing is known to be missing");
+            if brought {
+                let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+                let left = descriptor("left");
+                let registry = configured.registry();
+                registry.command_handler("left", meeting, left).unwrap();
+            }
+            let store = Arc::new(angzarr_ports::memory::MemoryStore::new());
+            let app = configured.stores(store, crate::TokioTime::new());
+            let started = app.spawn_on(crate::counted::current()).start().await;
+            let missing = HostError::NotRegistered {
+                aggregate: "left".to_string(),
+            };
+            assert_eq!(started.err(), (!brought).then_some(missing));
         }
     }
 
-    /// A reactor registered in process is what an entry of its name and kind lists.
+    /// A reactor registered in process is what an entry of its name lists.
     ///
     /// Why: a host that knew no such name would refuse the application that lists it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_reactor_registered_in_process_is_listed_by_its_kind() {
+    async fn a_reactor_registered_in_process_may_be_listed() {
         struct Mails;
         impl cpb::ReactorService for Mails {
             fn react<'a>(
@@ -596,10 +590,7 @@ mod listing {
             }
         }
         let mut config = HostConfig {
-            components: vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("left-mail", ComponentKindConfig::Reactor),
-            ],
+            components: vec![in_program("left"), in_program("left-mail")],
             ..HostConfig::default()
         };
         config.store.in_memory = true;
@@ -621,31 +612,43 @@ mod listing {
         assert_eq!(run_config(&config, register).await.map(drop), Ok(()));
     }
 
-    /// An in-process upcaster's aggregate is one registered here; one naming
-    /// an aggregate nobody registered is refused, and one naming none is
-    /// refused as an upcaster with no aggregate.
+    /// Why: an upcaster that is launched for a component in the program is registered after
+    /// that; and one of a component that is nowhere would wait for ever, so its application
+    /// does not start.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_in_process_upcaster_names_a_registered_aggregate() {
-        let left = || listed("left", ComponentKindConfig::Aggregate);
-        let mut nowhere = listed("upcaster", ComponentKindConfig::Upcaster);
-        nowhere.upcasts = Some("nowhere".to_string());
-        assert_eq!(
-            ran(vec![left(), nowhere], With::default()).await.err(),
-            Some(HostError::UpcastsUnregistered {
-                component: "upcaster".to_string(),
-                aggregate: "nowhere".to_string(),
-            })
-        );
-        let none = listed("upcaster", ComponentKindConfig::Upcaster);
-        assert_eq!(
-            ran(vec![left(), none], With::default()).await.err(),
-            Some(HostError::UpcasterNoAggregate {
-                aggregate: "upcaster".to_string(),
-            })
-        );
+    async fn an_upcaster_is_launched_beside_a_component_in_the_program() {
+        use crate::config::Launch;
+        use crate::fake_child::{launch, KIND_ENV, MODE_ENV, NAME_ENV};
+        let env = [
+            (MODE_ENV, mode::SERVE),
+            (KIND_ENV, crate::fake_child::kind::UPCASTER),
+            (NAME_ENV, "left"),
+        ];
+        let with_upcaster = |name| {
+            let (name, mut entry) = in_program(name);
+            entry.upcaster = Some(Launch {
+                command: launch(),
+                dir: None,
+                env: env.map(|(k, v)| (k.to_string(), v.to_string())).into(),
+                inherit_env: false,
+            });
+            (name, entry)
+        };
+        let app = ran(vec![with_upcaster("left")], With::default()).await;
+        let app = app.expect("it runs");
+        assert!(app
+            .registry()
+            .catalog()
+            .upcaster_readiness("left")
+            .is_some());
+        app.shutdown(std::time::Duration::ZERO).await;
+        let nowhere = vec![in_program("left"), with_upcaster("nowhere")];
+        let refused = ran(nowhere, With::default()).await.err().unwrap();
+        let key = "ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE";
+        assert_eq!(coded_diagnostic::Diagnostic::code(&refused), key);
     }
 
-    /// A component registered in process that no `component` entry lists,
+    /// A component registered in process that no entry lists,
     /// of each kind, is refused by its name and kind.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_registered_component_listed_nowhere_is_refused() {
@@ -656,12 +659,7 @@ mod listing {
                 kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
-        let aggregates = || {
-            vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-            ]
-        };
+        let aggregates = || vec![in_program("left"), in_program("right")];
         assert_eq!(
             ran(
                 aggregates(),
@@ -695,56 +693,6 @@ mod listing {
             })
         );
     }
-
-    /// A policy whose name is listed as an aggregate's is not that aggregate:
-    /// names are held to their kind.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_listing_of_another_kind_does_not_list_a_component() {
-        let mut config = HostConfig {
-            components: vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-            ],
-            ..HostConfig::default()
-        };
-        config.store.in_memory = true;
-        let refused = run_config(&config, |registry: &mut Registry| {
-            registry.command_handler(
-                "left",
-                Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                descriptor("left"),
-            )?;
-            registry.dispatch_policy(idle_policy("right"))?;
-            Ok(())
-        })
-        .await
-        .err();
-        assert_eq!(
-            refused,
-            Some(HostError::NotRegistered {
-                aggregate: "right".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
-    }
-
-    /// A component listed as one kind and registered as another is both:
-    /// refused as the listed kind nobody registered.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_component_registered_as_another_kind_is_refused() {
-        assert_eq!(
-            ran(
-                vec![listed("left", ComponentKindConfig::Policy)],
-                With::default()
-            )
-            .await
-            .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "left".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
-            })
-        );
-    }
 }
 
 /// A host that owns its store, from its config.
@@ -758,7 +706,7 @@ mod hosted {
     /// config's kernel settings are the App's.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
-        let listed = of("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
+        let listed = of("components: {table: {}}\n");
         let host = Host::start(
             listed.clone(),
             SOCKETS,
@@ -767,17 +715,13 @@ mod hosted {
         )
         .await
         .unwrap();
-        let refused = Configured::of(&listed, &Languages::builtin(), host, nothing).await;
-        assert_eq!(
-            refused.err().map(|e| e.to_string()),
-            Some(
-                HostError::NotRegistered {
-                    aggregate: "table".to_string(),
-                    kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-                }
-                .to_string()
-            )
-        );
+        let app = Configured::of(&listed, host, nothing).await.unwrap();
+        let app = app.stores(Arc::new(MemoryStore::new()), crate::TokioTime::new());
+        let refused = app.spawn_on(crate::counted::current()).start().await;
+        let missing = HostError::NotRegistered {
+            aggregate: "table".to_string(),
+        };
+        assert_eq!(refused.err(), Some(missing));
         let retrying = of("retry:\n  max_retries: 5\n");
         let host = Host::start(
             retrying.clone(),
@@ -787,7 +731,7 @@ mod hosted {
         )
         .await
         .unwrap();
-        let app = Configured::of(&retrying, &Languages::builtin(), host, nothing)
+        let app = Configured::of(&retrying, host, nothing)
             .await
             .expect("the config holds")
             .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())

@@ -63,8 +63,9 @@ fn a_build_scripts_english_is_the_catalogs_for_every_error() {
 fn a_generators_refusal_displays_as_its_own_code_and_args() {
     let refused = BuildError::Codegen(
         angzarr_codegen::AppError::Refused {
-            first: angzarr_codegen::AppLint::DuplicateComponent {
-                name: "table".to_string(),
+            first: angzarr_codegen::AppLint::PolicySourceAbsent {
+                policy: "policy".to_string(),
+                aggregate: "table".to_string(),
             },
             more: vec![angzarr_codegen::AppLint::EmptyLaunch {
                 name: "dealer".to_string(),
@@ -74,7 +75,7 @@ fn a_generators_refusal_displays_as_its_own_code_and_args() {
     );
     assert_eq!(
         refused.to_string(),
-        "ANGZARR_REASON_DUPLICATE_COMPONENT registered=table refused=table"
+        "ANGZARR_REASON_INPUT_AGGREGATE_ABSENT component=policy aggregate=table"
     );
     let related: Vec<String> = refused.related().iter().map(|d| d.to_string()).collect();
     assert_eq!(related, ["angzarr-codegen-app-empty-launch name=dealer"]);

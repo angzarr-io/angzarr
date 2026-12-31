@@ -60,7 +60,7 @@ the fact's name:
 
 ```proto
 message Order {
-  option (io.angzarr.v1.component) = { component_name: "order" aggregate: {aggregate: "order"} };
+  option (io.angzarr.v1.component) = { component_name: "agg-order" aggregate: {aggregate: "order"} };
   message Takes {
     PlaceOrder place_order = 1;
     io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;

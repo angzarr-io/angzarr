@@ -69,10 +69,7 @@ async fn an_alarm_goes_off_when_its_time_comes() {
 async fn an_alarm_outlives_a_stop_in_the_applications_file() {
     let folder = TestDir::new("angzarr-build-alarms-app");
     let file = folder.join("angzarr.yaml");
-    let listed = "component:
-  - {name: offer, language: rust, kind: aggregate}
-  - {name: policy-offer-deadline, language: rust, kind: policy}
-";
+    let listed = "components: {offer: {}, policy-offer-deadline: {}}\n";
     std::fs::write(&file, listed).expect("written");
     let time = Arc::new(ManualTime::default());
     let app = with_alarms(on_file(&file), &time).start().await;

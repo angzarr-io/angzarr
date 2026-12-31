@@ -10,7 +10,7 @@ use angzarr_router::Deadline;
 
 use super::*;
 use crate::config::ComponentConfig;
-use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
+use crate::fake_child::{self, aggregate, config, in_program, mode, with, Entry, SOCKETS};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
 use angzarr_embedded_host_config::angzarr_yaml::variables::Given;
@@ -68,11 +68,11 @@ trait Awaited: std::future::Future + Sized {
 
 impl<F: std::future::Future> Awaited for F {}
 
-fn player(mode: &str) -> ComponentConfig {
+fn player(mode: &str) -> Entry {
     aggregate("player", "player", mode)
 }
 
-fn started(aggregates: Vec<ComponentConfig>) -> Host {
+fn started(aggregates: Vec<Entry>) -> Host {
     Host::start_blocking(config(aggregates)).expect("the host starts")
 }
 
@@ -118,20 +118,8 @@ fn start_describes_each_remote_aggregate() {
 /// in-process ones are not launched and get no handler.
 #[test]
 fn in_process_aggregates_are_left_to_the_caller() {
-    let table = ComponentConfig {
-        name: "table".to_string(),
-        language: "rust".to_string(),
-        kind: crate::config::ComponentKindConfig::Aggregate,
-        upcasts: None,
-        launch: None,
-        entry: Vec::new(),
-        dir: None,
-        env: Default::default(),
-        inherit_env: false,
-        expose: Default::default(),
-    };
     let host = started(vec![
-        table,
+        in_program("table"),
         player(mode::SERVE),
         aggregate("dealer", "dealer", mode::SERVE),
     ]);
@@ -572,26 +560,20 @@ fn a_configured_socket_dir_overrides_the_given_one() {
 /// otherwise.
 #[test]
 #[ignore = "needs uv and the Python player's checkout"]
-fn the_python_player_comes_up_by_its_default_launch() {
+fn the_python_player_comes_up_by_its_launch() {
     let dir = std::env::var_os("ANGZARR_PLAYER_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap())
                 .join("workspace/worktrees/examples-python--player-bot/player")
         });
+    let launch = ["uv", "run", "--locked", "angzarr-player"];
     let player = ComponentConfig {
-        name: "player".to_string(),
-        language: "python".to_string(),
-        kind: crate::config::ComponentKindConfig::Aggregate,
-        upcasts: None,
-        launch: None,
-        entry: vec!["angzarr-player".to_string()],
+        launch: Some(launch.map(str::to_string).to_vec()),
         dir: Some(dir),
-        env: Default::default(),
-        inherit_env: false,
-        expose: Default::default(),
+        ..ComponentConfig::default()
     };
-    let mut config = config(vec![player]);
+    let mut config = config(vec![("player".to_string(), player)]);
     config.supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let host = Host::start_blocking(config).expect("the player comes up");
     let handler = host.handler("player").unwrap();
@@ -623,12 +605,12 @@ fn stdout_is_never_read() {
     host.shutdown_blocking();
 }
 
-/// The config's launch is what runs: a program that does not exist fails
-/// start by name, where the default (uv) would have been tried otherwise.
+/// The config's launch is what runs, and nothing is added to it: a program that does not
+/// exist fails the start by its name.
 #[test]
 fn the_configured_launch_is_what_runs() {
     let mut player = player(mode::SERVE);
-    player.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
+    player.1.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
     assert_eq!(
         Host::start_blocking(config(vec![player])).err(),
         Some(HostError::Spawn {
@@ -651,7 +633,7 @@ fn a_launch_that_cannot_start_carries_the_systems_text() {
     let program = dir.join("player");
     crate::disk::write(&program, "not a program").unwrap();
     let mut player = player(mode::SERVE);
-    player.launch = Some(vec![program.display().to_string()]);
+    player.1.launch = Some(vec![program.display().to_string()]);
     let refused = Host::start_blocking(config(vec![player]))
         .err()
         .expect("refused");
@@ -709,37 +691,29 @@ fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
 /// exposed and stopped as what it is not. Named by its aggregate, it is refused.
 #[test]
 fn a_child_of_another_component_than_its_entry_is_refused() {
-    use crate::config::ComponentKindConfig as Kind;
     use coded_diagnostic::Report;
     use fake_child::{kind, INPUT_ENV, KIND_ENV, NAME_ENV};
-    for (fake, configured, told) in [
-        ("", Kind::Aggregate, "COMPONENT_KIND_AGGREGATE"),
-        (kind::POLICY, Kind::Policy, "COMPONENT_KIND_POLICY"),
-        (kind::PROJECTOR, Kind::Projector, "COMPONENT_KIND_PROJECTOR"),
+    for (fake, told) in [
+        ("", "COMPONENT_KIND_AGGREGATE"),
+        (kind::POLICY, "COMPONENT_KIND_POLICY"),
+        (kind::PROJECTOR, "COMPONENT_KIND_PROJECTOR"),
     ] {
         let env = [
             (KIND_ENV, fake),
             (INPUT_ENV, "table"),
             (NAME_ENV, "agg-player"),
         ];
-        let mut child = with(player(mode::SERVE), &env);
-        child.kind = configured;
+        let child = with(player(mode::SERVE), &env);
         let (started, _sockets) = start_on_the_clock(child, 0);
         let refused = started.err().expect(told);
         let key = "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
         let why = Report::new(key).arg("component", "player");
-        assert_eq!(Report::of(&refused), why.arg("component_kind", told));
+        let why = why.arg("component_kind", told);
+        assert_eq!(
+            Report::of(&refused),
+            why.arg("described_component", "agg-player")
+        );
     }
-}
-
-#[test]
-fn an_aggregate_configured_twice_is_refused() {
-    assert_eq!(
-        Host::start_blocking(config(vec![player(mode::SERVE), player(mode::SERVE)])).err(),
-        Some(HostError::DuplicateAggregate {
-            aggregate: "player".to_string(),
-        })
-    );
 }
 
 /// A start that fails leaves no child behind: the aggregates that came up
@@ -752,7 +726,7 @@ fn a_failed_start_stops_the_children_it_started() {
         player(mode::EXITS),
     ]);
     for aggregate in &mut config.components {
-        aggregate.env.insert(TAG_ENV.to_string(), tag.clone());
+        aggregate.1.env.insert(TAG_ENV.to_string(), tag.clone());
     }
     assert!(Host::start_blocking(config).is_err());
     assert_eq!(
@@ -818,7 +792,7 @@ fn a_child_ignoring_sigterm_is_killed_after_its_grace() {
 fn dropping_the_host_stops_its_children() {
     let mark = TestFile::new("angzarr-host-drop", "eof");
     let mut player = player(mode::SERVE);
-    player.env.insert(
+    player.1.env.insert(
         fake_child::EOF_MARK_ENV.to_string(),
         mark.display().to_string(),
     );
@@ -1068,10 +1042,11 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         std::env::var_os("PATH").is_some(),
         "the test process has a PATH"
     );
-    let entry = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
+    let entry = "components: {player: {}}\n";
     let by_default = crate::config::parse(&crate::config::stamped(entry), "angzarr.yaml")
         .expect("the entry reads")
         .components[0]
+        .1
         .inherit_env;
     let cases = [
         ("by default", by_default, false, true),
@@ -1086,7 +1061,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         }
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut child = with(player(mode::SERVE), &env);
-        child.inherit_env = inherit_env;
+        child.1.inherit_env = inherit_env;
         let host = started(vec![child]);
         host.shutdown_blocking();
         let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
@@ -1110,7 +1085,7 @@ fn a_child_does_not_inherit_the_variables_that_the_config_was_read_from() {
         }
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut child = with(player(mode::SERVE), &env);
-        child.inherit_env = true;
+        child.1.inherit_env = true;
         let given = |variable: &str| Given {
             key: "store.path".to_string(),
             variable: variable.to_string(),
@@ -1139,13 +1114,11 @@ fn files_in(dir: &Path) -> usize {
 /// A supervisor of the fake child serving as "player", its sockets in
 /// `sockets`.
 fn fake_supervisor(sockets: &Path) -> Supervisor {
-    let mut launch = fake_child::launch();
     Supervisor {
         aggregate: "player".to_string(),
-        kind: ComponentKindConfig::Aggregate,
+        sidecar: false,
         launch: Launch {
-            program: launch.remove(0),
-            args: launch,
+            command: fake_child::launch(),
             env: std::collections::BTreeMap::from([
                 (fake_child::MODE_ENV.to_string(), mode::SERVE.to_string()),
                 (fake_child::NAME_ENV.to_string(), "player".to_string()),
@@ -1416,8 +1389,8 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 }
 
 /// A restarted child is registered by its new descriptor only if it is
-/// the same component: its name and kind, and for a policy or projector
-/// its inputs, which its registration routes by. An
+/// the same component: its kind (its name the registry holds it to), and for a
+/// policy or projector its inputs, which its registration routes by. An
 /// aggregate may change anything else (its program version, its state).
 #[test]
 fn a_restarted_child_must_describe_the_same_component() {
@@ -1435,11 +1408,6 @@ fn a_restarted_child_must_describe_the_same_component() {
         ..aggregate.clone()
     };
     assert!(same(&aggregate, &rebuilt));
-    let renamed = pb::ComponentDescriptor {
-        name: "other".to_string(),
-        ..aggregate.clone()
-    };
-    assert!(!same(&aggregate, &renamed));
     let rekinded = described(Policy);
     assert!(!same(&aggregate, &rekinded));
 
@@ -1470,12 +1438,11 @@ fn a_restarted_child_must_describe_the_same_component() {
 /// [`HostError::Register`]. The first child's is taken as it is.
 #[test]
 fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
-    let supervisor = |kind| Supervisor {
+    let supervisor = |sidecar| Supervisor {
         aggregate: "order".to_string(),
-        kind,
+        sidecar,
         launch: Launch {
-            program: "true".to_string(),
-            args: Vec::new(),
+            command: vec!["true".to_string()],
             env: Default::default(),
             dir: None,
             inherit_env: false,
@@ -1492,20 +1459,17 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         origins: Default::default(),
         children: Default::default(),
     };
-    let order = supervisor(ComponentKindConfig::Aggregate);
+    let order = supervisor(false);
     let first = described(pb::ComponentKind::Aggregate);
     assert_eq!(order.registered_by(&first, true), Ok(()));
     assert_eq!(order.link.registered().descriptor, first);
-    let renamed = pb::ComponentDescriptor {
-        name: "other".to_string(),
-        ..first.clone()
-    };
+    let another = described(pb::ComponentKind::Policy);
     assert_eq!(
-        order.registered_by(&renamed, false),
+        order.registered_by(&another, false),
         Err(HostError::DescriptorChanged {
             aggregate: "order".to_string(),
             registered: "COMPONENT_KIND_AGGREGATE".to_string(),
-            described: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "COMPONENT_KIND_POLICY".to_string(),
         })
     );
     assert_eq!(order.link.registered().descriptor, first, "the old kept");
@@ -1545,21 +1509,13 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         Some("1.5.0")
     );
 
-    let sidecar = supervisor(ComponentKindConfig::Upcaster);
-    assert_eq!(sidecar.registered_by(&renamed, false), Ok(()));
+    let sidecar = supervisor(true);
+    assert_eq!(sidecar.registered_by(&another, false), Ok(()));
     assert_eq!(
         sidecar.link.registered().descriptor,
         pb::ComponentDescriptor::default(),
         "a sidecar is not described"
     );
-}
-
-/// A child given `env` beside its mode's.
-fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
-    for (name, value) in env {
-        component.env.insert(name.to_string(), value.to_string());
-    }
-    component
 }
 
 /// The child's stdout is drained from its launch, before it is ready,
@@ -1722,13 +1678,13 @@ struct OnTheClock {
 }
 
 impl OnTheClock {
-    fn start(player: ComponentConfig, limit: u32) -> OnTheClock {
+    fn start(player: Entry, limit: u32) -> OnTheClock {
         OnTheClock::resetting(player, limit, Duration::from_secs(3_600))
     }
 
     /// [`OnTheClock::start`], its restart count clearing after `reset`
     /// healthy.
-    fn resetting(player: ComponentConfig, limit: u32, reset: Duration) -> OnTheClock {
+    fn resetting(player: Entry, limit: u32, reset: Duration) -> OnTheClock {
         OnTheClock::configured(player, limit, |config| {
             config.supervision.unhealthy_reset_ms = reset.as_millis() as u64;
         })
@@ -1736,7 +1692,7 @@ impl OnTheClock {
 
     /// [`OnTheClock::start`], its config then `adjusted`.
     fn configured(
-        player: ComponentConfig,
+        player: Entry,
         limit: u32,
         adjusted: impl FnOnce(&mut crate::config::HostConfig),
     ) -> OnTheClock {
@@ -1748,7 +1704,7 @@ impl OnTheClock {
     /// middle of its range: each delay as the backoff has it, no more and
     /// no less.
     fn hooked(
-        player: ComponentConfig,
+        player: Entry,
         limit: u32,
         adjusted: impl FnOnce(&mut crate::config::HostConfig),
         more: Hooks,
@@ -1759,7 +1715,7 @@ impl OnTheClock {
     /// [`OnTheClock::hooked`], its restart backoff's jitter drawn `draw`
     /// every time, given as a host gives its randomness.
     fn drawing(
-        player: ComponentConfig,
+        player: Entry,
         limit: u32,
         adjusted: impl FnOnce(&mut crate::config::HostConfig),
         more: Hooks,
@@ -2505,14 +2461,14 @@ const START_LIMIT_MS: u64 = 5_000;
 /// directory of its own: the start's answer, once the test has moved the
 /// clock on `checks` check intervals (a start that answers before is
 /// answered at once).
-fn start_on_the_clock(player: ComponentConfig, checks: u64) -> (Result<Host, HostError>, TestDir) {
+fn start_on_the_clock(player: Entry, checks: u64) -> (Result<Host, HostError>, TestDir) {
     start_seeing(player, checks, None)
 }
 
 /// [`start_on_the_clock`], the clock moved on only once a check of the
 /// starting child has answered `first` (when given): forced, never raced.
 fn start_seeing(
-    player: ComponentConfig,
+    player: Entry,
     checks: u64,
     first: Option<ServingStatus>,
 ) -> (Result<Host, HostError>, TestDir) {
@@ -2618,7 +2574,7 @@ async fn a_describe_is_given_up_on_the_hosts_time() {
     let sockets = for_sockets("angzarr-describe");
     let clock = crate::clock::ManualClock::new();
     let mut supervisor = fake_supervisor(&sockets);
-    supervisor.kind = ComponentKindConfig::Upcaster;
+    supervisor.sidecar = true;
     supervisor.supervision.call_timeout_ms = millis(HOUR);
     supervisor.time = clock.clone();
     let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
@@ -2674,22 +2630,18 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
     }
 }
 
-/// C-1126: a child describing itself as another kind than its
-/// configuration names is not that component (decision 14.157): its start
+/// C-1126: a child that describes itself as what no launched component
+/// is cannot be registered (decision 14.157): its start
 /// fails under `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming the component
 /// alone, and the child is stopped and its socket file removed.
 #[test]
-fn a_child_describing_another_kind_than_configured_fails_its_start() {
+fn a_child_describing_a_kind_that_is_not_launched_fails_its_start() {
     use coded_diagnostic::Diagnostic;
-    use fake_child::{kind, INPUT_ENV, KIND_ENV};
+    use fake_child::{kind, KIND_ENV};
     let tag = format!("another-kind-{}", std::process::id());
     let child = with(
         player(mode::SERVE),
-        &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
-            (TAG_ENV, &tag),
-        ],
+        &[(KIND_ENV, kind::INGESTER), (TAG_ENV, &tag)],
     );
     let (started, sockets) = start_on_the_clock(child, 0);
     let refused = started.err().expect("the start fails");
@@ -2709,19 +2661,18 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
 }
 
 /// child-protocol.md §7 (review r4 F5): a child refused at its start (here
-/// described as another kind than configured) is then stopped as §5 stops
+/// described as an ingester) is then stopped as §5 stops
 /// a child, its stdin closed first, so a child that exits on its stdin's
 /// end does: never killed outright, it is let finish its calls and remove
 /// its own socket.
 #[test]
 fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
-    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV};
+    use fake_child::{kind, EOF_MARK_ENV, KIND_ENV};
     let mark = TestFile::new("angzarr-host-refused", "eof");
     let child = with(
         player(mode::SERVE),
         &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
+            (KIND_ENV, kind::INGESTER),
             (EOF_MARK_ENV, mark.to_str().unwrap()),
         ],
     );
@@ -2807,6 +2758,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
         [
             ("component", text("player")),
             ("component_kind", text("COMPONENT_KIND_AGGREGATE")),
+            ("described_component", text("invoice")),
         ]
     );
     assert_eq!(running_with_tag(&tag), 0, "the new child is stopped");

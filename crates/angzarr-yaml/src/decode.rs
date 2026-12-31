@@ -23,7 +23,7 @@
 //!   buffering, `deserialize_any`) see every scalar as its text and null as
 //!   unit: nothing is guessed, so such a target's numbers are strings.
 //! - **Every failure is a [`DecodeError`]:** a code, the key path
-//!   ([`DecodeError::key_path`], `component[1].kind`), what was expected
+//!   ([`DecodeError::key_path`], `components[1].kind`), what was expected
 //!   ([`Expected`]) and what was found, and never English. A type's own
 //!   refusal (`de::Error::custom`) keeps its text verbatim as the arg
 //!   `ext_err_txt` (the platform's rule for a third party's text).

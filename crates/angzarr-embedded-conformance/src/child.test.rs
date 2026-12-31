@@ -33,9 +33,11 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
 use angzarr_embedded::angzarr_proto::payload::Value;
 use angzarr_embedded::angzarr_router::cpb;
-use angzarr_embedded::v1::{self as pb, component_descriptor::Kind, event_page, EventPage};
+use angzarr_embedded::v1::{
+    self as pb, component_descriptor::Kind, event_page, ComponentKind, EventPage,
+};
 use angzarr_embedded::Any;
-use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentConfig, ComponentKindConfig};
+use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentConfig, Launch};
 use angzarr_proto_component::calls::EventPart;
 use angzarr_proto_component::v1::command_handler_service_server as commands;
 use angzarr_proto_component::v1::component_service_server as component;
@@ -195,13 +197,13 @@ pub(crate) struct Given {
 #[derive(Clone)]
 pub(crate) struct Child {
     shared: PathBuf,
-    kind: ComponentKindConfig,
+    kind: ComponentKind,
     pub(crate) name: String,
 }
 
 impl Child {
     /// The component `name`, a `kind`, whose files are made in `dir`.
-    pub(crate) fn new(dir: &Path, kind: ComponentKindConfig, name: &str) -> Child {
+    pub(crate) fn new(dir: &Path, kind: ComponentKind, name: &str) -> Child {
         Child {
             shared: dir.join(name),
             kind,
@@ -209,8 +211,8 @@ impl Child {
         }
     }
 
-    /// Its entry in an application's configuration.
-    pub(crate) fn component(&self) -> ComponentConfig {
+    /// How its process is started.
+    fn launch(&self) -> Launch {
         let binary = std::env::current_exe().expect("this binary");
         let launch = [
             &*binary.to_string_lossy(),
@@ -218,29 +220,46 @@ impl Child {
             "tests::child::entry",
             "--nocapture",
         ];
-        // An upcaster belongs to its aggregate's component, and goes by its name.
+        // An upcaster belongs to its aggregate's component, and names that alone.
         let describes = match self.kind {
-            ComponentKindConfig::Upcaster => ORDER,
+            ComponentKind::Upcaster => ORDER,
             _ => &self.name,
         };
         let env = [
             (SHARED, &*self.shared.to_string_lossy()),
             (NAME, describes),
-            (KIND, self.kind.as_str()),
+            (KIND, self.kind.as_str_name()),
         ];
         let env = env.map(|(name, value)| (name.to_string(), value.to_string()));
-        ComponentConfig {
-            name: self.name.clone(),
-            language: "python".to_string(),
-            kind: self.kind,
-            upcasts: (self.kind == ComponentKindConfig::Upcaster).then(|| "order".to_string()),
-            launch: Some(launch.map(str::to_string).to_vec()),
-            entry: vec!["not used".to_string()],
+        Launch {
+            command: launch.map(str::to_string).to_vec(),
             dir: None,
             env: BTreeMap::from(env),
             inherit_env: false,
-            expose: Default::default(),
         }
+    }
+
+    /// The entries of `children` in an application's configuration, the upcaster in that
+    /// of the [`ORDER`].
+    pub(crate) fn entries(children: &[Child]) -> Vec<(String, ComponentConfig)> {
+        let is = |child: &&Child| child.kind == ComponentKind::Upcaster;
+        let upcaster = children.iter().find(is).map(Child::launch);
+        let entry = |child: &Child| {
+            let launch = child.launch();
+            let entry = ComponentConfig {
+                launch: Some(launch.command),
+                env: launch.env,
+                inherit_env: false,
+                upcaster: upcaster.clone().filter(|_| child.name == ORDER),
+                ..ComponentConfig::default()
+            };
+            (child.name.clone(), entry)
+        };
+        children
+            .iter()
+            .filter(|child| !is(child))
+            .map(entry)
+            .collect()
     }
 
     /// Its calls break off so from here on.
@@ -586,30 +605,24 @@ async fn serves() {
         .add_service(health)
         .add_service(component::ComponentServiceServer::new(Logic));
     server = match kind() {
-        ComponentKindConfig::Aggregate => {
+        ComponentKind::Aggregate => {
             server.add_service(commands::CommandHandlerServiceServer::new(Logic))
         }
-        ComponentKindConfig::Policy => server.add_service(policy::PolicyServiceServer::new(Logic)),
-        ComponentKindConfig::Projector => {
+        ComponentKind::Policy => server.add_service(policy::PolicyServiceServer::new(Logic)),
+        ComponentKind::Projector => {
             server.add_service(projector::ProjectorServiceServer::new(Logic))
         }
-        ComponentKindConfig::Reactor => {
-            server.add_service(reactor::ReactorServiceServer::new(Logic))
-        }
-        ComponentKindConfig::Upcaster => {
-            server.add_service(upcaster::UpcasterServiceServer::new(Logic))
-        }
+        ComponentKind::Reactor => server.add_service(reactor::ReactorServiceServer::new(Logic)),
+        ComponentKind::Upcaster => server.add_service(upcaster::UpcasterServiceServer::new(Logic)),
+        other => panic!("no child is one: {other:?}"),
     };
     let served = server.serve_with_incoming(connections).await;
     served.expect("it serves until it ends");
 }
 
-fn kind() -> ComponentKindConfig {
-    use ComponentKindConfig::{Aggregate, Policy, Projector, Reactor, Upcaster};
+fn kind() -> ComponentKind {
     let kind = std::env::var(KIND).expect("a kind");
-    let kinds = [Aggregate, Policy, Projector, Reactor, Upcaster];
-    let kind = kinds.into_iter().find(|one| one.as_str() == kind);
-    kind.expect("one of them")
+    ComponentKind::from_str_name(&kind).expect("one of them")
 }
 
 /// The connections to its socket.
@@ -974,26 +987,27 @@ impl component::ComponentService for Logic {
         let name = std::env::var(NAME).expect("a name");
         let input_aggregates = vec!["order".to_string()];
         let kind = match kind() {
-            ComponentKindConfig::Aggregate => Kind::Aggregate(order()),
-            ComponentKindConfig::Projector => {
+            ComponentKind::Aggregate => Kind::Aggregate(order()),
+            ComponentKind::Projector => {
                 Kind::Projector(pb::ProjectorDescriptor { input_aggregates })
             }
-            ComponentKindConfig::Policy => Kind::Policy(pb::PolicyDescriptor {
+            ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
                 input_aggregates,
                 sends: Vec::new(),
                 shared_facts: Vec::new(),
             }),
-            ComponentKindConfig::Reactor => Kind::Reactor(pb::ReactorDescriptor {
+            ComponentKind::Reactor => Kind::Reactor(pb::ReactorDescriptor {
                 input_aggregates,
                 ..Default::default()
             }),
-            ComponentKindConfig::Upcaster => Kind::Upcaster(pb::UpcasterDescriptor {
+            ComponentKind::Upcaster => Kind::Upcaster(pb::UpcasterDescriptor {
                 component: name.clone(),
                 rules: vec![pb::UpcastRule {
                     from_type: OLD.to_string(),
                     to_type: NEW.to_string(),
                 }],
             }),
+            other => panic!("no child is one: {other:?}"),
         };
         Ok(Response::new(pb::ComponentDescriptor {
             name,

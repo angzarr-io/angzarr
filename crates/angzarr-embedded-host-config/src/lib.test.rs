@@ -7,19 +7,8 @@ use coded_diagnostic::Diagnostic;
 
 use super::*;
 
-fn aggregate(name: &str, language: &str) -> ComponentConfig {
-    ComponentConfig {
-        name: name.to_string(),
-        language: language.to_string(),
-        kind: ComponentKindConfig::Aggregate,
-        upcasts: None,
-        launch: None,
-        entry: Vec::new(),
-        dir: None,
-        env: BTreeMap::new(),
-        inherit_env: true,
-        expose: None,
-    }
+fn entry(name: &str, entry: ComponentConfig) -> (String, ComponentConfig) {
+    (name.to_string(), entry)
 }
 
 fn strings(words: &[&str]) -> Vec<String> {
@@ -80,30 +69,39 @@ fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_7() {
 fn a_current_file_loads() {
     let documented = include_str!("../fixtures/v7-documented.yaml");
     let config = HostConfig::from_yaml(documented, FILE_NAME).unwrap();
-    let mut table = aggregate("table", "rust");
-    table.expose = Some(Expose::Loopback);
-    let mut policy = aggregate("policy-table-player", "rust");
-    policy.kind = ComponentKindConfig::Policy;
-    let mut player = aggregate("player", "python");
-    player.entry = strings(&["-m", "player.serve"]);
-    player.dir = Some(PathBuf::from("aggregates/player"));
-    player.env = BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]);
-    player.inherit_env = false;
-    let mut table_player = aggregate("table-player", "python");
-    table_player.kind = ComponentKindConfig::Policy;
-    table_player.entry = strings(&["-m", "table_player.serve"]);
-    let mut upcaster = aggregate("table-upcaster", "python");
-    upcaster.kind = ComponentKindConfig::Upcaster;
-    upcaster.upcasts = Some("table".to_string());
-    upcaster.entry = strings(&["-m", "table_upcaster.serve"]);
-    let mut dealer = aggregate("dealer", "go");
-    dealer.launch = Some(strings(&["./bin/dealer"]));
+    let table = ComponentConfig {
+        expose: Some(Expose::Loopback),
+        ..ComponentConfig::default()
+    };
+    let python = |part: &str| strings(&["uv", "run", "--locked", "python", "-m", "player", part]);
+    let player = ComponentConfig {
+        launch: Some(python("agg-player")),
+        dir: Some(PathBuf::from("aggregates/player")),
+        env: BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]),
+        inherit_env: false,
+        upcaster: Some(Launch {
+            command: python("agg-player-upcaster"),
+            dir: Some(PathBuf::from("aggregates/player")),
+            env: BTreeMap::new(),
+            inherit_env: true,
+        }),
+        expose: None,
+    };
+    let dealer = ComponentConfig {
+        launch: Some(strings(&["./bin/dealer"])),
+        ..ComponentConfig::default()
+    };
     assert_eq!(
         config,
         HostConfig {
             listen: Some("127.0.0.1:50051".parse().unwrap()),
             management_listen: Some("[::1]:50052".parse().unwrap()),
-            components: vec![table, policy, player, table_player, upcaster, dealer],
+            components: vec![
+                entry("agg-table", table),
+                entry("policy-table-player", ComponentConfig::default()),
+                entry("agg-player", player),
+                entry("agg-dealer", dealer),
+            ],
             supervision: Supervision {
                 handshake_timeout_ms: ms(10_000),
                 health_check_interval_ms: ms(1_000),
@@ -287,7 +285,7 @@ fn a_supervision_value_that_would_spin_is_refused_at_its_key() {
 /// reader's code.
 #[test]
 fn a_newer_file_is_refused_with_the_readers_code() {
-    let problem = refused("schema_version: 8\ncomponent: []\n");
+    let problem = refused("schema_version: 8\ncomponents: {}\n");
     assert_eq!(
         problem,
         LoadProblem::TooNew {
@@ -304,7 +302,7 @@ fn a_newer_file_is_refused_with_the_readers_code() {
 #[test]
 fn an_older_file_is_refused_naming_the_version_it_has() {
     for found in 0..CURRENT {
-        let problem = refused(&format!("schema_version: {found}\ncomponent: []\n"));
+        let problem = refused(&format!("schema_version: {found}\ncomponents: {{}}\n"));
         assert_eq!(problem, LoadProblem::TooOld { found, oldest: 7 });
         assert_eq!(problem.code(), "angzarr-yaml-too-old");
     }
@@ -314,9 +312,10 @@ fn an_older_file_is_refused_naming_the_version_it_has() {
 /// comment-only one as every default.
 #[test]
 fn a_file_with_no_stamp_is_read_as_the_current_version() {
-    let body = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
+    let body = "components:\n  agg-table: {}\n";
     let stamped_config = read(body).unwrap();
-    assert_eq!(stamped_config.components, [aggregate("table", "rust")]);
+    let table = entry("agg-table", ComponentConfig::default());
+    assert_eq!(stamped_config.components, [table]);
     assert_eq!(HostConfig::from_yaml(body, FILE_NAME), Ok(stamped_config));
     for text in ["", "# nothing yet\n"] {
         assert_eq!(
@@ -347,53 +346,84 @@ fn a_stamp_that_is_not_an_unsigned_integer_is_refused() {
 #[test]
 fn malformed_yaml_is_refused() {
     assert!(matches!(
-        refused("schema_version: 7\ncomponent: [a, b\n"),
+        refused("schema_version: 7\ncomponents: [a, b\n"),
         LoadProblem::Yaml(_)
     ));
 }
 
-/// A misspelt key is refused at its key path, not ignored: `lanuch` would
-/// otherwise run the default launch silently. So is one in a mapping, and
+/// A misspelt key is refused at its key path, not ignored: with `lanuch` the component
+/// would otherwise be looked for inside the program. So is one in a mapping, and
 /// one at the root.
 #[test]
 fn an_unknown_key_is_refused_with_its_key_path() {
-    let player = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
     let unknown = "angzarr-yaml-decode-unknown-key".to_string();
     assert_eq!(
-        refused_at(&format!("{player}    lanuch: [x]\n")),
-        (unknown.clone(), "component[0].lanuch".to_string())
+        refused_at("components:\n  agg-player:\n    lanuch: [x]\n"),
+        (unknown.clone(), "components.agg-player.lanuch".to_string())
     );
     assert_eq!(
         refused_at("retry:\n  retries: 5\n"),
         (unknown.clone(), "retry.retries".to_string())
     );
     assert_eq!(
-        refused_at("aggregate:\n  - name: x\n"),
-        (unknown, "aggregate".to_string()),
-        "the old [[aggregate]] tables are refused, not read as none"
+        refused_at("component:\n  - name: x\n"),
+        (unknown, "component".to_string()),
+        "a list of components is refused, not read as none"
     );
 }
 
-/// A component with no `kind` (or `name`, or `language`) is refused at
-/// the key it lacks.
+/// Why: an upcaster is always a program of its own, so an entry that does not say how it is
+/// launched is one that nothing can start, and is found with every other empty `launch`,
+/// whoever set the rest of it.
 #[test]
-fn a_missing_required_key_is_refused_at_its_path() {
-    let missing = "angzarr-yaml-decode-missing-key".to_string();
+fn an_upcaster_without_a_launch_is_a_program_of_no_command() {
+    let config = read("components:\n  agg-player:\n    upcaster: {dir: x}\n").unwrap();
+    let [upcaster] = &config.programs()[..] else {
+        panic!("one program: {config:?}");
+    };
+    assert_eq!(upcaster.name, "agg-player-upcaster");
+    assert_eq!(upcaster.launch.command, [""; 0]);
+}
+
+/// Why: a source's policies run in the order that they are listed in, so an entry must not
+/// be moved by its name.
+#[test]
+fn the_components_keep_the_files_order() {
+    let config = read("components: {b: {}, c: {}, a: {}}\n").unwrap();
+    let names: Vec<_> = config.components.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(names, ["b", "c", "a"]);
+}
+
+/// Why: whoever reads a log, or probes a part, knows an upcaster by its component's name
+/// alone, and it is launched as its own entry says, not as its component's.
+#[test]
+fn every_program_of_its_own_is_launched_under_its_name() {
+    let config = read(
+        "components:\n  agg-a: {}\n  agg-b:\n    launch: [b, x]\n    dir: d\n    \
+         upcaster: {launch: [u], inherit_env: false}\n  agg-c: {upcaster: {launch: [v]}}\n",
+    )
+    .unwrap();
+    let launch = |command: &[&str], dir: Option<&str>, inherit_env| Launch {
+        command: strings(command),
+        dir: dir.map(PathBuf::from),
+        env: BTreeMap::new(),
+        inherit_env,
+    };
+    let launched = |name: &str, upcasts: Option<&str>, launch| Program {
+        name: name.to_string(),
+        upcasts: upcasts.map(str::to_string),
+        launch,
+    };
     assert_eq!(
-        refused_at(
-            "component:\n  - name: player\n    kind: aggregate\n    language: python\n  \
-             - name: table\n    language: rust\n"
-        ),
-        (missing.clone(), "component[1].kind".to_string())
+        config.programs(),
+        [
+            launched("agg-b", None, launch(&["b", "x"], Some("d"), true)),
+            launched("agg-b-upcaster", Some("agg-b"), launch(&["u"], None, false)),
+            launched("agg-c-upcaster", Some("agg-c"), launch(&["v"], None, true)),
+        ]
     );
-    assert_eq!(
-        refused_at("component:\n  - kind: aggregate\n    language: rust\n"),
-        (missing.clone(), "component[0].name".to_string())
-    );
-    assert_eq!(
-        refused_at("component:\n  - name: table\n    kind: aggregate\n"),
-        (missing, "component[0].language".to_string())
-    );
+    assert_eq!(config.component("agg-c"), Some(&config.components[2].1));
+    assert_eq!(config.component("agg-c-upcaster"), None);
 }
 
 /// A value of the wrong type is refused at its key.
@@ -426,51 +456,12 @@ fn a_limit_of_zero_is_refused_at_its_key() {
     }
 }
 
-/// A component's `kind` names what it is: `aggregate`, `policy`, `projector`
-/// or `upcaster`, with no default; anything else is refused at its key.
-#[test]
-fn a_components_kind_is_one_of_the_five() {
-    let kind = |kind: &str| {
-        read(&format!(
-            "component:\n  - name: x\n    language: python\n    kind: {kind}\n"
-        ))
-        .map(|c| c.components[0].kind)
-    };
-    assert_eq!(kind("aggregate"), Ok(ComponentKindConfig::Aggregate));
-    assert_eq!(kind("policy"), Ok(ComponentKindConfig::Policy));
-    assert_eq!(kind("projector"), Ok(ComponentKindConfig::Projector));
-    assert_eq!(kind("reactor"), Ok(ComponentKindConfig::Reactor));
-    assert_eq!(kind("upcaster"), Ok(ComponentKindConfig::Upcaster));
-    for bad in ["saga", "Policy"] {
-        assert_eq!(
-            refused_at(&format!(
-                "component:\n  - name: x\n    language: python\n    kind: {bad}\n"
-            )),
-            (
-                "angzarr-yaml-decode-unknown-variant".to_string(),
-                "component[0].kind".to_string()
-            ),
-            "{bad}"
-        );
-    }
-    let names: Vec<_> = [
-        ComponentKindConfig::Aggregate,
-        ComponentKindConfig::Policy,
-        ComponentKindConfig::Projector,
-        ComponentKindConfig::Upcaster,
-    ]
-    .iter()
-    .map(|k| k.as_str())
-    .collect();
-    assert_eq!(names, ["aggregate", "policy", "projector", "upcaster"]);
-}
-
 /// A component's `expose`: unsaid when left out, `none`, `loopback` or `ip` when
 /// given; anything else is refused at its key.
 #[test]
 fn a_components_expose_is_unsaid_or_none_loopback_or_ip() {
-    let component = "component:\n  - name: x\n    kind: aggregate\n    language: rust\n";
-    let expose = |line: &str| read(&format!("{component}{line}")).map(|c| c.components[0].expose);
+    let component = "components:\n  x:\n    inherit_env: true\n";
+    let expose = |line: &str| read(&format!("{component}{line}")).map(|c| c.components[0].1.expose);
     assert_eq!(expose(""), Ok(None));
     assert_eq!(expose("    expose: none\n"), Ok(Some(Expose::None)));
     assert_eq!(expose("    expose: loopback\n"), Ok(Some(Expose::Loopback)));
@@ -478,7 +469,7 @@ fn a_components_expose_is_unsaid_or_none_loopback_or_ip() {
     for bad in ["Loopback", "public", "true"] {
         assert_eq!(
             refused_at(&format!("{component}    expose: {bad}\n")).1,
-            "component[0].expose".to_string(),
+            "components.x.expose".to_string(),
             "{bad}"
         );
     }
@@ -599,10 +590,10 @@ fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
 /// `scaffold` is refused at it, an unknown key, not read and ignored.
 #[test]
 fn a_component_entry_has_no_scaffold() {
-    let entry = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
+    let entry = "components:\n  table:\n    inherit_env: true\n";
     assert!(read(entry).is_ok());
     let (_, path) = refused_at(&format!("{entry}    scaffold:\n      snapshots: true\n"));
-    assert!(path.starts_with("component[0]"), "{path}");
+    assert!(path.starts_with("components.table"), "{path}");
 }
 
 /// A component's `inherit_env` is a boolean, true when left out (owner
@@ -610,14 +601,14 @@ fn a_component_entry_has_no_scaffold() {
 /// type is refused at its key path.
 #[test]
 fn a_components_inherit_env_is_true_unless_set() {
-    let entry = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
-    assert_eq!(read(entry).map(|c| c.components[0].inherit_env), Ok(true));
+    let entry = "components:\n  player:\n    dir: x\n";
+    assert_eq!(read(entry).map(|c| c.components[0].1.inherit_env), Ok(true));
     assert_eq!(
-        read(&format!("{entry}    inherit_env: false\n")).map(|c| c.components[0].inherit_env),
+        read(&format!("{entry}    inherit_env: false\n")).map(|c| c.components[0].1.inherit_env),
         Ok(false)
     );
     let (_, path) = refused_at(&format!("{entry}    inherit_env: everything\n"));
-    assert!(path.starts_with("component[0].inherit_env"), "{path}");
+    assert!(path.starts_with("components.player.inherit_env"), "{path}");
 }
 
 /// Why: a jitter outside 0 to 1 is a slip (a percentage, say), and one that ran as the

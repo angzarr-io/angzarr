@@ -48,8 +48,8 @@
 //! may leave that out. The database is `angzarr.db` in the file's folder until something
 //! else is said.
 //!
-//! **Components in other languages** are listed in `angzarr.yaml`, each with how it is
-//! launched; then the ones in Rust are listed there too.
+//! **Components in other languages** are listed in `angzarr.yaml`, each by its name and with
+//! the line that launches it; then the ones in Rust are listed there too, by their names.
 //!
 //! angzarr's other crates open nothing, start nothing and read no clock: their host
 //! hands it all in. This crate is such a host, with the choices that most applications
@@ -68,7 +68,7 @@
 //! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
 //! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
-//! [`run`] starts one for a host that has its own files or languages: from its
+//! [`run`] starts one for a host that has its own files: from its
 //! `angzarr.yaml` alone, without a variable.
 //!
 //! **It answers on a port where a setting names one**, and this crate opens it:
@@ -106,7 +106,7 @@ use angzarr_embedded_host::file_system::{Fs, Os};
 use angzarr_embedded_host::{AppBuilder, Configured, Host, in_program};
 /// What the arguments and the answers of [`run`] are made of.
 pub use angzarr_embedded_host::{
-    AppError, HostConfig, HostError, Languages, Shutdown, TokioSpawn, TokioTime, file_system, os,
+    AppError, HostConfig, HostError, Shutdown, TokioSpawn, TokioTime, file_system, os,
     runtime_socket_dir,
 };
 /// What a package keeps tables of its own through ([`Starting::with_package`]).
@@ -126,7 +126,7 @@ use beside::Working;
 mod ports;
 use ports::{Ports, Sockets};
 mod run;
-pub use run::{run, run_with, run_with_languages};
+pub use run::{run, run_with};
 
 /// How long a stop waits for work in hand.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
@@ -213,8 +213,8 @@ impl Starting {
     /// for as long as it runs ([`Work`]). `angzarr_scheduler::package` is one: with it,
     /// the alarms that a policy sets go off. Called again, it adds more.
     ///
-    /// Its components need not be listed in `angzarr.yaml`, and no caller from outside
-    /// reaches them. One that cannot be taken is what [`Starting::start`] fails with, once
+    /// Its components need not be listed in `angzarr.yaml` (`agg-scheduler: {}` may be), and
+    /// no caller from outside reaches them. One that cannot be taken is what [`Starting::start`] fails with, once
     /// the store is open.
     pub fn with_package(
         mut self,
@@ -299,13 +299,13 @@ impl Starting {
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
     /// with a component or a setting is told before a message is taken or a store is opened,
-    /// and a store that cannot be opened as it is. Where a variable gave what is wrong, it is
+    /// and a store that cannot be opened as it is; an entry of a component that is nowhere,
+    /// which a package might have brought, once the store is open. Where a variable gave what is wrong, it is
     /// told by the variable's name, and never with what that held.
     pub async fn start(self) -> Result<App, HostError> {
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
         let fs = files();
-        let languages = Languages::builtin();
         let file = config::File::at(&*fs, self.file.as_deref())?;
         let (here, components) = match file.lists_components() {
             // They are registered once those are that run in a child: one may be about
@@ -313,7 +313,7 @@ impl Starting {
             true => (InProgram::default(), self.components),
             false => alone(self.components)?,
         };
-        let read = |here: &InProgram| file.read(&*fs, &self.variables, here, &languages);
+        let read = |here: &InProgram| file.read(&*fs, &self.variables, here);
         let WithVariables {
             config,
             origins,
@@ -325,7 +325,7 @@ impl Starting {
         let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
         let host = host.read_from(origins.clone()).spawn_on(Arc::clone(&spawn));
         let host = host.start().await?;
-        let configured = Configured::of(&config, &languages, host, components);
+        let configured = Configured::of(&config, host, components);
         let configured = configured.await.map_err(|error| origins.told(error))?;
         let here = InProgram {
             aggregates: Some(configured.aggregates()),

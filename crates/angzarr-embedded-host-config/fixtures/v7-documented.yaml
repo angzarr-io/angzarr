@@ -5,38 +5,25 @@ listen: 127.0.0.1:50051       # a client's calls are taken here; no port unless 
                               # said, and nothing on it is encrypted
 management_listen: "[::1]:50052"  # an operator's calls, likewise
 
-component:
-  - name: table
-    kind: aggregate              # required: aggregate, policy, projector or upcaster
-    language: rust            # in-process: registered by main.rs, not launched
+components:                   # each by its own name, as the program registers it, or as
+                              # the launched one describes itself
+  agg-table:                  # no `launch`: it runs inside this program
     expose: loopback          # reachable through the host's listener from
                               # this machine; ip from the network; none (the
                               # default) from nowhere
-  - name: policy-table-player
-    kind: policy              # in-process too: main.rs registers it
-    language: rust
-  - name: player
-    kind: aggregate
-    language: python          # launched as `uv run --locked -m player.serve`
-    entry: [-m, player.serve]
+  policy-table-player: {}     # inside this program too
+  agg-player:                 # a program of its own: its whole launch command
+    launch: [uv, run, --locked, python, -m, player, agg-player]
     dir: aggregates/player
     env:
       PLAYER_SEATS: "6"
     inherit_env: false        # `env` alone (true, the default: the
                               # host's environment beneath `env`)
-  - name: table-player
-    kind: policy              # a PolicyService child
-    language: python
-    entry: [-m, table_player.serve]
-  - name: table-upcaster
-    kind: upcaster            # the table's inputs are upcast through it
-    upcasts: table
-    language: python
-    entry: [-m, table_upcaster.serve]
-  - name: dealer
-    kind: aggregate
-    language: go              # loaded by the application, with no default:
-    launch: [./bin/dealer]    # the launch command is given
+    upcaster:                 # what brings its old events to their present form
+      launch: [uv, run, --locked, python, -m, player, agg-player-upcaster]
+      dir: aggregates/player
+  agg-dealer:
+    launch: [./bin/dealer]
 
 supervision:
   handshake_timeout_ms: 10000

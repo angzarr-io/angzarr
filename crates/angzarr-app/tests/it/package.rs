@@ -132,27 +132,31 @@ fn others(registry: &mut Registry) -> Result<(), Misconfigured> {
 }
 
 const LISTED: &str = "
-component:
-  - {name: table, language: rust, kind: aggregate}
-  - {name: buyin, language: rust, kind: aggregate}
-  - {name: policy-table-buyin, language: rust, kind: policy}
-  - {name: policy-wallet-buyin, language: rust, kind: policy}
-  - {name: policy-buyin-wallet, language: rust, kind: policy}
-  - {name: policy-wallet-table, language: rust, kind: policy}
+components:
+  table: {}
+  buyin: {}
+  policy-table-buyin: {}
+  policy-wallet-buyin: {}
+  policy-buyin-wallet: {}
+  policy-wallet-table: {}
 ";
 
 /// Why: whoever lists his components in angzarr.yaml did not write those of a package,
-/// and need not know their names. They are the application's like any other.
+/// and need not know their names; but he may, to see in one file all that runs. They are the
+/// application's like any other.
 #[tokio::test]
-async fn a_package_s_components_need_not_be_listed() {
+async fn a_package_s_components_need_not_be_listed_and_may_be() {
     let folder = TestDir::new("angzarr-app-package");
     let file = folder.join("angzarr.yaml");
-    std::fs::write(&file, LISTED).unwrap();
-    let app = on_file(&file).with(others).with_package(wallets);
-    let app = app.start().await.expect("it starts");
-    deposit(&app, 1, 500).await.unwrap();
-    assert_eq!(balance(&app).await, 500);
-    app.stop().await.unwrap();
+    for list in [LISTED.to_string(), format!("{LISTED}  wallet: {{}}\n")] {
+        std::fs::write(&file, list).unwrap();
+        let app = on_file(&file).with(others).with_package(wallets);
+        let app = app.start().await.expect("it starts");
+        deposit(&app, 1, 500).await.unwrap();
+        assert_eq!(balance(&app).await, 500);
+        app.stop().await.unwrap();
+        std::fs::remove_file(folder.join("angzarr.db")).unwrap();
+    }
 }
 
 /// Why: a package that does not fit is a slip in `main` as a component is, and is told by

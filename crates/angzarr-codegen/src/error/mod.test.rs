@@ -71,8 +71,9 @@ fn a_refusal_is_its_concerns_code_and_args() {
 /// rest are its related diagnostics, through the wrapper as on its own.
 #[test]
 fn a_refused_config_is_its_first_lint_and_relates_the_rest() {
-    let first = crate::AppLint::DuplicateComponent {
-        name: text("player"),
+    let first = crate::AppLint::PolicySourceAbsent {
+        policy: text("policy"),
+        aggregate: text("player"),
     };
     let more = crate::AppLint::EmptyLaunch {
         name: text("table"),
@@ -85,7 +86,7 @@ fn a_refused_config_is_its_first_lint_and_relates_the_rest() {
     for shown in [&refused as &dyn Diagnostic, &error] {
         assert_eq!(
             shown.to_string(),
-            "ANGZARR_REASON_DUPLICATE_COMPONENT registered=player refused=player"
+            "ANGZARR_REASON_INPUT_AGGREGATE_ABSENT component=policy aggregate=player"
         );
         let related: Vec<String> = shown.related().iter().map(|d| d.to_string()).collect();
         assert_eq!(related, [more.to_string()]);

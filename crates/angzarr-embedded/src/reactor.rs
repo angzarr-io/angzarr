@@ -280,8 +280,9 @@ impl Reacting {
         };
         if declared.idempotent != idempotent {
             return Err(Misconfigured::DescriptorNotItsComponent {
-                component: descriptor.name,
+                component: descriptor.name.clone(),
                 kind: ComponentKind::Reactor.as_str_name().to_string(),
+                described: descriptor.name,
             });
         }
         let verdict: Arc<dyn cpb::ReactorService> = match idempotent {

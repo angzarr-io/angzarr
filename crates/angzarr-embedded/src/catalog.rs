@@ -306,6 +306,7 @@ fn described(
         return Err(Misconfigured::DescriptorNotItsComponent {
             component: component.to_string(),
             kind: ComponentKind::Aggregate.as_str_name().to_string(),
+            described: descriptor.name,
         });
     }
     let current: BTreeSet<String> = (aggregates.events.iter().map(|event| &event.type_name))
@@ -995,7 +996,7 @@ impl Catalog {
     }
 
     /// The name of the component that owns `aggregate`, its descriptor's
-    /// (decision 14.87): what a host's `component` entry lists it by. `None`
+    /// (decision 14.87): what a host's config lists it by. `None`
     /// for an aggregate not handled here.
     pub fn component_name(&self, aggregate: &str) -> Option<String> {
         (self.aggregates.get(aggregate)).map(|listed| listed.described().name.clone())

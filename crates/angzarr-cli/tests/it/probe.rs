@@ -30,8 +30,8 @@ fn a_configs_child_is_found_from_its_own_folder() {
     let shop = dir.path().join("shop");
     disk::write_script(&shop.join("child.sh"), "pwd >ran");
     disk::write(&shop.join("wallet/kept"), "");
-    let config = "schema_version: 7\ncomponent:\n  - {name: player, language: python, \
-                  kind: aggregate, launch: [./child.sh], dir: wallet}\n";
+    let config = "schema_version: 7\ncomponents:\n  \
+                  player: {launch: [./child.sh], dir: wallet}\n";
     disk::write(&shop.join("angzarr.yaml"), config);
     let line = [
         "probe",
@@ -112,8 +112,7 @@ fn sent(signal: &str, pid: &str) -> bool {
 fn configure(dir: &TestDir, launch: &[&str], supervision: &str) {
     let launch = serde_json::to_string(launch).unwrap();
     let config = format!(
-        "schema_version: 7\ncomponent:\n  - name: player\n    language: python\n    \
-         kind: aggregate\n    launch: {launch}\n    env: {{{CHILD}: \"1\"}}\n{supervision}"
+        "schema_version: 7\ncomponents:\n  player:\n    launch: {launch}\n    env: {{{CHILD}: \"1\"}}\n{supervision}"
     );
     disk::write(&dir.path().join("angzarr.yaml"), &config);
 }

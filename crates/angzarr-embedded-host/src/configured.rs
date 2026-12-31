@@ -1,18 +1,18 @@
 //! [`Configured`]: an application's parts from its config, its components held to
 //! it, for whoever has the store that it is started on.
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
     Catalog, Misconfigured, OnRetryable, Register, Registry, SnapshotPolicy, Time,
 };
+use angzarr_proto::v1::ComponentKind;
 use coded_diagnostic::Report;
 
 use crate::app::{App, AppBuilder};
 use crate::config::{
-    exposure, on_retryable, snapshot_policy, HostConfig, InProgram, Languages, SnapshotsConfig,
+    exposure, on_retryable, snapshot_policy, Expose, HostConfig, InProgram, SnapshotsConfig,
 };
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
@@ -29,26 +29,29 @@ pub struct Configured {
     suspend_after: NonZeroU32,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
+    /// What the config says is in the program: it is there when the application starts.
+    in_program: Vec<String>,
 }
 
 impl Configured {
     /// The parts of the application `config` describes, held to it, from
-    /// `host`, started of `config` in `languages` ([`Host::launcher`]),
+    /// `host`, started of `config` ([`Host::launcher`]),
     /// and `components`, the in-process ones (a
     /// registration it refuses is [`HostError::Register`]): the host's
-    /// remote components registered by kind, then the in-process ones,
-    /// held to the in-process `component` entries by name and kind (one
-    /// listed and not registered, [`HostError::NotRegistered`]; one
-    /// registered and not listed, [`HostError::NotListed`]); the kernel's settings the config's
+    /// remote components registered by kind, then the in-process ones, then the upcasters
+    /// that were launched. One in process that `config` does not list is
+    /// [`HostError::NotListed`], but for a reactor, and an `expose` on what is no aggregate
+    /// [`HostError::NotExposable`]; an entry of what is not there is told
+    /// as the application starts ([`HostError::NotRegistered`]), for a package may bring it
+    /// until then ([`Configured::registry`]). The kernel's settings are the config's
     /// (`retry` and `store.snapshots`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn of(
         config: &HostConfig,
-        languages: &Languages,
         host: Host,
         components: impl Register,
     ) -> Result<Configured, HostError> {
-        match registered(config, languages, &host, components) {
+        match registered(config, &host, components) {
             Ok(registry) => Ok(Configured {
                 host,
                 exposure: exposure(config, registry.catalog()),
@@ -57,6 +60,10 @@ impl Configured {
                 suspend_after: config.retry.suspend_after,
                 snapshots: snapshot_policy(&config.store.snapshots),
                 wedged_write_factor: config.store.wedged_write_factor,
+                in_program: (config.components.iter())
+                    .filter(|(_, entry)| entry.launch.is_none())
+                    .map(|(name, _)| name.clone())
+                    .collect(),
             }),
             Err(error) => Err(stopped(host, error).await),
         }
@@ -73,6 +80,7 @@ impl Configured {
             .suspend_after(self.suspend_after.get())
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
+            .in_program(self.in_program)
     }
 
     /// Its aggregates, by name: those that a setting of one may be of
@@ -92,9 +100,9 @@ impl Configured {
         self
     }
 
-    /// What it registers, for a package that is added once its store is there: the listing
-    /// of the config is behind it, so what is added need not be listed, and nobody
-    /// outside reaches it. A policy that names what is missing is told at the start.
+    /// What it registers, for a package that is added once its store is there. What is added
+    /// need not be listed, and may be; nobody outside reaches it, whatever its entry says.
+    /// A policy that names what is missing is told at the start.
     pub fn registry(&mut self) -> &mut Registry {
         &mut self.registry
     }
@@ -107,143 +115,43 @@ impl Configured {
     }
 }
 
-/// What a registry holds by name: its aggregates' components, policies,
-/// projectors and reactors.
-#[derive(Default)]
-struct Registered {
-    aggregates: BTreeSet<String>,
-    policies: BTreeSet<String>,
-    projectors: BTreeSet<String>,
-    reactors: BTreeSet<String>,
-}
-
-impl Registered {
-    /// What `catalog` lists now.
-    fn of(catalog: &Catalog) -> Registered {
-        let names = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect();
-        Registered {
-            aggregates: catalog
-                .aggregates()
-                .filter_map(|aggregate| catalog.component_name(aggregate))
-                .collect(),
-            policies: names(&mut catalog.policy_names()),
-            projectors: names(&mut catalog.projector_names()),
-            reactors: names(&mut catalog.reactor_names()),
-        }
-    }
-
-    /// What `self` holds that `before` did not.
-    fn since(self, before: &Registered) -> Registered {
-        let new = |now: BTreeSet<String>, then: &BTreeSet<String>| {
-            now.into_iter()
-                .filter(|name| !then.contains(name))
-                .collect()
-        };
-        Registered {
-            aggregates: new(self.aggregates, &before.aggregates),
-            policies: new(self.policies, &before.policies),
-            projectors: new(self.projectors, &before.projectors),
-            reactors: new(self.reactors, &before.reactors),
-        }
-    }
-}
-
-/// The components that `catalog` lists, as a config would. A reactor may go unlisted, and
+/// The components that `catalog` lists, as a config would: its aggregates' first, then its
+/// policies, its projectors and its reactors. A reactor may go unlisted, and
 /// is among them all the same.
 pub fn in_program(catalog: &Catalog) -> InProgram {
-    use crate::config::ComponentKindConfig as Kind;
-    let registered = Registered::of(catalog);
-    let of = |names: BTreeSet<String>, kind: Kind| names.into_iter().map(move |name| (name, kind));
+    let aggregates: Vec<String> = catalog.aggregates().map(str::to_string).collect();
+    let owners = (aggregates.iter()).filter_map(|aggregate| catalog.component_name(aggregate));
+    let readers = (catalog.policy_names())
+        .chain(catalog.projector_names())
+        .chain(catalog.reactor_names());
     InProgram {
-        components: of(registered.aggregates, Kind::Aggregate)
-            .chain(of(registered.policies, Kind::Policy))
-            .chain(of(registered.projectors, Kind::Projector))
-            .chain(of(registered.reactors, Kind::Reactor))
-            .collect(),
-        aggregates: Some(catalog.aggregates().map(str::to_string).collect()),
+        components: owners.chain(readers.map(str::to_string)).collect(),
+        aggregates: Some(aggregates),
     }
 }
 
-/// The config's in-process components held to what was
-/// registered in process, `local` (the registry's aggregates, policies,
-/// projectors and reactors the host did not register), each by its component's name
-/// (decision 14.87) and kind: a listed
-/// one registered of no such kind and name is [`HostError::NotRegistered`]
-/// (an upcaster's `upcasts` no aggregate registered at all,
-/// [`HostError::UpcastsUnregistered`]), in the config's order; then one
-/// registered that no in-process `component` entry of its kind lists is
-/// [`HostError::NotListed`], aggregates first, then policies, then
-/// projectors: a reactor may go unlisted.
-fn listed(
-    config: &HostConfig,
-    languages: &Languages,
-    local: &Registered,
-    catalog: &Catalog,
-) -> Result<(), HostError> {
-    use crate::config::{ComponentKindConfig as Kind, Placement};
-    let in_process: Vec<_> = config
-        .components
-        .iter()
-        .filter(|c| {
-            languages
-                .get(&c.language)
-                .is_some_and(|language| matches!(language.placement(c), Ok(Placement::InProcess)))
-        })
-        .collect();
-    for component in &in_process {
-        let registered = match component.kind {
-            Kind::Aggregate => local.aggregates.contains(&component.name),
-            Kind::Policy => local.policies.contains(&component.name),
-            Kind::Projector => local.projectors.contains(&component.name),
-            Kind::Reactor => local.reactors.contains(&component.name),
-            Kind::Upcaster => upcasts_registered(component, catalog)?,
-        };
-        if !registered {
-            return Err(HostError::NotRegistered {
-                aggregate: component.name.clone(),
-                kind: crate::error::component_kind(component.kind).to_string(),
-            });
-        }
+/// Refuses the first component of `registry` that `config` does not list
+/// ([`HostError::NotListed`]), but for a reactor, and an `expose` on what `registry` has as
+/// no aggregate ([`HostError::NotExposable`]).
+fn held(config: &HostConfig, registry: &Registry) -> Result<(), HostError> {
+    let kind = |name: &str| registry.kind_of(name).unwrap_or_default();
+    let unlisted =
+        |name: &String| config.component(name).is_none() && kind(name) != ComponentKind::Reactor;
+    let mut registered = in_program(registry.catalog()).components.into_iter();
+    if let Some(aggregate) = registered.find(unlisted) {
+        let kind = kind(&aggregate).as_str_name().to_string();
+        return Err(HostError::NotListed { aggregate, kind });
     }
-    let unlisted = |names: &BTreeSet<String>, kind: Kind| {
-        names
-            .iter()
-            .find(|name| {
-                !in_process
-                    .iter()
-                    .any(|c| c.kind == kind && &c.name == *name)
-            })
-            .map(|name| HostError::NotListed {
-                aggregate: name.clone(),
-                kind: crate::error::component_kind(kind).to_string(),
-            })
-    };
-    match unlisted(&local.aggregates, Kind::Aggregate)
-        .or_else(|| unlisted(&local.policies, Kind::Policy))
-        .or_else(|| unlisted(&local.projectors, Kind::Projector))
-    {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-/// Whether the in-process upcaster `component` is registered: always, its
-/// aggregate the one its `upcasts` names; refused when no aggregate here
-/// is that one ([`HostError::UpcastsUnregistered`]), and, naming none, it
-/// is no upcaster registered.
-fn upcasts_registered(
-    component: &crate::config::ComponentConfig,
-    catalog: &Catalog,
-) -> Result<bool, HostError> {
-    let Some(aggregate) = component.upcasts.as_deref() else {
-        return Ok(false);
-    };
-    match catalog.aggregates().any(|d| d == aggregate) {
-        true => Ok(true),
-        false => Err(HostError::UpcastsUnregistered {
-            component: component.name.clone(),
-            aggregate: aggregate.to_string(),
+    let exposed = (config.components.iter())
+        .filter(|(_, entry)| entry.expose.unwrap_or_default() != Expose::None)
+        .filter_map(|(name, _)| Some((name, registry.kind_of(name)?)));
+    let mut wrong = exposed.filter(|(_, kind)| *kind != ComponentKind::Aggregate);
+    match wrong.next() {
+        Some((name, kind)) => Err(HostError::NotExposable {
+            aggregate: name.clone(),
+            kind: kind.as_str_name().to_string(),
         }),
+        None => Ok(()),
     }
 }
 
@@ -257,7 +165,6 @@ async fn stopped(host: Host, error: HostError) -> HostError {
 /// `components`, held to the config.
 fn registered(
     config: &HostConfig,
-    languages: &Languages,
     host: &Host,
     components: impl Register,
 ) -> Result<Registry, HostError> {
@@ -265,11 +172,10 @@ fn registered(
     let refused = |e: Misconfigured| HostError::Register {
         cause: Report::of(&e),
     };
-    host.register(&mut registry).map_err(refused)?;
-    let hosted = Registered::of(registry.catalog());
+    host.register_components(&mut registry).map_err(refused)?;
     registry.with(components).map_err(refused)?;
-    let local = Registered::of(registry.catalog()).since(&hosted);
-    listed(config, languages, &local, registry.catalog())?;
+    host.register_upcasters(&mut registry).map_err(refused)?;
+    held(config, &registry)?;
     Ok(registry)
 }
 

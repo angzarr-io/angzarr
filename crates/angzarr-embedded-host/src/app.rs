@@ -186,6 +186,7 @@ impl<R: Stores> App<R> {
             start_times: BTreeMap::new(),
             put_back_after: None,
             room: crate::door::ROOM,
+            in_program: Vec::new(),
         }
     }
 

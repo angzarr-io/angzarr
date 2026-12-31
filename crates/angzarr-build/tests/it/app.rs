@@ -353,11 +353,8 @@ fn the_library_is_written_once_with_the_in_process_implementations() {
         lib.contains("angzarr_embedded::include_generated!();"),
         "{lib}"
     );
-    let config = read(&root, "angzarr.yaml").replace(
-        "  - name: buyin\n    kind: aggregate\n    language: rust\n",
-        "  - name: buyin\n    kind: aggregate\n    language: python\n    \
-         entry: [angzarr-buyin]\n",
-    );
+    let config = read(&root, "angzarr.yaml")
+        .replace("  buyin: {}\n", "  buyin: {launch: [angzarr-buyin]}\n");
     assert_ne!(config, read(&root, "angzarr.yaml"));
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     scaffold(&root, BUYIN, &configured());
@@ -396,8 +393,8 @@ fn a_manifests_drifted_pin_is_reported_and_the_manifest_kept() {
 #[test]
 fn a_config_with_lints_is_refused_and_nothing_is_written() {
     let root = empty_dir();
-    let dealer = AppSeed {
-        expose: vec![("dealer".to_string(), Exposure::Ip)],
+    let exposed = AppSeed {
+        expose: vec![("policy-table-buyin".to_string(), Exposure::Ip)],
         ..configured()
     };
     let refused = app_scaffold_into(
@@ -409,7 +406,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
             scratch: &scratch(),
             program: Path::new("protoc"),
         },
-        &dealer,
+        &exposed,
     );
     assert!(
         matches!(
@@ -423,13 +420,10 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
 
 /// A host config of the wallet, in this process, and the buy-in, in a child.
 const WALLET_HERE: &str = "schema_version: 7
-component:
-  - name: wallet
-    kind: aggregate
-    language: rust
-  - name: buyin
-    kind: aggregate
-    language: python
+components:
+  wallet: {}
+  buyin:
+    launch: [uv, run, --locked, angzarr-buyin]
 ";
 
 /// An application of `protos`, its host config `config` and its manifest `manifest`.
@@ -562,11 +556,7 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
 fn lint_app_reads_the_config_file_and_reports_its_lints() {
     let root = empty_dir();
     let config = root.join("angzarr.yaml");
-    crate::disk::write(
-        &config,
-        "schema_version: 7\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
-    )
-    .unwrap();
+    crate::disk::write(&config, "schema_version: 7\ncomponents: {ghost: {}}\n").unwrap();
     let linted = lint_app(
         &real_fs(),
         &config,
@@ -580,16 +570,10 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
     .unwrap();
     assert_eq!(
         linted.lints,
-        [
-            AppLint::UnknownComponent {
-                name: "ghost".to_string(),
-                kind: "aggregate".to_string()
-            },
-            AppLint::Unlisted {
-                component: "carts".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            },
-        ]
+        [AppLint::Unlisted {
+            component: "carts".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        },]
     );
     assert!(matches!(
         lint_app(
@@ -637,10 +621,8 @@ fn a_config_that_does_not_load_is_named_by_its_path_with_its_cause() {
 /// first aggregate alone.
 fn booking() -> crate::project::Made {
     let config = "schema_version: 7
-component:
-  - name: order
-    kind: aggregate
-    language: rust
+components:
+  order: {}
 ";
     let protos = &["booking/v1/booking.proto"];
     application(protos, config, "[package]\nname = \"app\"\n").generate("app", &[])

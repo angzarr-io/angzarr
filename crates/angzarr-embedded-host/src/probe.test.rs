@@ -2,7 +2,6 @@
 //! conforming or not, and against client-python's child shim (ignored by
 //! default: it needs uv and the Python player's checkout).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use angzarr_proto::v1 as pb;
@@ -10,10 +9,10 @@ use angzarr_proto::Any;
 use coded_diagnostic::{code, Diagnostic};
 
 use super::*;
-use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
+use crate::config::ComponentConfig;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV, HUNG, INPUT_ENV,
-    KIND_ENV, SOCKETS,
+    aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV,
+    HUNG, INPUT_ENV, KIND_ENV, SOCKETS,
 };
 
 fn any(type_url: &str) -> Any {
@@ -33,12 +32,9 @@ fn events(aggregate: &str, payload: Any) -> Input {
     Input::event(aggregate, &payload.type_url, payload.value.to_vec())
 }
 
-fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
-    component.env.extend(
-        env.iter()
-            .map(|(name, value)| (name.to_string(), value.to_string())),
-    );
-    component
+/// The one program that `component` has launched.
+fn program(component: Entry) -> Program {
+    config(vec![component]).programs().remove(0)
 }
 
 /// A caller that never gives a probe up.
@@ -53,22 +49,21 @@ fn never() -> impl Future<Output = ()> {
 /// whenever a loaded machine starts the child late. A test that needs a
 /// limit to run out runs it out on the host's time ([`probed_on`] with
 /// `fake_child::Virtual`), or waits for a child that never ends by itself.
-fn probed(component: ComponentConfig, input: Input) -> Probed {
+fn probed(component: Entry, input: Input) -> Probed {
     let time = std::sync::Arc::new(crate::TokioTime::new());
     probed_on(component, input, &generous(), time)
 }
 
 /// `component` probed with `input` under `supervision`, waiting on `time`.
 fn probed_on(
-    component: ComponentConfig,
+    component: Entry,
     input: Input,
     supervision: &Supervision,
     time: std::sync::Arc<dyn Time>,
 ) -> Probed {
     let runtime = crate::fake_child::runtime();
     runtime.block_on(probe(
-        &component,
-        &Languages::builtin(),
+        &program(component),
         supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
@@ -149,8 +144,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
     let mut supervision = config(vec![]).supervision;
     supervision.handshake_timeout_ms = GENEROUS_MS.try_into().unwrap();
     let probed = probe(
-        &aggregate("player", "player", mode::SERVE),
-        &Languages::builtin(),
+        &program(aggregate("player", "player", mode::SERVE)),
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
@@ -179,13 +173,9 @@ fn the_probe_waits_on_its_callers_time() {
     supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
     let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
     let runtime = crate::fake_child::runtime();
-    let (silent, languages) = (
-        aggregate("player", "player", mode::SILENT),
-        Languages::builtin(),
-    );
+    let silent = program(aggregate("player", "player", mode::SILENT));
     let probing = probe(
         &silent,
-        &languages,
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
@@ -214,18 +204,16 @@ fn the_probe_waits_on_its_callers_time() {
 /// same way.
 #[test]
 fn a_conforming_policy_and_projector_pass_every_step() {
-    let mut policy = with(
+    let policy = with(
         aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
-    policy.kind = ComponentKindConfig::Policy;
     let probed_policy = probed(policy, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_policy), expect(6, None));
-    let mut projector = with(
+    let projector = with(
         aggregate("ledger", "ledger", mode::SERVE),
         &[(KIND_ENV, kind::PROJECTOR), (INPUT_ENV, "table")],
     );
-    projector.kind = ComponentKindConfig::Projector;
     let probed_projector = probed(projector, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_projector), expect(6, None));
 }
@@ -235,7 +223,7 @@ fn a_conforming_policy_and_projector_pass_every_step() {
 #[test]
 fn a_program_that_cannot_start_fails_the_launch() {
     let mut player = aggregate("player", "player", mode::SERVE);
-    player.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
+    player.1.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
     let probed = probed(
         player,
         command("player", any("/examples.blackjack.SitDown")),
@@ -244,24 +232,43 @@ fn a_program_that_cannot_start_fails_the_launch() {
     assert!(!probed.passed());
 }
 
-/// A component that runs in process has no launch to probe.
+/// Why: whoever probes a part names its input and nothing else that the part says itself.
+/// One of no aggregate is of the part's own, and one of a kind that the part does not take
+/// is told by what the part is.
 #[test]
-fn an_in_process_component_fails_the_launch() {
-    let mut table = aggregate("table", "table", mode::SERVE);
-    table.language = "rust".to_string();
-    table.launch = None;
-    let in_process = probed(table, command("table", any("/examples.blackjack.SitDown")));
-    assert_eq!(
-        outcomes(&in_process),
-        expect(0, Some("EMBEDDED_REASON_NO_LAUNCH"))
+fn what_a_part_is_handed_is_held_to_what_it_says_it_is() {
+    let table = || aggregate("table", "agg-table", mode::SERVE);
+    let policy = with(
+        aggregate("table-wallet", "table-wallet", mode::SERVE),
+        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
-    let mut cobol = aggregate("table", "table", mode::SERVE);
-    cobol.language = "cobol".to_string();
-    let unknown = probed(cobol, command("table", any("/examples.blackjack.SitDown")));
+    let sit_down = || any("/examples.blackjack.SitDown");
+    let own = probed(table(), command("", sit_down()));
+    assert_eq!(outcomes(&own), expect(6, None));
+    let other = probed(table(), events("", sit_down()));
+    let wrong = |probed: &Probed| match &probed.steps[3].1 {
+        Outcome::Failed(why) => why.to_string(),
+        other => panic!("{other:?}"),
+    };
+    let key = "EMBEDDED_REASON_PROBE_INPUT";
     assert_eq!(
-        outcomes(&unknown),
-        expect(0, Some("EMBEDDED_REASON_LANGUAGE_NOT_LOADED"))
+        wrong(&other),
+        format!("{key} component=agg-table kind=aggregate")
     );
+    let other = probed(policy.clone(), command("", sit_down()));
+    assert_eq!(
+        wrong(&other),
+        format!("{key} component=table-wallet kind=policy")
+    );
+    let seated = events("", any("/test.table.v1.Seated"));
+    assert_eq!(outcomes(&probed(policy, seated)), expect(6, None));
+
+    let mut cover = pb::Cover::default();
+    let reads = ["table".to_string(), "wallet".to_string()];
+    named(&mut cover, &reads);
+    assert_eq!(cover.aggregate, "table", "the first that it reads");
+    named(&mut cover, &reads[1..]);
+    assert_eq!(cover.aggregate, "table", "what is said is kept");
 }
 
 /// A child not SERVING on the host's path within the start limit, one
@@ -294,14 +301,10 @@ fn a_child_not_serving_fails_the_serving_step() {
     }
     let mut supervision = generous();
     supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
-    let (exits, languages) = (
-        aggregate("player", "player", mode::EXITS),
-        Languages::builtin(),
-    );
+    let exits = program(aggregate("player", "player", mode::EXITS));
     let runtime = crate::fake_child::runtime();
     let probing = probe(
         &exits,
-        &languages,
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
@@ -338,22 +341,18 @@ fn a_child_not_serving_fails_the_serving_step() {
     );
 }
 
-/// A child describing itself as another kind than its entry says fails
-/// the describe step.
+/// Why: a part that says that it is another one than its entry's stops the application
+/// at its start, so whoever probes it hears that first.
 #[test]
-fn a_child_of_another_kind_fails_the_describe_step() {
-    let player = with(
-        aggregate("player", "player", mode::SERVE),
-        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
-    );
+fn a_child_of_another_name_fails_the_describe_step() {
+    let (_, player) = aggregate("player", "player", mode::SERVE);
+    let misnamed = ("agg-player".to_string(), player);
     let probed = probed(
-        player,
+        misnamed,
         command("player", any("/examples.blackjack.SitDown")),
     );
-    assert_eq!(
-        outcomes(&probed),
-        expect(2, Some("ANGZARR_REASON_DESCRIPTOR_NO_KIND"))
-    );
+    let not_its = "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
+    assert_eq!(outcomes(&probed), expect(2, Some(not_its)));
 }
 
 /// An input the child does not answer (it exits mid-call) fails the
@@ -430,17 +429,37 @@ fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
 }
 
 /// An upcaster sidecar is described (decision 14.155), its descriptor the
-/// upcaster arm, and handed no input: that step is not run, and it passes
+/// upcaster arm, of the component whose entry has it, and handed no input: that step is not run, and it passes
 /// the rest.
 #[test]
 fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
-    let mut upcaster = with(
-        aggregate("table-upcaster", "TableUpcaster", mode::SERVE),
-        &[(KIND_ENV, kind::UPCASTER)],
-    );
-    upcaster.kind = ComponentKindConfig::Upcaster;
-    upcaster.upcasts = Some("table".to_string());
-    let probed = probed(upcaster, events("table", any("/test.table.v0.Sit")));
+    let upcasts = |of: &str| {
+        let child = with(
+            aggregate("table", "agg-table", mode::SERVE),
+            &[(KIND_ENV, kind::UPCASTER)],
+        );
+        let mut program = program(child);
+        program.upcasts = Some(of.to_string());
+        program.name = format!("{of}-upcaster");
+        program
+    };
+    let probed = |program: Program| {
+        let runtime = crate::fake_child::runtime();
+        let time = std::sync::Arc::new(crate::TokioTime::new());
+        let spawn = std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone()));
+        runtime.block_on(probe(
+            &program,
+            &generous(),
+            Path::new(SOCKETS),
+            std::sync::Arc::new(crate::ToStderr),
+            (crate::disk::given(), spawn, time),
+            (events("table", any("/test.table.v0.Sit")), never()),
+        ))
+    };
+    let another = probed(upcasts("agg-wallet"));
+    let not_its = "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT";
+    assert_eq!(outcomes(&another), expect(2, Some(not_its)));
+    let probed = probed(upcasts("agg-table"));
     let passed = || Some("passed".to_string());
     assert_eq!(
         outcomes(&probed),
@@ -456,7 +475,7 @@ fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
 }
 
 /// client-python's child shim (`run_child`), as the real Python player
-/// runs it by its default launch (`uv run --locked angzarr-player`),
+/// runs it (`uv run --locked angzarr-player`),
 /// passes every step, its `DecideMove` answered. Ignored by default: it
 /// needs uv, the player's checkout and its locked dependencies.
 /// `ANGZARR_PLAYER_DIR` names the checkout's `player` directory.
@@ -466,25 +485,18 @@ fn client_pythons_child_shim_passes_every_step() {
     let dir = std::env::var_os("ANGZARR_PLAYER_DIR")
         .map(PathBuf::from)
         .expect("ANGZARR_PLAYER_DIR names the Python player");
+    let launch = ["uv", "run", "--locked", "angzarr-player"];
     let player = ComponentConfig {
-        name: "player".to_string(),
-        language: "python".to_string(),
-        kind: ComponentKindConfig::Aggregate,
-        upcasts: None,
-        launch: None,
-        entry: vec!["angzarr-player".to_string()],
+        launch: Some(launch.map(str::to_string).to_vec()),
         dir: Some(dir),
-        env: BTreeMap::new(),
-        // uv needs the host's PATH and HOME.
-        inherit_env: true,
-        expose: Default::default(),
+        ..ComponentConfig::default()
     };
+    let player = program(("player".to_string(), player));
     let mut supervision = config(vec![]).supervision;
     supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let runtime = crate::fake_child::runtime();
     let probed = runtime.block_on(probe(
         &player,
-        &Languages::builtin(),
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
@@ -589,13 +601,13 @@ fn a_probe_given_up_ends_its_child_as_at_its_normal_end() {
     for (mode, passed, step) in cases {
         let dir = test_dir::TestDir::new("angzarr-embedded-host-given-up");
         let (mark, control) = (dir.join("mark"), dir.join("control"));
-        let child = with(
+        let child = program(with(
             aggregate("player", "player", mode),
             &[
                 (EOF_MARK_ENV, mark.to_str().unwrap()),
                 (CONTROL_ENV, control.to_str().unwrap()),
             ],
-        );
+        ));
         let runtime = crate::fake_child::runtime();
         let listener = {
             let _in_runtime = runtime.enter();
@@ -615,7 +627,6 @@ fn a_probe_given_up_ends_its_child_as_at_its_normal_end() {
         };
         let probed = runtime.block_on(probe(
             &child,
-            &Languages::builtin(),
             &generous(),
             Path::new(SOCKETS),
             std::sync::Arc::new(crate::ToStderr),

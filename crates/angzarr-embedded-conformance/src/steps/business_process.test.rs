@@ -25,16 +25,14 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::log::HANDLER;
 use angzarr_embedded::testing::{Logged, LoggedEvent};
 use angzarr_embedded::v1::{
-    event_page, CommandBook, Cover, EventBook, EventPage, FactOrigin, ReferenceBook,
+    event_page, CommandBook, ComponentKind, Cover, EventBook, EventPage, FactOrigin, ReferenceBook,
     RuntimeCondition, Sequence, Uuid,
 };
 use angzarr_embedded::{
     Any, Backoff, CommandBookExt as _, DeadLetterStore as _, EventStore as _, Letter, OnRetryable,
     PositionKey, PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Why, Write,
 };
-use angzarr_embedded_host::angzarr_embedded_host_config::{
-    ComponentKindConfig, HostConfig, StoreConfig, Supervision,
-};
+use angzarr_embedded_host::angzarr_embedded_host_config::{HostConfig, StoreConfig, Supervision};
 use angzarr_embedded_host::remote::causes;
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, Host, TokioSpawn, TokioTime};
@@ -51,7 +49,7 @@ use crate::tests::world::{sref, Coordinator};
 /// What is read to decide the command that records an event: the snapshot and the history
 /// of its order.
 const FOR_THE_COMMAND: usize = 2;
-const UPCASTER: &str = "OrderUpcaster";
+const UPCASTER: &str = "Order-upcaster";
 /// How many tries the platform gives a handler.
 const THREE: u32 = 3;
 /// How much each of five events holds, so that all are more than a gRPC message
@@ -110,19 +108,19 @@ impl Drop for Children {
 impl Children {
     /// The order aggregate, and `others` beside it, each in a child, every one
     /// tried as often as a platform that sets `tries` has it.
-    fn run(others: &[(ComponentKindConfig, &str)], tries: u32) -> Children {
+    fn run(others: &[(ComponentKind, &str)], tries: u32) -> Children {
         Children::measured(others, tries, &Default::default(), |_| {})
     }
 
     /// The same, measured by `metrics`, each child `set` before it starts.
     pub(crate) fn measured(
-        others: &[(ComponentKindConfig, &str)],
+        others: &[(ComponentKind, &str)],
         tries: u32,
         metrics: &Arc<Recorder>,
         set: impl Fn(&Child),
     ) -> Children {
         let dir = TestDir::new("angzarr-conformance-children");
-        let order = [(ComponentKindConfig::Aggregate, ORDER)];
+        let order = [(ComponentKind::Aggregate, ORDER)];
         let children: Vec<Child> = (order.iter().chain(others))
             .map(|(kind, name)| Child::new(dir.path(), *kind, name))
             .collect();
@@ -410,7 +408,7 @@ async fn started(
 ) -> App<Arc<SqliteStore>> {
     let ms = |ms| NonZeroU64::new(ms).expect("not zero");
     let config = HostConfig {
-        components: children.iter().map(Child::component).collect(),
+        components: Child::entries(children),
         supervision: Supervision {
             handshake_timeout_ms: ms(20_000),
             initial_backoff_ms: ms(20),
@@ -489,7 +487,7 @@ pub(crate) fn loses_its_handler(w: &mut Coordinator, order: &str) {
 /// The scenario's application, [`Children::run`]: its logic, or its upcaster, in
 /// children, as the row says. The feature's parser puts no value in the place of
 /// a header of two words.
-fn runs(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)], tries: u32) {
+fn runs(w: &mut Coordinator, others: &[(ComponentKind, &str)], tries: u32) {
     let place = ["logic runs", "upcaster runs"].map(|header| w.row.get(header));
     let place = place.into_iter().flatten().next().expect("a place");
     assert_eq!(place, "in a child process", "nothing here runs elsewhere");
@@ -534,8 +532,8 @@ fn breaks_off(w: &mut Coordinator, name: &str, (child, moment): (&str, When)) {
 
 /// The order's upcaster runs in a child, `others` beside it, every one tried as often as a
 /// platform that sets `tries` has it, and was asked once.
-fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)], tries: u32) {
-    let upcaster = [(ComponentKindConfig::Upcaster, UPCASTER)];
+fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKind, &str)], tries: u32) {
+    let upcaster = [(ComponentKind::Upcaster, UPCASTER)];
     let beside = [others, &upcaster].concat();
     w.children = Some(Box::new(Children::run(&beside, tries)));
     holds(w, "order-of-before", 1, ("PlaceOrderOfOld", 0));
@@ -787,10 +785,10 @@ fn alone_three_times(given: &[Given], of: impl Fn(&Given) -> bool) {
     assert_eq!((by.len(), each.len()), (3, 3), "{given:?}");
 }
 
-const HANDLERS: [(&str, ComponentKindConfig); 3] = [
-    ("projector", ComponentKindConfig::Projector),
-    ("policy", ComponentKindConfig::Policy),
-    ("reactor", ComponentKindConfig::Reactor),
+const HANDLERS: [(&str, ComponentKind); 3] = [
+    ("projector", ComponentKind::Projector),
+    ("policy", ComponentKind::Policy),
+    ("reactor", ComponentKind::Reactor),
 ];
 
 /// The `kind` `name`, its logic and the order's each in a child, set to three
@@ -903,7 +901,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             // The row of a process that a pod runs beside its coordinator is parked.
             w.holds_for("upcaster runs", "in a child process");
             // An upcaster that ends while it is asked costs its event a try.
-            let projector = (ComponentKindConfig::Projector, c.text(0));
+            let projector = (ComponentKind::Projector, c.text(0));
             has_an_upcaster(w, &[projector], THREE);
             done()
         },
@@ -992,7 +990,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the upcaster of "order", all of these being of old forms,, running <logic runs>$"#,
         |w, _| {
-            let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
+            let upcaster = (ComponentKind::Upcaster, UPCASTER);
             runs(w, &[upcaster], 1);
             done()
         },
@@ -1241,7 +1239,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the "order" upcaster, running <upcaster runs>, and order "order-1" that holds events of old forms at sequences 0 to 4$"#,
         |w, _| {
-            let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
+            let upcaster = (ComponentKind::Upcaster, UPCASTER);
             runs(w, &[upcaster], 1);
             holds(w, "order-1", 4, ("PlaceOrderOfOld", 0));
             done()
@@ -1294,8 +1292,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the projector "(\w+)" of aggregate "order", set to three tries, whose upcaster, running <upcaster runs>, is started again whenever it ends$"#,
         |w, c| {
-            let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
-            let projector = (ComponentKindConfig::Projector, c.text(0));
+            let upcaster = (ComponentKind::Upcaster, UPCASTER);
+            let projector = (ComponentKind::Projector, c.text(0));
             runs(w, &[projector, upcaster], THREE);
             done()
         },
@@ -1805,8 +1803,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 #[test]
 fn an_upcaster_that_is_stopped_in_a_call_and_stays_away_costs_one_try() {
     let beside = [
-        (ComponentKindConfig::Projector, PROJECTOR),
-        (ComponentKindConfig::Upcaster, UPCASTER),
+        (ComponentKind::Projector, PROJECTOR),
+        (ComponentKind::Upcaster, UPCASTER),
     ];
     let mut children = Children::run(&beside, THREE);
     let stream = an_order(1);
@@ -1848,8 +1846,8 @@ const PROJECTOR: &str = "OrderSummary";
 /// The projector and the upcaster that it needs, each of them up.
 fn a_projector_and_its_upcaster() -> Children {
     let beside = [
-        (ComponentKindConfig::Projector, PROJECTOR),
-        (ComponentKindConfig::Upcaster, UPCASTER),
+        (ComponentKind::Projector, PROJECTOR),
+        (ComponentKind::Upcaster, UPCASTER),
     ];
     let mut children = Children::run(&beside, THREE);
     let before = an_order(2);

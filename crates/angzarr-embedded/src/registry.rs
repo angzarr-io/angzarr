@@ -363,6 +363,7 @@ impl Registry {
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
+                described: descriptor.name,
             });
         }
         let program_version = descriptor.program_version.clone();
@@ -430,6 +431,7 @@ impl Registry {
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
+                described: descriptor.name,
             });
         }
         self.catalog.no_ingester_sends(&descriptor)?;
