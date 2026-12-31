@@ -5,14 +5,16 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 
 use angzarr_app::{App, HostError, TokioTime, on_file};
-use angzarr_build_buyin_app::domain::WalletClient;
+use angzarr_build_buyin_app::default_wallet::DefaultWallet;
+use angzarr_build_buyin_app::domain::{Wallet as _, WalletClient};
 use angzarr_embedded::markup::Client;
 use angzarr_embedded::testing::Logged;
-use angzarr_embedded::{Answer, coded_diagnostic::Diagnostic as _, log};
+use angzarr_embedded::{Answer, KernelError, coded_diagnostic::Diagnostic as _, log, read_stream};
 use angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Client as OverGrpc;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
+use angzarr_store_remote::RemoteStore;
 use test_dir::TestDir;
 use tonic::transport::{Channel, Endpoint};
 
@@ -75,6 +77,29 @@ async fn a_client_in_another_program_sends_its_commands_to_the_port() {
     };
     assert!(format!("{why:?}").contains("InsufficientFunds"), "{why:?}");
     app.stop().await.expect("closed");
+}
+
+/// Why (ruling 878): a client in another program that shows a stream had to ask for its
+/// pages and decode them. By its root it has the events that the application itself has,
+/// and folds them alike; none of a stream that nobody wrote to. An application that is
+/// gone is an error, and no empty stream.
+#[tokio::test]
+async fn a_client_in_another_program_reads_a_stream_as_the_application_does() {
+    let folder = TestDir::new("angzarr-app-ports");
+    let app = over(&folder, &[("ANGZARR_LISTEN", FREE)]).await;
+    let app = app.expect("it starts");
+    let store = RemoteStore::new(channel(app.listens_on()).await);
+    assert_eq!(read_stream(&store, &alice()).await, Ok(vec![]));
+
+    deposit(&app, 1, 500).await.expect("taken");
+    deposit(&app, 2, 30).await.expect("taken");
+    let events = read_stream(&store, &alice()).await.expect("read");
+    assert_eq!(events, app.read_stream(&alice()).await.expect("read"));
+    assert_eq!(DefaultWallet::fold(&events).balance(), 530);
+
+    app.stop().await.expect("closed");
+    let gone = read_stream(&store, &alice()).await;
+    assert!(matches!(gone, Err(KernelError::Store(_))), "{gone:?}");
 }
 
 /// Why: whoever runs it asks it whether it is ready, on a port of its own that no client is

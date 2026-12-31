@@ -141,6 +141,25 @@ async fn deposit() -> Result<(), AppError> {
 }
 ```
 
+It reads a stream by its root, as the application does by `app.read_stream(&alice)`, and
+folds the events alike. For that it takes `angzarr-store-remote` too:
+
+```rust
+use angzarr_app::AppError;
+use angzarr_build_buyin_app::default_wallet::DefaultWallet;
+use angzarr_build_buyin_app::domain::{Wallet as _, WalletRoot};
+use angzarr_embedded::{markup::AggregateRoot as _, read_stream};
+use angzarr_store_remote::RemoteStore;
+use tonic::transport::Endpoint;
+
+async fn balance() -> Result<i64, AppError> {
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let store = RemoteStore::new(channel);
+    let events = read_stream(&store, &WalletRoot::natural("alice")?).await?;
+    Ok(DefaultWallet::fold(&events).balance())
+}
+```
+
 ## The log
 
 Angzarr's libraries write their log by `tracing`: an open port, an event that a handler
