@@ -130,10 +130,10 @@ components: {}
 # 20 x N and some for yourself; or let each hold fewer, by ANGZARR_STORE_CONNECTIONS in
 # `coordinator.env` below. A coordinator that gets none waits, and its log says why.
 #
-# WARNING: put no connection pooler, such as PgBouncer, between the components and a database
-# that they share by one login. A component names its schema once for each connection, and a
-# pooler gives that connection to another component, which then reads and writes the wrong
-# tables, and nothing says so.
+# WARNING: put no connection pooler, such as PgBouncer, between the components and Postgres. A
+# component names its schema once, as a connection begins. A pooler gives the connection to
+# others, or forgets the name, and then a component reads and writes the wrong tables, and
+# nothing says so. A login or a database of its own does not help.
 #
 # The login that the address names owns the schemas, and has to be allowed to make them:
 # GRANT CREATE ON DATABASE <database> TO <login>. All components have that one login, and
