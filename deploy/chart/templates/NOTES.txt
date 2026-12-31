@@ -1,6 +1,7 @@
 {{ len .Values.components }} components: {{ keys .Values.components | sortAlpha | join ", " }}.
 Each keeps its tables in a schema of its own name, in the database that the Secret
-{{ .Values.storeSecret }} names. No other installation may use that database.
+{{ .Values.storeSecret }} names, or its own `storeSecret` if it has one. No other
+installation may use that database.
 {{- if not (hasKey .Values.components "agg-scheduler") }}
 None is agg-scheduler: an alarm that a policy sets waits until there is one (`agg-scheduler: {}`).
 {{- end }}

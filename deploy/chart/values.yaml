@@ -116,8 +116,9 @@ components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # The application's one Postgres database, as postgres://user:password@host:5432/database:
-# make the database and this Secret, and that is all. In it each component has a schema of
-# its own, called as the component is, which is made with its tables (`migrate` below).
+# make the database, a login that may make schemas in it (see below), and this Secret. In
+# it each component has a schema of its own, called as the component is, which is made with
+# its tables (`migrate` below).
 #
 # WARNING: one database for each installation. Two of them in one database, whatever their
 # namespaces and releases are called, have components of the same names, and so the same
@@ -128,6 +129,11 @@ components: {}
 # for a moment. So with N components at one copy each, set Postgres' `max_connections` to
 # 20 x N and some for yourself; or let each hold fewer, by ANGZARR_STORE_CONNECTIONS in
 # `coordinator.env` below. A coordinator that gets none waits, and its log says why.
+#
+# WARNING: put no connection pooler, such as PgBouncer, between the components and a database
+# that they share by one login. A component names its schema once for each connection, and a
+# pooler gives that connection to another component, which then reads and writes the wrong
+# tables, and nothing says so.
 #
 # The login that the address names owns the schemas, and has to be allowed to make them:
 # GRANT CREATE ON DATABASE <database> TO <login>. All components have that one login, and
@@ -162,10 +168,6 @@ eventBusSecret: event-bus
 # A policy's or a reactor's schema that is restored has forgotten what it was doing
 # since the backup. If a target had refused a command of its, and the compensation was
 # on its way, the command may be sent once more and be accepted: then both stand.
-#
-# The same may happen at an upgrade from a release whose tables have no update 5: such
-# a release does not write down that it compensates. Stop the policies and the reactors
-# before you update them, or accept that a command may go out once more.
 migrate: false
 
 # The longest that the work under way may take when a pod is to end. One that has
