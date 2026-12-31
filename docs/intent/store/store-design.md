@@ -50,7 +50,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
 | A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes. If only messages to streams that are over failed, the position moves past the event |
-| A dead letter's event is given again *(planned)* | A mark on the dead letter, which takes it off the DLQ. The entry in the outbox is not made again: a start reads the marks beside it |
+| A dead letter's event is given again *(planned)* | A mark on the dead letter, which takes it off the DLQ. The entry in the outbox is not made again: a start, and the look on a shared database, read the marks beside it |
 | The broker has taken an event | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
