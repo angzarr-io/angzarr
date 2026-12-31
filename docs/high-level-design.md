@@ -72,7 +72,7 @@ What angzarr promises those who build on it:
 - **Close to bulletproof, without promising it.** Order, repeats, retries and recovery are hard in any system. angzarr takes them on once, so that no application has to. What will happen now and then in real use gets machinery. In a few limited situations, each needing a freak chain of events, it makes no such claim: they are named where they arise, and left for a person to repair, rather than given another moving part.
 - **Order over progress.** A stream waits rather than skip an event.
 - **Eventual over immediate.** Stale data is normal; work is not added to hide it.
-- **angzarr carries messages and does not read them.** A coordinator knows a message's type, its stream, its ids, its cause, its time and the name of its format: the [envelope](prior-art.md#envelope). What the message says belongs to the application. angzarr adds nothing to it, decides nothing by it, and cannot check, filter or protect it. Two things do open messages: the component library, which hands them to the business logic, and angzarr where the message is its own, such as an alarm or a deletion. `[proposed]`
+- **angzarr carries messages and does not read them.** A coordinator knows a message's type, its stream, its ids, its cause, its time and the name of its format: the [envelope](prior-art.md#envelope). What the message says belongs to the application. angzarr adds nothing to it, decides nothing by it, and cannot check, filter or protect it, but for one thing: a value that its message marks as sensitive is taken out and stored encrypted *(planned)*, whatever it says. Two things do open messages: the component library, which hands them to the business logic, and angzarr where the message is its own, such as an alarm or a deletion. `[proposed]`
 - **Exchangeable over built in.** Where enterprises differ, such as in brokers, stores and keys, angzarr defines an interface and a shared set of tests, not one product.
 - **Standards over our own.** An existing standard is used before anything is invented.
 
@@ -136,7 +136,7 @@ flowchart LR
 - **A policy** usually sends to other aggregates, but may send to any stream, the one whose event it answers included. What an aggregate does next belongs in the aggregate itself wherever it can decide it.
 - **An integration aggregate** joins several others. It is an ordinary aggregate, here Fulfilment: policies on Order and Payment give it facts, it records how far the whole has got, and a policy that follows it sends what comes next. Elsewhere this is often called a [process manager](prior-art.md#process-manager) or a [saga](prior-art.md#saga) ([Handlers](intent/handlers/handlers-design.md)).
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
-- **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model. The projector keeps it itself, in tables or files, and answers its own readers. (That angzarr publishes outside what a projector answers is *(planned)*: [Handlers, *Reading a projector*](intent/handlers/handlers-design.md#reading-a-projector).)
+- **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model. The projector keeps it itself, in tables or files, and answers its own readers. Its author's code may also write messages made for other programs: the events themselves are internal. (That angzarr publishes outside what a projector answers is *(planned)*: [Handlers, *Reading a projector*](intent/handlers/handlers-design.md#reading-a-projector).)
 
 Every component, of any kind, has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service:
 
@@ -157,7 +157,7 @@ Components pass messages to each other through their coordinators, never directl
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker. NATS and RabbitMQ are the first brokers.
+- **The bus**: in process, gRPC to another process, or a broker. NATS JetStream and RabbitMQ are the first brokers.
 - **The store**: SQLite or Postgres.
 
 Both are interfaces, and what stands behind them can be exchanged ([ports and adapters](prior-art.md#ports-and-adapters)). More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
@@ -179,7 +179,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing, replay and throwing one out | Carrying bytes; business meaning |
-| **Platform and transports** (in process, gRPC, NATS, RabbitMQ) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
+| **Platform and transports** (in process, gRPC, NATS JetStream, RabbitMQ) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What else an operator does: look, backfill, suspend *(planned)*, delete a stream, and ask for a shred *(planned)* | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |

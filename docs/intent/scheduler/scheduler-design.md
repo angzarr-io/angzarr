@@ -83,7 +83,7 @@ wakes the clock at once.
 
 **Who waits can be exchanged.** The clock is an ordinary client, and the platform decides whether to run it. An outside service can
 wait in its place: a reactor follows `AlarmArmed` and `AlarmCancelled` and books or cancels the call there *(planned)*. Such a driver is a
-package of its own, for [scheduled messages of NATS](../../prior-art.md#scheduled-delivery) or for a cloud's scheduler, which is the way where
+package of its own, for [scheduled messages of NATS JetStream](../../prior-art.md#scheduled-delivery) or for a cloud's scheduler, which is the way where
 no program keeps running.
 
 **Firing.** The clock's fact has a fixed id: the sequence of the event that set the alarm. Sent twice, by two copies of

@@ -384,7 +384,7 @@ again itself, and what another copy makes progress on. While the broker is away,
 - **The cost**: one small read for each handler and copy every 10 seconds, up to three more for each stream that waits. While a target is away, two copies try and alert twice as often. A handler that takes longer than about 20 seconds is run by a second copy too.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
-[NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
+[NATS JetStream](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
 
 **One store, one program.** The events and the records of a program's own handlers are always in one store, so one write covers the two. Such
 a store belongs to one program and its copies `[proposed]`. **Warning.** Two different programs on one store are not supported: the one that saves an event makes entries for its own hearers alone,
@@ -411,7 +411,7 @@ A transport carries events, writes and reads their bytes, keeps no positions and
 breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
 every failed one raises an alert.
 
-| | The in-process bus | A broker: NATS, RabbitMQ |
+| | The in-process bus | A broker: NATS JetStream, RabbitMQ |
 |---|---|---|
 | Who uses it | A handler beside the store; or one of another program, over a gRPC connection | Handlers of other programs |
 | How a handler hears | What a save answers names its events, which are still in memory; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
@@ -419,7 +419,7 @@ every failed one raises an alert.
 | Events a handler missed while away | Beside the store: given at the program's next start, or the stream's next event. In another program: given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable**: it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
+within the limits of age and amount that the platform sets. [NATS JetStream](../../prior-art.md#nats) and RabbitMQ are the first; others are added
 as they are needed, and each passes the same shared tests.
 
 **How events reach a broker.** The process that has the store runs a *publisher* beside its handlers. It is one more hearer of every stream, by
@@ -430,10 +430,15 @@ The event is sent in its current form. One that cannot be brought to it, or that
 content, and its handler reads it from the event store. If the process that has the store cannot translate it for the handler either, that is
 the event's failure at that handler, and permanent: it goes on the handler's DLQ, without its content.
 
-**What a message says beside its event.** A program that is not angzarr's may read the broker too, so the headers are a contract. On every broker `angzarr-format` `[proposed]` names the format that the business content is written in, protobuf included; a
+**What a message says beside its event.** The headers are described here for operators and tools, which look at what stands in the broker. They are no way in for other programs.
+
+**WARNING: the events in a broker are internal.** They are the application's own, and may change with any release of it. angzarr cannot keep somebody who has access to the broker from reading them, but nobody should build on them.
+Another program is fed by a projector, with messages made for it ([Handlers, *Reading a projector*](../handlers/handlers-design.md#reading-a-projector)).
+
+On every broker `angzarr-format` `[proposed]` names the format that the business content is written in, protobuf included; a
 message without it is protobuf. It says what the event itself says. If the two disagree, the message counts as damaged. The coordinator passes on a format that it does not know, since only business logic reads the content. An event that is announced names the format
 that its content has at its source, for that is what its receiver reads next `[proposed]`. A deleted stream's last event is angzarr's own, so it is protobuf. `traceparent` and `tracestate` name the trace, where there is one. Which event it is stands in the subject and the
-`Nats-Msg-Id` on NATS, and in `angzarr-aggregate`, `angzarr-root` and `angzarr-sequence` on RabbitMQ.
+`Nats-Msg-Id` on NATS JetStream, and in `angzarr-aggregate`, `angzarr-root` and `angzarr-sequence` on RabbitMQ.
 
 **When a broker is told "done"**. Only when the event is handled. Otherwise the answer is no (a nack), and the
 broker brings the event again, as often as it takes. That holds for an event that failed, one too damaged to read, one of a
@@ -451,7 +456,7 @@ Events that waited come before new ones, so with more of them than the copies ca
 answer. Past 20, or the number that is set there, it moves the event to a dead letter queue of its own, one for each handler.
 A nack does not count. All that the copy held counts, so events may be there that nothing is wrong with. angzarr is not told:
 an operator watches the length of that queue, `<exchange>.<handler>.dead-letters`, with the broker's monitoring, and moves the events back with its tools. They are
-in the event store all the while. NATS has no such queue, and by default no limit; past one that is set, it no longer brings
+in the event store all the while. NATS JetStream has no such queue, and by default no limit; past one that is set, it no longer brings
 the event to that handler, and there a nack counts too.
 
 **How much one copy holds**. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
@@ -512,5 +517,5 @@ message to another target is new, and both stand. What makes a message the same 
 - **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
-- **NATS:** a durable consumer brings again what was not answered ([JetStream](../../prior-art.md#nats) documentation, Consumers).
+- **[NATS JetStream](../../prior-art.md#nats):** a durable consumer brings again what was not answered (its documentation, Consumers).
 - **RabbitMQ:** a [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) brings again what was not answered, and keeps what is given back for the queue's delay.
