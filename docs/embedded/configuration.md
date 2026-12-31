@@ -50,7 +50,11 @@ components:
 - **`upcaster`** is the program that brings the component's old events to their present form,
   with a `launch` of its own, wherever the component itself runs. The log and `angzarr probe`
   call it `agg-game-upcaster`. An upcaster that is compiled in is registered beside its
-  aggregate and stands nowhere here.
+  aggregate and stands nowhere here. **Warning:** one that stands under the wrong component
+  does not stop the start. That component's old events wait then, and a caller who needs one
+  is answered `UNAVAILABLE`, until the file is put right and the application started again;
+  and the component that it was written for has no upcaster. The log has an ERROR line that
+  names the program and the component that it stands under (C-1114).
 - **`expose`** says who reaches an aggregate from outside ([Ports](#ports)).
 - What kind of component it is, and in which language, stands nowhere: a launched component
   says what it is when it is asked.
@@ -58,11 +62,20 @@ components:
 The application does not start
 
 - with a launched component that says another name than its entry has. The error names both;
-- with an entry that has no `launch` and names nothing that the program contains;
+- with an entry that has no `launch` and names nothing that the program contains. That is
+  known before a child is started or the database made. With a package, such as the
+  scheduler's, it is known only once the database is open, for the package may bring it;
+- with an upcaster that has an entry of its own. The error names the component that it
+  belongs under;
+- with `dir`, `env` or `inherit_env` and no `launch`, or with a key that has nothing after it;
 - if the file lists components, but not one that the program contains. A reactor may be left
   out, and so may what a package brings, such as the scheduler;
 - with an `expose` on what is no aggregate. Of a launched component that is known once it has
-  said what it is; `angzarr lint app` tells it before, from your protos.
+  said what it is; `angzarr lint app` tells it before, from your protos. What a package
+  brings has no `expose` either, for nobody reaches it from outside.
+
+`angzarr lint app` tells most of this before the build, and warns of an entry that none of
+your protos declares: a slip, or a component written by hand.
 
 Where the file lists none, the components are those of your program.
 
@@ -140,7 +153,7 @@ not due yet. Whoever reaches `management_listen` does all that an operator can. 
 is reached from this machine alone; `0.0.0.0` from every network that the machine is in.
 The application says so in its log each time it starts with a port.
 
-- **Which aggregates.** All of yours, once `listen` is said `[proposed]`. To keep one back,
+- **Which aggregates.** All of yours, once `listen` is said. To keep one back,
   set its `expose` to `none`, or to `loopback` for this machine's callers only; `angzarr
   scaffold app --expose` keeps back every aggregate that it does not name. Without a port,
   `expose` opens nothing.

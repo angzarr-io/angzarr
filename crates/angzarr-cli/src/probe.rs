@@ -80,7 +80,10 @@ fn input(args: &Probe, program: &Program, fs: &dyn Fs) -> Result<Input, CliError
     match (&args.command, &args.event) {
         (Some(command), _) => Ok(Input::command(aggregate, command, payload)),
         (None, Some(event)) => Ok(Input::event(aggregate, event, payload)),
-        (None, None) if program.upcasts.is_some() => Ok(Input::event(aggregate, "", payload)),
+        // One that has an entry of its own by mistake too: the probe says where it belongs.
+        (None, None) if program.upcasts.is_some() || program.name.ends_with("-upcaster") => {
+            Ok(Input::event(aggregate, "", payload))
+        }
         (None, None) => Err(CliError::ProbeNoInput {
             component: program.name.clone(),
         }),

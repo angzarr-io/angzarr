@@ -11,8 +11,9 @@
 //! One without is in the program, and
 //! [`Configured::of`](crate::Configured::of) holds the two to each other: a component of
 //! the program that no entry lists is refused ([`HostError::NotListed`]), and an
-//! entry of what is not in it ([`HostError::NotRegistered`]), as the application starts,
-//! for a package may bring it once the store is there.
+//! entry of what is not in it ([`HostError::NotRegistered`]): before anything is started
+//! ([`contained`](crate::contained)), or, where a package may still bring it, as the
+//! application starts.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

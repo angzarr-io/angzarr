@@ -430,7 +430,7 @@ fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
 
 /// An upcaster sidecar is described (decision 14.155), its descriptor the
 /// upcaster arm, of the component whose entry has it, and handed no input: that step is not run, and it passes
-/// the rest.
+/// the rest. One with an entry of its own is told where it belongs, as at a start.
 #[test]
 fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
     let upcasts = |of: &str| {
@@ -459,6 +459,10 @@ fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
     let another = probed(upcasts("agg-wallet"));
     let not_its = "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT";
     assert_eq!(outcomes(&another), expect(2, Some(not_its)));
+    let mut apart = upcasts("agg-table");
+    apart.upcasts = None;
+    let misplaced = "angzarr-embedded-host-upcaster-apart";
+    assert_eq!(outcomes(&probed(apart)), expect(2, Some(misplaced)));
     let probed = probed(upcasts("agg-table"));
     let passed = || Some("passed".to_string());
     assert_eq!(

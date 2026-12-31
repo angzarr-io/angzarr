@@ -103,7 +103,7 @@ use angzarr_embedded::{
 };
 use angzarr_embedded_host::config::{self, InProgram, WithVariables};
 use angzarr_embedded_host::file_system::{Fs, Os};
-use angzarr_embedded_host::{AppBuilder, Configured, Host, in_program};
+use angzarr_embedded_host::{AppBuilder, Configured, Host, contained, in_program};
 /// What the arguments and the answers of [`run`] are made of.
 pub use angzarr_embedded_host::{
     AppError, HostConfig, HostError, Shutdown, TokioSpawn, TokioTime, file_system, os,
@@ -214,7 +214,7 @@ impl Starting {
     /// the alarms that a policy sets go off. Called again, it adds more.
     ///
     /// Its components need not be listed in `angzarr.yaml` (`agg-scheduler: {}` may be), and
-    /// no caller from outside reaches them. One that cannot be taken is what [`Starting::start`] fails with, once
+    /// no caller from outside reaches them: an `expose` there is refused. One that cannot be taken is what [`Starting::start`] fails with, once
     /// the store is open.
     pub fn with_package(
         mut self,
@@ -299,19 +299,18 @@ impl Starting {
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
     /// with a component or a setting is told before a message is taken or a store is opened,
-    /// and a store that cannot be opened as it is; an entry of a component that is nowhere,
-    /// which a package might have brought, once the store is open. Where a variable gave what is wrong, it is
+    /// and an entry of a component that is nowhere before a child is started; but with a
+    /// package, which might bring that, once the store is open. Where a variable gave what is wrong, it is
     /// told by the variable's name, and never with what that held.
     pub async fn start(self) -> Result<App, HostError> {
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
         let fs = files();
         let file = config::File::at(&*fs, self.file.as_deref())?;
-        let (here, components) = match file.lists_components() {
-            // They are registered once those are that run in a child: one may be about
-            // another.
-            true => (InProgram::default(), self.components),
-            false => alone(self.components)?,
+        let registry = registered(self.components)?;
+        let here = match file.lists_components() {
+            true => InProgram::default(),
+            false => in_program(registry.catalog()),
         };
         let read = |here: &InProgram| file.read(&*fs, &self.variables, here);
         let WithVariables {
@@ -320,12 +319,14 @@ impl Starting {
             strange,
         } = read(&here)?;
         warned(&strange);
+        contained(&config, &registry, !self.packages.is_empty())
+            .map_err(|error| origins.told(error))?;
         let ports = Sockets::opened(&config).map_err(|error| origins.told(error))?;
         let sockets = sockets(&self.variables);
         let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
         let host = host.read_from(origins.clone()).spawn_on(Arc::clone(&spawn));
         let host = host.start().await?;
-        let configured = Configured::of(&config, host, components);
+        let configured = Configured::of(&config, host, given(registry));
         let configured = configured.await.map_err(|error| origins.told(error))?;
         let here = InProgram {
             aggregates: Some(configured.aggregates()),
@@ -391,18 +392,24 @@ fn warned(strange: &[String]) {
     }
 }
 
-/// `components`, all that the application has, and what they are.
-fn alone(components: Components) -> Result<(InProgram, Components), HostError> {
-    let mut registry = Registry::new();
-    components(&mut registry).map_err(|refused| HostError::Register {
-        cause: Report::of(&refused),
-    })?;
-    let here = in_program(registry.catalog());
-    let registered = |to: &mut Registry| {
+/// `components`, all that the program holds itself, registered: those that are children come
+/// after them.
+fn registered(components: impl Register) -> Result<Registry, HostError> {
+    let mut registry = Registry::with_more_to_come();
+    match registry.with(components).map(drop) {
+        Ok(()) => Ok(registry),
+        Err(refused) => Err(HostError::Register {
+            cause: Report::of(&refused),
+        }),
+    }
+}
+
+/// What `registry` has, as the first components that another is given.
+fn given(registry: Registry) -> impl Register {
+    |to: &mut Registry| {
         *to = registry;
         Ok(())
-    };
-    Ok((here, Box::new(registered)))
+    }
 }
 
 /// The operating system's files, a relative path the working directory's.

@@ -6,6 +6,9 @@
 # English is the spec's catalog (angzarr_proto::REASONS_EN_US; decision
 # 14.60), never here.
 
+no-launch = `components.{ $component }.{ $setting }` goes with a `launch`, which the entry does not have: say there what starts the component; one that is part of the program needs neither
+upcaster-apart = `components.{ $entry }` launches the upcaster of `{ $component }`: put it under `{ $component }`'s `upcaster:`
+exposed-by-package = `components.{ $component }.expose` opens nothing: no component of that name is the program's own, and what a package brings, such as the scheduler, nobody reaches from outside
 spawn = component "{ $aggregate }": could not start "{ $program }" ({ $kind }: { $ext_err_txt })
 exited-early = component "{ $component }" exited before it reported SERVING (status { $status })
 probe-stopped = the probe of component "{ $component }" was stopped before its { $step } step ended

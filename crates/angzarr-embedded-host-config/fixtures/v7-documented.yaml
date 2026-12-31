@@ -9,8 +9,8 @@ components:                   # each by its own name, as the program registers i
                               # the launched one describes itself
   agg-table:                  # no `launch`: it runs inside this program
     expose: loopback          # reachable through the host's listener from
-                              # this machine; ip from the network; none (the
-                              # default) from nowhere
+                              # this machine; ip from the network; none from
+                              # nowhere. By default ip with `listen`, else none
   policy-table-player: {}     # inside this program too
   agg-player:                 # a program of its own: its whole launch command
     launch: [uv, run, --locked, python, -m, player, agg-player]
@@ -69,13 +69,12 @@ retry:
                               # (0: never), then dead-lettered; waiting
   max_race_runs: 10           # a command that keeps losing its write to
                               # another write to its stream runs this often,
-                              # then is dead-lettered (0: never again, the
-                              # conflict back to the caller, retryable, not
-                              # dead-lettered); waiting
+                              # the first included, then is given up (a
+                              # policy's dead-lettered); at least 1; waiting
   initial_backoff_ms: 100     # this long first,
   multiplier: 2.0             # this many times longer each retry,
   max_backoff_ms: 5000        # at most this long,
-  jitter: 0.2                 # less up to this fraction of it at random
+  jitter: 0.2                 # more or less up to this fraction of it at random
   suspend_after: 128          # an event handler stopped for good on this many
                               # streams is suspended until an operator resumes
                               # it (at least 1)

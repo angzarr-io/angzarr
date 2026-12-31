@@ -23,26 +23,30 @@ async fn read(path: &Path) -> Result<HostConfig, HostError> {
     crate::config::read_on(&*crate::counted::current(), crate::disk::given(), path).await
 }
 
-/// `register` is called with the remote aggregates already registered, and
-/// what it registers is the kernel's too.
+/// Why: a component that is in the program and launched too would answer twice for one
+/// name. The program's own are registered first and the children after them, and the second
+/// of a name is refused; what is not refused is the kernel's registry.
 #[tokio::test(flavor = "multi_thread")]
-async fn register_is_called_for_the_in_process_aggregates() {
+async fn what_is_both_in_the_program_and_launched_is_refused() {
     let mut config = player_config();
     config.store.in_memory = true;
-    let app = run_config(&config, |registry: &mut Registry| {
-        assert_eq!(
-            registry
-                .command_handler("player", NoHandler, fixtures::descriptor("player"))
-                .err(),
-            Some(Misconfigured::DuplicateComponent {
-                component: "player".to_string(),
-            }),
-            "the remote aggregate is registered before register runs"
-        );
+    let twice = |registry: &mut Registry| {
+        assert_eq!(registry.catalog().aggregates().count(), 0);
+        let descriptor = fixtures::descriptor("player");
+        registry.command_handler("player", NoHandler, descriptor)?;
         Ok(())
-    })
-    .await
-    .unwrap();
+    };
+    let refused = run_config(&config, twice).await.err();
+    let duplicate = Misconfigured::DuplicateComponent {
+        component: "player".to_string(),
+    };
+    assert_eq!(
+        refused,
+        Some(HostError::Register {
+            cause: Report::of(&duplicate),
+        })
+    );
+    let app = run_config(&config, nothing).await.unwrap();
     assert_eq!(
         app.registry().catalog().aggregates().collect::<Vec<_>>(),
         ["player"],
@@ -572,6 +576,46 @@ mod listing {
             };
             assert_eq!(started.err(), (!brought).then_some(missing));
         }
+    }
+
+    /// Why: what is wrong with the list is known before a child is started or a store is
+    /// opened, once the program has registered what it contains. With a package that is
+    /// still to come an entry may be its, but an `expose` does nothing on that either.
+    #[test]
+    fn what_the_program_contains_is_held_to_the_list_before_anything_starts() {
+        let mut registry = Registry::new();
+        let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+        registry
+            .command_handler("left", meeting, descriptor("left"))
+            .unwrap();
+        let exposed = |(name, mut entry): Entry| {
+            entry.expose = Some(Expose::Ip);
+            (name, entry)
+        };
+        let child = crate::fake_child::aggregate("right", "right", mode::SERVE);
+        let left = || in_program("left");
+        let nowhere = HostError::NotRegistered {
+            aggregate: "reactor-typo".to_string(),
+        };
+        let unreached = HostError::ExposedByPackage {
+            aggregate: "agg-scheduler".to_string(),
+        };
+        let typo = in_program("reactor-typo");
+        let brought = in_program("agg-scheduler");
+        for (components, with_packages, told) in [
+            (vec![exposed(left()), child], false, None),
+            (vec![left(), typo.clone()], false, Some(nowhere)),
+            (vec![left(), typo], true, None),
+            (vec![left(), brought.clone()], true, None),
+            (vec![left(), exposed(brought)], true, Some(unreached)),
+        ] {
+            let config = crate::fake_child::config(components);
+            let held = crate::contained(&config, &registry, with_packages);
+            assert_eq!(held.err(), told);
+        }
+        let none = crate::fake_child::config(vec![]);
+        let unlisted = crate::contained(&none, &registry, true).err();
+        assert!(matches!(unlisted, Some(HostError::NotListed { .. })));
     }
 
     /// A reactor registered in process is what an entry of its name lists.

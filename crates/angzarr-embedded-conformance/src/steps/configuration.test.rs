@@ -260,7 +260,7 @@ fn is_told_twice(folder: &std::path::Path) {
     launch.push(group);
     launch.extend(component.launch.take().expect("its launch"));
     component.launch = Some(launch);
-    component.inherit_env = true;
+    component.inherit_env = Some(true);
     let mut config = HostConfig {
         components,
         ..HostConfig::default()

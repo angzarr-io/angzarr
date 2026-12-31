@@ -375,6 +375,9 @@ pub struct Catalog {
     ingesters: IngesterSends,
     /// The calls of business logic that are open.
     open_calls: OpenCalls,
+    /// The upcasters given before their aggregates, by aggregate, where those may still come
+    /// ([`Registry::with_more_to_come`](super::Registry::with_more_to_come)).
+    upcasters_ahead: Option<BTreeMap<String, Upcaster>>,
 }
 
 /// A reader listed here: its name and its kind.
@@ -473,6 +476,18 @@ impl Catalog {
         })
     }
 
+    /// Has the upcasters of aggregates that are still to come wait for them.
+    pub(crate) fn more_to_come(&mut self) {
+        self.upcasters_ahead = Some(BTreeMap::new());
+    }
+
+    /// Gives them their aggregates' payloads, refused as [`Catalog::upcast_with`] refuses.
+    pub(crate) fn all_came(&mut self) -> Result<(), Misconfigured> {
+        let ahead = self.upcasters_ahead.take().unwrap_or_default();
+        let mut ahead = ahead.into_iter();
+        ahead.try_for_each(|(aggregate, upcaster)| self.upcast_with(&aggregate, upcaster))
+    }
+
     /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
     /// by its rules as registered (decision 14.155); refused for an
     /// aggregate not listed here, and for the first problem 14.155 finds in
@@ -482,7 +497,13 @@ impl Catalog {
         aggregate: &str,
         upcaster: Upcaster,
     ) -> Result<(), Misconfigured> {
-        in_process(self.listed_mut(aggregate)?, upcaster)
+        match (&mut self.upcasters_ahead, self.aggregates.get(aggregate)) {
+            (Some(ahead), None) => {
+                ahead.insert(aggregate.to_string(), upcaster);
+                Ok(())
+            }
+            _ => in_process(self.listed_mut(aggregate)?, upcaster),
+        }
     }
 
     /// Upcast the payloads of `of`, an aggregate or a reader listed here, through

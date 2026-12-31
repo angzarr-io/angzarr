@@ -301,7 +301,7 @@ pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> Entry {
     let env = [(MODE_ENV, mode), (NAME_ENV, name), (AGGREGATE_ENV, owns)];
     let entry = ComponentConfig {
         launch: Some(launch()),
-        inherit_env: false,
+        inherit_env: Some(false),
         ..ComponentConfig::default()
     };
     with((name.to_string(), entry), &env)

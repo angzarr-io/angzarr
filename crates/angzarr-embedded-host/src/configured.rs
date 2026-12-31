@@ -12,7 +12,8 @@ use coded_diagnostic::Report;
 
 use crate::app::{App, AppBuilder};
 use crate::config::{
-    exposure, on_retryable, snapshot_policy, Expose, HostConfig, InProgram, SnapshotsConfig,
+    exposure, on_retryable, snapshot_policy, ComponentConfig, Expose, HostConfig, InProgram,
+    SnapshotsConfig,
 };
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
@@ -37,13 +38,14 @@ impl Configured {
     /// The parts of the application `config` describes, held to it, from
     /// `host`, started of `config` ([`Host::launcher`]),
     /// and `components`, the in-process ones (a
-    /// registration it refuses is [`HostError::Register`]): the host's
-    /// remote components registered by kind, then the in-process ones, then the upcasters
+    /// registration it refuses is [`HostError::Register`]): the in-process
+    /// ones registered, then the host's remote ones by kind, then the upcasters
     /// that were launched. One in process that `config` does not list is
     /// [`HostError::NotListed`], but for a reactor, and an `expose` on what is no aggregate
     /// [`HostError::NotExposable`]; an entry of what is not there is told
     /// as the application starts ([`HostError::NotRegistered`]), for a package may bring it
-    /// until then ([`Configured::registry`]). The kernel's settings are the config's
+    /// until then ([`Configured::registry`]); [`contained`] tells what can be known before
+    /// `host` is started. The kernel's settings are the config's
     /// (`retry` and `store.snapshots`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn of(
@@ -130,6 +132,37 @@ pub fn in_program(catalog: &Catalog) -> InProgram {
     }
 }
 
+/// Holds `registry`, what an application's program has registered itself, to `config`, before
+/// a child is started or a store opened ([`HostError::NotListed`],
+/// [`HostError::NotExposable`]). An entry without a `launch` that names nothing in it is
+/// refused ([`HostError::NotRegistered`]), unless packages are still to come, `with_packages`:
+/// it may be one's then, but not with an `expose`, which would open nothing
+/// ([`HostError::ExposedByPackage`]).
+pub fn contained(
+    config: &HostConfig,
+    registry: &Registry,
+    with_packages: bool,
+) -> Result<(), HostError> {
+    held(config, registry)?;
+    let mut elsewhere = (config.components.iter())
+        .filter(|(name, entry)| entry.launch.is_none() && registry.kind_of(name).is_none());
+    let wrong = elsewhere.find(|(_, entry)| !with_packages || exposes(entry));
+    match wrong {
+        Some((name, _)) if with_packages => Err(HostError::ExposedByPackage {
+            aggregate: name.clone(),
+        }),
+        Some((name, _)) => Err(HostError::NotRegistered {
+            aggregate: name.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether `entry` says that its component is reached from outside.
+fn exposes(entry: &ComponentConfig) -> bool {
+    entry.expose.unwrap_or_default() != Expose::None
+}
+
 /// Refuses the first component of `registry` that `config` does not list
 /// ([`HostError::NotListed`]), but for a reactor, and an `expose` on what `registry` has as
 /// no aggregate ([`HostError::NotExposable`]).
@@ -143,7 +176,7 @@ fn held(config: &HostConfig, registry: &Registry) -> Result<(), HostError> {
         return Err(HostError::NotListed { aggregate, kind });
     }
     let exposed = (config.components.iter())
-        .filter(|(_, entry)| entry.expose.unwrap_or_default() != Expose::None)
+        .filter(|(_, entry)| exposes(entry))
         .filter_map(|(name, _)| Some((name, registry.kind_of(name)?)));
     let mut wrong = exposed.filter(|(_, kind)| *kind != ComponentKind::Aggregate);
     match wrong.next() {
@@ -161,19 +194,20 @@ async fn stopped(host: Host, error: HostError) -> HostError {
     error
 }
 
-/// The registry of `config`'s application: `host`'s remote components and
-/// `components`, held to the config.
+/// The registry of `config`'s application: `components` and `host`'s remote components,
+/// held to the config.
 fn registered(
     config: &HostConfig,
     host: &Host,
     components: impl Register,
 ) -> Result<Registry, HostError> {
-    let mut registry = Registry::new();
+    let mut registry = Registry::with_more_to_come();
     let refused = |e: Misconfigured| HostError::Register {
         cause: Report::of(&e),
     };
-    host.register_components(&mut registry).map_err(refused)?;
     registry.with(components).map_err(refused)?;
+    host.register_components(&mut registry).map_err(refused)?;
+    registry.complete().map_err(refused)?;
     host.register_upcasters(&mut registry).map_err(refused)?;
     held(config, &registry)?;
     Ok(registry)

@@ -72,6 +72,7 @@ chain-gap = { $kind } migrations: no step from version { $from } to { $to }
 ## (string, u16, mapping, null, ...) or the text that was read.
 
 decode-type = `{ $key_path }`: expected a { $expected }, found a { $found }
+decode-no-list = `{ $key_path }`: expected a { $expected }, that is a list, such as [uv, run, player], found a { $found }
 decode-scalar = `{ $key_path }`: { $expected ->
     [u8-from-1] { $found } is too small, the number must be at least 1
     [u16-from-1] { $found } is too small, the number must be at least 1

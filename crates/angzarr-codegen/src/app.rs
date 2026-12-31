@@ -38,7 +38,7 @@ use std::fmt;
 use std::path::Path;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
-use angzarr_embedded_host_config::{Expose, FILE_NAME, HostConfig, KEY};
+use angzarr_embedded_host_config::{ComponentConfig, Expose, FILE_NAME, HostConfig, KEY};
 use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
@@ -449,9 +449,10 @@ fn in_this_process<'a>(
 
 /// What [`lint_app`] finds wrong with a host config against the protos,
 /// each under the spec key a runtime's host answers for the same condition
-/// at start (decision 14.157; reason-keys.md section 10), but the launch
-/// lint, which keeps this crate's code. An entry of a name that the protos lack is none:
-/// it may be a package's (`agg-scheduler`), or one that is written by hand. A `kind`
+/// at start (decision 14.157; reason-keys.md section 10), but those of what an entry says
+/// without use, which keep this crate's codes. An entry of a name that the protos lack is
+/// none: it may be a package's, or one that is written by hand
+/// ([`Warning::Undeclared`]). A `kind`
 /// is a `ComponentKind`'s
 /// name (`COMPONENT_KIND_POLICY`) where the lint names it as its
 /// `component_kind`.
@@ -471,6 +472,15 @@ pub enum AppLint {
     /// A `launch` with no program, a component's or, as `<component>-upcaster`, its
     /// upcaster's.
     EmptyLaunch { name: String },
+    /// An entry with `setting` (`dir`, `env` or `inherit_env`), which goes with a `launch`,
+    /// and without one.
+    NoLaunch { name: String, setting: &'static str },
+    /// An entry that launches an upcaster, by its name (`<component>-upcaster`), beside the
+    /// component's own and not in it.
+    UpcasterApart { name: String, component: String },
+    /// The scheduler's entry with an `expose` that is not `none`: it is a package's, and
+    /// nobody reaches it from outside.
+    ExposedByPackage { name: String },
 }
 
 /// Its code and args (decision 14.37), like every error here.
@@ -488,6 +498,9 @@ impl Diagnostic for AppLint {
             AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
             AppLint::NotExposable { .. } => K::ExposedNotAggregate,
             AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
+            AppLint::NoLaunch { .. } => return code!("app-no-launch"),
+            AppLint::UpcasterApart { .. } => return code!("app-upcaster-apart"),
+            AppLint::ExposedByPackage { .. } => return code!("app-exposed-by-package"),
         };
         key.as_str_name()
     }
@@ -511,7 +524,14 @@ impl Diagnostic for AppLint {
             AppLint::PolicySourceAbsent { policy, aggregate } => {
                 named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
             }
-            AppLint::EmptyLaunch { name } => texts![name],
+            AppLint::EmptyLaunch { name } | AppLint::ExposedByPackage { name } => texts![name],
+            AppLint::NoLaunch { name, setting } => {
+                vec![
+                    ("name", name.as_str().into()),
+                    ("setting", (*setting).into()),
+                ]
+            }
+            AppLint::UpcasterApart { name, component } => texts![name, component],
         }
     }
 }
@@ -533,6 +553,15 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             kind: text("component_kind"),
         }),
         Box::new(AppLint::EmptyLaunch { name: text("name") }),
+        Box::new(AppLint::NoLaunch {
+            name: text("name"),
+            setting: "setting",
+        }),
+        Box::new(AppLint::UpcasterApart {
+            name: text("name"),
+            component: text("component"),
+        }),
+        Box::new(AppLint::ExposedByPackage { name: text("name") }),
     ]
 }
 
@@ -556,10 +585,49 @@ pub fn lint_app(
     files: &[&str],
 ) -> Result<Linted, CodegenError> {
     let components = model::components(descriptor_set, files)?;
+    let config = read(path, config)?;
+    let mut warnings = crate::warnings::warnings(descriptor_set, files)?;
+    warnings.extend(undeclared(&config, &components));
     Ok(Linted {
-        warnings: crate::warnings::warnings(descriptor_set, files)?,
-        lints: lint(&read(path, config)?, &components),
+        warnings,
+        lints: lint(&config, &components),
     })
+}
+
+/// The scheduler's component, which its package brings.
+const SCHEDULER: &str = "agg-scheduler";
+
+/// A warning of each entry of `config` that names none of `components`, but for the
+/// scheduler's, and for an upcaster's, which is a lint.
+fn undeclared(config: &HostConfig, components: &[Component]) -> Vec<Warning> {
+    let known =
+        |name: &str| name == SCHEDULER || components.iter().any(|c| c.component_name == name);
+    let entries = config.components.iter();
+    let unknown = entries
+        .filter(|(name, entry)| !known(name) && upcaster_apart(name, entry, components).is_none());
+    let warning = |(name, _): &(String, ComponentConfig)| Warning::Undeclared {
+        component: name.clone(),
+    };
+    unknown.map(warning).collect()
+}
+
+/// The component of `components` whose upcaster the entry `name` launches, going by its
+/// name: that of the component, or of its aggregate, with `-upcaster`.
+fn upcaster_apart<'a>(
+    name: &str,
+    entry: &ComponentConfig,
+    components: &'a [Component],
+) -> Option<&'a str> {
+    entry.launch.as_ref()?;
+    if components.iter().any(|c| c.component_name == name) {
+        return None;
+    }
+    let of = name.strip_suffix("-upcaster")?;
+    let owns = |c: &&Component| c.kind == ComponentKind::Aggregate && c.aggregate == of;
+    let mut all = components.iter();
+    let its = all.find(|c| c.component_name == of);
+    let its = its.or_else(|| components.iter().find(owns))?;
+    Some(&its.component_name)
 }
 
 // ------------------------------------------------------------ the config
@@ -604,6 +672,24 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
     let empty = config.programs().into_iter();
     let empty = empty.filter(|program| program.launch.command.is_empty());
     lints.extend(empty.map(|program| AppLint::EmptyLaunch { name: program.name }));
+    let nothing = config.without_launch();
+    lints.extend(nothing.map(|(name, setting)| AppLint::NoLaunch {
+        name: name.to_string(),
+        setting,
+    }));
+    let apart = |(name, entry): &(String, ComponentConfig)| {
+        Some(AppLint::UpcasterApart {
+            name: name.clone(),
+            component: upcaster_apart(name, entry, components)?.to_string(),
+        })
+    };
+    lints.extend(config.components.iter().filter_map(apart));
+    let scheduler = config.component(SCHEDULER).and_then(|entry| entry.expose);
+    if scheduler.unwrap_or_default() != Expose::None {
+        lints.push(AppLint::ExposedByPackage {
+            name: SCHEDULER.to_string(),
+        });
+    }
     // As at a start: a reactor may go unlisted. The file has no word for an ingester.
     let needless = [ComponentKind::Reactor, ComponentKind::Ingester];
     let needed = application(components)

@@ -307,7 +307,7 @@ async fn upcast_through(
 /// answers here: a stored older shape as the current one, its sequence and
 /// meta kept; a failing rule the upcaster's bug, INTERNAL under its own
 /// code, so the reader stops rather than skip the event; and an upcaster
-/// that cannot be reached (here a sidecar never described) UNAVAILABLE under
+/// that cannot be reached (here one of another component, whose description is refused) UNAVAILABLE under
 /// the spec's key, to retry, never the stored shape in its place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
@@ -362,14 +362,22 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     assert_eq!(refused.args["sequence"], "5");
     app.shutdown(std::time::Duration::ZERO).await;
 
-    let app = upcast_through(|registry: &mut Registry| {
-        let sidecar = Upcaster::new("player-upcaster", "player");
-        registry.upcast_sidecar("player", "player-upcaster", sidecar)?;
-        Ok(())
-    })
-    .await;
+    use crate::fake_child::{kind, with, KIND_ENV};
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let (_, others) = with(
+        aggregate("order", "order", mode::SERVE),
+        &[(KIND_ENV, kind::UPCASTER)],
+    );
+    config.components[0].1.upcaster = Some(crate::config::Launch {
+        command: others.launch.expect("its launch"),
+        dir: None,
+        env: others.env,
+        inherit_env: false,
+    });
+    let app = run_config(&config, nothing).await.expect("the app runs");
     let refused = app.upcast_pages("player", pages).await;
-    let refused = refused.expect_err("never described");
+    let refused = refused.expect_err("it is another component's");
     assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
     assert_eq!(refused.args["aggregate"], "player");
     app.shutdown(std::time::Duration::ZERO).await;

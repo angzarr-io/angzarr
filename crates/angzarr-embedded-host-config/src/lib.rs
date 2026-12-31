@@ -221,6 +221,21 @@ impl HostConfig {
         Some(entry)
     }
 
+    /// Each entry without a `launch` that says what goes with one, by its name, and the
+    /// first such key of it: that does nothing.
+    pub fn without_launch(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        let entries = self.components.iter();
+        entries.filter_map(|(name, entry)| {
+            let said = [
+                ("dir", entry.dir.is_some()),
+                ("env", !entry.env.is_empty()),
+                ("inherit_env", entry.inherit_env.is_some()),
+            ];
+            let (key, _) = said.into_iter().find(|(_, said)| *said)?;
+            entry.launch.is_none().then_some((name.as_str(), key))
+        })
+    }
+
     /// Every program that it has launched, a component's before its upcaster's.
     pub fn programs(&self) -> Vec<Program> {
         let of = |(name, entry): &(String, ComponentConfig)| {
@@ -231,7 +246,7 @@ impl HostConfig {
                     command,
                     dir: entry.dir.clone(),
                     env: entry.env.clone(),
-                    inherit_env: entry.inherit_env,
+                    inherit_env: entry.inherit_env.unwrap_or(inherits()),
                 },
             });
             let upcaster = entry.upcaster.clone().map(|launch| Program {
@@ -429,7 +444,7 @@ pub struct AggregateSnapshots {
 
 /// One component's entry, whose key is the component's own name: the one it is registered
 /// by, or describes itself by. Every key has a default, so an entry may be `{}`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ComponentConfig {
     /// The whole command that starts it as a child, program first; without one it runs
@@ -437,17 +452,22 @@ pub struct ComponentConfig {
     /// relative path is taken from the config file's folder by a host that
     /// reads the file, from the working directory in a config parsed from
     /// text ([`HostConfig::in_folder`]); its arguments pass as they are.
+    #[serde(deserialize_with = "said")]
     pub launch: Option<Vec<String>>,
-    /// The child's `dir` ([`Launch::dir`]).
+    /// The child's `dir` ([`Launch::dir`]). It, `env` and `inherit_env` go with a `launch`:
+    /// a host refuses an entry that has one of them and no `launch`.
+    #[serde(deserialize_with = "said")]
     pub dir: Option<PathBuf>,
     /// The child's `env` ([`Launch::env`]).
     pub env: BTreeMap<String, String>,
-    /// The child's `inherit_env` ([`Launch::inherit_env`]).
-    pub inherit_env: bool,
+    /// The child's `inherit_env` ([`Launch::inherit_env`]), true when unsaid.
+    #[serde(deserialize_with = "said")]
+    pub inherit_env: Option<bool>,
     /// The program that brings the component's old events, and the commands and facts sent
     /// to it, to their present form (decision 14.39), a child beside the component wherever
     /// that runs. An upcaster that is compiled in is registered beside its aggregate and
     /// stands nowhere here.
+    #[serde(deserialize_with = "said")]
     pub upcaster: Option<Launch>,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
@@ -455,20 +475,15 @@ pub struct ComponentConfig {
     /// this machine only (`loopback`) or the network (`ip`). Unsaid, it is as far as
     /// [`HostConfig::listen`] is reached, whose address is then the one choice; and
     /// without that, nobody. Only an aggregate may be exposed.
+    #[serde(deserialize_with = "said")]
     pub expose: Option<Expose>,
 }
 
-impl Default for ComponentConfig {
-    fn default() -> Self {
-        ComponentConfig {
-            launch: None,
-            dir: None,
-            env: BTreeMap::new(),
-            inherit_env: inherits(),
-            upcaster: None,
-            expose: None,
-        }
-    }
+/// A key that is there, and so says something: one with nothing after it is refused.
+fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 /// How a program of its own is launched: an upcaster's entry, and what a component's comes

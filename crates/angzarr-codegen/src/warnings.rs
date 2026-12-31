@@ -19,6 +19,10 @@ pub enum Warning {
     /// ANZ102: a handler follows an event whose aggregate is generated
     /// elsewhere (C-0516; component-options.md section 4).
     EventElsewhere { handler: String, event: String },
+    /// An entry of angzarr.yaml whose name no proto of the application declares
+    /// ([`crate::lint_app`]; a warning, since a package may bring it, or a hand-written
+    /// component have it).
+    Undeclared { component: String },
     /// ANZ103: an aggregate that takes nothing (C-0517).
     Idle { component: String },
     /// A command with no Refuses: it is never refused, so it may
@@ -50,6 +54,7 @@ impl Diagnostic for Warning {
     fn code(&self) -> &'static str {
         match self {
             Warning::EventElsewhere { .. } => code!("event-elsewhere"),
+            Warning::Undeclared { .. } => code!("undeclared-component"),
             Warning::Idle { .. } => code!("idle-component"),
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
@@ -62,7 +67,9 @@ impl Diagnostic for Warning {
         match self {
             Warning::EventElsewhere { handler, event } => texts![handler, event],
             Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
-            Warning::Idle { component } | Warning::PythonStateless { component } => {
+            Warning::Undeclared { component }
+            | Warning::Idle { component }
+            | Warning::PythonStateless { component } => {
                 texts![component]
             }
             Warning::NeverRefused { command } => texts![command],
@@ -280,6 +287,9 @@ pub(crate) fn samples() -> Vec<Warning> {
         Warning::EventElsewhere {
             handler: text("handler"),
             event: text("event"),
+        },
+        Warning::Undeclared {
+            component: text("component"),
         },
         Warning::Idle {
             component: text("component"),

@@ -337,6 +337,7 @@ fn failed_at(refused: &HostError) -> Step {
         HostError::Describe { .. }
         | HostError::DescribeUnreached { .. }
         | HostError::ProbeStopped { .. }
+        | HostError::UpcasterApart { .. }
         | HostError::Descriptor { .. } => Step::Describe,
         _ => Step::Launch,
     }

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_app::{SqliteTables, Work, in_memory, on_file};
+use angzarr_app::{HostError, SqliteTables, Work, in_memory, on_file};
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_wallet::DefaultWallet;
 use angzarr_build_buyin_app::domain::WalletClient;
@@ -157,6 +157,38 @@ async fn a_package_s_components_need_not_be_listed_and_may_be() {
         app.stop().await.unwrap();
         std::fs::remove_file(folder.join("angzarr.db")).unwrap();
     }
+}
+
+/// Why: `agg-scheduler: {}` without the package that brings it, and a misspelt name, are told
+/// before the database is made; and so is an `expose` on what a package brings, which
+/// nobody reaches from outside.
+#[tokio::test]
+async fn an_entry_that_names_nothing_is_told_before_the_database_is_made() {
+    let told = async |entry: &str, package: bool| {
+        let folder = TestDir::new("angzarr-app-package");
+        let file = folder.join("angzarr.yaml");
+        std::fs::write(&file, format!("{LISTED}  {entry}\n")).unwrap();
+        let app = on_file(&file).with(others);
+        let app = match package {
+            true => app.with_package(wallets),
+            false => app,
+        };
+        let told = app.start().await.err().expect("it does not start");
+        assert!(!folder.join("angzarr.db").exists(), "{told}");
+        told
+    };
+    let nowhere = |name: &str| HostError::NotRegistered {
+        aggregate: name.to_string(),
+    };
+    assert_eq!(told("wallet: {}", false).await, nowhere("wallet"));
+    assert_eq!(
+        told("reactor-typo: {}", false).await,
+        nowhere("reactor-typo")
+    );
+    let exposed = HostError::ExposedByPackage {
+        aggregate: "wallet".to_string(),
+    };
+    assert_eq!(told("wallet: {expose: ip}", true).await, exposed);
 }
 
 /// Why: a package that does not fit is a slip in `main` as a component is, and is told by

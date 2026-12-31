@@ -1042,11 +1042,11 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         std::env::var_os("PATH").is_some(),
         "the test process has a PATH"
     );
-    let entry = "components: {player: {}}\n";
+    let entry = "components: {player: {launch: [p]}}\n";
     let by_default = crate::config::parse(&crate::config::stamped(entry), "angzarr.yaml")
         .expect("the entry reads")
-        .components[0]
-        .1
+        .programs()[0]
+        .launch
         .inherit_env;
     let cases = [
         ("by default", by_default, false, true),
@@ -1061,7 +1061,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         }
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut child = with(player(mode::SERVE), &env);
-        child.1.inherit_env = inherit_env;
+        child.1.inherit_env = Some(inherit_env);
         let host = started(vec![child]);
         host.shutdown_blocking();
         let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
@@ -1085,7 +1085,7 @@ fn a_child_does_not_inherit_the_variables_that_the_config_was_read_from() {
         }
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut child = with(player(mode::SERVE), &env);
-        child.1.inherit_env = true;
+        child.1.inherit_env = Some(true);
         let given = |variable: &str| Given {
             key: "store.path".to_string(),
             variable: variable.to_string(),

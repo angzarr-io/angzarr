@@ -678,6 +678,50 @@ fn a_launched_ingester_is_refused() {
     );
 }
 
+/// Why: an upcaster stands in its component's entry. One with an entry of its own would be
+/// refused as a component of no kind, which says neither what is wrong nor what to write.
+#[test]
+fn an_upcaster_with_an_entry_of_its_own_is_told_where_it_belongs() {
+    let upcaster = aggregate("order-upcaster", "agg-order-upcaster", mode::SERVE);
+    let env = [
+        (KIND_ENV, kind::UPCASTER),
+        (crate::fake_child::NAME_ENV, "agg-order"),
+    ];
+    let upcaster = with(upcaster, &env);
+    let refused = Host::start_blocking(config(vec![upcaster])).err().unwrap();
+    assert_eq!(
+        refused,
+        HostError::UpcasterApart {
+            aggregate: "agg-order-upcaster".to_string(),
+            component: "agg-order".to_string(),
+        }
+    );
+    let told = format!("{refused:?}");
+    assert!(told.contains("`components.agg-order-upcaster`"), "{told}");
+    assert!(told.contains("under `agg-order`'s `upcaster:`"), "{told}");
+}
+
+/// Why: whoever says where a program starts, and not which, has forgotten the `launch`: the
+/// component would be looked for in the application's own program, and what he wrote would
+/// do nothing. It is told before any child starts.
+#[test]
+fn what_goes_with_a_launch_is_refused_without_one() {
+    let (name, mut entry) = crate::fake_child::in_program("agg-order");
+    entry.dir = Some("order".into());
+    let refused = Host::start_blocking(config(vec![(name, entry)])).err();
+    let refused = refused.expect("nothing is launched there");
+    assert_eq!(
+        refused,
+        HostError::NoLaunch {
+            aggregate: "agg-order".to_string(),
+            setting: "dir",
+        }
+    );
+    let told = format!("{refused:?}");
+    assert!(told.contains("`components.agg-order.dir`"), "{told}");
+    assert!(told.contains("`launch`"), "{told}");
+}
+
 /// A policy or projector child that names no input aggregate is refused at
 /// start by the kernel's validation of its descriptor, under the spec's key
 /// (C-0747; decision 14.55): there is no wildcard aggregate.

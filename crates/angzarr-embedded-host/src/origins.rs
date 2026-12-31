@@ -165,9 +165,13 @@ fn about(error: &HostError) -> About<'_> {
     let with = |made_of, about| About { made_of, ..about };
     use HostError as E;
     match error {
-        E::NotExposable { aggregate, .. } => of(aggregate, &["expose"]),
+        E::NotExposable { aggregate, .. } | E::ExposedByPackage { aggregate } => {
+            of(aggregate, &["expose"])
+        }
         // An upcaster has an entry as soon as one variable of it is set.
-        E::EmptyLaunch { aggregate } => runs(aggregate, &[]),
+        E::EmptyLaunch { aggregate }
+        | E::NoLaunch { aggregate, .. }
+        | E::UpcasterApart { aggregate, .. } => runs(aggregate, &[]),
         E::Spawn { aggregate, .. } => with(
             &[("program", "launch")],
             runs(aggregate, &["supervision.socket_dir"]),

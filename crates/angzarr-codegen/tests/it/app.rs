@@ -15,7 +15,7 @@ use crate::common;
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
     AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile,
-    UseError, app, in_process_components, launched_components, lint_app,
+    UseError, Warning, app, in_process_components, launched_components, lint_app,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
@@ -889,8 +889,8 @@ fn unlisted(component: &str, kind: &str) -> AppLint {
 }
 
 /// Why: a component left out of the config, of whatever kind, is refused when the
-/// application starts; its author is told before. A name that the protos lack is not told
-/// of: it may be a package's or a hand-written component's, as `agg-scheduler` is.
+/// application starts; its author is told before. A name that the protos lack is no lint: it
+/// may be a package's or a hand-written component's, as `agg-scheduler` is.
 #[test]
 fn lint_app_flags_every_unlisted_component_and_takes_a_name_that_the_protos_lack() {
     let config = "schema_version: 7\
@@ -906,6 +906,74 @@ fn lint_app_flags_every_unlisted_component_and_takes_a_name_that_the_protos_lack
             unlisted("policy-player-table", "POLICY"),
         ]
     );
+}
+
+/// Why: a name that no proto declares may be a slip, which the start tells late where a
+/// package may bring it; and it may be right, so it is a warning. The scheduler is known.
+#[test]
+fn lint_app_warns_of_a_name_that_no_proto_declares() {
+    let set = descriptors(BLACKJACK);
+    let config = "schema_version: 7\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  player: {}\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\
+                  \n  agg-scheduler: {}\
+                  \n  reactor-typo: {}\
+                  \n";
+    let found = lint_app("angzarr.yaml", config, &set, TABLE_AND_PLAYER).unwrap();
+    assert_eq!(found.lints, []);
+    let of_the_protos = angzarr_codegen::warnings(&set, TABLE_AND_PLAYER).unwrap();
+    let told: Vec<_> = (found.warnings.into_iter())
+        .filter(|one| !of_the_protos.contains(one))
+        .collect();
+    let undeclared = Warning::Undeclared {
+        component: "reactor-typo".to_string(),
+    };
+    assert_eq!(told, [undeclared]);
+}
+
+/// Why: each of these does nothing in the application, or stops its start, and its author
+/// is told before: an upcaster beside its component and not in it, what goes with a
+/// `launch` where there is none, and an `expose` on the scheduler, which only the
+/// application's own components reach.
+#[test]
+fn lint_app_flags_an_entry_that_can_do_nothing() {
+    let listed = "schema_version: 7\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  player: {}\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\n";
+    let name = |name: &str| name.to_string();
+    for (entry, lint) in [
+        (
+            "table-upcaster: {launch: [./upcaster]}",
+            AppLint::UpcasterApart {
+                name: name("table-upcaster"),
+                component: name("table"),
+            },
+        ),
+        (
+            "by-hand: {inherit_env: true}",
+            AppLint::NoLaunch {
+                name: name("by-hand"),
+                setting: "inherit_env",
+            },
+        ),
+        (
+            "agg-scheduler: {expose: loopback}",
+            AppLint::ExposedByPackage {
+                name: name("agg-scheduler"),
+            },
+        ),
+    ] {
+        assert_eq!(
+            lints(&format!("{listed}  {entry}\n"), TABLE_AND_PLAYER),
+            [lint]
+        );
+    }
 }
 
 /// Why: a policy that is given once more under a name of its own (`with_name`) needs an

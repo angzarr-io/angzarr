@@ -78,7 +78,7 @@ fn a_current_file_loads() {
         launch: Some(python("agg-player")),
         dir: Some(PathBuf::from("aggregates/player")),
         env: BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]),
-        inherit_env: false,
+        inherit_env: Some(false),
         upcaster: Some(Launch {
             command: python("agg-player-upcaster"),
             dir: Some(PathBuf::from("aggregates/player")),
@@ -385,6 +385,41 @@ fn an_upcaster_without_a_launch_is_a_program_of_no_command() {
     assert_eq!(upcaster.launch.command, [""; 0]);
 }
 
+/// Why: `upcaster:` with nothing after it is somebody who has not finished, or a list below
+/// it that is indented wrongly. Read as none, it would leave old events without what brings
+/// them to their present form, and `launch:` would have the component looked for in the
+/// program, in silence.
+#[test]
+fn a_key_with_nothing_after_it_is_refused_by_its_name() {
+    for key in ["launch", "dir", "upcaster", "expose"] {
+        let body = format!("components:\n  agg-player:\n    {key}:\n");
+        let (_, path) = refused_at(&body);
+        assert_eq!(path, format!("components.agg-player.{key}"));
+    }
+}
+
+/// Why: `dir`, `env` and `inherit_env` say how a program is started, so beside no `launch`
+/// they do nothing: whoever wrote them has forgotten it, or means the upcaster's.
+#[test]
+fn what_goes_with_a_launch_is_found_where_there_is_none() {
+    for (says, key) in [
+        ("dir: x", Some("dir")),
+        ("env: {A: b}", Some("env")),
+        ("inherit_env: true", Some("inherit_env")),
+        ("inherit_env: false", Some("inherit_env")),
+        ("dir: x, launch: [p]", None),
+        ("upcaster: {launch: [p], dir: x}", None),
+        ("expose: ip", None),
+    ] {
+        let config = read(&format!("components:\n  a: {{}}\n  b: {{{says}}}\n")).unwrap();
+        assert_eq!(
+            config.without_launch().next(),
+            key.map(|key| ("b", key)),
+            "{says}"
+        );
+    }
+}
+
 /// Why: a source's policies run in the order that they are listed in, so an entry must not
 /// be moved by its name.
 #[test]
@@ -601,10 +636,14 @@ fn a_component_entry_has_no_scaffold() {
 /// type is refused at its key path.
 #[test]
 fn a_components_inherit_env_is_true_unless_set() {
-    let entry = "components:\n  player:\n    dir: x\n";
-    assert_eq!(read(entry).map(|c| c.components[0].1.inherit_env), Ok(true));
+    let entry = "components:\n  player:\n    launch: [p]\n";
     assert_eq!(
-        read(&format!("{entry}    inherit_env: false\n")).map(|c| c.components[0].1.inherit_env),
+        read(entry).map(|c| c.programs()[0].launch.inherit_env),
+        Ok(true)
+    );
+    assert_eq!(
+        read(&format!("{entry}    inherit_env: false\n"))
+            .map(|c| c.programs()[0].launch.inherit_env),
         Ok(false)
     );
     let (_, path) = refused_at(&format!("{entry}    inherit_env: everything\n"));

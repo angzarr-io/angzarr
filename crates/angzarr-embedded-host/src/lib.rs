@@ -130,7 +130,7 @@ pub use app::{App, AppBuilder, Shutdown};
 pub use attach::{Attach, Hangs, Place};
 pub use children::Children;
 pub use config::{ComponentConfig, Expose, HostConfig, Launch, Program, StoreConfig, Supervision};
-pub use configured::{in_program, Configured};
+pub use configured::{contained, in_program, Configured};
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};

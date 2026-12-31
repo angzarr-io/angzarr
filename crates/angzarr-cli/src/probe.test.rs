@@ -16,6 +16,7 @@ schema_version: 7
 components:
   agg-player: {launch: [player-serve], upcaster: {launch: [player-upcasts]}}
   seats: {launch: [seats-serve]}
+  seats-upcaster: {launch: [seats-upcasts]}
   agg-table: {}
 ";
 
@@ -116,10 +117,16 @@ fn a_component_and_its_upcaster_are_each_probed_by_its_own_launch() {
     }
 }
 
-/// The probe hands an upcaster nothing, so it is asked for nothing.
+/// The probe hands an upcaster nothing, so it is asked for nothing; nor is one that has an
+/// entry of its own by mistake, which the probe then tells.
 #[test]
 fn an_upcaster_needs_no_message_and_every_other_kind_does() {
-    assert!(ran(&args("agg-player-upcaster"), Vec::new()).answer.is_ok());
+    for upcaster in ["agg-player-upcaster", "seats-upcaster"] {
+        assert!(
+            ran(&args(upcaster), Vec::new()).answer.is_ok(),
+            "{upcaster}"
+        );
+    }
     let refused = code(ran(&args("seats"), Vec::new()));
     let expected = "angzarr-cli-probe-no-input".to_string();
     assert_eq!(refused, (expected, cli_support::Exit::REFUSED));

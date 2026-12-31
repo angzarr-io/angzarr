@@ -346,13 +346,15 @@ impl Host {
     /// no health or exiting first included), and described, by the name of its entry (one
     /// that says another is [`HostError::Descriptor`]; so is one that fails
     /// validation, a policy, projector or reactor naming no input aggregate among
-    /// them, and an ingester, which its host calls nothing of; one that does not answer within
+    /// them, and an ingester, which its host calls nothing of; an upcaster, which belongs in
+    /// its component's entry, is [`HostError::UpcasterApart`]; one that does not answer within
     /// the call timeout, [`HostError::Describe`]). What kind of component it is, it says
     /// there. An upcaster sidecar may
     /// come up not SERVING: it is handed back down, its upcasts retryable,
     /// until it reports SERVING and is described (decision 14.155). A `launch` with no
     /// program in it is refused before
-    /// any child starts ([`HostError::EmptyLaunch`]). The components in the program are
+    /// any child starts ([`HostError::EmptyLaunch`]), and so is what goes with a `launch`
+    /// where there is none ([`HostError::NoLaunch`]). The components in the program are
     /// left to the
     /// caller. Refused, with every child already started stopped again,
     /// when any child fails to come up
@@ -468,6 +470,12 @@ impl Host {
         let programs = config.programs();
         if let Some(empty) = (programs.iter()).find(|one| one.launch.command.is_empty()) {
             return Err(empty_launch(&empty.name));
+        }
+        if let Some((name, setting)) = config.without_launch().next() {
+            return Err(HostError::NoLaunch {
+                aggregate: name.to_string(),
+                setting,
+            });
         }
         let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
         // Dropped part-way (its caller gone), the host tells every
@@ -797,6 +805,18 @@ fn is_called(descriptor: &pb::ComponentDescriptor) -> Result<(), HostError> {
             cause: Misconfigured::DescriptorNoKind {
                 component: descriptor.name.clone(),
             },
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an upcaster's `descriptor`, answered by the child of `entry`: it is the program
+/// of another entry's `upcaster`.
+fn no_upcaster(entry: &str, descriptor: &pb::ComponentDescriptor) -> Result<(), HostError> {
+    match &descriptor.kind {
+        Some(pb::component_descriptor::Kind::Upcaster(of)) => Err(HostError::UpcasterApart {
+            aggregate: entry.to_string(),
+            component: of.component.clone(),
         }),
         _ => Ok(()),
     }
@@ -1459,7 +1479,9 @@ impl Supervisor {
         metrics.relaunch_failed(&self.aggregate, error.code());
         let another = matches!(
             error,
-            HostError::DescriptorChanged { .. } | HostError::Descriptor { .. }
+            HostError::DescriptorChanged { .. }
+                | HostError::Descriptor { .. }
+                | HostError::UpcasterApart { .. }
         );
         if another && !std::mem::replace(&mut failed.refused, true) {
             metrics.component_lost(&self.aggregate, metrics::REFUSED);
@@ -1832,6 +1854,7 @@ impl Supervisor {
             let descriptor = describe(&channel, call_timeout, &*self.time)
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
+            no_upcaster(&self.aggregate, &descriptor)?;
             described_well(&self.aggregate, &descriptor)?;
             is_called(&descriptor)?;
             Ok((channel, descriptor, watch))

@@ -48,6 +48,21 @@ impl angzarr_embedded::SpecKey for Embedded {
 pub enum HostError {
     /// A `launch` with no program in it: `EMBEDDED_REASON_LAUNCH_EMPTY`.
     EmptyLaunch { aggregate: String },
+    /// An entry with `setting` (`dir`, `env` or `inherit_env`), which goes with a `launch`,
+    /// and without one.
+    NoLaunch {
+        aggregate: String,
+        setting: &'static str,
+    },
+    /// The program that `aggregate`'s entry launches is the upcaster of `component`, in
+    /// whose entry it belongs.
+    UpcasterApart {
+        aggregate: String,
+        component: String,
+    },
+    /// An entry with an `expose` that is not `none`, of what the application's program does
+    /// not register itself: a package's component at most, which nobody outside reaches.
+    ExposedByPackage { aggregate: String },
     /// The launch command's program could not be started. `kind` is the I/O
     /// error's `std::io::ErrorKind`, by name, and `ext_err_txt` its text,
     /// the system's, verbatim (`exec format error` beside `kind` `Other`).
@@ -334,6 +349,9 @@ impl Diagnostic for HostError {
             HostError::ByVariable { .. } => return code!("by-variable"),
             HostError::RuntimeGone => return code!("runtime-gone"),
             HostError::Rerouted { .. } => return code!("rerouted"),
+            HostError::NoLaunch { .. } => return code!("no-launch"),
+            HostError::UpcasterApart { .. } => return code!("upcaster-apart"),
+            HostError::ExposedByPackage { .. } => return code!("exposed-by-package"),
             HostError::EmptyLaunch { .. } => return E::LaunchEmpty.as_str_name(),
             HostError::NotServing { .. } => return E::ChildNotServing.as_str_name(),
             HostError::ExitStatus { .. } => return E::ChildExitStatus.as_str_name(),
@@ -357,7 +375,16 @@ impl Diagnostic for HostError {
         match self {
             HostError::Descriptor { cause, .. } => cause.args(),
             HostError::Register { cause } => cause.args(),
+            HostError::NoLaunch {
+                aggregate: d,
+                setting,
+            } => vec![component(d), ("setting", (*setting).into())],
+            HostError::UpcasterApart {
+                aggregate: d,
+                component: of,
+            } => vec![("entry", d.as_str().into()), component(of)],
             HostError::EmptyLaunch { aggregate: d }
+            | HostError::ExposedByPackage { aggregate: d }
             | HostError::DescriptorChanged { aggregate: d, .. }
             | HostError::NotRegistered { aggregate: d } => vec![component(d)],
             HostError::Rerouted { component: d, kind }
@@ -565,6 +592,15 @@ fn component_samples() -> Vec<HostError> {
     let d = || "player".to_string();
     vec![
         HostError::EmptyLaunch { aggregate: d() },
+        HostError::NoLaunch {
+            aggregate: d(),
+            setting: "dir",
+        },
+        HostError::UpcasterApart {
+            aggregate: "player-upcaster".to_string(),
+            component: d(),
+        },
+        HostError::ExposedByPackage { aggregate: d() },
         HostError::Spawn {
             aggregate: d(),
             program: "uv".to_string(),

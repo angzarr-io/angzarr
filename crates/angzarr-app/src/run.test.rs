@@ -118,17 +118,26 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     in_hand.expect("it runs").stop().await.unwrap();
 }
 
-/// Why: an entry of a component that is nowhere is known only when the application starts,
-/// and its store is open by then: the start fails by the name, and the file is left whole.
+/// Why: an entry that names nothing is a slip in the file. Told only after the children ran
+/// and the database was made, or migrated, it would have cost what cannot be taken back.
+#[cfg(unix)]
 #[tokio::test]
-async fn an_entry_of_a_component_that_is_nowhere_fails_the_run_and_leaves_no_store_open() {
+async fn an_entry_of_a_component_that_is_nowhere_starts_no_child_and_makes_no_store() {
     let dir = TestDir::new("angzarr-app-run");
-    let path = written(&dir, "components: {table: {}}\nstore:\n  path: app.db\n");
+    let ran_file = dir.join("ran");
+    let child = format!("[touch, {}]", ran_file.display());
+    let path = written(
+        &dir,
+        &format!(
+            "components: {{child: {{launch: {child}}}, table: {{}}}}\nstore:\n  path: app.db\n"
+        ),
+    );
     let nowhere = HostError::NotRegistered {
         aggregate: "table".to_string(),
     };
     assert_eq!(ran(&path).await.err(), Some(nowhere));
-    assert!(!dir.join("app.db-wal").exists(), "it is closed");
+    assert!(!ran_file.exists(), "no child is started");
+    assert!(!dir.join("app.db").exists(), "and no database made");
 }
 
 /// The runtime's own tasks, counted.

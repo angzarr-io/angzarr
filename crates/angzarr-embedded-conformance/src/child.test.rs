@@ -249,7 +249,7 @@ impl Child {
             let entry = ComponentConfig {
                 launch: Some(launch.command),
                 env: launch.env,
-                inherit_env: false,
+                inherit_env: Some(false),
                 upcaster: upcaster.clone().filter(|_| child.name == ORDER),
                 ..ComponentConfig::default()
             };

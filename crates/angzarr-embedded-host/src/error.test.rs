@@ -24,6 +24,17 @@ fn a_main_that_returns_the_error_prints_its_english() {
     assert_eq!(told, "the store shop.db could not be opened: why");
 }
 
+/// Why: `launch: uv run player` is how a command is typed. "Expected a sequence, found a
+/// scalar" tells its author nothing; how a list is written does.
+#[test]
+fn a_launch_that_is_no_list_is_told_how_one_is_written() {
+    let text = crate::config::stamped("components:\n  agg-player: {launch: uv run player}\n");
+    let refused = crate::config::parse(&text, "angzarr.yaml").unwrap_err();
+    let told = format!("{refused:?}");
+    let how = "a list, such as [uv, run, player], found a scalar";
+    assert!(told.contains(how), "{told}");
+}
+
 /// Why: whoever looks after an application reads who gave no answer, and goes to it.
 /// The sentence has the name whichever of the two it is of.
 #[test]

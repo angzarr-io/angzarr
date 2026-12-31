@@ -168,9 +168,15 @@ async fn a_child_is_launched_and_does_not_inherit_the_settings() {
     assert_eq!(databases(&folder), [""; 0]);
 }
 
-/// What a file lists: a component of the program's, and a child that ends at once.
-const LISTED: &str = "components:\n  wallet: {}\n  \
-     player: {launch: [sh, -c, 'exit 3']}\n";
+/// What a file lists: the components of the program's.
+const OWN: &str = "components:\n  wallet: {}\n  table: {}\n  buyin: {}\n  \
+     policy-table-buyin: {}\n  policy-wallet-buyin: {}\n  policy-buyin-wallet: {}\n  \
+     policy-wallet-table: {}\n";
+
+/// Those, and a child that ends at once.
+fn listed() -> String {
+    format!("{OWN}  player: {{launch: [sh, -c, 'exit 3']}}\n")
+}
 
 /// Why the application of `text`, with `given` before it, does not start: as `main` prints
 /// it, and as a log has it.
@@ -232,10 +238,10 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
             "could not start",
         ),
     ] {
-        let list = "components:\n  wallet: {}\n";
+        let with_child = listed();
         let text = match variable.contains("PLAYER") || variable.contains("SUPERVISION") {
-            true => Some(LISTED),
-            false if variable.contains("WALLET") => Some(list),
+            true => Some(&*with_child),
+            false if variable.contains("WALLET") => Some(OWN),
             false => None,
         };
         let told = refused(text, &[(variable, held)]).await.expect(variable);
@@ -254,8 +260,11 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
 #[cfg(unix)]
 #[tokio::test]
 async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown() {
-    let without = refused(Some(LISTED), &[]).await;
-    assert!(without.is_some(), "the child ends at once");
+    let listed = listed();
+    let listed = Some(&*listed);
+    let without = refused(listed, &[]).await;
+    let ends = without.as_ref().expect("the child ends at once");
+    assert!(ends.contains("player"), "{ends}");
     let long = format!("[/{}]", "xyzzy/".repeat(400));
     let mut named = 0;
     for setting in settings().listed() {
@@ -280,7 +289,7 @@ async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown
         for name in ["WALLET", "PLAYER"] {
             let variable = setting.variable.replace("<NAME>", name) + more;
             for held in &values {
-                let told = refused(Some(LISTED), &[(&variable, held)]).await;
+                let told = refused(listed, &[(&variable, held)]).await;
                 if told == without {
                     continue;
                 }
