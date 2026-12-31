@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use angzarr_embedded_host::{Probed, ToStderr, TokioSpawn, TokioTime, runtime_socket_dir};
+use angzarr_embedded_host::{Probed, Signals, ToStderr, TokioSpawn, TokioTime, runtime_socket_dir};
 use cli_support::ExitStatuses;
 use file_system::{Fs, Os};
 
@@ -74,7 +74,8 @@ fn probed(fs: &Arc<dyn Fs>, launching: Launching<'_>) -> Result<Probed, CliError
         .map_err(unstarted)?;
     let told = {
         let _in_runtime = runtime.enter();
-        told_to_end().map_err(unstarted)?
+        let mut signals = Signals::heard().map_err(unstarted)?;
+        async move { signals.told().await }
     };
     let sockets = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let sockets = runtime_socket_dir(sockets).unwrap_or_else(|| "/tmp".into());
@@ -88,27 +89,4 @@ fn probed(fs: &Arc<dyn Fs>, launching: Launching<'_>) -> Result<Probed, CliError
         (Arc::clone(fs), spawn, Arc::new(TokioTime::new())),
         (launching.input, told),
     )))
-}
-
-/// Ends when this program is sent SIGTERM or SIGINT, which from now on do not
-/// end it themselves.
-#[cfg(unix)]
-fn told_to_end() -> std::io::Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-    })
-}
-
-/// Ends at Ctrl-C.
-#[cfg(not(unix))]
-fn told_to_end() -> std::io::Result<impl Future<Output = ()>> {
-    Ok(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
 }

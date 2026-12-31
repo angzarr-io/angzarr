@@ -12,7 +12,8 @@ rust-version = "1.96"
 # The registry that the generated `register` fills: the component's descriptor
 # and its service come out of it.
 angzarr-embedded = { path = "../angzarr-embedded" }
-# TokioSpawn and TokioTime: the program's runtime as the host's spawner and time.
+# TokioSpawn and TokioTime: the program's runtime as the host's spawner and time; and
+# the signals that stop a program (`terminated`), which the program asks for.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 # The server: its listener's policy, its health and its bounded stop.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
@@ -24,8 +25,6 @@ angzarr-proto = { path = "../angzarr-proto" }
 coded-diagnostic.workspace = true
 # The connection of an ingester's program to its coordinator.
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
-# The signals that stop a program (`terminated`), which the program asks for.
-tokio = { workspace = true, features = ["macros", "signal"] }
 
 [build-dependencies]
 # The crate's catalog, under its name.

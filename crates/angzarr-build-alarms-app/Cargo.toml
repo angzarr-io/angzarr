@@ -23,7 +23,7 @@ prost.workspace = true
 # google.protobuf.Timestamp, which the wire types hold as prost's type.
 prost-types.workspace = true
 # The App is async, on the caller's runtime: tokio's.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # The log of the application and of angzarr, which its main writes to stderr.
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
@@ -34,6 +34,8 @@ angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
+# The signals that end a program, sent to it.
+libc.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [build-dependencies]

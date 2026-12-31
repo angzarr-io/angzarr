@@ -108,7 +108,8 @@ pub mod probe;
 pub mod remote;
 pub mod report;
 pub mod rpc;
-pub mod spawn;
+pub mod signals;
+mod spawn;
 mod states;
 pub mod stores;
 pub mod time;
@@ -143,6 +144,7 @@ pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
     RemoteReactorHandler, RemoteUpcaster,
 };
+pub use signals::Signals;
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;

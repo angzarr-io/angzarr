@@ -39,11 +39,12 @@ async fn main() -> Result<(), angzarr_app::AppError> {
     done
 }
 
-/// What the application does: its parts do their work until Ctrl-C ends it.
+/// What the application does: its parts do their work until Ctrl-C or SIGTERM
+/// ends it.
 /// Its commands: `OfferClient::new(app)`, then the function named after
 /// the command, a step for each of its fields, and `send(id)`.
 async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
     let _ = app;
-    tokio::signal::ctrl_c().await?;
+    angzarr_app::terminated()?.await;
     Ok(())
 }

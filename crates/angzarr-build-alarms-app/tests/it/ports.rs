@@ -19,7 +19,7 @@ use tonic::transport::{Channel, Endpoint};
 use crate::alarm::{MINUTE, offer, until_it_lapsed};
 use crate::with_alarms;
 
-async fn channel(to: Option<SocketAddr>) -> Channel {
+pub(crate) async fn channel(to: Option<SocketAddr>) -> Channel {
     let to = to.expect("a port is open");
     let endpoint = Endpoint::from_shared(format!("http://{to}")).expect("a uri");
     endpoint.connect().await.expect("it connects")

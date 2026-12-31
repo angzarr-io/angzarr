@@ -134,6 +134,7 @@ dependencies = [
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
  "angzarr-scheduler",
+ "libc",
  "prost",
  "prost-types",
  "test-dir",

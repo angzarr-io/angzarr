@@ -108,7 +108,9 @@ log each time it starts with a port.
   not start, and has opened no database and started no child.
 - **Port 0** takes a free one: `app.listens_on()` tells which `[proposed]`.
 - **A caller during the start** waits until the application has started.
-- **At the stop** `listen` closes first, and `management_listen` last.
+- **At the stop** `listen` closes first, and `management_listen` last. Ctrl-C or SIGTERM
+  begins it, and whoever waits for an answer has it. A second one ends the program at
+  once.
 
 ## The log
 

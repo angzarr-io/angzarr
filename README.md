@@ -270,7 +270,7 @@ An application's `main` starts it with [`angzarr-app`](crates/angzarr-app), whic
 the events in one file and makes the usual choices, each replaced by one call. Its
 settings are environment variables, then those of `angzarr.yaml`, then the defaults
 ([Settings of an application](docs/embedded/configuration.md)). An application in Rust
-alone needs no `angzarr.yaml`. It runs until Ctrl-C, and answers a client of another
+alone needs no `angzarr.yaml`. It runs until Ctrl-C or SIGTERM, and answers a client of another
 program on the port that `ANGZARR_LISTEN` names, and whoever runs it on that of
 `ANGZARR_MANAGEMENT_LISTEN`: nothing there is encrypted, and nobody is asked who he is
 ([Ports](docs/embedded/configuration.md#ports)). Where a policy sets alarms, `scaffold app`

@@ -3,6 +3,7 @@
 mod alarm;
 mod ports;
 mod program;
+mod stop;
 
 use std::sync::Arc;
 

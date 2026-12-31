@@ -77,7 +77,8 @@
 //! They are those that a coordinator serves (angzarr-embedded-serve).
 //! **Warning:** nothing on them is encrypted, and nobody is asked who he is.
 //!
-//! It starts no runtime and handles no signal. At the start each
+//! It starts no runtime, and hears a signal only for a `main` that asks it to
+//! ([`terminated`]). At the start each
 //! handler is handed what still waited for it when the last program ended; what was
 //! recorded before a handler was there it is handed when that is asked for
 //! (`App::catch_up_all`).
@@ -113,6 +114,8 @@ pub use angzarr_store_sqlite::SqliteTables;
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 
+mod stop;
+pub use stop::terminated;
 mod beside;
 pub use beside::Beside;
 use beside::Working;

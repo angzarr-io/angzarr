@@ -53,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_scheduler::package
+// not-at-the-pins: angzarr_scheduler::package angzarr_app::terminated
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -878,7 +878,7 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          prost = \"0.14\"\n\
          {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
-         tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"signal\"] }}\n\
+         tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
          # The log of the application and of angzarr, which its main writes to stderr.\n\
          tracing-subscriber = {{ version = \"0.3\", default-features = false, features = [\"fmt\"] }}\n\
          \n\
@@ -996,15 +996,15 @@ fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> 
     let served: Vec<&Component> = in_this_process(components, config).collect();
     let commands = commands(&served, "//!");
     format!(
-        "//! What {name} does once it is up: its parts do their work until Ctrl-C ends it.\n\
-         //! Written once by `angzarr scaffold app` and yours.{commands}\n\
+        "//! What {name} does once it is up: its parts do their work until Ctrl-C or SIGTERM\n\
+         //! ends it. Written once by `angzarr scaffold app` and yours.{commands}\n\
          //! A stream is read by `app.read_stream(&root).await`.\n\
          \n\
          use angzarr_app::{{App, AppError}};\n\
          \n\
          pub async fn drive(app: &App) -> Result<(), AppError> {{\n    \
              let _ = app;\n    \
-             tokio::signal::ctrl_c().await?;\n    \
+             angzarr_app::terminated()?.await;\n    \
              Ok(())\n\
          }}\n"
     )
@@ -1113,10 +1113,11 @@ fn work(served: &[&Component]) -> String {
     let commands = commands(served, "///");
     format!(
         "\n\
-         /// What the application does: its parts do their work until Ctrl-C ends it.{commands}\n\
+         /// What the application does: its parts do their work until Ctrl-C or SIGTERM\n\
+         /// ends it.{commands}\n\
          async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
              let _ = app;\n    \
-             tokio::signal::ctrl_c().await?;\n    \
+             angzarr_app::terminated()?.await;\n    \
              Ok(())\n\
          }}\n"
     )

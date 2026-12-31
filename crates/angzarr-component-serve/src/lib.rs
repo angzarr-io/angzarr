@@ -53,7 +53,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::{ComponentDescriptor, ComponentKind};
 use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster, kind_of};
-use angzarr_embedded_host::{MayBlock, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{MayBlock, Signals, TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
 use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
@@ -224,22 +224,10 @@ impl cpb::ComponentService for Describes {
 ///
 /// Outside a tokio runtime.
 pub fn terminated() -> Result<impl Future<Output = ()>, ServeError> {
-    #[cfg(unix)]
-    let mut terminate = {
-        use tokio::signal::unix::{SignalKind, signal};
-        signal(SignalKind::terminate()).map_err(|error| ServeError::Signal {
-            ext_err_txt: error.to_string(),
-        })?
-    };
-    Ok(async move {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
-        }
-        #[cfg(not(unix))]
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    let mut signals = Signals::heard().map_err(|error| ServeError::Signal {
+        ext_err_txt: error.to_string(),
+    })?;
+    Ok(async move { signals.told().await })
 }
 
 /// This crate's en-US Fluent catalog, its name first: the text of

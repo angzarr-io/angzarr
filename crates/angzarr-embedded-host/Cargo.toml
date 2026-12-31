@@ -67,7 +67,8 @@ hyper = { version = "1.12", default-features = false }
 libc = "0.2"
 prost = "0.14"
 prost-types = "0.14"
-tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+# Its `signal`: what tells a program to stop, for one that asks ([`Signals`]).
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
 tonic-prost = "0.14"
 tonic-health = "0.14"

@@ -560,7 +560,7 @@ fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs(
         let from = main.find("/// Starts the application").expect("its main");
         let main = main[from..].lines();
         let work = |line: &&str| {
-            let its = ["driver::", "let _ = app;", "ctrl_c()"];
+            let its = ["driver::", "let _ = app;", "terminated()"];
             its.iter().any(|one| line.contains(one))
         };
         let kept: Vec<&str> = main.filter(|line| !work(line)).collect();
