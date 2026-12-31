@@ -8,7 +8,7 @@
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`ERROR_TYPE`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
 //! | [`Metrics::component_lost`] | counter [`COMPONENT_LOST`] | [`COMPONENT`], [`REASON`]: [`EXITED`], [`UNHEALTHY`], [`REFUSED`] or [`GIVEN_UP`] | business logic in another process that ended or went away, also between two collections (MANAGE-MEASURE-005). A stop that was asked for is no loss |
 //! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`], [`ERROR_TYPE`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002), and why those failed that did (MANAGE-MEASURE-006) |
-//! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`OUTCOME`], [`ERROR_TYPE`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002), and why it failed or what is away (MANAGE-MEASURE-006) |
+//! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`TARGET`], [`OUTCOME`], [`ERROR_TYPE`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002), and why it failed or what is away (MANAGE-MEASURE-006). A try is there once for each target of its messages, with how those ended, so that one that nothing gets through to shows beside others that all is well with; [`EVENT_LAG`] counts the events |
 //! | [`Metrics::event_lag`] | histogram [`EVENT_LAG`], seconds | [`HANDLER`] | how long after its recording an event was handled: whether a handler is late (MANAGE-MEASURE-005) |
 //! | [`Metrics::store_took`] | histogram [`STORE_DURATION`], seconds | [`OPERATION`]: [`LOAD`], [`WRITE`] or [`OTHER`]; [`ERROR_TYPE`] | how long the store takes, each call, so that it can be told from the business logic (MANAGE-MEASURE-006) |
 //! | [`Metrics::conditions`] | gauge [`RUNTIME_CONDITION`], 1 or 0 | [`CONDITION`] | whether the store or business logic is away, and since when: an alert said it once, and may have been missed (MANAGE-MEASURE-005) |
@@ -81,8 +81,11 @@ pub const GIVEN_UP: &str = "given_up";
 
 /// The histogram of how long commands and facts took: one for each handled.
 pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
-/// The histogram of how long handlers took with an event: one for each try.
+/// The histogram of how long handlers took with an event: one for each try and target.
 pub const EVENT_DURATION: &str = "angzarr.event.duration";
+/// The aggregate that a try's message went to, an [`EVENT_DURATION`] attribute: a name that
+/// the application declares.
+pub const TARGET: &str = "target";
 /// The histogram of how long after their recording events were handled: one for each that
 /// a handler is through with.
 pub const EVENT_LAG: &str = "angzarr.event.lag";
@@ -167,8 +170,10 @@ pub trait Metrics: MaybeSend + MaybeSync {
     /// taken to being answered, which ended as `ended` says.
     fn message_took(&self, aggregate: &str, message_type: &str, ended: Outcome<'_>, took: Duration);
 
-    /// `handler` took `took` with one try of an event, which ended as `ended` says.
-    fn event_took(&self, handler: &str, ended: Outcome<'_>, took: Duration);
+    /// `handler` took `took` with one try of an event, which ended as `ended` says at
+    /// `target`, an aggregate that it sent a message to: told once for each. Without one, so
+    /// ended its own part: its logic failed, or nothing was sent.
+    fn event_took(&self, handler: &str, target: Option<&str>, ended: Outcome<'_>, took: Duration);
 
     /// `handler` has handled an event that was recorded `lag` before.
     fn event_lag(&self, handler: &str, lag: Duration);
@@ -273,6 +278,7 @@ pub enum Measure {
     },
     EventTook {
         handler: String,
+        target: Option<String>,
         outcome: String,
         why: Option<String>,
         took: Duration,
@@ -469,9 +475,16 @@ impl Metrics for Recorder {
         });
     }
 
-    fn event_took(&self, handler: &str, (outcome, why): Outcome<'_>, took: Duration) {
+    fn event_took(
+        &self,
+        handler: &str,
+        target: Option<&str>,
+        (outcome, why): Outcome<'_>,
+        took: Duration,
+    ) {
         self.keep(Measure::EventTook {
             handler: handler.to_string(),
+            target: target.map(str::to_string),
             outcome: outcome.to_string(),
             why: why.map(str::to_string),
             took,
@@ -549,7 +562,7 @@ impl Metrics for Unmeasured {
 
     fn message_took(&self, _aggregate: &str, _type: &str, _ended: Outcome<'_>, _took: Duration) {}
 
-    fn event_took(&self, _handler: &str, _ended: Outcome<'_>, _took: Duration) {}
+    fn event_took(&self, _: &str, _: Option<&str>, _: Outcome<'_>, _: Duration) {}
 
     fn event_lag(&self, _handler: &str, _lag: Duration) {}
 
@@ -602,7 +615,7 @@ mod otel {
         BUS_DISCONNECTS, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, COMPONENT_LOST, ERROR_TYPE,
         EVENT_DUPLICATES, EVENT_DURATION, EVENT_LAG, HANDLER, MESSAGE_DURATION, MESSAGE_TYPE,
         MESSAGING_SYSTEM, OPERATION, OUTCOME, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
-        STORE_DURATION, SUSPENDED,
+        STORE_DURATION, SUSPENDED, TARGET,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -788,12 +801,20 @@ mod otel {
             (self.messages).record(took.as_secs_f64(), &and_why(attributes, why));
         }
 
-        fn event_took(&self, handler: &str, (outcome, why): Outcome<'_>, took: Duration) {
+        fn event_took(
+            &self,
+            handler: &str,
+            target: Option<&str>,
+            (outcome, why): Outcome<'_>,
+            took: Duration,
+        ) {
             let attributes = [
                 KeyValue::new(HANDLER, handler.to_string()),
                 KeyValue::new(OUTCOME, outcome.to_string()),
             ];
-            (self.events).record(took.as_secs_f64(), &and_why(attributes, why));
+            let mut attributes = and_why(attributes, why);
+            attributes.extend(target.map(|target| KeyValue::new(TARGET, target.to_string())));
+            (self.events).record(took.as_secs_f64(), &attributes);
         }
 
         fn event_lag(&self, handler: &str, lag: Duration) {
@@ -912,8 +933,14 @@ mod otel {
             });
         }
 
-        fn event_took(&self, handler: &str, ended: Outcome<'_>, took: Duration) {
-            GlobalOpenTelemetry::measure(|on| on.event_took(handler, ended, took));
+        fn event_took(
+            &self,
+            handler: &str,
+            target: Option<&str>,
+            ended: Outcome<'_>,
+            took: Duration,
+        ) {
+            GlobalOpenTelemetry::measure(|on| on.event_took(handler, target, ended, took));
         }
 
         fn event_lag(&self, handler: &str, lag: Duration) {

@@ -497,8 +497,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     );
                     let handler = TO_INVENTORY.to_string();
                     let why = (outcome == "failed").then(|| UNHANDLED.to_string());
+                    let target = (outcome == "handled").then(|| "inventory".to_string());
                     let event = Measure::EventTook {
                         handler,
+                        target,
                         outcome,
                         why,
                         took,

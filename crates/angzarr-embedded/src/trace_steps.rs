@@ -33,14 +33,14 @@
 //! after it, and by the next `decide`, whose [`ATTEMPT`] is one more: it had ended
 //! before anybody knew.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{Missed, StreamKey};
-use angzarr_ports::metrics::AWAY;
-use angzarr_ports::metrics::UNDECLARED;
+use angzarr_ports::metrics::{Outcome, AWAY, UNDECLARED};
 pub(crate) use angzarr_ports::trace::FAILED;
 use angzarr_ports::trace::{
     self, brought, TraceContext, Traces, ACT, AGGREGATE, ATTEMPT, CAUSE_ID, CORRELATION_ID,
@@ -53,6 +53,7 @@ use angzarr_proto::CodedError;
 use tracing::field::{display, Empty};
 use tracing::{info_span, Instrument as _, Span};
 
+use super::attempts::Ended;
 use super::check::{Arm, Identified};
 use super::coordinator::{Contextual, Deduplicated};
 use super::error::{coded_told_as, told_as, Failure, KernelError};
@@ -368,6 +369,42 @@ struct Try {
     step: Span,
     /// By [`angzarr_ports::Time::steady`].
     began: Duration,
+    /// How the messages to each target ended, as the measure says it: of several to one, the
+    /// one that is furthest from handled.
+    targets: BTreeMap<String, Met>,
+}
+
+/// How a message met its target.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Met {
+    Taken,
+    /// It is away, for this.
+    Away(String),
+    /// It failed there, for this.
+    Failed(String),
+}
+
+impl Met {
+    /// How it was met by a message whose tries `ended` so.
+    pub(crate) fn of(ended: &Ended) -> Option<Met> {
+        match ended {
+            Ended::Away(tried) => Some(Met::Away(told_as(&tried.error))),
+            Ended::Failed(tried) | Ended::Over(tried) => Some(Met::failed(&tried.error)),
+            Ended::Moved(_) => None,
+        }
+    }
+
+    pub(crate) fn failed(error: &KernelError) -> Met {
+        Met::Failed(told_as(error))
+    }
+
+    fn measured(&self) -> Outcome<'_> {
+        match self {
+            Met::Taken => (HANDLED, None),
+            Met::Away(why) => (AWAY, Some(why)),
+            Met::Failed(why) => (FAILED, Some(why)),
+        }
+    }
 }
 
 impl<'a> AtHandler<'a> {
@@ -406,6 +443,7 @@ impl<'a> AtHandler<'a> {
         tries.present = Some(Try {
             step: step.clone(),
             began: self.kernel.time().steady(),
+            targets: BTreeMap::new(),
         });
         step
     }
@@ -468,6 +506,16 @@ impl<'a> AtHandler<'a> {
         self.kernel.memory().keep_begun(at, begun);
     }
 
+    /// A message of the try under way met `target` so; none, another copy has handled the
+    /// event, and nothing of it is measured here.
+    pub(crate) fn met(&self, target: &str, met: Option<Met>) {
+        let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(present), Some(met)) = (&mut tries.present, met) {
+            let known = present.targets.remove(target).unwrap_or(Met::Taken);
+            present.targets.insert(target.to_string(), known.max(met));
+        }
+    }
+
     /// The try under way, if one is, failed with `error`; where that says only that what the
     /// event needs is `away`, its measure does not have it as failed.
     // @spec MANAGE-MEASURE-006
@@ -477,7 +525,8 @@ impl<'a> AtHandler<'a> {
     }
 
     /// The try under way, if one is, ended for `why`, as its step says and as its measure
-    /// does.
+    /// does: of each target how that was met; and of none where there was none, or where all
+    /// took what they were sent and the handler failed all the same.
     fn ends(&self, (outcome, measured): (&str, &str), why: Option<&str>) {
         let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(present) = tries.present.take() else {
@@ -485,8 +534,14 @@ impl<'a> AtHandler<'a> {
         };
         ended(&present.step, outcome, why);
         let took = self.kernel.time().steady().saturating_sub(present.began);
-        let handler = self.handler.0;
-        (self.kernel.measured_by()).event_took(handler, (measured, why), took);
+        let (handler, measures) = (self.handler.0, self.kernel.measured_by());
+        for (target, met) in &present.targets {
+            measures.event_took(handler, Some(target), met.measured(), took);
+        }
+        let all_took = present.targets.values().all(|met| *met == Met::Taken);
+        if present.targets.is_empty() || (all_took && measured != HANDLED) {
+            measures.event_took(handler, None, (measured, why), took);
+        }
     }
 }
 

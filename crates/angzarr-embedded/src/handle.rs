@@ -88,7 +88,7 @@ use super::state_cache::StateCache;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
 use super::sync::{Hearers, Listening, Waited};
-use super::trace_steps::{self, Arriving};
+use super::trace_steps::{self, Arriving, Met};
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -1329,7 +1329,14 @@ impl<'k> Run<'k> {
         if let Some(hearers) = &mut self.hearers {
             hearers.follow(message.command_id());
         }
-        let sent = self.delivered(port, turn, message).await?;
+        let sent = self.delivered(port, turn, message).await;
+        let met = match &sent {
+            Ok(Sent::Over(error)) => Some(Met::failed(error)),
+            Ok(_) => Some(Met::Taken),
+            Err(ended) => Met::of(ended),
+        };
+        turn.tries.at.met(message.aggregate(), met);
+        let sent = sent?;
         if let Some(hearers) = &mut self.hearers {
             let refused = match &sent {
                 Sent::Refused(refused) => Some(refused.clone()),
