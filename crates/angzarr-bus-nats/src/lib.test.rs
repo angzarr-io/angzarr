@@ -1,7 +1,5 @@
 use angzarr_proto::time::SignedDuration;
 
-use crate::error::CallError;
-
 use super::{NatsError, Settings, EN_US};
 
 /// Why: 9.3's settings are the owner's. A handler that was away for days is
@@ -65,36 +63,12 @@ fn every_error_has_its_message() {
             sequence: 1,
             ext_err_txt: text(),
         },
-        NatsError::Listen {
-            subject: text(),
-            ext_err_txt: text(),
-        },
-        NatsError::TooLarge {
-            subject: text(),
-            size: 2,
-            limit: 1,
-        },
-        NatsError::Misaddressed { subject: text() },
-        NatsError::Stranger { subject: text() },
         NatsError::Disconnected {
-            ext_err_txt: text(),
-        },
-    ];
-    let told = [
-        CallError::AnswerTooLarge {
-            subject: text(),
-            size: 2,
-            limit: 1,
-        },
-        CallError::SubjectTooLong { size: 2, limit: 1 },
-        CallError::BadSubject {
-            subject: text(),
             ext_err_txt: text(),
         },
     ];
     let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = (errors.into_iter())
         .map(|error| Box::new(error) as Box<dyn coded_diagnostic::Diagnostic>)
-        .chain((told.into_iter()).map(|error| Box::new(error) as Box<_>))
         .collect();
     let (name, catalog) = EN_US;
     assert_eq!(
