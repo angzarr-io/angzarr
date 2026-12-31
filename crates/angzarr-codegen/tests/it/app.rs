@@ -698,6 +698,26 @@ fn a_member_of_a_workspace_has_no_profiles() {
     }
 }
 
+/// Why: a manifest that is its author's is told the dependencies that it lacks, each line
+/// under the heading of its table; one that has them all, whichever way they are written,
+/// is told nothing.
+#[test]
+fn a_manifest_is_told_the_dependencies_that_it_lacks_by_their_tables() {
+    let fresh = "[package]\nname = \"a\"\n\n[dependencies]\n# Why.\nb = \"1\"\nc = \"1\"\n\n\
+                 [build-dependencies]\nb = \"2\"\n[profile.dev]\ndebug = 0\n";
+    let lacked = |mine: &str| angzarr_codegen::dependencies_lacked(fresh, mine).unwrap();
+    assert_eq!(lacked(fresh), Vec::<String>::new());
+    let all = ["[dependencies]", "b = \"1\"", "c = \"1\""];
+    let build = ["[build-dependencies]", "b = \"2\""];
+    assert_eq!(
+        lacked("[package]\nname = \"z\"\n"),
+        [&all[..], &build].concat()
+    );
+    let own = "[dependencies.b]\npath = \"b\"\n[dependencies.c]\nworkspace = true\n";
+    assert_eq!(lacked(own), build);
+    assert!(angzarr_codegen::dependencies_lacked(fresh, "no manifest").is_err());
+}
+
 #[test]
 fn the_library_declares_only_the_in_process_components_implementations() {
     let files = app(

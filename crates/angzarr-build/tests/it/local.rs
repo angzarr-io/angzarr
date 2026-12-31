@@ -313,7 +313,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
 /// build.rs and main.rs, with a host config and a driver where `retry` has it need one,
 /// every component served in process from the store in
 /// memory, and its components, in the one call the command makes.
-fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
+fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Scaffolded> {
     let spec = spec();
     for proto in protos {
         let vendored = root.join("proto").join(proto);
@@ -341,6 +341,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
     let mut components: Vec<String> = created(&written);
     components.retain(|file| file.starts_with("default_"));
     assert_eq!(components, BLACKJACK_COMPONENTS, "{written:?}");
+    written
 }
 
 /// A generated application builds at the pins the generator writes into its
@@ -394,6 +395,54 @@ fn builds_on_this_tree(retry: RetrySeed) {
         crate::disk::create_dir_all(path.parent().unwrap()).unwrap();
         crate::disk::write(path, second).unwrap();
     }
+    assert_builds_on_this_tree(&root);
+}
+
+/// Why: a crate that `cargo init --lib` made keeps its manifest and its library, which
+/// have nothing of what the new main needs. The lines that the run names for the two are
+/// all that the author has to add: with them and nothing else the application builds.
+#[test]
+#[ignore = "builds angzarr-app and angzarr-build: slow; `just test-ignored`"]
+fn test_a_new_library_builds_as_an_app_with_the_lines_that_it_is_told() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-library-app"));
+    let made = Command::new(env!("CARGO"))
+        .args(["init", "--quiet", "--lib", "--vcs", "none"])
+        .args(["--name", "blackjack"])
+        .arg(&*root)
+        .status();
+    assert!(made.expect("cargo runs").success());
+    let written = write_generated_app(&root, BLACKJACK, RetrySeed::default());
+    let lacks = |name: &str| -> Vec<String> {
+        let kept = written.iter().find_map(|done| match done {
+            Scaffolded::Kept { path, notes } if path.ends_with(name) => Some(notes),
+            _ => None,
+        });
+        kept.unwrap_or_else(|| panic!("{name}: {written:?}"))
+            .lacks
+            .clone()
+    };
+    let mut manifest = crate::disk::read_to_string(root.join("Cargo.toml")).unwrap();
+    let mut table = String::new();
+    for line in lacks("Cargo.toml") {
+        if line.starts_with('[') {
+            table = format!("{line}\n");
+            if !manifest.contains(&table) {
+                manifest += &format!("\n{table}");
+            }
+        } else {
+            manifest = manifest.replace(&table, &format!("{table}{line}\n"));
+        }
+    }
+    crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
+    let library = crate::disk::read_to_string(root.join("src/lib.rs")).unwrap();
+    let library = format!("{}\n{library}", lacks("src/lib.rs").join("\n"));
+    crate::disk::write(root.join("src/lib.rs"), library).unwrap();
+    assert_builds_on_this_tree(&root);
+}
+
+/// The generated application at `root` builds, its programs and its tests, with every
+/// crate of this repository taken from this tree.
+fn assert_builds_on_this_tree(root: &Path) {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let patches: Vec<String> = ["angzarr-build", "angzarr-embedded", "angzarr-embedded-host"]
         .into_iter()
@@ -407,7 +456,7 @@ fn builds_on_this_tree(retry: RetrySeed) {
     for patch in &patches {
         args.extend(["--config", patch]);
     }
-    let out = cargo(&root, &args);
+    let out = cargo(root, &args);
     assert!(
         out.status.success(),
         "the generated blackjack app builds:\n{}",

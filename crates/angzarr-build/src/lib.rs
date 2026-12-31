@@ -245,8 +245,8 @@ fn wire_only() -> coded_diagnostic::Report {
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
 /// one that its author deleted cannot be told from a new one; nor a library, where he keeps
-/// it all in his main. A library that is there before its main is kept, and the lines that
-/// the new main needs of it are its [`Notes::lacks`]. In a Cargo workspace a new `Cargo.toml` has no profiles, which only
+/// it all in his main. A library or a manifest that is there before its main is kept, and the
+/// lines that the new main needs of it are its [`Notes::lacks`]. In a Cargo workspace a new `Cargo.toml` has no profiles, which only
 /// the workspace's root gives. Where `protos` are all
 /// that the project's own `proto/` holds, the build script names none. A config with
 /// lints is refused and nothing is written.
@@ -265,7 +265,7 @@ pub fn app_scaffold_into(
         }
     };
     let config = on_disk("angzarr.yaml")?;
-    let manifest = on_disk("Cargo.toml")?;
+    let manifest = on_disk(MANIFEST)?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let mut seed = seed.clone();
     if seed.includes == [angzarr_codegen::PROTO_DIR] && generation::are_all(fs, root, protos) {
@@ -280,17 +280,13 @@ pub fn app_scaffold_into(
         in_workspace(fs, root),
     );
     let mut files = files.map_err(BuildError::Codegen)?;
+    let library = on_disk(LIB)?;
     let mut lacks = Vec::new();
-    match (exists(fs, &root.join(MAIN))?, on_disk(LIB)?) {
-        (false, mine) => {
-            files.extend(implementations(&bytes, protos, &files)?);
-            let fresh = files.iter().find(|file| file.path == LIB);
-            if let (Some(mine), Some(fresh)) = (mine, fresh) {
-                lacks = lines_lacked(&fresh.source, &mine);
-            }
-        }
-        (true, None) => files.retain(|file| file.path != LIB),
-        (true, Some(_)) => {}
+    if !exists(fs, &root.join(MAIN))? {
+        files.extend(implementations(&bytes, protos, &files)?);
+        lacks = lacked(&files, library.as_deref(), manifest.as_deref())?;
+    } else if library.is_none() {
+        files.retain(|file| file.path != LIB);
     }
     // The last written: until it is there, a run that was cut short is one
     // that the next run finishes, implementations included.
@@ -298,12 +294,34 @@ pub fn app_scaffold_into(
     let mut done = write_scaffold(fs, root, files, Existing::Keep)?;
     for file in &mut done {
         if let Scaffolded::Kept { path, notes } = file
-            && *path == root.join(LIB)
+            && let Some(at) = lacks.iter().position(|(its, _)| *path == root.join(its))
         {
-            notes.lacks = std::mem::take(&mut lacks);
+            notes.lacks = lacks.swap_remove(at).1;
         }
     }
     Ok(done)
+}
+
+/// What the author's `library` and `manifest`, those that there are, lack of the ones in
+/// `files`, each by its path: the lines that a new main does not compile without.
+fn lacked(
+    files: &[angzarr_codegen::ScaffoldFile],
+    library: Option<&str>,
+    manifest: Option<&str>,
+) -> Result<Vec<(&'static str, Vec<String>)>, BuildError> {
+    let fresh = |path: &str| {
+        let file = files.iter().find(|file| file.path == path);
+        file.map_or("", |file| file.source.as_str())
+    };
+    let mut lacks = Vec::new();
+    if let Some(mine) = library {
+        lacks.push((LIB, lines_lacked(fresh(LIB), mine)));
+    }
+    if let Some(mine) = manifest {
+        let lines = angzarr_codegen::dependencies_lacked(fresh(MANIFEST), mine);
+        lacks.push((MANIFEST, lines.map_err(BuildError::Codegen)?));
+    }
+    Ok(lacks)
 }
 
 /// The lines of code of `fresh`, a scaffolded library, that the author's, `mine`, has not.
@@ -337,6 +355,8 @@ fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
 const MAIN: &str = "src/main.rs";
 /// Its library, from its root.
 const LIB: &str = "src/lib.rs";
+/// Its manifest, from its root.
+const MANIFEST: &str = "Cargo.toml";
 
 /// The first implementation of each component that the application of `startup`, its
 /// startup files, a host config among them or not, runs in process: under `src`,

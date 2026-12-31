@@ -320,6 +320,34 @@ pub fn workspace_member(manifest: &str, path: &Path) -> Option<bool> {
     )
 }
 
+/// The dependencies of `fresh`, a manifest that this writes, that `mine`, the author's,
+/// has none of the name of in the same table: their lines, each table's under its heading.
+pub fn dependencies_lacked(fresh: &str, mine: &str) -> Result<Vec<String>, CodegenError> {
+    let mine: toml::Table = manifest_as(mine)?;
+    let mut lacked: Vec<String> = Vec::new();
+    let mut table = "";
+    let mut headed = false;
+    for line in fresh.lines() {
+        if let Some(heading) = line.strip_prefix('[') {
+            (table, headed) = (heading.trim_end_matches(']'), false);
+            continue;
+        }
+        let Some((name, _)) = line.split_once(" = ").filter(|_| !line.starts_with('#')) else {
+            continue;
+        };
+        let has = |table: &toml::Value| table.get(name).is_some();
+        if !table.ends_with("dependencies") || mine.get(table).is_some_and(has) {
+            continue;
+        }
+        if !headed {
+            lacked.push(format!("[{table}]"));
+            headed = true;
+        }
+        lacked.push(line.to_string());
+    }
+    Ok(lacked)
+}
+
 /// The name of the library in the manifest `text`: its own, or else its package's.
 fn library_name(text: &str) -> Result<Option<String>, AppError> {
     #[derive(Deserialize)]
