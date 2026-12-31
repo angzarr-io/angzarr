@@ -13,7 +13,7 @@ use crate::common;
 
 use angzarr_codegen::{
     CodegenError, Completion, Existing, MarkupError, Notes, Owner, ScaffoldFile, UseError,
-    adapters, complete, markup_domain, scaffold,
+    adapters, complete, markup_domain, scaffold, scaffold_with,
 };
 use common::*;
 
@@ -977,6 +977,50 @@ fn test_a_handlers_file_asks_about_a_delete_and_an_end() {
         !wallet.contains("stream_"),
         "an aggregate is told of neither"
     );
+}
+
+/// The code that `source`, a first implementation, shows in a comment before its own:
+/// from its first line on to the brace that ends it.
+fn shown_code(source: &str) -> Option<String> {
+    let (_, shown) = source.split_once("// impl ")?;
+    let lines = shown.lines().map(|line| line.trim_start_matches("//"));
+    let lines = lines.map(|line| line.strip_prefix(' ').unwrap_or(line));
+    let mut code = String::from("impl ");
+    for line in lines {
+        code.push_str(line);
+        code.push('\n');
+        if line == "}" {
+            return Some(code);
+        }
+    }
+    None
+}
+
+/// Why (ruling 878): an author's first projector or reactor writes a file or a
+/// database, whose error is no `Bug`, and nothing said how `?` makes one of it. The
+/// code shown is an application's own (angzarr-build-kinds-app), so it compiles. What
+/// calls nothing outside is not shown it, and neither is one whose `Bug` is another
+/// crate's, where Rust refuses such an impl.
+#[test]
+fn test_a_projectors_and_a_reactors_file_shows_how_another_error_becomes_a_bug() {
+    let compiled = include_str!("../../../angzarr-build-kinds-app/src/default_tally.rs");
+    let kinds = scaffold(&descriptors(KINDS), KINDS).unwrap();
+    let booking = scaffold(&descriptors(BOOKING), BOOKING).unwrap();
+    let shown = |files: &[ScaffoldFile], file| shown_code(&file_at(files, file).source);
+    for (files, file) in [
+        (&kinds, "default_tally.rs"),
+        (&booking, "default_shipment_booker.rs"),
+    ] {
+        let code = shown(files, file).expect("it shows the code");
+        assert!(compiled.contains(&code), "{file}:\n{code}");
+    }
+    for file in ["default_ledger.rs", "default_ledger_audit_policy.rs"] {
+        assert_eq!(shown(&kinds, file), None, "{file}");
+    }
+
+    let elsewhere = [("kinds.v1", "kinds_domain::domain")];
+    let elsewhere = scaffold_with(&descriptors(KINDS), KINDS, &[], &elsewhere).unwrap();
+    assert_eq!(shown(&elsewhere, "default_tally.rs"), None);
 }
 
 // ------------------------------------------------------------- --missing
