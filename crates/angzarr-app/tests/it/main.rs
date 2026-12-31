@@ -2,6 +2,7 @@
 //! application, the buy-in, started as its author starts it.
 
 mod choices;
+mod package;
 mod run;
 mod settings;
 mod start;

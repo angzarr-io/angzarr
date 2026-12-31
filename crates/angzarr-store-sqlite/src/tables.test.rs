@@ -94,3 +94,26 @@ async fn a_failure_has_sqlites_own_words() {
         "{refused}"
     );
 }
+
+/// Why: an application's one database may be in memory, and that is one connection: a
+/// component's table is on the store's own, or it is in no database that the store has.
+/// Given back as the store's calls give theirs, it holds up neither the next call nor
+/// the close.
+#[tokio::test]
+async fn a_table_over_a_store_s_connections_is_in_its_database() {
+    let store = crate::connect::in_memory(&crate::connect::Settings::default()).await;
+    let store = store.expect("it opens");
+    let mut own = store.tables();
+    made(&own).await.expect("made");
+    assert_eq!(put(&mut own, "one", 1.into()).await, Ok(1));
+    let mut one = store.taken().await.expect("free again");
+    let kept: i64 = sqlx::query_scalar("SELECT number FROM own")
+        .fetch_one(&mut *one)
+        .await
+        .expect("it is there");
+    assert_eq!(kept, 1);
+    drop(one);
+    assert_eq!(numbers(&mut own).await, [1]);
+    store.close().await;
+    assert!(made(&own).await.is_err(), "closed with the store");
+}

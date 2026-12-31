@@ -63,6 +63,7 @@
 //! | the time | tokio's timer, and the system's clock | [`Starting::time`] |
 //! | how long a client's call may take | 30 seconds, as any client's ([`Client`]) | [`Starting::calls_within`]; for one call, `SendOptions::within` |
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
+//! | components with tables or a clock of their own, as alarms are | none | [`Starting::with_package`] |
 //! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
 //! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
@@ -88,7 +89,7 @@ use std::time::Duration;
 
 use angzarr_embedded::markup::Client;
 use angzarr_embedded::{
-    KernelError, Misconfigured, Register, Registry, Spawn, StoreError, Time, TimeLimit,
+    BoxFuture, KernelError, Misconfigured, Register, Registry, Spawn, StoreError, Time, TimeLimit,
     coded_diagnostic::Report, log,
 };
 use angzarr_embedded_host::config::{self, InProgram, WithVariables};
@@ -99,9 +100,14 @@ pub use angzarr_embedded_host::{
     AppError, HostConfig, HostError, Languages, Shutdown, TokioSpawn, TokioTime, file_system, os,
     runtime_socket_dir,
 };
+/// What a package keeps tables of its own through ([`Starting::with_package`]).
+pub use angzarr_store_sqlite::SqliteTables;
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 
+mod beside;
+pub use beside::Beside;
+use beside::Working;
 mod run;
 pub use run::{run, run_with, run_with_languages};
 
@@ -132,6 +138,12 @@ type Change = Box<dyn FnOnce(AppBuilder<Arc<SqliteStore>>) -> AppBuilder<Arc<Sql
 /// The components that [`Starting::with`] was given, registered.
 type Components = Box<dyn FnOnce(&mut Registry) -> Result<(), Misconfigured> + Send>;
 
+/// What [`Starting::with_package`] was given, still to be registered.
+type Package = Box<
+    dyn for<'a> FnOnce(&'a mut Registry, SqliteTables) -> BoxFuture<'a, Result<Beside, Report>>
+        + Send,
+>;
+
 /// An application that is about to start: its components, and what replaces the usual
 /// choices.
 #[must_use = "nothing is started until `start` is called"]
@@ -140,6 +152,7 @@ pub struct Starting {
     file: Option<PathBuf>,
     variables: BTreeMap<OsString, OsString>,
     components: Components,
+    packages: Vec<Package>,
     store: Settings,
     spawn: Option<Arc<dyn Spawn>>,
     time: Option<Arc<dyn Time>>,
@@ -155,6 +168,7 @@ impl Starting {
             file,
             variables: BTreeMap::new(),
             components: Box::new(|_| Ok(())),
+            packages: Vec::new(),
             store: Settings::default(),
             spawn: None,
             time: None,
@@ -174,6 +188,27 @@ impl Starting {
             before(registry)?;
             registry.with(components).map(|_| ())
         });
+        self
+    }
+
+    /// With `package`, components of another crate's that need more than to be registered:
+    /// tables of their own, which are in the application's database, and something to do
+    /// for as long as it runs ([`Beside`]). `angzarr_scheduler::package` is one: with it,
+    /// the alarms that a policy sets go off. Called again, it adds more.
+    ///
+    /// Its components need not be listed in `angzarr.yaml`, and no caller from outside
+    /// reaches them. One that cannot be taken is what [`Starting::start`] fails with, once
+    /// the store is open.
+    pub fn with_package(
+        mut self,
+        package: impl for<'a> FnOnce(
+            &'a mut Registry,
+            SqliteTables,
+        ) -> BoxFuture<'a, Result<Beside, Report>>
+        + Send
+        + 'static,
+    ) -> Starting {
+        self.packages.push(Box::new(package));
         self
     }
 
@@ -279,7 +314,7 @@ impl Starting {
             ..here
         };
         // Which aggregates there are is known by now, and so whose snapshots a variable sets.
-        let configured = match read(&here) {
+        let mut configured = match read(&here) {
             Ok(again) => {
                 let new = again.strange.into_iter();
                 warned(&new.filter(|one| !strange.contains(one)).collect::<Vec<_>>());
@@ -291,17 +326,42 @@ impl Starting {
             }
         };
         let store = match opened(&config, self.store, fs, &time).await {
-            Ok(opened) => Arc::new(SqliteStore::over(opened)),
+            Ok(opened) => opened,
             Err(refused) => {
                 configured.shutdown().await;
                 return Err(origins.told(refused));
             }
         };
-        let app = configured.stores(Arc::clone(&store), time);
-        let app = (self.settings)(app.spawn_on(spawn));
+        let besides = match packaged(self.packages, &mut configured, &store).await {
+            Ok(besides) => besides,
+            Err(refused) => {
+                configured.shutdown().await;
+                store.close().await;
+                return Err(refused);
+            }
+        };
+        let store = Arc::new(SqliteStore::over(store));
+        let app = configured.stores(Arc::clone(&store), Arc::clone(&time));
+        let app = (self.settings)(app.spawn_on(Arc::clone(&spawn)));
         let started = App::started(app, store, (self.calls_within, self.stop_within)).await;
-        started.map_err(|error| origins.told(error))
+        let started = started.map_err(|error| origins.told(error))?;
+        Ok(started.beside(besides, &*spawn, &time))
     }
+}
+
+/// What `packages` do beside the application, once each is registered with `configured`,
+/// its tables in the database of `store`.
+async fn packaged(
+    packages: Vec<Package>,
+    configured: &mut Configured,
+    store: &SqliteConnections,
+) -> Result<Vec<Beside>, HostError> {
+    let mut besides = Vec::new();
+    for package in packages {
+        let beside = package(configured.registry(), store.tables()).await;
+        besides.push(beside.map_err(|cause| HostError::Register { cause })?);
+    }
+    Ok(besides)
 }
 
 /// Whoever set the variables told that they do nothing, if there are any.
@@ -375,6 +435,8 @@ pub struct App {
     app: Arc<angzarr_embedded_host::App<Arc<SqliteStore>>>,
     calls_within: Option<TimeLimit>,
     stop_within: TimeLimit,
+    /// What its packages do. It ends with the last clone, if no stop came before.
+    working: Arc<Working>,
 }
 
 impl App {
@@ -389,6 +451,7 @@ impl App {
                 app: Arc::new(app),
                 calls_within,
                 stop_within,
+                working: Arc::default(),
             }),
             Err(refused) => {
                 // Nothing was written: why it does not start is what matters.
@@ -398,7 +461,16 @@ impl App {
         }
     }
 
-    /// Stops it in order: no call is taken any more, what is under way is finished, for as
+    /// It, with `besides` at work, on tasks of `spawn`'s and on `time`.
+    fn beside(self, besides: Vec<Beside>, spawn: &dyn Spawn, time: &Arc<dyn Time>) -> App {
+        let works = besides
+            .into_iter()
+            .map(|beside| beside(Client::from(&self), Arc::clone(time)));
+        let working = Arc::new(Working::start(spawn, works.collect()));
+        App { working, ..self }
+    }
+
+    /// Stops it in order: what its packages do ends, no call is taken any more, what is under way is finished, for as
     /// long as [`Starting::stop_within`] says (10 seconds for one that [`run`] started),
     /// and the store is closed.
     ///
@@ -412,6 +484,7 @@ impl App {
     /// [`App::stop`], with as long as `within` for what is under way. Answers how each
     /// child process ended too, for whoever has any.
     pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
+        self.working.end().await;
         let mut stopped = self.app.shutdown(within).await;
         let closed = self.app.store().close().await;
         stopped.stores = stopped.stores.and(closed);

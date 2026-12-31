@@ -128,6 +128,15 @@ pub enum Backups {
     Skip,
 }
 
+/// By the name of a store over these.
+impl std::fmt::Debug for SqliteConnections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SqliteConnections")
+            .field(&self.name())
+            .finish()
+    }
+}
+
 impl SqliteConnections {
     /// The connections to a file: `calls`, `reads` and `watch` as
     /// [`SqliteConnections`] says; backups written as `backups` says.

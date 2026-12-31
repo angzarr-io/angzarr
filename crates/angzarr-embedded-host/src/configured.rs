@@ -92,6 +92,13 @@ impl Configured {
         self
     }
 
+    /// What it registers, for a package that is added once its store is there: the listing
+    /// of the config is behind it, so what is added need not be listed, and nobody
+    /// outside reaches it. A policy that names what is missing is told at the start.
+    pub fn registry(&mut self) -> &mut Registry {
+        &mut self.registry
+    }
+
     /// Its host's children stopped ([`Host::shutdown`]), for a caller
     /// that cannot go on to start the application (its store would not
     /// open).
