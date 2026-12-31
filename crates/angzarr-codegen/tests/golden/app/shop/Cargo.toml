@@ -16,7 +16,7 @@ prost = "0.14"
 # google.protobuf's types, which the wire types hold as prost's.
 prost-types = "0.14"
 # The App is async, on the caller's runtime: tokio's.
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 
 # For the tests of your logic: `angzarr_embedded::testing`.
 [dev-dependencies]

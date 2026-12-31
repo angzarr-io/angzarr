@@ -857,7 +857,7 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          prost = \"0.14\"\n\
          {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
-         tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
+         tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"signal\"] }}\n\
          \n\
          # For the tests of your logic: `angzarr_embedded::testing`.\n\
          [dev-dependencies]\n\
@@ -968,20 +968,21 @@ fn commands(served: &[&Component], doc: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The user's driver, a stub.
+/// The user's driver, which waits until its author has more for it.
 fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> String {
     let served: Vec<&Component> = in_this_process(components, config).collect();
     let commands = commands(&served, "//!");
     format!(
-        "//! What {name} does once it is up. Written once by `angzarr scaffold app`\n\
-         //! and yours.{commands}\n\
+        "//! What {name} does once it is up: its parts do their work until Ctrl-C ends it.\n\
+         //! Written once by `angzarr scaffold app` and yours.{commands}\n\
          //! A stream is read by `app.read_stream(&root).await`.\n\
          \n\
          use angzarr_app::{{App, AppError}};\n\
          \n\
          pub async fn drive(app: &App) -> Result<(), AppError> {{\n    \
              let _ = app;\n    \
-             todo!(\"send the application's commands\")\n\
+             tokio::signal::ctrl_c().await?;\n    \
+             Ok(())\n\
          }}\n"
     )
 }
@@ -1053,6 +1054,10 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
          /// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or\n\
          /// what angzarr.yaml says, if there is one, or the default. What else can be said of\n\
          /// a start is in angzarr_app's documentation.\n\
+         ///\n\
+         /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another\n\
+         /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.\n\
+         /// **Warning:** nothing there is encrypted, and nobody is asked who he is.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
              let app = {on}\n        \
@@ -1070,15 +1075,16 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
     )
 }
 
-/// What an application without a driver does, a stub: a function of its main. Its
+/// What an application without a driver does, until its author has more for it: a function of its main. Its
 /// components are `served`.
 fn work(served: &[&Component]) -> String {
     let commands = commands(served, "///");
     format!(
         "\n\
-         /// What the application does.{commands}\n\
+         /// What the application does: its parts do their work until Ctrl-C ends it.{commands}\n\
          async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
              let _ = app;\n    \
+             tokio::signal::ctrl_c().await?;\n    \
              Ok(())\n\
          }}\n"
     )

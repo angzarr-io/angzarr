@@ -17,6 +17,10 @@ pub mod driver;
 /// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or
 /// what angzarr.yaml says, if there is one, or the default. What else can be said of
 /// a start is in angzarr_app's documentation.
+///
+/// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another
+/// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.
+/// **Warning:** nothing there is encrypted, and nobody is asked who he is.
 #[tokio::main]
 async fn main() -> Result<(), angzarr_app::AppError> {
     let app = angzarr_app::on_file("angzarr.yaml")
