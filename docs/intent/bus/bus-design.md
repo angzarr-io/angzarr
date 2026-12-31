@@ -386,9 +386,9 @@ again itself, and what another copy makes progress on. While the broker is away,
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS JetStream](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
 
-**One store, one program.** The events and the records of a program's own handlers are always in one store, so one write covers the two. Such
-a store belongs to one program and its copies `[proposed]`. **Warning.** Two different programs on one store are not supported: the one that saves an event makes entries for its own hearers alone,
-so no start tells a handler of the other. Several copies need a shared database. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
+**One store, one program.** A store is one set of angzarr's tables: a SQLite file, or a schema of a Postgres database. The events and the records of a program's own handlers are always in one store, so one write covers the two. Such
+a store belongs to one program and its copies `[proposed]`. **Warning.** Two different programs on one store, in the same tables, are not supported: the one that saves an event makes entries for its own hearers alone,
+so no start tells a handler of the other. One Postgres database holds the stores of many programs, each in a schema of its own `[proposed]`. Several copies need a shared database. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
 
 **The limits:**
 - **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.

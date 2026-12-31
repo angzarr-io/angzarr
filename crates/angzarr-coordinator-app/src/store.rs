@@ -1,9 +1,10 @@
-//! The component's own database: opened, waited for while it is away, and migrated on
-//! request alone.
+//! The component's store, a database or a schema of one: opened, waited for while the
+//! server is away, and migrated on request alone.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::Arg;
 use angzarr_embedded::angzarr_ports::migrate::Migrations as _;
 use angzarr_embedded::{Backoff, SignedDuration, StoreError, Time};
 use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
@@ -31,6 +32,8 @@ const CONNECTED_WITHIN: Duration = Duration::from_secs(5);
 /// The pool of `store`, which connects when it is first used.
 pub fn pool(store: &Store) -> PgPool {
     let options = store.at.0.clone().application_name("angzarr-coordinator");
+    let schema = store.schema.iter();
+    let options = options.options(schema.map(|name| ("search_path", format!("\"{name}\""))));
     PgPoolOptions::new()
         .max_connections(store.connections)
         .acquire_timeout(CONNECTED_WITHIN)
@@ -83,13 +86,39 @@ pub async fn closed(pool: &PgPool, within: Duration, time: &dyn Time) {
     }
 }
 
-/// The database of `store` brought to this program's migrations; how many it lacked.
+/// What the database says where it denies `error`'s call: the login may not make a schema
+/// or a table (insufficient_privilege), or no schema is there, or none that it may use
+/// (invalid_schema_name). No wait mends that.
+fn denied(error: &StoreError) -> Option<String> {
+    let StoreError::Unavailable { cause, .. } = error else {
+        return None;
+    };
+    let said = |wanted: &str| {
+        (cause.args.iter()).find_map(|(name, arg)| match arg {
+            Arg::Str(text) if *name == wanted => Some(text.as_str()),
+            _ => None,
+        })
+    };
+    let is_denied = ["42501", "3F000"].contains(&said("sqlstate")?);
+    is_denied.then(|| said("ext_err_txt").unwrap_or_default().to_string())
+}
+
+/// The database of `store` brought to this program's migrations, its schema made first if
+/// one is named and it is not there; how many it lacked.
 pub async fn migrate(store: &Store, time: Arc<dyn Time>) -> Result<usize, Report> {
     let pool = pool(store);
     let schema = PostgresSchema::new(PostgresConnections::new(pool.clone(), Arc::clone(&time)));
-    let applied = asked(&*time, async || schema.run().await).await;
+    let schema = match &store.schema {
+        Some(name) => schema.made_in(name),
+        None => schema,
+    };
+    let ran = asked(&*time, async || match schema.run().await {
+        Ok(applied) => Ok(Ok(applied.len())),
+        Err(error) => denied(&error).map(Err).ok_or(error),
+    });
+    let ran = ran.await;
     closed(&pool, CONNECTED_WITHIN, &*time).await;
-    applied.map(|applied| applied.len())
+    ran?.map_err(|said| Report::of(&AppError::migration_denied(&store.at.0, said)))
 }
 
 #[cfg(test)]

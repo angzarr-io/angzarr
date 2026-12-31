@@ -366,15 +366,13 @@ async fn a_stock_is_deleted_for_the_policy_of_another_pod() {
     cluster.shown("a stock is deleted for the policy of another pod, and the projector's hears");
 }
 
-/// The alarms that are set, as the scheduler's own database has them.
+/// The alarms that are set, as the scheduler's own tables have them.
 fn alarms_set() -> usize {
-    let count = "SELECT count(*) FROM \"projector-scheduler-list\"";
-    let asked = [
-        &["exec", "postgres-0", "--", "psql", "--username", "postgres"][..],
-        &["--dbname", SCHEDULER, "--tuples-only", "--command", count],
-    ];
-    let count = kubectl("default", &asked.concat());
-    count.trim().parse().expect("a count")
+    let count = tables(
+        SCHEDULER,
+        "SELECT count(*) FROM \"projector-scheduler-list\"",
+    );
+    count.parse().expect("a count")
 }
 
 /// Why (rulings 760, 758): an order is to be paid in time. The alarm is set by one pod,
@@ -865,16 +863,17 @@ async fn an_order_waits_for_the_stock() {
     ));
 }
 
-/// `statement` asked of the order's database: its one answer.
-fn order_database(statement: &str) -> String {
+/// `statement` asked of the tables of `component`, in the shop's database: its one answer.
+fn tables(component: &str, statement: &str) -> String {
     let psql = ["exec", "postgres-0", "--", "psql", "--username", "postgres"];
-    let asked = [&psql[..], &["--dbname", "agg-order", "--tuples-only"]].concat();
+    let here = format!("SET search_path = \"{component}\"");
+    let asked = ["--dbname", "shop", "--tuples-only", "--no-align", "--quiet"];
     let asked = [
-        &asked[..],
-        &["--no-align", "--quiet", "--command", statement],
-    ]
-    .concat();
-    kubectl("default", &asked).trim().to_string()
+        &psql[..],
+        &asked,
+        &["--command", &here, "--command", statement],
+    ];
+    kubectl("default", &asked.concat()).trim().to_string()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -884,18 +883,20 @@ fn hex(bytes: &[u8]) -> String {
 /// The first event of order `n` as it would have been stored in the old form.
 fn stored_long_ago(n: u32) {
     let at = format!("root = '\\x{}'", hex(&id(n).value));
-    let page = order_database(&format!(
-        "SELECT encode(page, 'hex') FROM events WHERE {at} AND sequence = 0"
-    ));
+    let page = tables(
+        "agg-order",
+        &format!("SELECT encode(page, 'hex') FROM events WHERE {at} AND sequence = 0"),
+    );
     let bytes = (0..page.len()).step_by(2);
     let page: Vec<u8> = bytes
         .map(|at| u8::from_str_radix(&page[at..at + 2], 16).expect("hex"))
         .collect();
     let old = hex(&of_long_ago(&page));
-    order_database(&format!(
-        "UPDATE events SET page = '\\x{old}' WHERE {at} AND sequence = 0"
-    ));
-    order_database(&format!("DELETE FROM snapshots WHERE {at}"));
+    tables(
+        "agg-order",
+        &format!("UPDATE events SET page = '\\x{old}' WHERE {at} AND sequence = 0"),
+    );
+    tables("agg-order", &format!("DELETE FROM snapshots WHERE {at}"));
 }
 
 /// Whether the order's pod is ready, and whether its coordinator's container is.

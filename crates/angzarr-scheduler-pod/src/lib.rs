@@ -13,7 +13,7 @@ use angzarr_scheduler::domain::SchedulerAggregateClient;
 use coded_diagnostic::Report;
 
 /// The scheduler, the list of the alarms that are set, which is kept in the scheduler's
-/// own database, and Delivery.
+/// own store, and Delivery.
 #[derive(Debug)]
 struct Alarms;
 

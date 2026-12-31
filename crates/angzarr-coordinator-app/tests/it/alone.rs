@@ -100,6 +100,7 @@ async fn a_wrong_setting_never_shows_a_password() {
         "DRAINED_LISTEN",
         "EVENT_BUS_NAME",
         "STORE_CONNECTIONS",
+        "STORE_SCHEMA",
         "LOGIC_WITHIN",
         "STOP_WITHIN",
         "LOG",

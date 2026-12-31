@@ -103,6 +103,7 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
     assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
     assert_eq!(settings.store.connections, 10);
+    assert_eq!(settings.store.schema, None, "as the address says");
     assert!(matches!(bus(&settings).at, Broker::Nats(_)));
     assert_eq!(bus(&settings).name, "angzarr");
     assert_eq!(settings.logic_within, Duration::from_secs(30));
@@ -121,6 +122,7 @@ fn everything_can_be_set() {
         (name::EVENT_BUS_URL, "amqp://me:secret@bus"),
         (name::EVENT_BUS_NAME, "shop-2"),
         (name::STORE_CONNECTIONS, "3"),
+        (name::STORE_SCHEMA, "agg-order"),
         (name::LISTEN, "[::1]:1"),
         (name::MANAGEMENT_LISTEN, "127.0.0.1:2"),
         (name::DRAINED_LISTEN, "127.0.0.1:3"),
@@ -176,6 +178,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         (name::UPCASTER_SOCKET, "upcaster.sock"),
         (name::STORE_URL, "mysql://db/order"),
         (name::STORE_CONNECTIONS, "0"),
+        (name::STORE_SCHEMA, "my \"schema"),
         (name::EVENT_BUS_URL, "kafka://bus"),
         (name::EVENT_BUS_NAME, "my shop"),
         (name::COORDINATOR_ADDRESS, "http://orders:50051"),
@@ -192,6 +195,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         name::UPCASTER_SOCKET,
         name::COORDINATOR_SOCKET,
         name::STORE_URL,
+        name::STORE_SCHEMA,
         name::STORE_CONNECTIONS,
         name::EVENT_BUS_URL,
         name::EVENT_BUS_NAME,
@@ -205,6 +209,38 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         name::LOG,
     ];
     assert_eq!(variables(&wrong.expect_err("all are")), wanted);
+}
+
+/// Why (848): Postgres cuts a longer name off without a word, so two components would meet
+/// in one schema; and one that begins with pg_ it keeps for itself.
+#[test]
+fn a_schema_is_one_that_postgres_takes_whole() {
+    let schema = |named: &str| told(&[(name::STORE_SCHEMA, named)]);
+    let longest = "a".repeat(63);
+    let settings = schema(&longest).expect("it is taken");
+    assert_eq!(settings.store.schema, Some(longest));
+    for named in [&"a".repeat(64), "pg_order"] {
+        let wrong = schema(named).expect_err("it is not");
+        assert_eq!(variables(&wrong), [name::STORE_SCHEMA], "{named}");
+    }
+}
+
+/// Why (848): of two schemas one would be taken, and an application that finds the other
+/// one empty begins anew.
+#[test]
+fn a_schema_is_named_in_one_place() {
+    for query in [
+        "options[search_path]=order",
+        "options=-csearch_path%3Dorder",
+    ] {
+        let at = format!("postgres://me@db/shop?{query}");
+        assert!(told(&[(name::STORE_URL, &at)]).is_ok(), "{at}");
+        let wrong = told(&[(name::STORE_URL, &at), (name::STORE_SCHEMA, "order")]);
+        let wrong = wrong.expect_err("both say it");
+        assert_eq!(variables(&wrong), [name::STORE_SCHEMA]);
+        let said = crate::error::Told(&coded_diagnostic::Report::of(&wrong[0])).to_string();
+        assert!(said.contains(name::STORE_URL), "{said}");
+    }
 }
 
 /// Why: a password that the settings hold must not reach a log by their `Debug`.

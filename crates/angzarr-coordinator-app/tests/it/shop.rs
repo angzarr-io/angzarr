@@ -9,6 +9,7 @@ use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
 use angzarr_coordinator_app::{Beside, Inside, Program as Coordinating, Tables};
 use angzarr_embedded::{BoxFuture, Registry};
 use angzarr_embedded_host::TokioTime;
+use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use coded_diagnostic::{Diagnostic as _, Report};
 
 use crate::COORDINATOR;
@@ -178,6 +179,72 @@ async fn a_database_without_its_migrations_ends_the_program() {
     assert_eq!(program.ended().await.code(), Some(1));
     let said = async || (lines.all().into_iter()).find(|said| said.contains("coordinator migrate"));
     until("it says what to run", said).await;
+}
+
+/// `migrate` run for `schema` of the database at `store`, or as the address says: whether
+/// it went well, and what it says.
+async fn migrated(store: &str, schema: Option<&str>) -> (bool, Lines) {
+    let lines = Lines::default();
+    let mut migrate = Command::new(COORDINATOR);
+    migrate.arg("migrate").env("ANGZARR_STORE_URL", store);
+    if let Some(schema) = schema {
+        migrate.env("ANGZARR_STORE_SCHEMA", schema);
+    }
+    let ended = Program::started(&mut migrate, &lines).ended().await;
+    (ended.success(), lines)
+}
+
+/// Why (rulings 848, 849): an application has one database, and nobody makes a schema for
+/// each of its components by hand. Were two of them given one, each would take the other's
+/// events for its own.
+#[tokio::test]
+async fn components_share_a_database_each_in_a_schema_of_its_own() {
+    let store = database("shared").await;
+    for schema in ["agg-order", "agg-stock", "agg-order"] {
+        assert!(migrated(&store, Some(schema)).await.0, "{schema}");
+    }
+    let mut asks = PgConnection::connect(&store).await.expect("it answers");
+    let holds = "SELECT schemaname::text FROM pg_tables WHERE tablename = 'events' ORDER BY 1";
+    let holds = sqlx::query_scalar::<_, String>(holds);
+    let holds = holds.fetch_all(&mut asks).await.expect("read");
+    assert_eq!(holds, ["agg-order", "agg-stock"]);
+}
+
+/// Why (849): a login of one's own often may not make a schema, and one that an address
+/// names may not be there. Whoever installs it has to read what to grant: a run that tries
+/// on would hide it until it is given up.
+#[tokio::test]
+async fn an_update_that_the_database_denies_ends_and_says_what_to_grant() {
+    let store = database("denied").await;
+    let mut asks = PgConnection::connect(&store).await.expect("it answers");
+    let mut does = async |statement: &'static str| {
+        let done = sqlx::raw_sql(statement).execute(&mut asks).await;
+        done.expect("done");
+    };
+    does("CREATE ROLE \"order-login\" LOGIN PASSWORD 'order'").await;
+    let as_login = store.replace("postgres:postgres@", "order-login:order@");
+    let grant = "GRANT CREATE ON DATABASE \"denied\" TO \"order-login\"";
+    let make = "CREATE SCHEMA \"agg-order\" AUTHORIZATION \"order-login\"";
+    let nowhere = format!("{store}?options[search_path]=nowhere");
+
+    for (store, schema, wanted) in [
+        (&as_login, Some("agg-order"), grant),
+        (&nowhere, None, "CREATE SCHEMA"),
+    ] {
+        let (went_well, lines) = migrated(store, schema).await;
+        assert!(!went_well, "{wanted}");
+        let said = async || (lines.all().into_iter()).find(|line| line.contains(wanted));
+        until("it says what to grant", said).await;
+    }
+
+    // As it says, one way and the other.
+    does(make).await;
+    assert!(
+        migrated(&as_login, Some("agg-order")).await.0,
+        "made for it"
+    );
+    does(grant).await;
+    assert!(migrated(&as_login, Some("agg-stock")).await.0, "granted");
 }
 
 /// Registers nothing.

@@ -153,8 +153,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-order-store
+                  name: postgres
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-order"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -346,6 +348,8 @@ spec:
                 secretKeyRef:
                   name: alarms
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-scheduler"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -459,6 +463,8 @@ spec:
                 secretKeyRef:
                   name: order-list
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "projector-order-list"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -613,8 +619,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: reactor-order-receipt-store
+                  name: postgres
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "reactor-order-receipt"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -754,8 +762,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-order-store
+                  name: postgres
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-order"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -808,6 +818,8 @@ spec:
                 secretKeyRef:
                   name: alarms
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-scheduler"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -860,6 +872,8 @@ spec:
                 secretKeyRef:
                   name: order-list
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "projector-order-list"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -910,8 +924,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: reactor-order-receipt-store
+                  name: postgres
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "reactor-order-receipt"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

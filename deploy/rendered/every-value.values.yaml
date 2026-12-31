@@ -33,6 +33,7 @@ components:
   reactor-order-receipt:
     image: registry.example/order-receipt:3
     handleFrom: "2027-01-01T00:00:00Z"
+storeSecret: postgres
 eventBusSecret: broker
 migrate: true
 stopSeconds: 45

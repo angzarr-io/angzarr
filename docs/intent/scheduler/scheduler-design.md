@@ -133,7 +133,7 @@ Delivery runs. While the scheduler or a target is only away, the event waits and
 **The list's storage.** The list has tables of its own, in whatever database the platform hands in, SQLite or Postgres: the event store's file or database, or another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
-does not hold the table. The list has **one name**, so two schedulers cannot share one database, and a platform cannot have
+does not hold the table. The list has **one name**, so two schedulers cannot share one schema of a database, and a platform cannot have
 the list filled again under another: a table that was lost comes back from the backup that holds its positions too. A release that changes
 its columns brings the list under a new name, which is backfilled; until that is done, alarms set earlier do not fire.
 
@@ -149,7 +149,7 @@ Everything above holds embedded, without a broker, as it does distributed, and t
   its author's program beside its coordinator, and the scheduler is angzarr's own, with no logic of an author's to put there.
   To the others it is an aggregate like any other: a policy's command to set an alarm comes in on the port of the calls, and
   Delivery's fact goes to the coordinator of the target's aggregate. In the chart it is a component
-  in the list like the others, `agg-scheduler: {}`. Its database is its own, and holds the list too.
+  in the list like the others, `agg-scheduler: {}`. Its schema in the application's database holds the list too.
 
 **One copy of it runs** unless the chart is told otherwise `[proposed]`, since one is enough: while none does, no alarm fires and none is set, and all of it goes on once one is there.
 For a moment there are two, in a release, or when a pod is deleted or its node is drained. That is safe: each alarm fires once, and the target records it once.

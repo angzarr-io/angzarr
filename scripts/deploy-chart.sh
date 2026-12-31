@@ -78,7 +78,6 @@ has() { [[ "$(sed 's/^ *//' <<< "$3")" == *"$2"* ]] || fail "$1: no '$2' in: $3"
 plain=$(scheduler '{}')
 # Why (624): a registry of one's own is said once, for the coordinator.
 has "the scheduler's image is not from the coordinator's registry" 'image: registry.example/a/angzarr-scheduler-pod:t' "$plain"
-has "the scheduler's database" 'name: agg-scheduler-store' "$plain"
 has "the scheduler's copies" 'replicas: 1' "$plain"
 [ "$(grep -c '^ *image: ' <<< "$plain")" = 1 ] || fail "the scheduler has a program beside it: $plain"
 
@@ -102,7 +101,7 @@ means_nothing '{upcaster: {image: a}}' "agg-scheduler takes no \`upcaster\`"
 means_nothing '{handleFrom: "2027-01-01T00:00:00Z"}' "agg-scheduler takes no \`handleFrom\`"
 means_nothing '{restartHung: false}' "agg-scheduler takes no \`restartHung\`"
 
-# Its database is made ready as any component's, by its own image.
+# Its tables are made ready as any component's, by its own image.
 with='components: {agg-order: {image: a}, agg-scheduler: {image: mirror.example/alarms:7}}'
 migrates() {
     template shop deploy/chart --values - "$@" <<< "$with" | sed -n '/^kind: Job$/,/^---$/p' \
@@ -112,6 +111,25 @@ migrates() {
 [ -z "$(migrates --is-upgrade)" ] || fail "an upgrade updates the scheduler's database, not being told to"
 [ "$(migrates --is-upgrade --set migrate=true)" = mirror.example/alarms:7 ] \
     || fail "an application that runs already cannot be given a scheduler"
+
+# Why (rulings 848, 849): an application writes one address, and no two of its components may
+# meet in one schema, the pod and the Job that updates its tables both told the same.
+# stores <component> [argument]...: the Secret and the schema that each of the two is told.
+stores() {
+    template shop deploy/chart --values - "${@:2}" \
+        <<< 'components: {agg-order: {image: a}, agg-stock: {image: a, storeSecret: stock}, agg-scheduler: {}}' \
+        | awk -v component="$1" '
+            /^---$/ { mine = 0 }
+            /^  name: / { mine = $2 == component || $2 == component "-migrate" }
+            mine && /name: ANGZARR_STORE_URL$/ { secret = 1 }
+            mine && secret && /^ *name: / && !/ANGZARR/ { printf "%s ", $2; secret = 0 }
+            mine && schema { print $2; schema = 0 }
+            mine && /name: ANGZARR_STORE_SCHEMA$/ { schema = 1 }' | sort | uniq --count | sed 's/^ *//'
+}
+[ "$(stores agg-order)" = '2 store "agg-order"' ] || fail "a component's place in the application's database: $(stores agg-order)"
+[ "$(stores agg-scheduler)" = '2 store "agg-scheduler"' ] || fail "the scheduler's place in the application's database: $(stores agg-scheduler)"
+[ "$(stores agg-stock)" = '2 stock "agg-stock"' ] || fail "a component's own address: $(stores agg-stock)"
+[ "$(stores agg-order --set storeSecret=postgres)" = '2 postgres "agg-order"' ] || fail "the application's Secret by another name: $(stores agg-order --set storeSecret=postgres)"
 
 # named <release> <namespace> [argument]...: each name that a coordinator is told for the
 # application on its broker.

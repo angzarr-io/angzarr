@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The example shop in the test cluster, by the chart, in the namespace `shop`, held to
 # the `restricted` Pod Security Standard: over the servers of deploy/cluster/servers/,
-# a database for each component. Run in the cluster (scripts/deploy-cluster.sh run).
+# one database for all of it. Run in the cluster (scripts/deploy-cluster.sh run).
 #
-#   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with empty databases and an empty broker
+#   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with an empty database and an empty broker
 #   scripts/deploy-shop.sh upgrade   every pod replaced, as a release does
-#   scripts/deploy-shop.sh logs      its pods, and what their coordinators and the updates of the databases say
+#   scripts/deploy-shop.sh logs      its pods, and what their coordinators and the updates of their tables say
 #   scripts/deploy-shop.sh remove
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,12 +35,10 @@ case "$1" in
         done
         secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
-        for component in "${components[@]}" agg-scheduler; do
-            for statement in "drop database if exists \"$component\" with (force)" "create database \"$component\""; do
-                kubectl exec postgres-0 -- psql --username postgres --quiet --command "$statement"
-            done
-            secret "$component-store" "postgres://postgres:postgres@postgres.default:5432/$component" # gitleaks:allow
+        for statement in "drop database if exists shop with (force)" "create database shop"; do
+            kubectl exec postgres-0 -- psql --username postgres --quiet --command "$statement"
         done
+        secret store "postgres://postgres:postgres@postgres.default:5432/shop" # gitleaks:allow
         for component in "${components[@]}"; do
             images+=(--set "components.$component.image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag")
         done

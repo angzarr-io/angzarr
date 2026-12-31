@@ -15,6 +15,8 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         Asked::Time,
         Asked::Instant,
         Asked::Count,
+        Asked::Schema,
+        Asked::OneSchema,
         Asked::LogLevel,
         Asked::Name,
     ];
@@ -29,6 +31,11 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         AppError::BusNotConnected,
         AppError::NothingInside,
         AppError::migration_stopped(),
+        AppError::MigrationDenied {
+            login: "me".to_string(),
+            database: "shop".to_string(),
+            ext_err_txt: "permission denied".to_string(),
+        },
         AppError::ProjectorHandlesAll {
             component: "shelf".to_string(),
         },

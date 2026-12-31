@@ -26,7 +26,7 @@ pub trait Inside: Debug + Send + Sync {
     fn messages(&self) -> &'static str;
 
     /// Puts them into `registry`, the aggregate first. What tables they need besides the
-    /// events are in the component's own database, by `tables`.
+    /// events are in the component's own store, by `tables`.
     ///
     /// # Errors
     ///

@@ -15,7 +15,7 @@
 #   projector-order-list:
 #     image: registry.example/shop-projector-order-list:1.4.0
 #     replicas: 2                    # 1 unless said; see below for an aggregate
-#     storeSecret: order-list        # <component>-store unless said
+#     storeSecret: order-list        # a database or a login of its own; see `storeSecret` below
 #     env:                           # of your program, as Kubernetes writes it
 #       - name: LIST_URL
 #         valueFrom: {secretKeyRef: {name: order-list, key: list}}
@@ -100,8 +100,7 @@
 # minutes are over"), and the aggregate is told by a fact; the README says how both are
 # written. It is angzarr's own, with no program of yours, so `agg-scheduler: {}` is all: its
 # image is angzarr-scheduler-pod, from where the coordinator's comes and of the same tag. As
-# any component it needs its database and Secret, agg-scheduler-store, and `--set
-# migrate=true` where the application runs already. It takes `image`, `replicas`,
+# any component it needs `--set migrate=true` where the application runs already. It takes `image`, `replicas`,
 # `storeSecret`, `env` and `resources`; the last two are of the coordinator, which is all
 # that is in its pod.
 #   - WARNING: nothing here can tell that an application sets alarms and has no
@@ -116,8 +115,28 @@
 components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
-# A component's database, its own alone: the Secret <component>-store, as
-# postgres://user:password@host:5432/database.
+# The application's one Postgres database, as postgres://user:password@host:5432/database:
+# make the database and this Secret, and that is all. In it each component has a schema of
+# its own, called as the component is, which is made with its tables (`migrate` below).
+#
+# WARNING: one database for each installation. Two of them in one database, whatever their
+# namespaces and releases are called, have components of the same names, and so the same
+# tables: each takes the other's events for its own, and nothing says so.
+#
+# WARNING: each coordinator holds up to 10 connections to it, for each of its copies, and a
+# Postgres takes 100 unless it is told otherwise. An upgrade has two copies of each component
+# for a moment. So with N components at one copy each, set Postgres' `max_connections` to
+# 20 x N and some for yourself; or let each hold fewer, by ANGZARR_STORE_CONNECTIONS in
+# `coordinator.env` below. A coordinator that gets none waits, and its log says why.
+#
+# The login that the address names owns the schemas, and has to be allowed to make them:
+# GRANT CREATE ON DATABASE <database> TO <login>. All components have that one login, and
+# with it the rights to each other's tables. A component whose `storeSecret` names another
+# Secret has that address instead: a database of its own, or the same one with a login of
+# its own, which needs the same grant and then owns that schema alone. Do that from the
+# component's first installation on: what one login has made, another may not use.
+storeSecret: store
+
 # The application's one broker, as nats://host:4222 or amqp://user:password@host:5672.
 # On it the application is called <namespace>_<release>, so any number of installations
 # share a broker, and none its queues. ANGZARR_EVENT_BUS_NAME in `coordinator.env` below
@@ -128,23 +147,25 @@ components: {}
 # next event, or when an operator has a handler brought up to date.
 eventBusSecret: event-bus
 
-# true: before the pods are replaced, a Job for each component updates its database.
-# A coordinator never does so itself; it refuses a database that lacks an update. The
+# true: before the pods are replaced, a Job for each component updates its tables, and makes
+# its schema if there is none. A coordinator never does so itself; it refuses tables that
+# lack an update. The
 # first installation does it whatever is said here; an upgrade that adds a component, or
 # that a release of angzarr says needs it, wants `--set migrate=true`.
 #
 # Such an upgrade interrupts the application: from the update on, an old copy is refused
 # by its database, and restarts until its new one takes its place. No event is lost.
 # `helm rollback` does not undo an update: the older release refuses the newer database.
-# To go back, restore the databases too, from a backup made before.
+# To go back, restore the database too, from a backup made before. One of the whole
+# database (`pg_dump`) has all components as they were at one moment.
 #
-# A policy's or a reactor's database that is restored has forgotten what it was doing
+# A policy's or a reactor's schema that is restored has forgotten what it was doing
 # since the backup. If a target had refused a command of its, and the compensation was
 # on its way, the command may be sent once more and be accepted: then both stand.
 #
-# The same may happen at an upgrade from a release whose database has no update 5: such
+# The same may happen at an upgrade from a release whose tables have no update 5: such
 # a release does not write down that it compensates. Stop the policies and the reactors
-# before you update the databases, or accept that a command may go out once more.
+# before you update them, or accept that a command may go out once more.
 migrate: false
 
 # The longest that the work under way may take when a pod is to end. One that has
@@ -196,8 +217,11 @@ coordinator:
   # Kubernetes' own probes, from the pod's node, are let through all the same.
   #
   # What was deleted no reader finds, but its bytes stay on Postgres' disk. To be rid of
-  # them run `VACUUM FULL events, snapshots, dead_letters, buffered_facts;` on the
-  # component's database, which holds the component up meanwhile, and wait until the
+  # them run this in the application's database, with the component's name for agg-order,
+  # which holds the component up meanwhile:
+  #   SET search_path = "agg-order";
+  #   VACUUM FULL events, snapshots, dead_letters, buffered_facts;
+  # and wait until the
   # write-ahead log, its archive and the older backups have been replaced. A plain VACUUM
   # may leave some.
   delete: false

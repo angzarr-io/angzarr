@@ -7,7 +7,7 @@
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
 //! | `ANGZARR_UPCASTER_SOCKET` | Where the component's upcaster serves, written as `ANGZARR_SOCKET` is: a second process, which nothing waits for but what is of an old form, and a handler's events until it has once been there | there is no upcaster |
 //! | `ANGZARR_COORDINATOR_SOCKET` | Where the coordinator takes in what an ingester's program hands it: the absolute path of a socket of its own, as the program is told, in a directory that both share. No port offers that | nobody can hand anything in; an ingester's has to be set |
-//! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database`. The connection is not encrypted | has to be set |
+//! | `ANGZARR_STORE_URL` | The Postgres database, `postgres://user:password@host:5432/database`: that of the whole application where `ANGZARR_STORE_SCHEMA` is set, else of this component alone. The connection is not encrypted | has to be set |
 //! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set, but for an ingester, whose facts go by gRPC alone: its coordinator lets go of the broker that it is given as soon as it knows what it is beside |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
 //! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
@@ -15,6 +15,7 @@
 //! | `ANGZARR_MANAGEMENT_LISTEN` | Where health and an operator's calls are answered | `0.0.0.0:50052` |
 //! | `ANGZARR_DRAINED_LISTEN` | Where a `preStop` hook of the business process waits until the coordinator is drained, by an HTTP GET | `0.0.0.0:50053` |
 //! | `ANGZARR_EVENT_BUS_NAME` | The JetStream stream and subjects, or the exchange and the queues, of this application: another name for each application on one broker | `angzarr` |
+//! | `ANGZARR_STORE_SCHEMA` | The schema of that database that holds this component's tables, and nothing of another's; `migrate` makes it. The address then says none | the one that the address leads to |
 //! | `ANGZARR_STORE_CONNECTIONS` | The most connections to the database | 10 |
 //! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
@@ -65,6 +66,7 @@ pub mod name {
     pub const MANAGEMENT_LISTEN: &str = "ANGZARR_MANAGEMENT_LISTEN";
     pub const DRAINED_LISTEN: &str = "ANGZARR_DRAINED_LISTEN";
     pub const EVENT_BUS_NAME: &str = "ANGZARR_EVENT_BUS_NAME";
+    pub const STORE_SCHEMA: &str = "ANGZARR_STORE_SCHEMA";
     pub const STORE_CONNECTIONS: &str = "ANGZARR_STORE_CONNECTIONS";
     pub const LOGIC_WITHIN: &str = "ANGZARR_LOGIC_WITHIN";
     pub const STOP_WITHIN: &str = "ANGZARR_STOP_WITHIN";
@@ -107,10 +109,11 @@ pub struct Process {
     pub upcaster: Option<Place>,
 }
 
-/// The database, and how many connections to it.
+/// The database, the schema in it, if one is named, and how many connections to it.
 #[derive(Clone, Debug)]
 pub struct Store {
     pub at: Secret<PgConnectOptions>,
+    pub schema: Option<String>,
     pub connections: u32,
 }
 
@@ -309,14 +312,35 @@ fn store(from: &mut Reading<'_>) -> Option<Store> {
         _ => Asked::Postgres,
     };
     let at = from.one((name::STORE_URL, asked), None, secret::postgres);
+    let is_said = at.as_ref().and_then(|at| at.0.get_options());
+    let is_said = is_said.is_some_and(|options| options.contains("search_path"));
+    let asked = match is_said {
+        true => Asked::OneSchema,
+        false => Asked::Schema,
+    };
+    let schema = from.if_set((name::STORE_SCHEMA, asked), |value| {
+        (!is_said && is_schema(value)).then(|| value.to_string())
+    });
     let asked = (name::STORE_CONNECTIONS, Asked::Count);
     let connections = from.one(asked, Some("10"), |value| {
         value.parse().ok().filter(|count| *count > 0)
     });
     Some(Store {
         at: at?,
+        schema,
         connections: connections?,
     })
+}
+
+/// Whether `value` is a name of letters, digits, `-` and `_`.
+fn is_name(value: &str) -> bool {
+    (value.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Whether Postgres takes `value` for a schema's name, and whole: it cuts one of more than
+/// 63 bytes off, and keeps those that begin with `pg_` for itself.
+fn is_schema(value: &str) -> bool {
+    is_name(value) && value.len() <= 63 && !value.starts_with("pg_")
 }
 
 fn bus(from: &mut Reading<'_>) -> Option<Bus> {
@@ -326,8 +350,7 @@ fn bus(from: &mut Reading<'_>) -> Option<Bus> {
     });
     let asked = (name::EVENT_BUS_NAME, Asked::Name);
     let name = from.one(asked, Some("angzarr"), |value| {
-        let taken = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        value.chars().all(taken).then(|| value.to_string())
+        is_name(value).then(|| value.to_string())
     });
     Some(Bus {
         at: at?,

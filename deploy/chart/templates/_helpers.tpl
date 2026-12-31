@@ -176,13 +176,16 @@ capabilities:
   drop: [ALL]
 {{- end }}
 
-{{/* The component's own database: (dict "component" name "is" its entry). */}}
+{{/* The component's tables: the application's database, or the component's own, and in
+either a schema of the component's name: (dict "root" $ "component" name "is" its entry). */}}
 {{- define "angzarr.storeUrl" -}}
 - name: ANGZARR_STORE_URL
   valueFrom:
     secretKeyRef:
-      name: {{ .is.storeSecret | default (printf "%s-store" .component) }}
+      name: {{ .is.storeSecret | default .root.Values.storeSecret }}
       key: url
+- name: ANGZARR_STORE_SCHEMA
+  value: {{ .component | quote }}
 {{- end }}
 
 {{/* What has Kubernetes restart a program that hangs, unless its component says not to:

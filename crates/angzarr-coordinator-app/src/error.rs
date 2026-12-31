@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::Path;
 
 use angzarr_embedded::{PublishFailure, PublishFault};
+use angzarr_store_postgres::sqlx::postgres::PgConnectOptions;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 
 use crate::secret::tellable;
@@ -27,6 +28,10 @@ pub enum Asked {
     /// A date and a time.
     Instant,
     Count,
+    /// A schema of the database's.
+    Schema,
+    /// The same, and none beside it in the address.
+    OneSchema,
     LogLevel,
     Name,
 }
@@ -72,6 +77,8 @@ impl Diagnostic for Wrong {
             Asked::Time => code!("setting-time"),
             Asked::Instant => code!("setting-instant"),
             Asked::Count => code!("setting-count"),
+            Asked::Schema => code!("setting-schema"),
+            Asked::OneSchema => code!("setting-one-schema"),
             Asked::LogLevel => code!("setting-log-level"),
             Asked::Name => code!("setting-name"),
         }
@@ -119,6 +126,12 @@ pub enum AppError {
     NothingInside,
     /// `migrate` was told to stop before it was done.
     MigrationStopped { program: String },
+    /// The database lets `login` not make the tables, or has no schema for them.
+    MigrationDenied {
+        login: String,
+        database: String,
+        ext_err_txt: String,
+    },
     /// The program that is to drain cannot be told.
     NotTold { process: i32, ext_err_txt: String },
 }
@@ -155,6 +168,17 @@ impl AppError {
     pub fn migration_stopped() -> AppError {
         let program = invoked();
         AppError::MigrationStopped { program }
+    }
+
+    /// The database at `at` lets its login not make the tables, as `said`.
+    pub fn migration_denied(at: &PgConnectOptions, said: String) -> AppError {
+        let login = at.get_username();
+        AppError::MigrationDenied {
+            login: login.to_string(),
+            // As Postgres has it.
+            database: at.get_database().unwrap_or(login).to_string(),
+            ext_err_txt: said,
+        }
     }
 
     fn refused(what: What, error: &dyn std::error::Error) -> AppError {
@@ -206,6 +230,7 @@ impl Diagnostic for AppError {
             AppError::IngesterHandlesNone { .. } => code!("handle-from-ingester"),
             AppError::NothingInside => code!("nothing-inside"),
             AppError::MigrationStopped { .. } => code!("migration-stopped"),
+            AppError::MigrationDenied { .. } => code!("migration-denied"),
             AppError::NotTold { .. } => code!("not-told"),
         }
     }
@@ -228,6 +253,15 @@ impl Diagnostic for AppError {
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
+            AppError::MigrationDenied {
+                login,
+                database,
+                ext_err_txt,
+            } => vec![
+                ("login", login.as_str().into()),
+                ("database", database.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
             AppError::NotTold {
                 process,
                 ext_err_txt,

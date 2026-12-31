@@ -12,7 +12,8 @@
 //!
 //! **Told where things are** by the environment, as `angzarr-coordinator` is, whose
 //! src/settings.rs has the table. Two variables have to be set: `ANGZARR_STORE_URL`, a
-//! database for the alarms alone, and `ANGZARR_EVENT_BUS_URL`, the application's broker.
+//! database, with `ANGZARR_STORE_SCHEMA` where it is the whole application's, and
+//! `ANGZARR_EVENT_BUS_URL`, the application's broker.
 //! What is said there of a business process does not count here, as there is none:
 //! `ANGZARR_SOCKET`, `ANGZARR_UPCASTER_SOCKET`, `ANGZARR_LOGIC_WITHIN` and
 //! `ANGZARR_HANDLE_FROM`.

@@ -4,10 +4,11 @@
 use angzarr_ports::angzarr_proto::v1::Diagnostic;
 use angzarr_ports::contract::{edition_stream, every_letter, fails, main_stream, put, put_failure};
 use angzarr_ports::{Import, Letter, LetterId, Migrations, PositionKey, StoreError, Why};
+use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{query, query_as};
 use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
 
-use crate::server::Database;
+use crate::server::{self, Database};
 
 /// A database with its migrations pending is refused at open, naming how
 /// many, and the open changes nothing: the ledger is still not made, so
@@ -54,6 +55,32 @@ async fn migrators_racing_apply_the_set_once() {
         applied += run.await.expect("joined").expect("each run succeeds").len();
     }
     assert_eq!(applied, 6, "each migration applied once");
+}
+
+/// Why (ruling 848): the components of an application share a database, each in a schema
+/// that nobody has made by hand, and two runs for one of them may meet at the first
+/// installation.
+#[tokio::test]
+async fn migrators_racing_make_the_schema_that_they_are_told_once() {
+    let database = Database::bare().await;
+    let pool = |schema: &str| {
+        let within = [("search_path", format!("\"{schema}\""))];
+        PgPoolOptions::new().connect_lazy_with(server::options(&database.0).options(within))
+    };
+    let mut runs = Vec::new();
+    for name in ["agg-order", "agg-stock"].repeat(3) {
+        let schema = PostgresSchema::new(server::over(pool(name))).made_in(name);
+        runs.push(tokio::spawn(async move { schema.run().await }));
+    }
+    let mut applied = 0;
+    for run in runs {
+        applied += run.await.expect("joined").expect("each run succeeds").len();
+    }
+    assert_eq!(applied, 12, "each migration once in each of the two");
+    for name in ["agg-order", "agg-stock"] {
+        let opened = PostgresStore::open(server::over(pool(name)), Settings::default()).await;
+        opened.expect("its tables are where the store looks");
+    }
 }
 
 /// A database a newer build migrated is refused at open, never written

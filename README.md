@@ -159,10 +159,17 @@ NetworkPolicy closes the ports.
 coordinator. Before you hold one with a debugger, set `restartHung: false` for its component
 (`deploy/chart/values.yaml`).
 
+**An application has one Postgres database**, and you make two Secrets for it, each with an
+address under the key `url`: `store` for the database and `event-bus` for the broker. In the
+database each component has a schema of its own, called as the component is, which is made with
+its tables. Every installation needs a database of its own: two in one take each other's
+events. A component whose entry has a `storeSecret` has the address in that Secret instead,
+a database or a login of its own. `deploy/chart/values.yaml` says what the login has to be
+allowed, and how many connections Postgres has to take.
+
 **Alarms are kept by one more component**, `agg-scheduler: {}` in the chart's list. It is
-angzarr's own, so it needs no program of yours and no image said. As for any component, make
-its database and the Secret `agg-scheduler-store` first, and upgrade an application that
-runs already with `migrate=true`. How a policy sets an alarm, and an aggregate takes it, is
+angzarr's own, so it needs no program of yours and no image said. An application that runs
+already is upgraded with `migrate=true` for it. How a policy sets an alarm, and an aggregate takes it, is
 in [the scheduler's page](docs/intent/scheduler/scheduler-design.md), and is the same in one
 program and in many.
 
@@ -182,11 +189,12 @@ health check can see.
 
 **What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
 the files of the tables, in the write-ahead log, in the log's archive and in backups. A
-plain `VACUUM` may leave some of them. To be rid of them, run this on the component's
-database; it holds the component up while it runs, and needs room for a second copy of
-the tables:
+plain `VACUUM` may leave some of them. To be rid of them, run this in the application's
+database, with the component's name for `agg-order`; it holds the component up while it runs,
+and needs room for a second copy of its tables:
 
 ```sql
+SET search_path = "agg-order";
 VACUUM FULL events, snapshots, dead_letters, buffered_facts;
 ```
 

@@ -85,6 +85,7 @@ fn applied(
 /// Answers the rows added.
 async fn run_locked(
     connections: &PostgresConnections,
+    schema: Option<&str>,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
     // It waits for as long as the writes before it, and its own statements, take.
@@ -94,6 +95,9 @@ async fn run_locked(
     };
     let mut tx = connections.begin(begin_migrating(), &settings).await?;
     locked(&mut tx, Locks::whole()).await?;
+    if let Some(schema) = schema {
+        there(&mut tx, schema).await.map_err(unavailable)?;
+    }
     let before = ledger(&mut tx).await?;
     let planned = plan_run(&build(), &before, target)?;
     let table = SqlxMigrations::Table.to_string();
@@ -110,6 +114,22 @@ async fn run_locked(
         .into_iter()
         .filter(|r| planned.contains(&r.version))
         .collect())
+}
+
+/// The schema `name`, made if it is not there. Looked for first: a role that may not make
+/// one is refused `IF NOT EXISTS` too, though it is there.
+async fn there(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Error> {
+    let is_there = "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = $1)";
+    let is_there: bool = sqlx::query_scalar(is_there)
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !is_there {
+        let make = format!("CREATE SCHEMA \"{}\"", name.replace('"', "\"\""));
+        let make = sqlx::raw_sql(sqlx::AssertSqlSafe(make));
+        make.execute(conn).await?;
+    }
+    Ok(())
 }
 
 /// The schema of the database behind `connections`, checked at open:
@@ -161,12 +181,26 @@ async fn stamped(conn: &mut PgConnection) -> Result<(), StoreError> {
 /// (whose open refuses a database with any pending).
 pub struct PostgresSchema {
     connections: PostgresConnections,
+    made_in: Option<String>,
 }
 
 impl PostgresSchema {
     /// The schema of the database behind `connections`.
     pub fn new(connections: PostgresConnections) -> PostgresSchema {
-        PostgresSchema { connections }
+        PostgresSchema {
+            connections,
+            made_in: None,
+        }
+    }
+
+    /// The same, of the database's schema `name`, which a run makes if it is not there, in
+    /// one transaction with the tables. The connections name it too, as the first of their
+    /// `search_path`: the tables are made, and looked for, where that says.
+    pub fn made_in(self, name: &str) -> PostgresSchema {
+        PostgresSchema {
+            made_in: Some(name.to_string()),
+            ..self
+        }
     }
 }
 
@@ -184,13 +218,14 @@ async fn applied_on(
 /// lock, so a run with nothing to do takes none.
 async fn run_on(
     connections: &PostgresConnections,
+    schema: Option<&str>,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
     let found = applied_on(connections).await?;
     if plan_run(&build(), &found, target)?.is_empty() {
         return Ok(Vec::new());
     }
-    run_locked(connections, target).await
+    run_locked(connections, schema, target).await
 }
 
 /// No migration has a down: an undo of any is refused
@@ -215,7 +250,7 @@ impl Migrations for PostgresSchema {
     }
 
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        run_on(&self.connections, target).await
+        run_on(&self.connections, self.made_in.as_deref(), target).await
     }
 
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
@@ -234,7 +269,7 @@ impl Migrations for PostgresStore {
     }
 
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        run_on(self.connections(), target).await
+        run_on(self.connections(), None, target).await
     }
 
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {

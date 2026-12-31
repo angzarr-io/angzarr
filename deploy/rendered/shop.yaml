@@ -239,8 +239,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-order-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-order"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -424,8 +426,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-scheduler-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-scheduler"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -534,8 +538,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-stock-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-stock"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -693,8 +699,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: ingester-bank-payments-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "ingester-bank-payments"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -854,8 +862,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: policy-order-deadline-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "policy-order-deadline"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -1015,8 +1025,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: policy-order-stock-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "policy-order-stock"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -1210,8 +1222,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: projector-stock-reservations-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "projector-stock-reservations"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -1369,8 +1383,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: reactor-order-receipt-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "reactor-order-receipt"
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
                 secretKeyRef:
@@ -1504,8 +1520,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-order-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-order"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1552,8 +1570,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-scheduler-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-scheduler"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1600,8 +1620,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: agg-stock-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "agg-stock"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1648,8 +1670,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: ingester-bank-payments-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "ingester-bank-payments"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1696,8 +1720,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: policy-order-deadline-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "policy-order-deadline"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1744,8 +1770,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: policy-order-stock-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "policy-order-stock"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1792,8 +1820,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: projector-stock-reservations-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "projector-stock-reservations"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -1840,8 +1870,10 @@ spec:
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
-                  name: reactor-order-receipt-store
+                  name: store
                   key: url
+            - name: ANGZARR_STORE_SCHEMA
+              value: "reactor-order-receipt"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
