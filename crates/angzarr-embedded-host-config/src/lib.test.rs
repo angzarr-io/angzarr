@@ -18,7 +18,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         dir: None,
         env: BTreeMap::new(),
         inherit_env: true,
-        expose: Expose::None,
+        expose: None,
     }
 }
 
@@ -81,7 +81,7 @@ fn a_current_file_loads() {
     let documented = include_str!("../fixtures/v7-documented.yaml");
     let config = HostConfig::from_yaml(documented, FILE_NAME).unwrap();
     let mut table = aggregate("table", "rust");
-    table.expose = Expose::Loopback;
+    table.expose = Some(Expose::Loopback);
     let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
     let mut player = aggregate("player", "python");
@@ -101,6 +101,8 @@ fn a_current_file_loads() {
     assert_eq!(
         config,
         HostConfig {
+            listen: Some("127.0.0.1:50051".parse().unwrap()),
+            management_listen: Some("[::1]:50052".parse().unwrap()),
             components: vec![table, policy, player, table_player, upcaster, dealer],
             supervision: Supervision {
                 handshake_timeout_ms: ms(10_000),
@@ -463,16 +465,16 @@ fn a_components_kind_is_one_of_the_five() {
     assert_eq!(names, ["aggregate", "policy", "projector", "upcaster"]);
 }
 
-/// A component's `expose`: `none` when left out, `loopback` or `ip` when
+/// A component's `expose`: unsaid when left out, `none`, `loopback` or `ip` when
 /// given; anything else is refused at its key.
 #[test]
-fn a_components_expose_is_none_by_default_else_loopback_or_ip() {
+fn a_components_expose_is_unsaid_or_none_loopback_or_ip() {
     let component = "component:\n  - name: x\n    kind: aggregate\n    language: rust\n";
     let expose = |line: &str| read(&format!("{component}{line}")).map(|c| c.components[0].expose);
-    assert_eq!(expose(""), Ok(Expose::None));
-    assert_eq!(expose("    expose: none\n"), Ok(Expose::None));
-    assert_eq!(expose("    expose: loopback\n"), Ok(Expose::Loopback));
-    assert_eq!(expose("    expose: ip\n"), Ok(Expose::Ip));
+    assert_eq!(expose(""), Ok(None));
+    assert_eq!(expose("    expose: none\n"), Ok(Some(Expose::None)));
+    assert_eq!(expose("    expose: loopback\n"), Ok(Some(Expose::Loopback)));
+    assert_eq!(expose("    expose: ip\n"), Ok(Some(Expose::Ip)));
     for bad in ["Loopback", "public", "true"] {
         assert_eq!(
             refused_at(&format!("{component}    expose: {bad}\n")).1,
@@ -632,4 +634,20 @@ fn a_retry_jitter_outside_its_range_is_refused_and_told_the_range() {
     }
     let whole = read("retry:\n  jitter: 1\n").unwrap();
     assert_eq!(whole.retry.jitter.get(), 1.0);
+}
+
+/// Why: a port is a hole in the application's wall, so none is there unless its owner says
+/// so; and an address that is none is told where it stands, not found by a client who
+/// reaches nothing.
+#[test]
+fn a_port_is_opened_only_where_an_address_is_said() {
+    let quiet = HostConfig::from_yaml("", FILE_NAME).unwrap();
+    assert_eq!((quiet.listen, quiet.management_listen), (None, None));
+    for key in ["listen", "management_listen"] {
+        for no_address in ["50051", "localhost:50051", "127.0.0.1"] {
+            let (refused, path) = refused_at(&format!("{key}: \"{no_address}\"\n"));
+            assert_eq!(path, key);
+            assert_eq!(refused, "angzarr-yaml-decode-scalar");
+        }
+    }
 }

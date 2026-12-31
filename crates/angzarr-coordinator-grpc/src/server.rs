@@ -37,6 +37,8 @@ use crate::{Arrival, DeclareArrival, ListenError};
 enum Address {
     Uds(PathBuf),
     Tcp(SocketAddr),
+    /// A TCP listener that the host bound.
+    Bound(std::net::TcpListener),
     /// The connections a listener the host bound accepts.
     Incoming(Incoming),
 }
@@ -105,6 +107,20 @@ impl Listener {
     pub fn tcp(addr: SocketAddr) -> Listener {
         Listener {
             address: Address::Tcp(addr),
+            declared: None,
+            limits: Limits::default(),
+            #[cfg(feature = "tls")]
+            tls: None,
+        }
+    }
+
+    /// The TCP listener `bound`, which the host bound itself, before it had what is served
+    /// there: a connection made since then waits, and is served once the server is. In all
+    /// else it is as [`Listener::tcp`] on the address that it is bound to, and the server
+    /// closes it as it stops.
+    pub fn bound(bound: std::net::TcpListener) -> Listener {
+        Listener {
+            address: Address::Bound(bound),
             declared: None,
             limits: Limits::default(),
             #[cfg(feature = "tls")]
@@ -261,11 +277,22 @@ impl Listener {
     /// The arrival this listener declares: as told, else by the default of
     /// its kind (a host's listener is always told).
     fn arrival(&self) -> Arrival {
-        self.declared.unwrap_or(match self.address {
+        let by_kind = match &self.address {
             Address::Uds(_) => Arrival::Loopback,
-            Address::Tcp(addr) => arrival_for_bind(addr),
-            Address::Incoming(_) => Arrival::Ip,
-        })
+            Address::Tcp(_) | Address::Bound(_) | Address::Incoming(_) => {
+                self.tcp_addr().map_or(Arrival::Ip, arrival_for_bind)
+            }
+        };
+        self.declared.unwrap_or(by_kind)
+    }
+
+    /// The address that it is bound to, or will be, where that is known.
+    fn tcp_addr(&self) -> Option<SocketAddr> {
+        match &self.address {
+            Address::Tcp(addr) => Some(*addr),
+            Address::Bound(bound) => bound.local_addr().ok(),
+            Address::Uds(_) | Address::Incoming(_) => None,
+        }
     }
 
     /// Refuse a zero connection-age grace, a time limit of zero, a loopback declaration on a
@@ -286,13 +313,13 @@ impl Listener {
                         path: path.display().to_string(),
                     })
                 }
-                Address::Tcp(_) | Address::Incoming(_) => {
+                Address::Tcp(_) | Address::Bound(_) | Address::Incoming(_) => {
                     tls_builder(config)?;
                 }
             }
         }
-        match self.address {
-            Address::Tcp(addr)
+        match self.tcp_addr() {
+            Some(addr)
                 if self.arrival() == Arrival::Loopback
                     && arrival_for_bind(addr) != Arrival::Loopback =>
             {
@@ -553,18 +580,15 @@ impl Server {
                     ));
                 }
                 Address::Tcp(addr) => {
-                    let bound = TcpListener::bind(addr)
-                        .await
-                        .map_err(ListenError::io("bind", addr))?;
-                    let addr = bound
-                        .local_addr()
-                        .map_err(ListenError::io("local-addr", addr))?;
-                    let incoming = TcpListenerStream::new(bound).map(undelayed);
-                    running.serve((addr.to_string(), service), incoming, tls, &listener.limits)?;
-                    running
-                        .bound
-                        .endpoints
-                        .push(BoundEndpoint::Tcp { addr, arrival });
+                    let bound = TcpListener::bind(addr).await;
+                    let bound = bound.map_err(ListenError::io("bind", addr))?;
+                    running.serve_tcp((bound, arrival), service, tls, &listener.limits)?;
+                }
+                Address::Bound(bound) => {
+                    let taken = bound.set_nonblocking(true);
+                    let taken = taken.and_then(|()| TcpListener::from_std(bound));
+                    let taken = taken.map_err(ListenError::io("bind", "bound"))?;
+                    running.serve_tcp((taken, arrival), service, tls, &listener.limits)?;
                 }
                 Address::Incoming(Incoming(serve)) => {
                     serve(&mut running, service, tls, &listener.limits)?;
@@ -675,6 +699,24 @@ pub struct Running {
 }
 
 impl Running {
+    /// Serve `service` on `bound`, its requests declared `arrival`, as
+    /// [`Running::serve`] does.
+    fn serve_tcp(
+        &mut self,
+        (bound, arrival): (TcpListener, Arrival),
+        service: Declared<Current>,
+        tls: Option<&Tls>,
+        limits: &Limits,
+    ) -> Result<(), ListenError> {
+        let addr = bound.local_addr();
+        let addr = addr.map_err(ListenError::io("local-addr", "bound"))?;
+        let incoming = TcpListenerStream::new(bound).map(undelayed);
+        self.serve((addr.to_string(), service), incoming, tls, limits)?;
+        let endpoint = BoundEndpoint::Tcp { addr, arrival };
+        self.bound.endpoints.push(endpoint);
+        Ok(())
+    }
+
     /// Serve `service` on `incoming`, the listener named `listener`, until
     /// [`Running::stop`] fires, within `limits`. Its end is logged at error
     /// as it ends, when it failed or the server still runs

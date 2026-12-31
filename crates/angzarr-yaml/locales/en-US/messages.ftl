@@ -78,6 +78,7 @@ decode-scalar = `{ $key_path }`: { $expected ->
     [u32-from-1] { $found } is too small, the number must be at least 1
     [u64-from-1] { $found } is too small, the number must be at least 1
     [u128-from-1] { $found } is too small, the number must be at least 1
+    [address-and-port] "{ $found }" is not an address and a port, such as 127.0.0.1:50051
    *[other] "{ $found }" is not a { $expected }
 }
 decode-range = `{ $key_path }`: { $found } is out of its range, which is: { $expected }

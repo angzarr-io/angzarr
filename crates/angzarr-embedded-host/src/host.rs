@@ -322,7 +322,9 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
                 aggregate: component.name.clone(),
             });
         }
-        if component.expose != Expose::None && component.kind != ComponentKindConfig::Aggregate {
+        if component.expose.unwrap_or_default() != Expose::None
+            && component.kind != ComponentKindConfig::Aggregate
+        {
             return Err(HostError::NotExposable {
                 aggregate: component.name.clone(),
                 kind: crate::error::component_kind(component.kind).to_string(),

@@ -15,6 +15,7 @@ runtime-gone = the host's executor dropped a task of its start before it ended: 
 rerouted = component "{ $component }", a { $component_kind }, is back in a version that follows or sends something else, or, a reactor, says otherwise whether its acts may be repeated: it gets no work until the program that calls it is started anew, which then takes the new version
 probe-refused = the probe's command to component "{ $component }" was refused ({ $type_url }): the handle step needs an input the child handles
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
+port = the port that { $setting } names, { $address }, could not be opened: { $ext_err_txt }
 store = the store { $store } could not be opened: { $cause }
 # $variables gave settings that $cause may be about, which has a variable's name for what
 # it held.

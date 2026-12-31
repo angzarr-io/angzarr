@@ -81,7 +81,7 @@ fn exposing_anything_but_an_aggregate_is_refused_at_start() {
             let mut component = aggregate("table-player", "rust");
             component.kind = kind;
             component.upcasts = Some("table".to_string());
-            component.expose = expose;
+            component.expose = Some(expose);
             let config = HostConfig {
                 components: vec![component],
                 ..HostConfig::default()
@@ -97,7 +97,7 @@ fn exposing_anything_but_an_aggregate_is_refused_at_start() {
         }
     }
     let mut table = aggregate("table", "rust");
-    table.expose = Expose::Ip;
+    table.expose = Some(Expose::Ip);
     let host = crate::Host::start_blocking(HostConfig {
         components: vec![table],
         ..HostConfig::default()

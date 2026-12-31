@@ -421,7 +421,7 @@ async fn started(
             ..Supervision::default()
         },
         store: StoreConfig::default(),
-        retry: Default::default(),
+        ..HostConfig::default()
     };
     let files = Arc::new(crate::tests::fs());
     // A socket's path is short, whatever `$TMPDIR` is.

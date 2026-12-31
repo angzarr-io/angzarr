@@ -218,6 +218,13 @@ pub enum HostError {
     /// The store named `store`, its file, could not be opened (the kernel's store
     /// error).
     Store { store: String, cause: Report },
+    /// The port that the config's `setting` names (`listen`, `management_listen`) could not
+    /// be opened at `address`: `ext_err_txt` the system's text, verbatim.
+    Port {
+        setting: &'static str,
+        address: String,
+        ext_err_txt: String,
+    },
     /// The host was given no spawner and was not awaited on a tokio
     /// runtime: it has no executor of its own to hand its supervisors to.
     /// `ANGZARR_REASON_NO_EXECUTOR`.
@@ -375,6 +382,7 @@ impl Diagnostic for HostError {
             HostError::DescribeUnreached { .. } => return code!("describe-unreached"),
             HostError::ConfigUnreadable { .. } => return code!("config-unreadable"),
             HostError::Store { .. } => return code!("store"),
+            HostError::Port { .. } => return code!("port"),
             HostError::ByVariable { .. } => return code!("by-variable"),
             HostError::RuntimeGone => return code!("runtime-gone"),
             HostError::Rerouted { .. } => return code!("rerouted"),
@@ -505,6 +513,7 @@ impl Diagnostic for HostError {
             | HostError::DescribeUnreached { .. }
             | HostError::ConfigUnreadable { .. }
             | HostError::Store { .. }
+            | HostError::Port { .. }
             | HostError::RuntimeGone => self.environment_args(),
         }
     }
@@ -570,6 +579,15 @@ impl HostError {
             } => vec![
                 ("path", text(path)),
                 ("kind", text(kind)),
+                (core_args::EXT_ERR_TXT, text(ext_err_txt)),
+            ],
+            HostError::Port {
+                setting,
+                address,
+                ext_err_txt,
+            } => vec![
+                ("setting", (*setting).into()),
+                ("address", text(address)),
                 (core_args::EXT_ERR_TXT, text(ext_err_txt)),
             ],
             HostError::Store { store, cause } => {
@@ -776,6 +794,11 @@ fn host_samples() -> Vec<HostError> {
             cause: Report::of(&angzarr_embedded::Misconfigured::DuplicateComponent {
                 component: "player".to_string(),
             }),
+        },
+        HostError::Port {
+            setting: "listen",
+            address: "127.0.0.1:50051".to_string(),
+            ext_err_txt: "Address already in use (os error 98)".to_string(),
         },
         HostError::Store {
             store: "store".to_string(),

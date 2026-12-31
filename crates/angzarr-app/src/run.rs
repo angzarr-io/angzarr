@@ -11,6 +11,7 @@ use angzarr_embedded_host::{Configured, Host, HostConfig, HostError, Languages, 
 use angzarr_store_sqlite::SqliteStore;
 use angzarr_store_sqlite::connect::{Backer, Backup, Settings};
 
+use crate::ports::Sockets;
 use crate::{App, STOP_WITHIN, opened};
 
 /// Runs the application the config at `config` describes: reads it
@@ -29,7 +30,8 @@ use crate::{App, STOP_WITHIN, opened};
 /// [`HostError::NotListed`]), opens its store (SQLite, `store`; a relative
 /// `store.path`, as the default `angzarr.db` is, is in the config's folder,
 /// whatever the working directory is) on the
-/// caller's runtime, and starts the [`App`] on it before it returns, resuming the
+/// caller's runtime, opens the ports that the config names (`listen`,
+/// `management_listen`), and starts the [`App`] on it before it returns, resuming the
 /// policy work the store still owes. Every task
 /// it starts (the config's read, its children's supervisors and their output's
 /// copies) is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
@@ -104,6 +106,7 @@ pub async fn run_with(
     components: impl Register,
 ) -> Result<App, HostError> {
     let time: Arc<dyn Time> = Arc::new(time);
+    let ports = Sockets::opened(&config)?;
     let host = Host::launcher(
         config.clone(),
         socket_dir,
@@ -125,8 +128,10 @@ pub async fn run_with(
             return Err(refused);
         }
     };
-    let app = configured.stores(Arc::clone(&store), time).spawn_on(spawn);
-    App::started(app, store, (None, STOP_WITHIN.into())).await
+    let app = configured.stores(Arc::clone(&store), Arc::clone(&time));
+    let app = app.spawn_on(Arc::clone(&spawn));
+    let app = App::started(app, store, &time, (None, STOP_WITHIN.into())).await?;
+    app.serve(ports, &spawn).await
 }
 
 /// The settings `run` opens its store at `path` with: the store's

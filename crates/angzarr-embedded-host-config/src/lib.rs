@@ -8,13 +8,16 @@
 //!
 //! ```yaml
 //! schema_version: 7
+//! listen: 127.0.0.1:50051       # a client's calls are taken here; no port
+//!                               # unless it is said
+//! management_listen: 127.0.0.1:50052  # an operator's calls, likewise
 //! component:
 //!   - name: table
 //!     kind: aggregate              # required: aggregate, policy, projector or upcaster
 //!     language: rust            # in-process: registered by main.rs, not launched
 //!     expose: loopback          # reachable through the host's listener from
-//!                               # this machine; ip from the network; none (the
-//!                               # default) from nowhere
+//!                               # this machine; ip from the network; none from
+//!                               # nowhere. By default ip with `listen`, else none
 //!   - name: policy-table-player
 //!     kind: policy              # in-process too: main.rs registers it
 //!     language: rust
@@ -107,6 +110,12 @@
 //!   `supervision.socket_dir`, a component's `dir` and its `launch`'s program)
 //!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
+//! - **Ports.** `listen` and `management_listen` are opened by the application's program,
+//!   `angzarr-app`, and by no library crate: neither unless it is said.
+//!   **Warning:** nothing on them is encrypted, and nobody is asked who he is. Whoever
+//!   reaches the one reads every stream that is exposed and sends its aggregate commands
+//!   as anybody; whoever reaches the other does what an operator can, deleting included.
+//!   So name an address that only those reach who may: `127.0.0.1` is this machine's.
 //! - **Variables.** Each key has an environment variable, made of its name, which goes
 //!   before the file ([`HostConfig::from_yaml_and`]): `retry.max_retries` is
 //!   `ANGZARR_RETRY_MAX_RETRIES`. The host hands them in; this crate reads none.
@@ -118,10 +127,11 @@
 //! `UpcasterService` and gRPC health).
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use angzarr_yaml::decode::Range;
+use angzarr_yaml::decode::{Expected, Range};
 use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
 use serde::Deserialize;
 
@@ -156,6 +166,16 @@ pub fn loader() -> Loader {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
+    /// The address and port that a client's calls are taken on; none is opened unless it
+    /// is said. Port 0 takes a free one. **Warning:** nothing on it is encrypted, and
+    /// nobody is asked who he is.
+    #[serde(default, deserialize_with = "address")]
+    pub listen: Option<SocketAddr>,
+    /// The address and port that an operator's calls are taken on (its readiness, the dead
+    /// letters, a stream's end); none is opened unless it is said. **Warning:** whoever
+    /// reaches it does what an operator can, and is not asked who he is.
+    #[serde(default, deserialize_with = "address")]
+    pub management_listen: Option<SocketAddr>,
     /// Every component of the application, in-process and remote: the
     /// `component` entries.
     #[serde(rename = "component", default)]
@@ -413,11 +433,12 @@ pub struct ComponentConfig {
     pub inherit_env: bool,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
-    /// `cover.aggregate`, the aggregate this component owns): nobody (`none`, the
-    /// default), this machine only (`loopback`) or the network (`ip`).
-    /// Only an aggregate may be exposed.
+    /// `cover.aggregate`, the aggregate this component owns): nobody (`none`),
+    /// this machine only (`loopback`) or the network (`ip`). Unsaid, it is as far as
+    /// [`HostConfig::listen`] is reached, whose address is then the one choice; and
+    /// without that, nobody. Only an aggregate may be exposed.
     #[serde(default)]
-    pub expose: Expose,
+    pub expose: Option<Expose>,
 }
 
 /// A `component` entry's `expose`: from how far a command may reach the
@@ -663,6 +684,16 @@ impl<'de> Deserialize<'de> for Fraction {
             )
         })
     }
+}
+
+/// An address and a port, if one is said.
+fn address<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<SocketAddr>, D::Error> {
+    let Some(text) = Option::<String>::deserialize(from)? else {
+        return Ok(None);
+    };
+    text.parse().map(Some).map_err(|_| {
+        serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &Expected::Address)
+    })
 }
 
 /// A default of `millis`, never 0.

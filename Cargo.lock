@@ -96,11 +96,16 @@ name = "angzarr-app"
 version = "0.1.0"
 dependencies = [
  "angzarr-build-buyin-app",
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
  "angzarr-embedded",
  "angzarr-embedded-host",
+ "angzarr-embedded-serve",
+ "angzarr-proto-transport-distributed",
  "angzarr-store-sqlite",
  "test-dir",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -127,11 +132,13 @@ dependencies = [
  "angzarr-build",
  "angzarr-embedded",
  "angzarr-proto",
+ "angzarr-proto-transport-distributed",
  "angzarr-scheduler",
  "prost",
  "prost-types",
  "test-dir",
  "tokio",
+ "tonic",
 ]
 
 [[package]]

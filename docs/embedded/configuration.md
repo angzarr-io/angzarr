@@ -83,6 +83,33 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 **In Rust you have the last word.** What `main` says by `.settings(..)` goes before a
 variable, so leave to the environment what an operator is to decide.
 
+## Ports
+
+An application answers on no port until you name one:
+
+```sh
+ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 cargo run
+```
+
+- `listen` is where a client sends commands, reads streams and follows them.
+- `management_listen` is where an operator asks whether the application is ready, reads its
+  dead letters and puts them back, and ends or deletes a stream.
+
+**Warning:** nothing on either port is encrypted, and nobody is asked who he is. Whoever
+reaches `listen` acts as anybody, on every aggregate that is exposed. Whoever reaches
+`management_listen` does all that an operator can. `127.0.0.1` is reached from this machine
+alone; `0.0.0.0` from every network that the machine is in. The application says so in its
+log each time it starts with a port.
+
+- **Which aggregates.** All of yours, once `listen` is said `[proposed]`. To keep one back,
+  set its `expose` to `none`, or to `loopback` for this machine's callers only. Without a
+  port, `expose` opens nothing.
+- **A port that is taken**, or an address that is not this machine's: the application does
+  not start, and has opened no database and started no child.
+- **Port 0** takes a free one: `app.listens_on()` tells which `[proposed]`.
+- **A caller during the start** waits until the application has started.
+- **At the stop** `listen` closes first, and `management_listen` last.
+
 ## Children
 
 A component in another language runs in a child process, which inherits your
@@ -99,6 +126,8 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 <!-- Made from the schema; a test of angzarr-embedded-host-config holds it to that. -->
 | In the file | Its variable | Takes |
 |---|---|---|
+| `listen` | `ANGZARR_LISTEN` | text |
+| `management_listen` | `ANGZARR_MANAGEMENT_LISTEN` | text |
 | `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
 | `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `reactor`, `upcaster` |
 | `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |

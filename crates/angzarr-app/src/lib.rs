@@ -64,13 +64,20 @@
 //! | how long a client's call may take | 30 seconds, as any client's ([`Client`]) | [`Starting::calls_within`]; for one call, `SendOptions::within` |
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
 //! | components with tables or a clock of their own, as alarms are | none | [`Starting::with_package`] |
+//! | a port for clients, and one for whoever runs it | none | the settings `listen` and `management_listen` |
 //! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
 //! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
 //! [`run`] starts one for a host that has its own files or languages: from its
 //! `angzarr.yaml` alone, without a variable.
 //!
-//! It starts no runtime, handles no signal and answers on no port. At the start each
+//! **It answers on a port where a setting names one**, and this crate opens it:
+//! `ANGZARR_LISTEN=127.0.0.1:50051` for a client in another program, who sends commands,
+//! reads streams and follows them, and `ANGZARR_MANAGEMENT_LISTEN` for an operator's calls.
+//! They are those that a coordinator serves (angzarr-embedded-serve).
+//! **Warning:** nothing on them is encrypted, and nobody is asked who he is.
+//!
+//! It starts no runtime and handles no signal. At the start each
 //! handler is handed what still waited for it when the last program ended; what was
 //! recorded before a handler was there it is handed when that is asked for
 //! (`App::catch_up_all`).
@@ -82,6 +89,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,6 +116,8 @@ use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 mod beside;
 pub use beside::Beside;
 use beside::Working;
+mod ports;
+use ports::{Ports, Sockets};
 mod run;
 pub use run::{run, run_with, run_with_languages};
 
@@ -303,6 +313,7 @@ impl Starting {
             strange,
         } = read(&here)?;
         warned(&strange);
+        let ports = Sockets::opened(&config).map_err(|error| origins.told(error))?;
         let sockets = sockets(&self.variables);
         let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
         let host = host.read_from(origins.clone()).spawn_on(Arc::clone(&spawn));
@@ -343,9 +354,11 @@ impl Starting {
         let store = Arc::new(SqliteStore::over(store));
         let app = configured.stores(Arc::clone(&store), Arc::clone(&time));
         let app = (self.settings)(app.spawn_on(Arc::clone(&spawn)));
-        let started = App::started(app, store, (self.calls_within, self.stop_within)).await;
+        let limits = (self.calls_within, self.stop_within);
+        let started = App::started(app, store, &time, limits).await;
         let started = started.map_err(|error| origins.told(error))?;
-        Ok(started.beside(besides, &*spawn, &time))
+        let app = started.beside(besides, &*spawn, &time);
+        app.serve(ports, &spawn).await
     }
 }
 
@@ -437,13 +450,18 @@ pub struct App {
     stop_within: TimeLimit,
     /// What its packages do. It ends with the last clone, if no stop came before.
     working: Arc<Working>,
+    /// Likewise, the ports that it answers on.
+    ports: Arc<Ports>,
+    time: Arc<dyn Time>,
 }
 
 impl App {
-    /// `app` started, `store` its own, and how long a client's call and a stop may take.
+    /// `app` started, `store` its own, on `time`, and how long a client's call and a stop may
+    /// take.
     async fn started(
         app: AppBuilder<Arc<SqliteStore>>,
         store: Arc<SqliteStore>,
+        time: &Arc<dyn Time>,
         (calls_within, stop_within): (Option<TimeLimit>, TimeLimit),
     ) -> Result<App, HostError> {
         match app.start().await {
@@ -452,6 +470,8 @@ impl App {
                 calls_within,
                 stop_within,
                 working: Arc::default(),
+                ports: Arc::default(),
+                time: Arc::clone(time),
             }),
             Err(refused) => {
                 // Nothing was written: why it does not start is what matters.
@@ -470,9 +490,36 @@ impl App {
         App { working, ..self }
     }
 
-    /// Stops it in order: what its packages do ends, no call is taken any more, what is under way is finished, for as
-    /// long as [`Starting::stop_within`] says (10 seconds for one that [`run`] started),
-    /// and the store is closed.
+    /// It, answering on `ports`, on tasks of `spawn`'s.
+    async fn serve(self, ports: Sockets, spawn: &Arc<dyn Spawn>) -> Result<App, HostError> {
+        match ports.serve(&self.app, spawn, &self.time).await {
+            Ok(ports) => Ok(App {
+                ports: Arc::new(ports),
+                ..self
+            }),
+            Err(refused) => {
+                // Why it does not start is what matters.
+                let _ = self.stop().await;
+                Err(refused)
+            }
+        }
+    }
+
+    /// Where a client in another program reaches it, if the setting `listen` names a port:
+    /// for one that named port 0, the port that it got.
+    pub fn listens_on(&self) -> Option<SocketAddr> {
+        self.ports.listen.address
+    }
+
+    /// Where an operator reaches it, by the setting `management_listen`, likewise.
+    pub fn management_listens_on(&self) -> Option<SocketAddr> {
+        self.ports.management.address
+    }
+
+    /// Stops it in order: the clients' port is closed, what its packages do ends, no call is
+    /// taken any more, what is under way is finished, for as long as
+    /// [`Starting::stop_within`] says (10 seconds for one that [`run`] started), of which
+    /// the port has half at most; then the operator's port and the store are closed.
     ///
     /// **Warning:** a program that ends without it, by a `?` in `main` before the stop,
     /// loses nothing that it recorded, but leaves its handlers where they were: what they
@@ -484,8 +531,11 @@ impl App {
     /// [`App::stop`], with as long as `within` for what is under way. Answers how each
     /// child process ended too, for whoever has any.
     pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
+        let left = self.ports.close_to_clients(within.into(), &*self.time);
+        let left = left.await;
         self.working.end().await;
-        let mut stopped = self.app.shutdown(within).await;
+        let mut stopped = self.app.shutdown(left).await;
+        self.ports.close_to_operators().await;
         let closed = self.app.store().close().await;
         stopped.stores = stopped.stores.and(closed);
         stopped

@@ -1,6 +1,10 @@
 # Every key the host config has, at version 7.
 schema_version: 7
 
+listen: 127.0.0.1:50051       # a client's calls are taken here; no port unless it is
+                              # said, and nothing on it is encrypted
+management_listen: "[::1]:50052"  # an operator's calls, likewise
+
 component:
   - name: table
     kind: aggregate              # required: aggregate, policy, projector or upcaster

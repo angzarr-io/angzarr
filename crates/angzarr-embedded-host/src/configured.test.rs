@@ -240,7 +240,7 @@ mod exposure {
             dir: None,
             env: Default::default(),
             inherit_env: false,
-            expose,
+            expose: Some(expose),
         }
     }
 
@@ -300,6 +300,34 @@ mod exposure {
         }
     }
 
+    /// Why: the address of the port says already from how far the application is reached,
+    /// and somebody who names one and nothing more wants his client answered. Without a
+    /// port nothing is reached by default, and what an entry says holds with one too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_entry_that_says_nothing_is_reached_as_far_as_the_port_is() {
+        let port = "127.0.0.1:50051".parse().ok();
+        for (listen, expose, reach) in [
+            (None, None, Reach::None),
+            (port, None, Reach::Ip),
+            (port, Some(Expose::None), Reach::None),
+            (port, Some(Expose::Loopback), Reach::Loopback),
+        ] {
+            let quiet = in_process("quiet", Expose::None);
+            let mut config = HostConfig {
+                listen,
+                components: vec![ComponentConfig { expose, ..quiet }],
+                ..HostConfig::default()
+            };
+            config.store.in_memory = true;
+            let register = |registry: &mut Registry| {
+                registry.command_handler("quiet", Quiet, descriptor("quiet"))?;
+                Ok(())
+            };
+            let app = run_config(&config, register).await.unwrap();
+            assert_eq!(app.exposure(), &Exposure::new([("quiet", reach)]));
+        }
+    }
+
     /// The components of the tests below, each with the aggregate it owns: one
     /// has another aggregate's name, one is named as its own.
     const OWNERS: [(&str, &str); 3] = [("right", "left"), ("agg-right", "right"), ("own", "own")];
@@ -309,7 +337,7 @@ mod exposure {
     async fn of_owners(as_far: [Expose; 3], children: bool) -> Exposure {
         let entry = |((name, owns), expose): ((&str, &str), Expose)| match children {
             true => ComponentConfig {
-                expose,
+                expose: Some(expose),
                 ..crate::fake_child::aggregate(owns, name, mode::SERVE)
             },
             false => in_process(name, expose),
@@ -361,7 +389,7 @@ mod exposure {
     #[tokio::test]
     async fn an_entry_whose_component_is_not_known_exposes_nothing() {
         let child = ComponentConfig {
-            expose: Expose::Ip,
+            expose: Some(Expose::Ip),
             ..crate::fake_child::aggregate("player", "player", mode::SERVE)
         };
         let config = crate::fake_child::config(vec![child]);
@@ -387,7 +415,7 @@ mod listing {
 
     use super::fixtures::*;
     use super::*;
-    use crate::config::{ComponentConfig, ComponentKindConfig, Expose};
+    use crate::config::{ComponentConfig, ComponentKindConfig};
 
     /// A policy from "left" to "right" that answers nothing: what a listing
     /// test registers, its one event giving it its source.
@@ -407,7 +435,7 @@ mod listing {
             dir: None,
             env: Default::default(),
             inherit_env: false,
-            expose: Expose::None,
+            expose: None,
         }
     }
 

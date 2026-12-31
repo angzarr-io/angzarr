@@ -798,7 +798,7 @@ mod owed_at_a_crash {
 
     use super::fixtures::*;
     use super::*;
-    use crate::config::{ComponentConfig, ComponentKindConfig, Expose};
+    use crate::config::{ComponentConfig, ComponentKindConfig};
 
     fn listed(name: &str, kind: ComponentKindConfig) -> ComponentConfig {
         ComponentConfig {
@@ -811,7 +811,7 @@ mod owed_at_a_crash {
             dir: None,
             env: Default::default(),
             inherit_env: false,
-            expose: Expose::None,
+            expose: None,
         }
     }
 

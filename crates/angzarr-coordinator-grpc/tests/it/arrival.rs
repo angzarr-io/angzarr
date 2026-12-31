@@ -168,6 +168,25 @@ async fn a_listener_the_host_bound_is_served_with_the_arrival_it_declares() {
     running.shutdown().await.unwrap();
 }
 
+/// Why: a host holds its port before it has what is served there, so that it does not do
+/// half of its start for a port that another program has. Whoever connects in between waits
+/// and is served, and the server reports and closes the port as its own.
+#[tokio::test]
+async fn a_port_the_host_bound_beforehand_is_served_as_the_servers_own() {
+    let bound = std::net::TcpListener::bind(local()).unwrap();
+    let addr = bound.local_addr().unwrap();
+    let early = tokio::spawn(async move { support::arrival(support::tcp(addr).await).await });
+    let running = serve(Listener::bound(bound)).await.expect("serves it");
+    let arrival = Arrival::Loopback;
+    assert_eq!(
+        running.bound().endpoints(),
+        [BoundEndpoint::Tcp { addr, arrival }]
+    );
+    assert_eq!(early.await.unwrap(), "loopback");
+    running.shutdown().await.unwrap();
+    std::net::TcpListener::bind(addr).expect("the port is free again");
+}
+
 /// Why: a host that builds its own tonic server and mounts angzarr's
 /// services in it (finding F15) declares each request's arrival with the
 /// same service angzarr's own listeners use; without it every request

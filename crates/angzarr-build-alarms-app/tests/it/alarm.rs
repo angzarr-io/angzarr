@@ -12,11 +12,11 @@ use test_dir::TestDir;
 
 use crate::with_alarms;
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 /// How long a wait lasts before it fails the test: never the way it passes.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
-fn offer() -> OfferRoot {
+pub(crate) fn offer() -> OfferRoot {
     OfferRoot::natural("a bicycle").expect("a name")
 }
 
@@ -36,7 +36,7 @@ async fn lapsed(app: &App) -> bool {
     )
 }
 
-async fn until_it_lapsed(app: &App) {
+pub(crate) async fn until_it_lapsed(app: &App) {
     let lapses = async {
         while !lapsed(app).await {
             tokio::time::sleep(Duration::from_millis(1)).await;

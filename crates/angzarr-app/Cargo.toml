@@ -12,6 +12,12 @@ rust-version = "1.96"
 # their host: so it names the kernel, the App and the store that it puts together, and
 # nothing else.
 [dependencies]
+# The two ports, where the settings name them: the calls that a coordinator serves, over an
+# application (-serve); the server that they are put on (-grpc); and the gate that asks
+# nobody who he is.
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false }
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 angzarr-embedded = { path = "../angzarr-embedded" }
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
@@ -26,6 +32,9 @@ delete = ["angzarr-embedded-host/delete", "angzarr-store-sqlite/delete"]
 angzarr-build-buyin-app = { path = "../angzarr-build-buyin-app" }
 # Its `test-support`: a clock that a test moves.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# A client in another program: a channel, and the services' clients.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

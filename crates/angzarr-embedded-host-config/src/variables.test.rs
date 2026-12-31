@@ -97,8 +97,8 @@ fn the_programs_own_components_are_listed_where_the_file_lists_none() {
             )
         };
         let kinds = (ComponentKindConfig::Aggregate, ComponentKindConfig::Policy);
-        assert_eq!(of(0), ("gift-card", kinds.0, "rust", Expose::Ip));
-        assert_eq!(of(1), ("policy-card", kinds.1, "rust", Expose::None));
+        assert_eq!(of(0), ("gift-card", kinds.0, "rust", Some(Expose::Ip)));
+        assert_eq!(of(1), ("policy-card", kinds.1, "rust", None));
         assert_eq!(config.components.len(), 2);
         assert_eq!(config.store.snapshots.aggregate["card"].every.get(), 7);
         assert_eq!(taken.unknown(), [""; 0]);
@@ -191,4 +191,18 @@ fn an_aggregates_variable_goes_by_the_aggregates_name() {
         let refused = read(&text, &zero, &after);
         assert!(matches!(refused, Err(Unread::Variable(_))), "{refused:?}");
     }
+}
+
+/// Why: whoever writes a port without an address, as many a program takes it, is told what
+/// the variable takes, and what he wrote stands in no log.
+#[test]
+fn a_variable_that_holds_no_address_is_told_what_it_takes() {
+    let given = [("ANGZARR_LISTEN", "50051")];
+    let refused = read("", &given, &InProgram::default()).expect_err("no address");
+    let Unread::Variable(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    let told = refused.to_string();
+    assert!(told.contains("address-and-port"), "{told}");
+    assert!(!told.contains("50051"), "{told}");
 }

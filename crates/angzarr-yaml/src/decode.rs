@@ -85,6 +85,16 @@ pub enum Expected {
     Enum,
     /// Anything: an untyped target.
     Any,
+    /// An address and a port (`127.0.0.1:50051`): a type that reads a text refuses one with
+    /// this as what it expected (`de::Error::invalid_value`).
+    Address,
+}
+
+/// As [`Expected::token`].
+impl de::Expected for Expected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.token())
+    }
 }
 
 impl Expected {
@@ -112,6 +122,7 @@ impl Expected {
             Expected::Mapping => "mapping",
             Expected::Enum => "enum",
             Expected::Any => "any",
+            Expected::Address => "address-and-port",
         }
     }
 
@@ -380,6 +391,8 @@ enum Pending {
     /// `invalid_type`, `invalid_value`, `invalid_length`: judged against the
     /// node, not serde's English.
     Unexpected,
+    /// `invalid_value` of a text that is to be an [`Expected::Address`].
+    NoAddress,
     /// `invalid_value` of a number, by its [`Range`]'s token.
     Outside(String),
     /// `custom`: the type's own text.
@@ -401,6 +414,7 @@ impl fmt::Display for Failure {
             .fmt(f),
             Pending::Custom(text) => f.write_str(text),
             Pending::Unexpected => f.write_str(code!("decode-type")),
+            Pending::NoAddress => f.write_str(code!("decode-scalar")),
             Pending::Outside(_) => f.write_str(code!("decode-range")),
             Pending::Missing(key) => DecodeError {
                 path,
@@ -426,9 +440,10 @@ impl de::Error for Failure {
 
     fn invalid_value(_: de::Unexpected<'_>, expected: &dyn de::Expected) -> Failure {
         let expected = expected.to_string();
-        Failure::pending(match expected.starts_with(RANGE) {
-            true => Pending::Outside(expected),
-            false => Pending::Unexpected,
+        Failure::pending(match expected {
+            range if range.starts_with(RANGE) => Pending::Outside(range),
+            address if address == Expected::Address.token() => Pending::NoAddress,
+            _ => Pending::Unexpected,
         })
     }
 
@@ -481,6 +496,10 @@ impl Failure {
                     expected,
                     found: at.kind(),
                 },
+            },
+            Pending::NoAddress => DecodeProblem::Scalar {
+                expected: Expected::Address,
+                text: at.found(),
             },
             Pending::Outside(expected) => DecodeProblem::Range {
                 expected,

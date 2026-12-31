@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ComponentKindConfig, Expose};
+use crate::ComponentKindConfig;
 
 fn aggregate(name: &str, language: &str) -> ComponentConfig {
     ComponentConfig {
@@ -12,7 +12,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         dir: None,
         env: BTreeMap::new(),
         inherit_env: true,
-        expose: Expose::None,
+        expose: None,
     }
 }
 

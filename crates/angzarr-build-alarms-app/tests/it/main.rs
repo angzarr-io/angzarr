@@ -1,6 +1,7 @@
 //! The application of one crate, started as its `main` starts it.
 
 mod alarm;
+mod ports;
 
 use std::sync::Arc;
 

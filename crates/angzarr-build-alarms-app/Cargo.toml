@@ -23,11 +23,14 @@ prost.workspace = true
 # google.protobuf.Timestamp, which the wire types hold as prost's type.
 prost-types.workspace = true
 # The App is async, on the caller's runtime: tokio's.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]
 # Its `test-support`: a time that a test moves.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# A client in another program: a channel, and the services' clients.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
 tokio = { workspace = true, features = ["time"] }
 

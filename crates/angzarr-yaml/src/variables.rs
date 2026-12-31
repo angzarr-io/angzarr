@@ -589,6 +589,9 @@ impl de::Error for Untraced {
     }
 }
 
+/// The text that a [`Trace`] answers: one that a type of addresses takes too.
+const TEXT: &str = "127.0.0.1:0";
+
 /// A deserializer that has no document: it answers each type with a value that it takes (1,
 /// the first word of an enum, one entry for a list or a mapping, every field of a struct),
 /// and notes where it was asked for a setting, and for which.
@@ -702,8 +705,8 @@ impl<'de> Deserializer<'de> for Trace<'_> {
         deserialize_f32, visit_f32(1.0), F32;
         deserialize_f64, visit_f64(1.0), F64;
         deserialize_char, visit_char('x'), Char;
-        deserialize_str, visit_str("x"), String;
-        deserialize_string, visit_str("x"), String;
+        deserialize_str, visit_str(TEXT), String;
+        deserialize_string, visit_str(TEXT), String;
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Untraced> {

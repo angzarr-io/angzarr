@@ -204,6 +204,7 @@
 //! reads them by name.
 
 use std::borrow::Cow;
+use std::net::SocketAddr;
 
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::trace::Traces;
@@ -1130,6 +1131,19 @@ pub fn variables_strange(variables: &[String]) {
         parent: None,
         variables = %variables.join(", "),
         "environment variables that begin as angzarr's do, and that name no setting",
+    );
+}
+
+/// The ports that an application answers on, under [`CONFIG`]: a client's calls on
+/// `listen`, an operator's on `management_listen`, each where it is bound. A warning, since
+/// whoever reaches one may do all that can be done there.
+pub fn ports_open(listen: Option<SocketAddr>, management_listen: Option<SocketAddr>) {
+    tracing::warn!(
+        target: CONFIG,
+        parent: None,
+        listen = listen.map(tracing::field::display),
+        management_listen = management_listen.map(tracing::field::display),
+        "listening: nothing on these ports is encrypted, and nobody is asked who he is",
     );
 }
 

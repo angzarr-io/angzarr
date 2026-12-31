@@ -281,14 +281,19 @@ pub async fn read_on(
 /// for an aggregate and an entry gives a component's name, so this is the one
 /// place that goes from one to the other. An aggregate whose component no entry
 /// names is exposed to nobody, and an entry whose component `catalog` lacks
-/// exposes nothing.
+/// exposes nothing. An entry that says no `expose` is reached as far as the port is
+/// (`HostConfig::listen`), whose address says how far; without one, from nowhere.
 pub fn exposure(config: &HostConfig, catalog: &Catalog) -> Exposure {
+    let unsaid = match config.listen {
+        Some(_) => Expose::Ip,
+        None => Expose::None,
+    };
     Exposure::new(catalog.aggregates().filter_map(|aggregate| {
         let owner = catalog.component_name(aggregate)?;
         let mut entries = config.components.iter();
         let entry =
             entries.find(|c| c.kind == ComponentKindConfig::Aggregate && c.name == owner)?;
-        let reach = match entry.expose {
+        let reach = match entry.expose.unwrap_or(unsaid) {
             Expose::None => Reach::None,
             Expose::Loopback => Reach::Loopback,
             Expose::Ip => Reach::Ip,

@@ -451,6 +451,8 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
             in_memory: true,
             ..Default::default()
         },
+        listen: None,
+        management_listen: None,
         retry: Default::default(),
         components: aggregates,
         supervision: Supervision {

@@ -593,7 +593,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             // hand too.
             Kind::Projector | Kind::Reactor | Kind::Upcaster => {}
         }
-        if listed.kind != Kind::Aggregate && listed.expose != Expose::None {
+        if listed.kind != Kind::Aggregate && listed.expose.unwrap_or_default() != Expose::None {
             lints.push(AppLint::NotExposable {
                 name: listed.name.clone(),
                 kind: kind_name(listed.kind).to_string(),

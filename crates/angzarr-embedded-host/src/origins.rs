@@ -244,6 +244,18 @@ fn about(error: &HostError) -> About<'_> {
             made_of: &[(reason_args::SOCKET_DIR, "supervision.socket_dir")],
             ..About::default()
         },
+        E::Port { setting, .. } => match *setting {
+            "listen" => About {
+                whole: &["listen"],
+                made_of: &[("address", "listen")],
+                ..About::default()
+            },
+            _ => About {
+                whole: &["management_listen"],
+                made_of: &[("address", "management_listen")],
+                ..About::default()
+            },
+        },
         E::Store { .. } => About {
             whole: &["store.path", "store.in_memory"],
             made_of: &STORES,
