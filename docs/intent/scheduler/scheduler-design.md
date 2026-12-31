@@ -144,13 +144,14 @@ Everything above holds embedded, without a broker, as it does distributed, and t
   list's storage and the pause. So an application in Python alone has alarms.
 - **By a Rust application:** it adds the package in code, and hands in the list's connection, the one time that it gives the
   App, a task for the clock, and its way to send. The package opens, starts and reads nothing by itself.
-- **Distributed**, a program of its own, `angzarr-scheduler-pod` `[proposed]`, runs the scheduler's three components and its
-  clock together, and nothing else. It is the coordinator's program with these inside, in place of a business process beside it.
+- **Distributed**, a program of its own, `angzarr-scheduler-pod`, runs the scheduler's three components and its
+  clock together, and nothing else. It is the coordinator's program with these inside, in one pod and with nothing beside it: every other component has
+  its author's program beside its coordinator, and the scheduler is angzarr's own, with no logic of an author's to put there.
   To the others it is an aggregate like any other: a policy's command to set an alarm comes in on the port of the calls, and
-  Delivery's fact goes to the coordinator of the target's aggregate. The chart adds it, as `agg-scheduler`, with one value,
-  `scheduler: true`. Its database is its own, and holds the list too.
+  Delivery's fact goes to the coordinator of the target's aggregate. In the chart it is a component
+  in the list like the others, `agg-scheduler: {}`. Its database is its own, and holds the list too.
 
-**One copy of it runs** `[proposed]`, since one is enough: while none does, no alarm fires and none is set, and all of it goes on once one is there.
+**One copy of it runs** unless the chart is told otherwise `[proposed]`, since one is enough: while none does, no alarm fires and none is set, and all of it goes on once one is there.
 For a moment there are two, in a release, or when a pod is deleted or its node is drained. That is safe: each alarm fires once, and the target records it once.
 What the copy that ends leaves, an alarm that has fired and that its target was not told of, or one that was just set and is not on the list yet, the copy
 that stands takes up, about 20 seconds later (Bus, *The outbox*). An alarm that was set for sooner than that comes late by as much. The clock of each looks at the whole list, so what is on it needs no such look.
@@ -158,7 +159,7 @@ that stands takes up, about 20 seconds later (Bus, *The outbox*). An alarm that 
 **An application that sets alarms and has no scheduler** is not told so at its start `[proposed]`: a policy declares which
 messages it sends, and not to which aggregates, and no coordinator knows what `ArmAlarm` is, since it knows nothing of the
 scheduler. The policy's event waits, as for any aggregate that is away, and each failed try is an alert that names the aggregate `scheduler`.
-The chart says at its installation whether it brought a scheduler.
+The chart says at its installation if there is no `agg-scheduler`.
 
 **The scheduler's pod does not yet** put its dead letters back by age, as no coordinator does, nor delete its streams when it
 is asked.

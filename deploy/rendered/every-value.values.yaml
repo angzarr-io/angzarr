@@ -6,6 +6,16 @@ components:
     upcaster:
       image: registry.example/orders-upcaster:1
     replicas: 0
+  agg-scheduler:
+    image: registry.example/alarms:4
+    replicas: 2
+    storeSecret: alarms
+    env:
+      - name: ANGZARR_LOG
+        value: info
+    resources:
+      limits:
+        memory: 3Gi
   projector-order-list:
     image: registry.example/order-list:2
     replicas: 3
@@ -23,7 +33,6 @@ components:
   reactor-order-receipt:
     image: registry.example/order-receipt:3
     handleFrom: "2027-01-01T00:00:00Z"
-scheduler: true
 eventBusSecret: broker
 migrate: true
 stopSeconds: 45

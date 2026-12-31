@@ -11,17 +11,113 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 helm.sh/chart: {{ .root.Chart.Name }}-{{ .root.Chart.Version }}
 {{- end }}
 
+{{/* The image of a component's coordinator: (dict "root" $ "component" name "is" its entry).
+The scheduler's has the scheduler inside: its entry's, or from the same registry and of the
+same tag as the others'. */}}
 {{- define "angzarr.coordinatorImage" -}}
-{{ .Values.coordinator.image }}{{ if .Values.coordinator.delete }}-delete{{ end }}:{{ include "angzarr.coordinatorTag" . }}
+{{- $of := .root.Values.coordinator }}
+{{- $tag := $of.tag | default (printf "v%s" .root.Chart.AppVersion) }}
+{{- if ne .component "agg-scheduler" -}}
+{{ $of.image }}{{ if $of.delete }}-delete{{ end }}:{{ $tag }}
+{{- else -}}
+{{ .is.image | default (printf "%s:%s" (regexReplaceAll "[^/]+$" $of.image "angzarr-scheduler-pod") $tag) }}
+{{- end }}
 {{- end }}
 
-{{- define "angzarr.coordinatorTag" -}}
-{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
+{{/* Refuses what an entry says that means nothing for the scheduler: (its entry). */}}
+{{- define "angzarr.schedulerTakes" -}}
+{{- $why := dict
+  "upcaster" "its events are angzarr's own, whose old forms each release of it reads"
+  "handleFrom" "it is an aggregate, which records what it is told and handles no history"
+  "restartHung" "it has no program of yours beside its coordinator to be debugged or restarted" }}
+{{- range $value, $because := $why }}
+{{- if hasKey $ $value }}
+{{- fail (printf "agg-scheduler takes no `%s`: %s. Take it out of components.agg-scheduler" $value $because) }}
+{{- end }}
+{{- end }}
 {{- end }}
 
-{{/* The scheduler's, from the same registry and of the same tag. */}}
-{{- define "angzarr.schedulerImage" -}}
-{{ regexReplaceAll "[^/]+$" .Values.coordinator.image "angzarr-scheduler-pod" }}:{{ include "angzarr.coordinatorTag" . }}
+{{/* A component's coordinator, as a container: (dict "root" $ "component" name "is" its entry).
+The scheduler's is the pod's only one, with nothing to share a socket with, so what the
+entry says of env and resources is said of it. */}}
+{{- define "angzarr.coordinator" -}}
+{{- $isAlone := eq .component "agg-scheduler" -}}
+{{- $values := .root.Values -}}
+- name: coordinator
+  image: {{ include "angzarr.coordinatorImage" . }}
+  imagePullPolicy: IfNotPresent
+  {{- if not $isAlone }}
+  restartPolicy: Always
+  {{- end }}
+  env:
+    {{- if not $isAlone }}
+    - name: ANGZARR_SOCKET
+      value: /run/angzarr/component/component.sock
+    # For an ingester; with any other program the coordinator closes it.
+    - name: ANGZARR_COORDINATOR_SOCKET
+      value: /run/angzarr/coordinator/coordinator.sock
+    {{- if .is.upcaster }}
+    - name: ANGZARR_UPCASTER_SOCKET
+      value: /run/angzarr/upcaster/upcaster.sock
+    {{- end }}
+    {{- end }}
+    {{- include "angzarr.application" . | nindent 4 }}
+    {{- with .is.handleFrom }}
+    - name: ANGZARR_HANDLE_FROM
+      value: {{ . | quote }}
+    {{- end }}
+    {{- /* Each name once: of two, a server-side apply takes neither. */}}
+    {{- $own := ternary .is.env list $isAlone | default list }}
+    {{- $names := dict }}
+    {{- range $own }}{{ $_ := set $names .name true }}{{ end }}
+    {{- range $values.coordinator.env }}
+    {{- if not (hasKey $names .name) }}
+    {{- toYaml (list .) | nindent 4 }}
+    {{- end }}
+    {{- end }}
+    {{- with $own }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  ports:
+    - name: calls
+      containerPort: 50051
+    - name: management
+      containerPort: 50052
+    {{- if not $isAlone }}
+    - name: drained
+      containerPort: 50053
+    {{- end }}
+  # Alive without the program, which starts only once this has.
+  startupProbe:
+    grpc:
+      port: 50052
+      service: angzarr-liveness
+    periodSeconds: 1
+    failureThreshold: 60
+  livenessProbe:
+    grpc:
+      port: 50052
+      service: angzarr-liveness
+    periodSeconds: 10
+  # The pod's readiness: the program is there and is described.
+  readinessProbe:
+    grpc:
+      port: 50052
+      service: angzarr-readiness
+    periodSeconds: 5
+  lifecycle:
+    preStop:
+      exec:
+        command: [/usr/local/bin/{{ ternary "angzarr-scheduler-pod" "angzarr-coordinator" $isAlone }}, drain]
+  securityContext:
+    {{- include "angzarr.containerSecurity" .root | nindent 4 }}
+  resources:
+    {{- toYaml (ternary .is.resources dict $isAlone | default $values.coordinator.resources) | nindent 4 }}
+  {{- if not $isAlone }}
+  volumeMounts:
+    - name: angzarr
+      mountPath: /run/angzarr
+  {{- end }}
 {{- end }}
 
 {{/* What a coordinator is told of the application, beside a program or with the scheduler

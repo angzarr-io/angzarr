@@ -2,36 +2,57 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "definitions": {
+    "image": { "type": "string", "minLength": 1 },
+    "replicas": { "type": "integer", "minimum": 0 },
+    "storeSecret": { "type": "string", "minLength": 1 },
+    "env": { "type": "array", "items": { "type": "object", "required": ["name"] } }
+  },
   "properties": {
     "global": { "type": "object" },
     "components": {
       "type": "object",
       "propertyNames": { "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$", "maxLength": 55 },
+      "properties": {
+        "agg-scheduler": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": { "$ref": "#/definitions/image" },
+            "replicas": { "$ref": "#/definitions/replicas" },
+            "storeSecret": { "$ref": "#/definitions/storeSecret" },
+            "env": { "$ref": "#/definitions/env" },
+            "resources": { "type": "object" },
+            "handleFrom": { "$comment": "Refused by the templates, which say why, as the next two." },
+            "restartHung": {},
+            "upcaster": {}
+          }
+        }
+      },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "required": ["image"],
         "properties": {
-          "image": { "type": "string", "minLength": 1 },
-          "replicas": { "type": "integer", "minimum": 0 },
-          "storeSecret": { "type": "string", "minLength": 1 },
+          "image": { "$ref": "#/definitions/image" },
+          "replicas": { "$ref": "#/definitions/replicas" },
+          "storeSecret": { "$ref": "#/definitions/storeSecret" },
           "handleFrom": {
             "type": "string",
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})$"
           },
-          "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
+          "env": { "$ref": "#/definitions/env" },
           "resources": { "type": "object" },
           "restartHung": { "type": "boolean" },
           "upcaster": {
             "type": "object",
             "additionalProperties": false,
             "required": ["image"],
-            "properties": { "image": { "type": "string", "minLength": 1 } }
+            "properties": { "image": { "$ref": "#/definitions/image" } }
           }
         }
       }
     },
-    "scheduler": { "type": "boolean" },
     "eventBusSecret": { "type": "string", "minLength": 1 },
     "migrate": { "type": "boolean" },
     "stopSeconds": { "type": "integer", "minimum": 1 },
@@ -41,10 +62,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "image": { "type": "string", "minLength": 1 },
+        "image": { "$ref": "#/definitions/image" },
         "delete": { "type": "boolean" },
         "tag": { "type": "string" },
-        "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
+        "env": { "$ref": "#/definitions/env" },
         "resources": { "type": "object" }
       }
     }

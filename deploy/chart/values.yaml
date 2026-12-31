@@ -40,6 +40,7 @@
 #     handleFrom: "2027-01-01T00:00:00Z"
 #   ingester-bank-payments:
 #     image: registry.example/shop-ingester-bank-payments:1.4.0
+#   agg-scheduler: {}                # for an application with alarms, see below
 #
 # Warning: a policy or a reactor without `handleFrom` handles all of history. One that
 # is added to an application that has run mails every old receipt, sends every old
@@ -94,25 +95,25 @@
 #     50053 are taken in the pod.
 #   - The id of a fact is known for 30 days. One that the source says again later, for the
 #     same stream, its aggregate still knows; for another stream it is recorded again.
+#
+# agg-scheduler keeps the application's alarms: a policy sets one ("tell this order when 15
+# minutes are over"), and the aggregate is told by a fact; the README says how both are
+# written. It is angzarr's own, with no program of yours, so `agg-scheduler: {}` is all: its
+# image is angzarr-scheduler-pod, from where the coordinator's comes and of the same tag. As
+# any component it needs its database and Secret, agg-scheduler-store, and `--set
+# migrate=true` where the application runs already. It takes `image`, `replicas`,
+# `storeSecret`, `env` and `resources`; the last two are of the coordinator, which is all
+# that is in its pod.
+#   - WARNING: nothing here can tell that an application sets alarms and has no
+#     agg-scheduler: a component says which messages it sends, and not to whom. Its policy
+#     then waits with the first alarm of each stream, and goes on once there is one. The log
+#     of that policy's coordinator has an ERROR line meanwhile at each try, with
+#     `aggregate=scheduler`.
+#   - One copy is enough. There are two for a moment, as a release, a deleted pod or a
+#     drained node replaces it, and there may always be: each target records its alarm once.
+#     What a copy leaves as it ends, such as an alarm whose target was away, another tells of
+#     by itself, some 20 seconds later.
 components: {}
-
-# true: the application has alarms. A policy sets one ("tell this order when 15 minutes
-# are over"), and the aggregate is told by a fact; the README says how both are written.
-# They are kept by a pod of their own, agg-scheduler, which this adds, with nothing else to
-# say. Its database, its own alone, is in the Secret agg-scheduler-store that you make, as
-# a component's. Its image is angzarr-scheduler-pod, from where the coordinator's comes and
-# of the same tag. An application that runs already gets it with `--set migrate=true` too.
-#
-# There is one copy of it, and for a moment two as a release, a deleted pod or a drained
-# node replaces it: alarms go on being set and going off. What the old copy leaves as it
-# ends, such as an alarm whose target was away, the new one tells of by itself, some 20
-# seconds later. Each target records its alarm once, however many copies there were.
-#
-# Nothing here can tell that an application sets alarms and this is false: a component says
-# which messages it sends, and not to whom. Its policy then waits with the first alarm of
-# each stream, and goes on once there is a scheduler. The log of that policy's coordinator
-# has an ERROR line meanwhile at each try, with `aggregate=scheduler`.
-scheduler: false
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # A component's database, its own alone: the Secret <component>-store, as

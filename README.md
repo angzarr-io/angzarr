@@ -159,11 +159,12 @@ NetworkPolicy closes the ports.
 coordinator. Before you hold one with a debugger, set `restartHung: false` for its component
 (`deploy/chart/values.yaml`).
 
-**Alarms are switched on by one value**, `scheduler: true`, which adds a pod of their own,
-`agg-scheduler`. Make its database and the Secret `agg-scheduler-store` first, and upgrade
-an application that runs already with `migrate=true`. How a policy sets an alarm, and an
-aggregate takes it, is in [the scheduler's page](docs/intent/scheduler/scheduler-design.md),
-and is the same in one program and in many.
+**Alarms are kept by one more component**, `agg-scheduler: {}` in the chart's list. It is
+angzarr's own, so it needs no program of yours and no image said. As for any component, make
+its database and the Secret `agg-scheduler-store` first, and upgrade an application that
+runs already with `migrate=true`. How a policy sets an alarm, and an aggregate takes it, is
+in [the scheduler's page](docs/intent/scheduler/scheduler-design.md), and is the same in one
+program and in many.
 
 **An ingester is a pod like the others**, a name and an image in the chart. Its author
 writes any program, which reads the outside source and hands facts in by the same

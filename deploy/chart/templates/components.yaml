@@ -1,5 +1,8 @@
 {{- range $component, $is := .Values.components }}
 {{- $at := dict "root" $ "component" $component "is" $is }}
+{{- if eq $component "agg-scheduler" }}
+{{- include "angzarr.schedulerTakes" $is }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -33,6 +36,12 @@ spec:
       terminationGracePeriodSeconds: {{ add (mul 2 $.Values.stopSeconds) 10 }}
       securityContext:
         {{- include "angzarr.podSecurity" $ | nindent 8 }}
+      {{- if eq $component "agg-scheduler" }}
+      containers:
+        # One container alone: every other component has its author's program beside its
+        # coordinator, and the scheduler is angzarr's own, with no logic of an author's.
+        {{- include "angzarr.coordinator" $at | nindent 8 }}
+      {{- else }}
       volumes:
         - name: angzarr
           emptyDir:
@@ -40,64 +49,7 @@ spec:
             sizeLimit: 1Mi
       initContainers:
         # A sidecar: it starts before the program and ends after it.
-        - name: coordinator
-          image: {{ include "angzarr.coordinatorImage" $ }}
-          imagePullPolicy: IfNotPresent
-          restartPolicy: Always
-          env:
-            - name: ANGZARR_SOCKET
-              value: /run/angzarr/component/component.sock
-            # For an ingester; with any other program the coordinator closes it.
-            - name: ANGZARR_COORDINATOR_SOCKET
-              value: /run/angzarr/coordinator/coordinator.sock
-            {{- if $is.upcaster }}
-            - name: ANGZARR_UPCASTER_SOCKET
-              value: /run/angzarr/upcaster/upcaster.sock
-            {{- end }}
-            {{- include "angzarr.application" $at | nindent 12 }}
-            {{- with $is.handleFrom }}
-            - name: ANGZARR_HANDLE_FROM
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with $.Values.coordinator.env }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          ports:
-            - name: calls
-              containerPort: 50051
-            - name: management
-              containerPort: 50052
-            - name: drained
-              containerPort: 50053
-          # Alive without the program, which starts only once this has.
-          startupProbe:
-            grpc:
-              port: 50052
-              service: angzarr-liveness
-            periodSeconds: 1
-            failureThreshold: 60
-          livenessProbe:
-            grpc:
-              port: 50052
-              service: angzarr-liveness
-            periodSeconds: 10
-          # The pod's readiness: the program is there and is described.
-          readinessProbe:
-            grpc:
-              port: 50052
-              service: angzarr-readiness
-            periodSeconds: 5
-          lifecycle:
-            preStop:
-              exec:
-                command: [/usr/local/bin/angzarr-coordinator, drain]
-          securityContext:
-            {{- include "angzarr.containerSecurity" $ | nindent 12 }}
-          resources:
-            {{- toYaml $.Values.coordinator.resources | nindent 12 }}
-          volumeMounts:
-            - name: angzarr
-              mountPath: /run/angzarr
+        {{- include "angzarr.coordinator" $at | nindent 8 }}
         {{- with $is.upcaster }}
         # A second sidecar, after the coordinator, which does not wait for it. A coordinator
         # stays ready while it is away; Kubernetes takes a pod for ready only while all of
@@ -153,6 +105,7 @@ spec:
           volumeMounts:
             - name: angzarr
               mountPath: /run/angzarr
+      {{- end }}
 ---
 {{ include "angzarr.service" $at }}
 {{- end }}

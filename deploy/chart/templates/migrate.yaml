@@ -1,13 +1,5 @@
 {{- if include "angzarr.migrates" . }}
-{{- $all := .Values.components }}
-{{- if .Values.scheduler }}
-{{- $all = merge (dict "agg-scheduler" dict) .Values.components }}
-{{- end }}
-{{- range $component, $is := $all }}
-{{- $image := include "angzarr.coordinatorImage" $ }}
-{{- if and $.Values.scheduler (eq $component "agg-scheduler") }}
-{{- $image = include "angzarr.schedulerImage" $ }}
-{{- end }}
+{{- range $component, $is := .Values.components }}
 {{- $at := dict "root" $ "component" $component "is" $is }}
 ---
 apiVersion: batch/v1
@@ -34,7 +26,7 @@ spec:
         {{- include "angzarr.podSecurity" $ | nindent 8 }}
       containers:
         - name: migrate
-          image: {{ $image }}
+          image: {{ include "angzarr.coordinatorImage" $at }}
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:

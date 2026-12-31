@@ -52,8 +52,9 @@ refused "an upcaster's misspelt value" 'components: {agg-order: {image: a, upcas
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
 refused "a start time that is a date alone" 'components: {reactor-a: {image: a, handleFrom: "2027-01-01"}}'
-refused "a scheduler said twice" 'scheduler: true
-components: {agg-scheduler: {image: a}}'
+refused "a value beside the components that switches the scheduler on" 'scheduler: true'
+refused "a scheduler's misspelt value" 'components: {agg-scheduler: {replica: 2}}'
+refused "a scheduler without its braces, which would else be none" 'components: {agg-scheduler: }'
 refused "a login's Secret by its bare name" 'imagePullSecrets: [registry-login]'
 
 # An upgrade updates no database unless it is told to, and an installation does.
@@ -63,11 +64,54 @@ jobs() { template a.shop deploy/chart --values - "$@" <<< "$one" | grep -c '^kin
 [ "$(jobs --is-upgrade)" = 0 ] || fail "an upgrade updates databases, not being told to"
 [ "$(jobs --is-upgrade --set migrate=true)" = 1 ] || fail "an upgrade that is told to update databases does not"
 
-[ "$(jobs --set scheduler=true)" = 2 ] || fail "a first installation makes no database ready for the alarms"
+# The scheduler is a component as the others (846), but that it needs no image said and has
+# no program beside its coordinator.
+# scheduler <its entry> [argument]...: its Deployment, beside another component's.
+scheduler() {
+    template shop deploy/chart --values - --set coordinator.image=registry.example/a/coordinator,coordinator.tag=t "${@:2}" \
+        <<< "components: {agg-order: {image: a}, agg-scheduler: $1}" \
+        | sed -n '/^kind: Deployment$/,/^---$/p' | sed -n '/^  name: agg-scheduler$/,/^---$/p'
+}
+# has <what> <lines> <in>: each of the lines stands there, one after the other.
+has() { [[ "$(sed 's/^ *//' <<< "$3")" == *"$2"* ]] || fail "$1: no '$2' in: $3"; }
 
+plain=$(scheduler '{}')
 # Why (624): a registry of one's own is said once, for the coordinator.
-template shop deploy/chart --values - --set 'scheduler=true,coordinator.image=registry.example/a/coordinator,coordinator.tag=t' <<< "$one" \
-    | grep -qF 'image: registry.example/a/angzarr-scheduler-pod:t' || fail "the scheduler's image is not from the coordinator's registry"
+has "the scheduler's image is not from the coordinator's registry" 'image: registry.example/a/angzarr-scheduler-pod:t' "$plain"
+has "the scheduler's database" 'name: agg-scheduler-store' "$plain"
+has "the scheduler's copies" 'replicas: 1' "$plain"
+[ "$(grep -c '^ *image: ' <<< "$plain")" = 1 ] || fail "the scheduler has a program beside it: $plain"
+
+own=$(scheduler '{image: mirror.example/alarms:7, replicas: 2, storeSecret: alarms, resources: {limits: {memory: 1Gi}},
+    env: [{name: ANGZARR_LOG, value: debug}]}' --set 'coordinator.env[0].name=ANGZARR_LOG,coordinator.env[0].value=info')
+has "the scheduler's own image" 'image: mirror.example/alarms:7' "$own"
+has "the scheduler's own copies" 'replicas: 2' "$own"
+has "the scheduler's own Secret" 'name: alarms' "$own"
+has "the scheduler's own resources" $'limits:\nmemory: 1Gi' "$own"
+# Once: of two variables of one name, a server-side apply takes neither.
+has "the scheduler's own variable" $'name: ANGZARR_LOG\nvalue: debug' "$own"
+[ "$(grep -c 'name: ANGZARR_LOG$' <<< "$own")" = 1 ] || fail "a variable of the scheduler's is there twice: $own"
+
+# What means nothing for it is refused, and whoever wrote it is told why.
+means_nothing() {
+    local said
+    if said=$(scheduler "$1" 2>&1); then fail "the scheduler takes $1"; fi
+    grep -qF "$2" <<< "$said" || fail "whoever writes $1 for the scheduler is not told '$2': $said"
+}
+means_nothing '{upcaster: {image: a}}' "agg-scheduler takes no \`upcaster\`"
+means_nothing '{handleFrom: "2027-01-01T00:00:00Z"}' "agg-scheduler takes no \`handleFrom\`"
+means_nothing '{restartHung: false}' "agg-scheduler takes no \`restartHung\`"
+
+# Its database is made ready as any component's, by its own image.
+with='components: {agg-order: {image: a}, agg-scheduler: {image: mirror.example/alarms:7}}'
+migrates() {
+    template shop deploy/chart --values - "$@" <<< "$with" | sed -n '/^kind: Job$/,/^---$/p' \
+        | sed -n '/^  name: agg-scheduler-migrate$/,/^---$/p' | sed -n 's/^ *image: //p'
+}
+[ "$(migrates)" = mirror.example/alarms:7 ] || fail "a first installation makes no database ready for the alarms: $(migrates)"
+[ -z "$(migrates --is-upgrade)" ] || fail "an upgrade updates the scheduler's database, not being told to"
+[ "$(migrates --is-upgrade --set migrate=true)" = mirror.example/alarms:7 ] \
+    || fail "an application that runs already cannot be given a scheduler"
 
 # named <release> <namespace> [argument]...: each name that a coordinator is told for the
 # application on its broker.

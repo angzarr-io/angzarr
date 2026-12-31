@@ -1,9 +1,6 @@
 {{ len .Values.components }} components: {{ keys .Values.components | sortAlpha | join ", " }}.
-{{- if .Values.scheduler }}
-Beside them agg-scheduler, which keeps the application's alarms.
-{{- else }}
-No scheduler (scheduler is false): a policy here that sets an alarm waits with it, and the
-log of its coordinator says so. Set scheduler=true if the application has alarms.
+{{- if not (hasKey .Values.components "agg-scheduler") }}
+None is agg-scheduler: an alarm that a policy sets waits until there is one (`agg-scheduler: {}`).
 {{- end }}
 {{- if not (include "angzarr.migrates" .) }}
 No database was updated. A pod that stays unready because its database lacks an
