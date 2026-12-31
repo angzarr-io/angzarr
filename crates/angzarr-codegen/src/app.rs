@@ -3,8 +3,8 @@
 //!
 //! - the user's, written once and never rewritten: `angzarr.yaml`, only where the
 //!   application has one or needs one (a component in another language, or a setting
-//!   that is said there, [`AppSeed`]), the host config, seeded from the [`AppSeed`] (which component runs in
-//!   which language, what is exposed, the retry and store settings) and the
+//!   that is said there, [`AppSeed`]), the host config, seeded from the
+//!   [`AppSeed`] (which component is a Python project's, what is exposed, the retry and store settings) and the
 //!   user's to edit from then on; `Cargo.toml`, the crate's manifest, with
 //!   angzarr-embedded pinned at [`ANGZARR_EMBEDDED_REV`] (an existing one
 //!   judged against it for drift) and the `dev` and `test` profiles of
@@ -24,10 +24,11 @@
 //!
 //! Every component is listed in the config, in-process policies and
 //! projectors too, each by its name from the protos
-//! ([`crate::component_names`]) and with its `kind`. The config is read
-//! through angzarr-embedded-host-config, the schema angzarr-embedded-host
+//! ([`crate::component_names`]): `agg-table: {}` for one that `main` gives, and with
+//! the whole line that launches it for one that a child process serves. The config is
+//! read through angzarr-embedded-host-config, the schema angzarr-embedded-host
 //! runs: stamped `schema_version`, read strictly, so an unknown key or
-//! value, or a missing `kind`, is refused with the reader's error naming
+//! value is refused with the reader's error naming
 //! its key path ([`AppError::Config`]).
 //! [`lint_app`] checks it against the protos, and [`app`] refuses to
 //! generate from one that has lints. Pure, as the rest of the crate:
@@ -37,10 +38,7 @@ use std::fmt;
 use std::path::Path;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
-use angzarr_embedded_host_config::{
-    ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY, Language,
-    Languages, Placement, Unplaced,
-};
+use angzarr_embedded_host_config::{ComponentConfig, Expose, FILE_NAME, HostConfig, KEY};
 use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
@@ -107,11 +105,11 @@ pub struct AppSeed {
     /// the application's protos are all those below its [`PROTO_DIR`], and its build
     /// script names neither.
     pub includes: Vec<String>,
-    /// The language of each component not in Rust, by its name in the
-    /// application (its `component_name`), an aggregate's
+    /// The language, `rust` or `python`, of components by their names in the
+    /// application (`component_name`), an aggregate's
     /// also by its aggregate: a Python one is served by a child process, the
-    /// project of `angzarr scaffold python` (`dir` and its
-    /// `angzarr-<project>` entry point). Every other component is Rust, in
+    /// project of `angzarr scaffold python` (its `dir`, and a `launch` of its
+    /// `angzarr-<project>` program). Every other component is Rust, in
     /// process.
     pub languages: Vec<(String, String)>,
     /// The components exposed through the host's listener, by name, and
@@ -253,21 +251,18 @@ pub fn app(
     Ok(files)
 }
 
-/// Refused: a language that `seed` gives to what none of `components` is called, whether
-/// by its own name or by its aggregate's.
+/// Refused: a name that `seed` gives a language or exposes, and that none of `components`
+/// has, whether as its own name or as its aggregate's.
 fn are_there(components: &[Component], seed: &AppSeed) -> Result<(), AppError> {
     let entries = listed_ones(components);
-    let known = |name: &String| {
-        let its = |entry: &(&Component, Kind)| entry.0.component_name == *name;
-        entries.iter().any(its) || model::owner(components, name).is_some()
-    };
-    let mut names = seed.languages.iter().map(|(name, _)| name);
-    let Some(name) = names.find(|name| !known(name)) else {
+    let its = |name: &str| entries.iter().any(|c| c.component_name == name);
+    let mut spoken = seed.languages.iter().map(|(name, _)| name);
+    let mut exposed = seed.expose.iter().map(|(name, _)| name);
+    let unknown = spoken.find(|name| !its(name) && model::owner(components, name).is_none());
+    let Some(name) = unknown.or_else(|| exposed.find(|name| !its(name))) else {
         return Ok(());
     };
-    let known = entries
-        .iter()
-        .map(|(component, _)| component.component_name.as_str());
+    let known = entries.iter().map(|c| c.component_name.as_str());
     Err(AppError::NoSuchComponent {
         name: name.clone(),
         known: known.collect::<Vec<_>>().join(", "),
@@ -415,28 +410,16 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
         .and_then(|m| m.angzarr))
 }
 
-/// The aggregates a host config serves from a child process: every
-/// `kind: aggregate` component not in Rust, or given a `launch`, by name.
-/// What a build leaves out of the adapters and `Components`.
-pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(FILE_NAME, config)?
-        .components
-        .iter()
-        .filter(|c| c.kind == Kind::Aggregate && !in_process(c))
-        .map(|c| c.name.clone())
-        .collect())
+/// The components that a host config has served by a child process, by name: those with a
+/// `launch`. What a build leaves out of the adapters and `Components`.
+pub fn launched_components(config: &str) -> Result<Vec<String>, CodegenError> {
+    let config = read(FILE_NAME, config)?;
+    Ok(launched(&config).map(str::to_string).collect())
 }
 
-/// What a host config serves from a child process besides its aggregates:
-/// every policy, projector or upcaster not in Rust, or given a `launch`, by
-/// name.
-pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(FILE_NAME, config)?
-        .components
-        .iter()
-        .filter(|c| c.kind != Kind::Aggregate && !in_process(c))
-        .map(|c| c.name.clone())
-        .collect())
+fn launched(config: &HostConfig) -> impl Iterator<Item = &str> {
+    let launched = config.components.iter().filter(|(_, c)| c.launch.is_some());
+    launched.map(|(name, _)| name.as_str())
 }
 
 /// The components of `files` that their application runs in process, by name: every one
@@ -458,33 +441,23 @@ fn in_this_process<'a>(
     components: &'a [Component],
     config: Option<&'a HostConfig>,
 ) -> impl Iterator<Item = &'a Component> {
-    let children: Vec<&ComponentConfig> =
-        (config.into_iter().flat_map(|config| &config.components))
-            .filter(|c| !in_process(c))
-            .collect();
-    let elsewhere = move |c: &Component| {
-        (children.iter())
-            .any(|child| config_kind(c.kind) == Some(child.kind) && child.name == c.component_name)
-    };
+    let children: Vec<&str> = config.into_iter().flat_map(launched).collect();
+    let elsewhere = move |c: &Component| children.contains(&c.component_name.as_str());
     let runs = application(components).into_iter();
     runs.filter(move |c| c.kind != ComponentKind::Ingester && !elsewhere(c))
 }
 
 /// What [`lint_app`] finds wrong with a host config against the protos,
 /// each under the spec key a runtime's host answers for the same condition
-/// at start (decision 14.157; reason-keys.md section 10), but the launch
-/// lints, which keep this crate's codes. A `kind` is a `ComponentKind`'s
+/// at start (decision 14.157; reason-keys.md section 10), but those of what an entry says
+/// without use, which keep this crate's codes. An entry of a name that the protos lack is
+/// none: it may be a package's, or one that is written by hand
+/// ([`Warning::Undeclared`]). A `kind`
+/// is a `ComponentKind`'s
 /// name (`COMPONENT_KIND_POLICY`) where the lint names it as its
 /// `component_kind`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppLint {
-    /// A component no component of the protos is: an `aggregate` no aggregate
-    /// is named, a `policy` no policy is (`kind` its config kind).
-    /// `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
-    UnknownComponent { name: String, kind: String },
-    /// Two components of one name, whatever their kinds.
-    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`.
-    DuplicateComponent { name: String },
     /// A component of the protos (`kind`), by its name, which the config does not
     /// list, and has a word for: any but a reactor.
     /// `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
@@ -493,14 +466,24 @@ pub enum AppLint {
     /// application owns: nothing would ever trigger it.
     /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
     PolicySourceAbsent { policy: String, aggregate: String },
-    /// An `expose` on what is not an aggregate: a policy, projector or upcaster
-    /// (`kind`). `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
+    /// An `expose` on a policy, projector or reactor of the protos (`kind`), and not an
+    /// aggregate. `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { name: String, kind: String },
-    /// A component in a language the host has no launch for, and no
-    /// `launch`.
-    UnknownLanguage { name: String, language: String },
-    /// A `launch` with no program.
+    /// A `launch` with no program, a component's or, as `<component>-upcaster`, its
+    /// upcaster's.
     EmptyLaunch { name: String },
+    /// An entry with `setting` (`dir`, `env` or `inherit_env`), which goes with a `launch`,
+    /// and without one.
+    NoLaunch { name: String, setting: &'static str },
+    /// An entry that launches an upcaster, by its name (`<component>-upcaster`), beside the
+    /// component's own and not in it.
+    UpcasterApart { name: String, component: String },
+    /// An ingester of the protos that an entry launches: angzarr calls nothing of it, and
+    /// its author runs it himself.
+    IngesterLaunched { name: String },
+    /// The scheduler's entry with an `expose` that is not `none`: it is a package's, and
+    /// nobody reaches it from outside.
+    ExposedByPackage { name: String },
 }
 
 /// Its code and args (decision 14.37), like every error here.
@@ -514,13 +497,14 @@ impl Diagnostic for AppLint {
     fn code(&self) -> &'static str {
         use AngzarrReason as K;
         let key = match self {
-            AppLint::UnknownComponent { .. } => K::ComponentNotDeclared,
-            AppLint::DuplicateComponent { .. } => K::DuplicateComponent,
             AppLint::Unlisted { .. } => K::RegisteredNotConfigured,
             AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
             AppLint::NotExposable { .. } => K::ExposedNotAggregate,
-            AppLint::UnknownLanguage { .. } => return code!("app-unknown-language"),
             AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
+            AppLint::NoLaunch { .. } => return code!("app-no-launch"),
+            AppLint::UpcasterApart { .. } => return code!("app-upcaster-apart"),
+            AppLint::IngesterLaunched { .. } => return code!("app-ingester-launched"),
+            AppLint::ExposedByPackage { .. } => return code!("app-exposed-by-package"),
         };
         key.as_str_name()
     }
@@ -534,10 +518,6 @@ impl Diagnostic for AppLint {
                 .collect()
         };
         match self {
-            AppLint::UnknownComponent { name, .. } => named(&[(args::COMPONENT, name)]),
-            AppLint::DuplicateComponent { name } => {
-                named(&[(args::REGISTERED, name), (args::REFUSED, name)])
-            }
             AppLint::Unlisted {
                 component: name,
                 kind,
@@ -548,8 +528,16 @@ impl Diagnostic for AppLint {
             AppLint::PolicySourceAbsent { policy, aggregate } => {
                 named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
             }
-            AppLint::EmptyLaunch { name } => texts![name],
-            AppLint::UnknownLanguage { name, language } => texts![name, language],
+            AppLint::EmptyLaunch { name }
+            | AppLint::IngesterLaunched { name }
+            | AppLint::ExposedByPackage { name } => texts![name],
+            AppLint::NoLaunch { name, setting } => {
+                vec![
+                    ("name", name.as_str().into()),
+                    ("setting", (*setting).into()),
+                ]
+            }
+            AppLint::UpcasterApart { name, component } => texts![name, component],
         }
     }
 }
@@ -558,13 +546,6 @@ impl Diagnostic for AppLint {
 /// of the arg it fills.
 pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
     vec![
-        Box::new(AppLint::UnknownComponent {
-            name: text("component"),
-            kind: text("kind"),
-        }),
-        Box::new(AppLint::DuplicateComponent {
-            name: text("registered"),
-        }),
         Box::new(AppLint::Unlisted {
             component: text("component"),
             kind: text("component_kind"),
@@ -577,11 +558,17 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             name: text("component"),
             kind: text("component_kind"),
         }),
-        Box::new(AppLint::UnknownLanguage {
-            name: text("name"),
-            language: text("language"),
-        }),
         Box::new(AppLint::EmptyLaunch { name: text("name") }),
+        Box::new(AppLint::NoLaunch {
+            name: text("name"),
+            setting: "setting",
+        }),
+        Box::new(AppLint::UpcasterApart {
+            name: text("name"),
+            component: text("component"),
+        }),
+        Box::new(AppLint::IngesterLaunched { name: text("name") }),
+        Box::new(AppLint::ExposedByPackage { name: text("name") }),
     ]
 }
 
@@ -605,10 +592,49 @@ pub fn lint_app(
     files: &[&str],
 ) -> Result<Linted, CodegenError> {
     let components = model::components(descriptor_set, files)?;
+    let config = read(path, config)?;
+    let mut warnings = crate::warnings::warnings(descriptor_set, files)?;
+    warnings.extend(undeclared(&config, &components));
     Ok(Linted {
-        warnings: crate::warnings::warnings(descriptor_set, files)?,
-        lints: lint(&read(path, config)?, &components),
+        warnings,
+        lints: lint(&config, &components),
     })
+}
+
+/// The scheduler's component, which its package brings.
+const SCHEDULER: &str = "agg-scheduler";
+
+/// A warning of each entry of `config` that names none of `components`, but for the
+/// scheduler's, and for an upcaster's, which is a lint.
+fn undeclared(config: &HostConfig, components: &[Component]) -> Vec<Warning> {
+    let known =
+        |name: &str| name == SCHEDULER || components.iter().any(|c| c.component_name == name);
+    let entries = config.components.iter();
+    let unknown = entries
+        .filter(|(name, entry)| !known(name) && upcaster_apart(name, entry, components).is_none());
+    let warning = |(name, _): &(String, ComponentConfig)| Warning::Undeclared {
+        component: name.clone(),
+    };
+    unknown.map(warning).collect()
+}
+
+/// The component of `components` whose upcaster the entry `name` launches, going by its
+/// name: that of the component, or of its aggregate, with `-upcaster`.
+fn upcaster_apart<'a>(
+    name: &str,
+    entry: &ComponentConfig,
+    components: &'a [Component],
+) -> Option<&'a str> {
+    entry.launch.as_ref()?;
+    if components.iter().any(|c| c.component_name == name) {
+        return None;
+    }
+    let of = name.strip_suffix("-upcaster")?;
+    let owns = |c: &&Component| c.kind == ComponentKind::Aggregate && c.aggregate == of;
+    let mut all = components.iter();
+    let its = all.find(|c| c.component_name == of);
+    let its = its.or_else(|| components.iter().find(owns))?;
+    Some(&its.component_name)
 }
 
 // ------------------------------------------------------------ the config
@@ -622,233 +648,128 @@ pub(crate) fn read(path: &str, text: &str) -> Result<HostConfig, AppError> {
     })
 }
 
-/// Where `component` runs, by the host's own table of built-in languages.
-/// One the table lacks is the application's to load, when it starts: to
-/// the generator, a child with no default launch.
-fn placement(component: &ComponentConfig) -> Result<Placement, Unplaced> {
-    let name = &component.language;
-    match Languages::builtin().get(name) {
-        Some(language) => language.placement(component),
-        None => Language::child(name).placement(component),
-    }
-}
-
-/// In the application's process.
-fn in_process(component: &ComponentConfig) -> bool {
-    placement(component) == Ok(Placement::InProcess)
-}
-
-/// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
-/// config's `aggregate` is `COMPONENT_KIND_AGGREGATE`.
-fn kind_name(kind: Kind) -> &'static str {
-    use angzarr_proto::v1::ComponentKind as Proto;
-    match kind {
-        Kind::Aggregate => Proto::Aggregate,
-        Kind::Policy => Proto::Policy,
-        Kind::Projector => Proto::Projector,
-        Kind::Reactor => Proto::Reactor,
-        Kind::Upcaster => Proto::Upcaster,
-    }
-    .as_str_name()
-}
-
-/// The kind a component of the protos is listed as in a host config: none for
-/// an ingester, which a host config has no kind for.
-fn config_kind(kind: ComponentKind) -> Option<Kind> {
-    match kind {
-        ComponentKind::Aggregate => Some(Kind::Aggregate),
-        ComponentKind::Policy => Some(Kind::Policy),
-        ComponentKind::Projector => Some(Kind::Projector),
-        ComponentKind::Reactor => Some(Kind::Reactor),
-        ComponentKind::Ingester => None,
-    }
-}
-
-/// The component of `components` a config entry of `kind` named `name`
-/// lists: none for an upcaster, which no proto declares.
-fn listed<'a>(components: &'a [Component], kind: Kind, name: &str) -> Option<&'a Component> {
-    components
-        .iter()
-        .find(|c| config_kind(c.kind) == Some(kind) && c.component_name == name)
-}
-
 fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
-    let mut lints = Vec::new();
-    // The aggregates the application has: each listed aggregate's, by the
-    // protos' component of its name, or its name.
-    let aggregates: Vec<&str> = config
-        .components
-        .iter()
-        .filter(|c| c.kind == Kind::Aggregate)
-        .map(|c| {
-            listed(components, Kind::Aggregate, &c.name)
-                .map_or(c.name.as_str(), |d| d.aggregate.as_str())
-        })
+    let of = |name: &str| components.iter().find(|c| c.component_name == name);
+    let listed: Vec<_> = (config.components.iter())
+        .filter_map(|(name, entry)| Some((of(name)?, entry)))
         .collect();
-    for (i, listed) in config.components.iter().enumerate() {
-        if config.components[..i].iter().any(|c| c.name == listed.name) {
-            lints.push(AppLint::DuplicateComponent {
-                name: listed.name.clone(),
+    let aggregates: Vec<&str> = (listed.iter())
+        .filter(|(component, _)| component.kind == ComponentKind::Aggregate)
+        .map(|(component, _)| component.aggregate.as_str())
+        .collect();
+    let mut lints = Vec::new();
+    for (component, entry) in &listed {
+        let name = || component.component_name.clone();
+        let policy = component.kind == ComponentKind::Policy;
+        let sources = component.sources.iter().filter(|_| policy);
+        for source in sources.filter(|source| !aggregates.contains(&source.as_str())) {
+            lints.push(AppLint::PolicySourceAbsent {
+                policy: name(),
+                aggregate: source.clone(),
             });
-            continue;
         }
-        let unknown = || AppLint::UnknownComponent {
-            name: listed.name.clone(),
-            kind: listed.kind.as_str().to_string(),
-        };
-        match listed.kind {
-            Kind::Aggregate => {
-                if self::listed(components, Kind::Aggregate, &listed.name).is_none() {
-                    lints.push(unknown());
-                }
-            }
-            // Another name may be one of the program's own (`with_name`); a misspelt
-            // one leaves its policy unlisted.
-            Kind::Policy => {
-                let policy = self::listed(components, Kind::Policy, &listed.name);
-                let sources = policy.into_iter().flat_map(|policy| &policy.sources);
-                for source in sources.filter(|source| !aggregates.contains(&source.as_str())) {
-                    lints.push(AppLint::PolicySourceAbsent {
-                        policy: listed.name.clone(),
-                        aggregate: source.clone(),
-                    });
-                }
-            }
-            // So may a projector's, a reactor's or an upcaster's, which may be written by
-            // hand too.
-            Kind::Projector | Kind::Reactor | Kind::Upcaster => {}
+        if component.kind == ComponentKind::Ingester && entry.launch.is_some() {
+            lints.push(AppLint::IngesterLaunched { name: name() });
         }
-        if listed.kind != Kind::Aggregate && listed.expose.unwrap_or_default() != Expose::None {
+        let exposed = entry.expose.unwrap_or_default() != Expose::None;
+        if exposed && component.kind != ComponentKind::Aggregate {
             lints.push(AppLint::NotExposable {
-                name: listed.name.clone(),
-                kind: kind_name(listed.kind).to_string(),
-            });
-        }
-        match placement(listed) {
-            Ok(_) => {}
-            Err(Unplaced::EmptyLaunch) => lints.push(AppLint::EmptyLaunch {
-                name: listed.name.clone(),
-            }),
-            Err(Unplaced::NoLaunch) => lints.push(AppLint::UnknownLanguage {
-                name: listed.name.clone(),
-                language: listed.language.clone(),
-            }),
-        }
-    }
-    // As at a start: a reactor may go unlisted.
-    let runs = application(components).into_iter();
-    for component in runs.filter(|c| c.kind != ComponentKind::Reactor) {
-        let named =
-            |c: &ComponentConfig, kind| c.kind == kind && c.name == component.component_name;
-        let kind = config_kind(component.kind);
-        if kind.is_some_and(|kind| !config.components.iter().any(|c| named(c, kind))) {
-            lints.push(AppLint::Unlisted {
-                component: component.component_name.clone(),
+                name: name(),
                 kind: component.kind.component_kind().to_string(),
             });
         }
     }
+    let empty = config.programs().into_iter();
+    let empty = empty.filter(|program| program.launch.command.is_empty());
+    lints.extend(empty.map(|program| AppLint::EmptyLaunch { name: program.name }));
+    let nothing = config.without_launch();
+    lints.extend(nothing.map(|(name, setting)| AppLint::NoLaunch {
+        name: name.to_string(),
+        setting,
+    }));
+    let apart = |(name, entry): &(String, ComponentConfig)| {
+        Some(AppLint::UpcasterApart {
+            name: name.clone(),
+            component: upcaster_apart(name, entry, components)?.to_string(),
+        })
+    };
+    lints.extend(config.components.iter().filter_map(apart));
+    let scheduler = config.component(SCHEDULER).and_then(|entry| entry.expose);
+    if scheduler.unwrap_or_default() != Expose::None {
+        lints.push(AppLint::ExposedByPackage {
+            name: SCHEDULER.to_string(),
+        });
+    }
+    // As at a start: a reactor may go unlisted. The file has no word for an ingester.
+    let needless = [ComponentKind::Reactor, ComponentKind::Ingester];
+    let needed = application(components)
+        .into_iter()
+        .filter(|c| !needless.contains(&c.kind));
+    let unlisted = needed.filter(|c| config.component(&c.component_name).is_none());
+    lints.extend(unlisted.map(|component| AppLint::Unlisted {
+        component: component.component_name.clone(),
+        kind: component.kind.component_kind().to_string(),
+    }));
     lints
 }
 
 // ----------------------------------------------------------- the seed
 
-/// One component's entry in a seeded host config.
-struct Entry {
-    name: String,
-    kind: Kind,
-    language: String,
-    /// A Python child's project: `dir` and `angzarr-<project>`.
-    project: Option<String>,
+/// `component`'s entry in a seeded host config. One in Python is launched as its project's
+/// program, the project its aggregate's, else its own name's (as `scaffold python
+/// --component` names it); one in a language that no project is written in has a `launch`
+/// of nothing, for the lint to name.
+fn entry(component: &Component, seed: &AppSeed) -> (String, Value) {
+    let aggregate = component.kind == ComponentKind::Aggregate;
+    let by = match aggregate {
+        true => &component.aggregate,
+        false => &component.component_name,
+    };
+    let spoken = seed.languages.iter();
+    let spoken = spoken.filter(|(name, _)| name == &component.component_name || name == by);
+    let mut fields = Vec::new();
+    match spoken.map(|(_, language)| language.as_str()).next() {
+        None | Some("rust") => {}
+        Some("python") => {
+            let program = format!("angzarr-{by}");
+            let launch = ["uv", "run", "--locked", &program].map(Value::scalar);
+            fields.push(pair("launch", Value::Seq(launch.to_vec())));
+            fields.push(pair("dir", Value::scalar(by)));
+        }
+        Some(_) => fields.push(pair("launch", Value::Seq(Vec::new()))),
+    }
+    let mut exposed = seed.expose.iter();
+    let exposed = match exposed.find(|(name, _)| *name == component.component_name) {
+        Some((_, Exposure::Loopback)) => Some(Expose::Loopback),
+        Some((_, Exposure::Ip)) => Some(Expose::Ip),
+        // Where one is named, an aggregate that is not is kept back.
+        None if aggregate && !seed.expose.is_empty() => Some(Expose::None),
+        None => None,
+    };
+    fields.extend(exposed.map(|how| pair("expose", Value::scalar(how.as_str()))));
+    pair(&component.component_name, Value::Map(fields))
 }
 
-impl Entry {
-    /// `component`'s entry, of `kind`, in its seeded language: by its name, an aggregate's
-    /// also by its aggregate; its Python project its aggregate's, else its name
-    /// (as `scaffold python --component` names it).
-    fn of(component: &Component, kind: Kind, seed: &AppSeed) -> Entry {
-        let by = if kind == Kind::Aggregate {
-            &component.aggregate
-        } else {
-            &component.component_name
-        };
-        let language = seed
-            .languages
-            .iter()
-            .find(|(name, _)| name == &component.component_name || name == by)
-            .map_or("rust", |(_, language)| language.as_str());
-        Entry {
-            name: component.component_name.clone(),
-            kind,
-            language: language.to_string(),
-            project: (language == "python").then(|| by.clone()),
-        }
-    }
-
-    /// An aggregate that the seed exposes and the protos lack, listed for the lint to
-    /// name.
-    fn unknown(name: &str) -> Entry {
-        Entry {
-            name: name.to_string(),
-            kind: Kind::Aggregate,
-            language: "rust".to_string(),
-            project: None,
-        }
-    }
-
-    /// The entry as the config's `component` item, exposed as the seed
-    /// says.
-    fn value(&self, seed: &AppSeed) -> Value {
-        let mut fields = vec![
-            pair("name", Value::scalar(&self.name)),
-            pair("kind", Value::scalar(self.kind.as_str())),
-            pair("language", Value::scalar(&self.language)),
-        ];
-        if let Some(project) = &self.project {
-            fields.push(pair("dir", Value::scalar(project)));
-            let entry = Value::scalar(format!("angzarr-{project}"));
-            fields.push(pair("entry", Value::Seq(vec![entry])));
-        }
-        if let Some(how) = self.exposed(seed) {
-            fields.push(pair("expose", Value::scalar(how.as_str())));
-        }
-        Value::Map(fields)
-    }
-
-    /// What it says of `expose`: how far the seed has it reached; of an aggregate that the
-    /// seed leaves out while it names another, that it is not.
-    fn exposed(&self, seed: &AppSeed) -> Option<Expose> {
-        match seed.expose.iter().find(|(name, _)| *name == self.name) {
-            Some((_, Exposure::Loopback)) => Some(Expose::Loopback),
-            Some((_, Exposure::Ip)) => Some(Expose::Ip),
-            None if self.kind == Kind::Aggregate && !seed.expose.is_empty() => Some(Expose::None),
-            None => None,
-        }
-    }
-}
-
-/// The host config a seed makes for `components` ([`seeded_entries`]),
+/// The host config a seed makes for `components` ([`listed_ones`]),
 /// then `retry` with the keys seeded, and `store`; stamped at the current
 /// version.
 fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     let header = format!(
-        "# The host config of {}: every component, its kind, the language it\n\
-         # is written in and, for one served by a child process, how it is\n\
-         # launched. Written once by `angzarr scaffold app` and yours from then\n\
+        "# The host config of {}: every component by its name and, for one\n\
+         # served by a child process, the line that launches it. Written once by\n\
+         # `angzarr scaffold app` and yours from then\n\
          # on: each run rewrites build.rs alone. `main` gives each component\n\
          # that no child process serves, a reactor too, which needs no entry here;\n\
          # src/lib.rs and src/main.rs are written once and are yours. `angzarr lint app`\n\
          # checks it against the protos. Its shape is versioned by `{KEY}`.\n",
         seed.name
     );
-    let entries = seeded_entries(components, seed)
-        .iter()
-        .map(|entry| entry.value(seed))
-        .collect();
+    let entries = listed_ones(components).into_iter();
+    let entries = entries.map(|component| entry(component, seed)).collect();
     let current = angzarr_embedded_host_config::CURRENT.to_string();
     let mut root = vec![
         pair(KEY, Value::scalar(&current)),
-        pair("component", Value::Seq(entries)),
+        pair("components", Value::Map(entries)),
     ];
     let retry: Vec<(String, Value)> = [
         ("max_retries", seed.retry.max_retries),
@@ -869,7 +790,7 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
         pair("path", Value::scalar("angzarr.db"))
     };
     root.push(pair("store", Value::Map(vec![store])));
-    // Collections of scalars nested three deep (a component's `entry`) are
+    // Collections of scalars nested three deep (a component's `launch`) are
     // written on one line.
     header + &angzarr_yaml::write(&Value::Map(root), 3)
 }
@@ -882,32 +803,15 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 /// The components of `components` that a seeded config lists, in its order: every
 /// aggregate, policy and projector; no reactor, which may go unlisted, and no ingester,
 /// which the config has no word for.
-fn listed_ones(components: &[Component]) -> Vec<(&Component, Kind)> {
+fn listed_ones(components: &[Component]) -> Vec<&Component> {
     let runs = application(components);
-    let of = |kind| {
-        let its = runs
-            .iter()
-            .filter(move |c| config_kind(c.kind) == Some(kind));
-        its.map(move |c| (*c, kind)).collect::<Vec<_>>()
-    };
-    [Kind::Aggregate, Kind::Policy, Kind::Projector]
-        .into_iter()
-        .flat_map(of)
-        .collect()
-}
-
-/// The entries a seed makes for `components`: each that is listed ([`listed_ones`]), in
-/// Rust or in the language that the seed says; then each exposure naming nothing listed,
-/// for the lint to name.
-fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
-    let listed = listed_ones(components).into_iter();
-    let mut entries: Vec<Entry> = listed.map(|(c, kind)| Entry::of(c, kind, seed)).collect();
-    for (name, _) in &seed.expose {
-        if !entries.iter().any(|e| &e.name == name) {
-            entries.push(Entry::unknown(name));
-        }
-    }
-    entries
+    let of = |kind| runs.iter().copied().filter(move |c| c.kind == kind);
+    let kinds = [
+        ComponentKind::Aggregate,
+        ComponentKind::Policy,
+        ComponentKind::Projector,
+    ];
+    kinds.into_iter().flat_map(of).collect()
 }
 
 /// `name` as a Cargo package name: ASCII letters and digits kept, lower

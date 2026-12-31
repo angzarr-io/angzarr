@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use angzarr_embedded::angzarr_ports::runtime_readiness::LIVENESS_SERVICE;
 use angzarr_embedded::testing::{Logged, MemoryStore};
 use angzarr_embedded::Registry;
+use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto_component::v1::component_service_server::{
     ComponentService, ComponentServiceServer,
 };

@@ -265,9 +265,10 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
             M::DescriptorNotItsComponent {
                 component: s("ledger"),
                 kind: s("COMPONENT_KIND_AGGREGATE"),
+                described: s("till"),
             },
             R::DescriptorNotItsComponent,
-            vec!["ledger", "COMPONENT_KIND_AGGREGATE"],
+            vec!["ledger", "COMPONENT_KIND_AGGREGATE", "till"],
         ),
         (
             M::InputAggregateAbsent {

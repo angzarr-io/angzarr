@@ -11,7 +11,7 @@ use angzarr_yaml::versioned::{LoadError, LoadProblem};
 use angzarr_yaml::Value;
 use coded_diagnostic::Report;
 
-use crate::{loader, ComponentKindConfig, HostConfig, IN_PROCESS_LANGUAGE, KEY, KIND};
+use crate::{loader, HostConfig, KEY, KIND};
 
 /// What the variables of angzarr's settings begin with, before a `_`.
 pub const PREFIX: &str = "ANGZARR";
@@ -23,9 +23,8 @@ const KNOWN: [&str; 3] = ["ANGZARR_LOG", "ANGZARR_SOCKET", "ANGZARR_COORDINATOR_
 /// The components that the application's program holds itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InProgram {
-    /// Each one's name and kind: what the `component` entries are where the file lists
-    /// none.
-    pub components: Vec<(String, ComponentKindConfig)>,
+    /// Each one's name: what the `components` entries are where the file lists none.
+    pub components: Vec<String>,
     /// The application's aggregates, by name: what `store.snapshots.aggregate` may have. A
     /// component need not have its aggregate's name. `None` while they are not known: a
     /// variable that may be one's changes nothing then ([`undecided`]), whatever it holds,
@@ -53,7 +52,7 @@ pub fn settings() -> Settings {
 }
 
 impl HostConfig {
-    /// Whether `text` has a `component` entry, or cannot be read.
+    /// Whether `text` has an entry in `components`, or cannot be read.
     pub fn lists_components(text: &str) -> bool {
         loader()
             .load(None, text)
@@ -62,7 +61,7 @@ impl HostConfig {
 
     /// [`HostConfig::from_yaml`], with `variables` before the file: what a variable says
     /// is held to the schema as what the file says is. Where there is no file, `text` is
-    /// empty. Where the file lists no component, the `component` entries are those that
+    /// empty. Where the file lists no component, the `components` entries are those that
     /// are `here`, so a program in Rust alone needs no list, and each has its variables.
     pub fn from_yaml_and(
         text: &str,
@@ -73,11 +72,13 @@ impl HostConfig {
         let mut document = loader().load(Some(source), text).map_err(Unread::File)?;
         document.remove(KEY);
         if !listed(&document) && !here.components.is_empty() {
-            *document.entry("component") = Value::Seq(here.entries());
+            let entry = |name: &String| (name.clone(), Value::Map(Vec::new()));
+            let entries = here.components.iter().map(entry);
+            *document.entry("components") = Value::Map(entries.collect());
         }
         let aggregates = here.aggregates.as_deref().unwrap_or_default();
         let taken = settings()
-            .over(&mut document, variables, aggregates)
+            .over(&mut document, variables, (SNAPSHOTS, aggregates))
             .map_err(Unread::Variable)?;
         match angzarr_yaml::from_value(&document) {
             Ok(config) => Ok((config, taken)),
@@ -93,11 +94,17 @@ impl HostConfig {
     }
 }
 
-/// Whether `document` has a `component` entry.
+/// Whether `document` has an entry in `components`. One whose `components` is no mapping
+/// has: its decode says what is wrong.
 fn listed(document: &Value) -> bool {
-    let entries = document.get("component").and_then(Value::as_seq);
-    entries.is_some_and(|entries| !entries.is_empty())
+    match document.get("components") {
+        None | Some(Value::Null) => false,
+        Some(entries) => entries.as_map().is_none_or(|entries| !entries.is_empty()),
+    }
 }
+
+/// The mapping whose keys are the application's aggregates.
+const SNAPSHOTS: &str = "store.snapshots.aggregate";
 
 /// The key of one aggregate's setting, `<name>` in place of its name.
 const OF_AGGREGATE: &str = "store.snapshots.aggregate.<name>.every";
@@ -138,24 +145,6 @@ pub fn undecided(taken: &Taken, here: &InProgram) -> Vec<String> {
         name.is_some_and(|name| !name.is_empty())
     };
     taken.unknown().iter().filter(of_one).cloned().collect()
-}
-
-impl InProgram {
-    /// Its components as the file would list them.
-    fn entries(&self) -> Vec<Value> {
-        let entry = |(name, kind): &(String, ComponentKindConfig)| {
-            let keys = [
-                ("name", name.as_str()),
-                ("kind", kind.as_str()),
-                ("language", IN_PROCESS_LANGUAGE),
-            ];
-            Value::Map(
-                keys.map(|(key, value)| (key.to_string(), Value::scalar(value)))
-                    .into(),
-            )
-        };
-        self.components.iter().map(entry).collect()
-    }
 }
 
 /// What `text` has where `pattern` has `hole`, if it is otherwise the same.

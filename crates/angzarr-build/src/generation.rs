@@ -474,8 +474,7 @@ struct App {
 /// A host config, and the components that it gives to child processes, by name.
 struct Config {
     text: String,
-    aggregates_elsewhere: Vec<String>,
-    others_elsewhere: Vec<String>,
+    elsewhere: Vec<String>,
 }
 
 impl App {
@@ -494,8 +493,7 @@ impl App {
         if crate::exists(fs, &config)? {
             let text = read_text(fs, &config)?;
             app.config = Some(Config {
-                aggregates_elsewhere: angzarr_codegen::remote_aggregates(&text).map_err(codegen)?,
-                others_elsewhere: angzarr_codegen::child_components(&text).map_err(codegen)?,
+                elsewhere: angzarr_codegen::launched_components(&text).map_err(codegen)?,
                 text,
             });
             app.told.push(rerun_if_changed(fs, &config)?);
@@ -509,11 +507,8 @@ impl App {
         let Some(config) = &self.config else {
             return Vec::new();
         };
-        let aggregates = config.aggregates_elsewhere.iter();
-        aggregates
-            .map(|name| stream_of(name, components))
-            .chain(config.others_elsewhere.iter().cloned())
-            .collect()
+        let names = config.elsewhere.iter();
+        names.map(|name| stream_of(name, components)).collect()
     }
 }
 

@@ -180,6 +180,7 @@ pub(crate) mod kind {
     pub(crate) const POLICY: &str = "policy";
     pub(crate) const PROJECTOR: &str = "projector";
     pub(crate) const UPCASTER: &str = "upcaster";
+    pub(crate) const INGESTER: &str = "ingester";
 }
 
 /// The command a policy answers `...Seated` with.
@@ -291,27 +292,33 @@ pub(crate) fn launch() -> Vec<String> {
     ]
 }
 
+/// An entry of a config's `components`.
+pub(crate) type Entry = (String, ComponentConfig);
+
 /// The entry of component `name`, which owns the aggregate `owns`, its child
-/// the fake in `mode`. Its language is Python, whose default launch (uv) the
-/// config's `launch` overrides: the fake is what runs.
-pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> ComponentConfig {
-    ComponentConfig {
-        name: name.to_string(),
-        language: "python".to_string(),
-        kind: crate::config::ComponentKindConfig::Aggregate,
-        upcasts: None,
+/// the fake in `mode`.
+pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> Entry {
+    let env = [(MODE_ENV, mode), (NAME_ENV, name), (AGGREGATE_ENV, owns)];
+    let entry = ComponentConfig {
         launch: Some(launch()),
-        entry: vec!["-m".to_string(), "never.used".to_string()],
-        dir: None,
-        env: BTreeMap::from([
-            (MODE_ENV.to_string(), mode.to_string()),
-            (NAME_ENV.to_string(), name.to_string()),
-            (AGGREGATE_ENV.to_string(), owns.to_string()),
-        ]),
-        inherit_env: false,
-        expose: Default::default(),
-        streams_at_once: None,
-    }
+        inherit_env: Some(false),
+        ..ComponentConfig::default()
+    };
+    with((name.to_string(), entry), &env)
+}
+
+/// The entry of the component `name`, which is in the program.
+pub(crate) fn in_program(name: &str) -> Entry {
+    (name.to_string(), ComponentConfig::default())
+}
+
+/// `component`, its child given `env` besides.
+pub(crate) fn with((name, mut entry): Entry, env: &[(&str, &str)]) -> Entry {
+    let env = env
+        .iter()
+        .map(|(name, held)| (name.to_string(), held.to_string()));
+    entry.env.extend(env);
+    (name, entry)
 }
 
 /// The tokio runtime the tests' hosts run on, as an application's own
@@ -446,7 +453,7 @@ pub(crate) fn eventually(limit: std::time::Duration, holds: impl Fn() -> bool) -
 /// store in memory: the default path is relative to the working directory,
 /// the crate's own for a test, so a test that wants a file names one under
 /// its `TestDir`.
-pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
+pub(crate) fn config(aggregates: Vec<Entry>) -> HostConfig {
     HostConfig {
         store: angzarr_embedded_host_config::StoreConfig {
             in_memory: true,
@@ -885,6 +892,7 @@ impl ComponentService for Fake {
                     })
                     .to_vec(),
             }),
+            kind::INGESTER => Kind::Ingester(pb::IngesterDescriptor::default()),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {
                 input_aggregates: [env(INPUT_ENV)]
                     .into_iter()

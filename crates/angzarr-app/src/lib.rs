@@ -48,8 +48,8 @@
 //! may leave that out. The database is `angzarr.db` in the file's folder until something
 //! else is said.
 //!
-//! **Components in other languages** are listed in `angzarr.yaml`, each with how it is
-//! launched; then the ones in Rust are listed there too.
+//! **Components in other languages** are listed in `angzarr.yaml`, each by its name and with
+//! the line that launches it; then the ones in Rust are listed there too, by their names.
 //!
 //! angzarr's other crates open nothing, start nothing and read no clock: their host
 //! hands it all in. This crate is such a host, with the choices that most applications
@@ -68,7 +68,7 @@
 //! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
 //! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
-//! [`run`] starts one for a host that has its own files or languages: from its
+//! [`run`] starts one for a host that has its own files: from its
 //! `angzarr.yaml` alone, without a variable.
 //!
 //! **It answers on a port where a setting names one**, and this crate opens it:
@@ -103,10 +103,10 @@ use angzarr_embedded::{
 };
 use angzarr_embedded_host::config::{self, InProgram, WithVariables};
 use angzarr_embedded_host::file_system::{Fs, Os};
-use angzarr_embedded_host::{AppBuilder, Configured, Host, in_program};
+use angzarr_embedded_host::{AppBuilder, Configured, Host, contained, in_program};
 /// What the arguments and the answers of [`run`] are made of.
 pub use angzarr_embedded_host::{
-    AppError, HostConfig, HostError, Languages, Shutdown, TokioSpawn, TokioTime, file_system, os,
+    AppError, HostConfig, HostError, Shutdown, TokioSpawn, TokioTime, file_system, os,
     runtime_socket_dir,
 };
 /// What a package keeps tables of its own through ([`Starting::with_package`]).
@@ -126,7 +126,7 @@ use beside::Working;
 mod ports;
 use ports::{Ports, Sockets};
 mod run;
-pub use run::{run, run_with, run_with_languages};
+pub use run::{run, run_with};
 
 /// How long a stop waits for work in hand.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
@@ -198,7 +198,9 @@ impl Starting {
     /// With `components`: the generated `Components { .. }`, one adapter
     /// (`adapters::Wallet(value)`), or a function that registers them
     /// (`|registry: &mut Registry| ..`). Called again, it adds more. One that cannot be
-    /// taken is what [`Starting::start`] fails with.
+    /// taken is what [`Starting::start`] fails with. They are registered before a launched
+    /// component is: an `UpcasterService` for a launched aggregate is given by
+    /// [`Starting::with_package`], or by [`Configured::registry`] in a host of your own.
     pub fn with(mut self, components: impl Register + Send + 'static) -> Starting {
         let before = self.components;
         self.components = Box::new(move |registry| {
@@ -213,8 +215,8 @@ impl Starting {
     /// for as long as it runs ([`Work`]). `angzarr_scheduler::package` is one: with it,
     /// the alarms that a policy sets go off. Called again, it adds more.
     ///
-    /// Its components need not be listed in `angzarr.yaml`, and no caller from outside
-    /// reaches them. One that cannot be taken is what [`Starting::start`] fails with, once
+    /// Its components need not be listed in `angzarr.yaml` (`agg-scheduler: {}` may be), and
+    /// no caller from outside reaches them: an `expose` there is refused. One that cannot be taken is what [`Starting::start`] fails with, once
     /// the store is open.
     pub fn with_package(
         mut self,
@@ -299,33 +301,34 @@ impl Starting {
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
     /// with a component or a setting is told before a message is taken or a store is opened,
-    /// and a store that cannot be opened as it is. Where a variable gave what is wrong, it is
+    /// and an entry of a component that is nowhere before a child is started; but with a
+    /// package, which might bring that, once the store is open. Where a variable gave what is wrong, it is
     /// told by the variable's name, and never with what that held.
     pub async fn start(self) -> Result<App, HostError> {
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
         let fs = files();
-        let languages = Languages::builtin();
         let file = config::File::at(&*fs, self.file.as_deref())?;
-        let (here, components) = match file.lists_components() {
-            // They are registered once those are that run in a child: one may be about
-            // another.
-            true => (InProgram::default(), self.components),
-            false => alone(self.components)?,
+        let registry = registered(self.components)?;
+        let here = match file.lists_components() {
+            true => InProgram::default(),
+            false => in_program(registry.catalog()),
         };
-        let read = |here: &InProgram| file.read(&*fs, &self.variables, here, &languages);
+        let read = |here: &InProgram| file.read(&*fs, &self.variables, here);
         let WithVariables {
             config,
             origins,
             strange,
         } = read(&here)?;
         warned(&strange);
+        contained(&config, &registry, !self.packages.is_empty())
+            .map_err(|error| origins.told(error))?;
         let ports = Sockets::opened(&config).map_err(|error| origins.told(error))?;
         let sockets = sockets(&self.variables);
         let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
         let host = host.read_from(origins.clone()).spawn_on(Arc::clone(&spawn));
         let host = host.start().await?;
-        let configured = Configured::of(&config, &languages, host, components);
+        let configured = Configured::of(&config, host, given(registry));
         let configured = configured.await.map_err(|error| origins.told(error))?;
         let here = InProgram {
             aggregates: Some(configured.aggregates()),
@@ -391,18 +394,24 @@ fn warned(strange: &[String]) {
     }
 }
 
-/// `components`, all that the application has, and what they are.
-fn alone(components: Components) -> Result<(InProgram, Components), HostError> {
-    let mut registry = Registry::new();
-    components(&mut registry).map_err(|refused| HostError::Register {
-        cause: Report::of(&refused),
-    })?;
-    let here = in_program(registry.catalog());
-    let registered = |to: &mut Registry| {
+/// `components`, all that the program holds itself, registered: those that are children come
+/// after them.
+fn registered(components: impl Register) -> Result<Registry, HostError> {
+    let mut registry = Registry::with_more_to_come();
+    match registry.with(components).map(drop) {
+        Ok(()) => Ok(registry),
+        Err(refused) => Err(HostError::Register {
+            cause: Report::of(&refused),
+        }),
+    }
+}
+
+/// What `registry` has, as the first components that another is given.
+fn given(registry: Registry) -> impl Register {
+    |to: &mut Registry| {
         *to = registry;
         Ok(())
-    };
-    Ok((here, Box::new(registered)))
+    }
 }
 
 /// The operating system's files, a relative path the working directory's.

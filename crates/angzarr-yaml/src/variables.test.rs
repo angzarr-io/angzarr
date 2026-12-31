@@ -15,8 +15,7 @@ use crate::{from_value, parse, Value};
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Shop {
-    #[serde(rename = "component")]
-    components: Vec<Component>,
+    components: BTreeMap<String, Component>,
     store: Store,
     in_memory: bool,
 }
@@ -57,7 +56,6 @@ struct Each {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Component {
-    name: String,
     #[serde(default)]
     kind: Kind,
     #[serde(default)]
@@ -88,7 +86,11 @@ fn shop(document: &str, variables: &[(&str, &str)]) -> Result<(Shop, Taken), Var
         .iter()
         .map(|(name, held)| (OsString::from(name), OsString::from(held)))
         .collect();
-    let taken = settings().over(&mut document, &variables, &["table".to_string()])?;
+    let taken = settings().over(
+        &mut document,
+        &variables,
+        ("store.each", &["table".to_string()]),
+    )?;
     match from_value::<Shop>(&document) {
         Ok(shop) => Ok((shop, taken)),
         Err(error) => Err(taken.refused(&error).expect("a variable's")),
@@ -113,9 +115,9 @@ fn each_key_of_the_type_has_a_variable() {
     assert_eq!(
         listed,
         [
-            "component.<name>.kind SHOP_COMPONENT_<NAME>_KIND aggregate,policy",
-            "component.<name>.launch SHOP_COMPONENT_<NAME>_LAUNCH list",
-            "component.<name>.env SHOP_COMPONENT_<NAME>_ENV text",
+            "components.<name>.kind SHOP_COMPONENTS_<NAME>_KIND aggregate,policy",
+            "components.<name>.launch SHOP_COMPONENTS_<NAME>_LAUNCH list",
+            "components.<name>.env SHOP_COMPONENTS_<NAME>_ENV text",
             "store.path SHOP_STORE_PATH text",
             "store.every SHOP_STORE_EVERY integer-from-0",
             "store.each.<name>.every SHOP_STORE_EACH_<NAME>_EVERY integer-from-0",
@@ -130,7 +132,7 @@ fn each_key_of_the_type_has_a_variable() {
 #[test]
 fn a_type_with_a_setting_that_has_no_variable_of_its_own_is_refused() {
     #[derive(PartialEq, Deserialize)]
-    struct Nameless {
+    struct Entries {
         list: Vec<Each>,
     }
     #[derive(PartialEq, Deserialize)]
@@ -153,7 +155,7 @@ fn a_type_with_a_setting_that_has_no_variable_of_its_own_is_refused() {
     }
     let told = |refused: Result<Settings, VariableError>| refused.unwrap_err().to_string();
     for (refused, named) in [
-        (Settings::of::<Nameless>("SHOP"), "list.<name>.every"),
+        (Settings::of::<Entries>("SHOP"), "list.<name>.every"),
         (Settings::of::<Nested>("SHOP"), "lists.<name>"),
         (Settings::of::<Pair>("SHOP"), "both"),
         (Settings::of::<Twice>("SHOP"), "SHOP_STORE_PATH"),
@@ -164,26 +166,42 @@ fn a_type_with_a_setting_that_has_no_variable_of_its_own_is_refused() {
     }
 }
 
+/// Why: a caller names the keys of one mapping, such as the aggregates of an
+/// application. They must not become entries of another, a component that is not there.
+#[test]
+fn a_callers_keys_are_those_of_their_own_mapping() {
+    let (shop, taken) = shop(
+        "",
+        &[
+            ("SHOP_COMPONENTS_TABLE_KIND", "policy"),
+            ("SHOP_STORE_EACH_TABLE_EVERY", "7"),
+        ],
+    )
+    .expect("taken");
+    assert!(shop.components.is_empty());
+    assert_eq!(shop.store.each["table"], Each { every: 7 });
+    assert_eq!(taken.unknown(), ["SHOP_COMPONENTS_TABLE_KIND"]);
+}
+
 /// Why: a variable goes before the document, whatever kind of setting it is, and leaves
 /// the rest of the document as it was.
 #[test]
 fn a_variable_goes_before_the_document() {
-    let document = "component:\n  - name: gift-card\n    env:\n      A: file\n      B: file\n  \
-                    - name: till\nstore:\n  path: file.db\n  every: 5\n";
+    let document = "components:\n  gift-card: {env: {A: file, B: file}}\n  till: {}\nstore:\n  path: file.db\n  every: 5\n";
     let (shop, taken) = shop(
         document,
         &[
-            ("SHOP_COMPONENT_GIFT_CARD_ENV_A", "a # b: 'c'"),
-            ("SHOP_COMPONENT_GIFT_CARD_ENV_https_proxy", "p"),
-            ("SHOP_COMPONENT_GIFT_CARD_KIND", "policy"),
-            ("SHOP_COMPONENT_GIFT_CARD_LAUNCH", "[uv, run, \"a b\"]"),
+            ("SHOP_COMPONENTS_GIFT_CARD_ENV_A", "a # b: 'c'"),
+            ("SHOP_COMPONENTS_GIFT_CARD_ENV_https_proxy", "p"),
+            ("SHOP_COMPONENTS_GIFT_CARD_KIND", "policy"),
+            ("SHOP_COMPONENTS_GIFT_CARD_LAUNCH", "[uv, run, \"a b\"]"),
             ("SHOP_IN_MEMORY", "true"),
             ("SHOP_STORE_EACH_TABLE_EVERY", "7"),
             ("SHOP_STORE_PATH", "variable.db"),
         ],
     )
     .expect("taken");
-    let card = &shop.components[0];
+    let card = &shop.components["gift-card"];
     let env: Vec<_> = card
         .env
         .iter()
@@ -197,7 +215,7 @@ fn a_variable_goes_before_the_document() {
         (&card.kind, card.launch.join("|")),
         (&Kind::Policy, "uv|run|a b".to_string())
     );
-    assert_eq!(shop.components[1].kind, Kind::Aggregate);
+    assert_eq!(shop.components["till"].kind, Kind::Aggregate);
     assert!(shop.in_memory);
     assert_eq!(shop.store.path.as_deref(), Some("variable.db"));
     assert_eq!(shop.store.every, NonZeroU32::new(5));
@@ -215,7 +233,7 @@ fn an_empty_variable_is_not_set_and_one_that_names_no_setting_is_told_of() {
         &[
             ("PATH", "/bin"),
             ("SHOPPER", "x"),
-            ("SHOP_COMPONENT_TILL_KIND", "policy"),
+            ("SHOP_COMPONENTS_TILL_KIND", "policy"),
             ("SHOP_STORE_PATH", ""),
             ("SHOP_STORE_PATHS", "x"),
             ("SHOP_TILL_SERVICE_HOST", ""),
@@ -223,30 +241,18 @@ fn an_empty_variable_is_not_set_and_one_that_names_no_setting_is_told_of() {
     )
     .expect("taken");
     assert_eq!(shop.store.path.as_deref(), Some("file.db"));
-    assert_eq!(shop.components, [], "a variable adds no component");
+    assert!(shop.components.is_empty(), "a variable adds no component");
     assert_eq!(
         taken.unknown(),
-        ["SHOP_COMPONENT_TILL_KIND", "SHOP_STORE_PATHS"]
+        ["SHOP_COMPONENTS_TILL_KIND", "SHOP_STORE_PATHS"]
     );
-}
-
-/// Why: nobody may change by a variable which component an entry is.
-#[test]
-fn a_name_cannot_be_changed() {
-    let (shop, taken) = shop(
-        "component:\n  - name: till\n",
-        &[("SHOP_COMPONENT_TILL_NAME", "card")],
-    )
-    .expect("taken");
-    assert_eq!(shop.components[0].name, "till");
-    assert_eq!(taken.unknown(), ["SHOP_COMPONENT_TILL_NAME"]);
 }
 
 /// Why: whoever set it must read which variable is wrong and what it takes. What it held
 /// may be a password that was put in the wrong one, and the error goes to a log.
 #[test]
 fn a_value_that_a_setting_does_not_take_is_told_by_its_variable_and_never_shown() {
-    let document = "component:\n  - name: till\n";
+    let document = "components: {till: {}}\n";
     for (variable, held, takes) in [
         ("SHOP_IN_MEMORY", "secret", "true,false"),
         ("SHOP_STORE_EVERY", "secret", "integer-from-0"),
@@ -260,11 +266,11 @@ fn a_value_that_a_setting_does_not_take_is_told_by_its_variable_and_never_shown(
         ("SHOP_STORE_SHARE", "secret", "number"),
         ("SHOP_STORE_SHARE", "77.5", "number-from-0-to-1"),
         ("SHOP_STORE_SHARE", ".nan", "number-from-0-to-1"),
-        ("SHOP_COMPONENT_TILL_KIND", "secret", "aggregate,policy"),
-        ("SHOP_COMPONENT_TILL_LAUNCH", "secret", "list"),
-        ("SHOP_COMPONENT_TILL_LAUNCH", "[secret", "list"),
-        ("SHOP_COMPONENT_TILL_LAUNCH", "[[secret]]", "list"),
-        ("SHOP_COMPONENT_TILL_LAUNCH", "[secret]\nmore: 1", "list"),
+        ("SHOP_COMPONENTS_TILL_KIND", "secret", "aggregate,policy"),
+        ("SHOP_COMPONENTS_TILL_LAUNCH", "secret", "list"),
+        ("SHOP_COMPONENTS_TILL_LAUNCH", "[secret", "list"),
+        ("SHOP_COMPONENTS_TILL_LAUNCH", "[[secret]]", "list"),
+        ("SHOP_COMPONENTS_TILL_LAUNCH", "[secret]\nmore: 1", "list"),
     ] {
         let refused = shop(document, &[(variable, held)]).expect_err(held);
         let expected = takes.to_string();
@@ -286,7 +292,7 @@ fn what_is_no_utf_8_is_refused_only_in_a_variable_of_these() {
     let bytes = || OsString::from_vec(vec![b'a', 0xff]);
     let over = |name: OsString| {
         let variables = BTreeMap::from([(name, bytes())]);
-        settings().over(&mut Value::Map(Vec::new()), &variables, &[])
+        settings().over(&mut Value::Map(Vec::new()), &variables, ("store.each", &[]))
     };
     assert_eq!(over("PATH".into()), Ok(Taken::default()));
     assert_eq!(over(bytes()), Ok(Taken::default()));
@@ -300,20 +306,20 @@ fn what_is_no_utf_8_is_refused_only_in_a_variable_of_these() {
 /// makes the two alike, when it is set.
 #[test]
 fn two_settings_that_share_a_variable_are_refused_and_both_are_named() {
-    let two = |other: &str| format!("component:\n  - name: gift-card\n  - name: {other}\n");
+    let two = |other: &str| format!("components: {{gift-card: {{}}, {other}: {{}}}}\n");
     let refused = shop(&two("gift_card"), &[]).unwrap_err();
-    assert_eq!(refused.variable, "SHOP_COMPONENT_GIFT_CARD_KIND");
-    let (one, other) = ("component.gift-card.kind", "component.gift_card.kind");
+    assert_eq!(refused.variable, "SHOP_COMPONENTS_GIFT_CARD_KIND");
+    let (one, other) = ("components.gift-card.kind", "components.gift_card.kind");
     let (one, other) = (one.to_string(), other.to_string());
     assert_eq!(refused.problem, VariableProblem::Shared { one, other });
 
-    let both = ("SHOP_COMPONENT_GIFT_CARD_ENV_KIND", "policy");
+    let both = ("SHOP_COMPONENTS_GIFT_CARD_ENV_KIND", "policy");
     assert!(shop(&two("gift-card-env"), &[]).is_ok());
     let refused = shop(&two("gift-card-env"), &[both]).unwrap_err();
     assert_eq!(refused.variable, both.0);
     for reading in [
-        "component.gift-card.env.KIND",
-        "component.gift-card-env.kind",
+        "components.gift-card.env.KIND",
+        "components.gift-card-env.kind",
     ] {
         assert!(refused.to_string().contains(reading), "{refused}");
     }
@@ -329,7 +335,9 @@ fn two_settings_that_share_a_variable_are_refused_and_both_are_named() {
 fn a_fault_of_the_document_is_not_a_variables() {
     let mut document = parse("store: 5\nin_memory: perhaps\n").unwrap();
     let variables = BTreeMap::from([("SHOP_STORE_PATH".into(), "a.db".into())]);
-    let taken = settings().over(&mut document, &variables, &[]).unwrap();
+    let taken = settings()
+        .over(&mut document, &variables, ("store.each", &[]))
+        .unwrap();
     assert_eq!(document.get("store"), Some(&Value::scalar("5")));
     assert_eq!(taken.set().count(), 0);
     let error = from_value::<Shop>(&document).unwrap_err();
@@ -350,16 +358,16 @@ fn a_setting_refused_later_is_told_by_its_variable() {
 /// it may print all that it is told, since what the variable held may be a secret.
 #[test]
 fn what_a_variable_gave_is_known_by_its_key_and_its_value_is_not_told() {
-    let document = "component:\n  - name: gift-card\n";
+    let document = "components: {gift-card: {}}\n";
     let given = [
-        ("SHOP_COMPONENT_GIFT_CARD_ENV_TOKEN", "secret"),
-        ("SHOP_COMPONENT_GIFT_CARD_LAUNCH", "[run, secret]"),
+        ("SHOP_COMPONENTS_GIFT_CARD_ENV_TOKEN", "secret"),
+        ("SHOP_COMPONENTS_GIFT_CARD_LAUNCH", "[run, secret]"),
     ];
     let (_, taken) = shop(document, &given).unwrap();
     let set = taken.set().map(|g| (g.key.as_str(), g.variable.as_str()));
     let expected = [
-        ("component.gift-card.env.TOKEN", given[0].0),
-        ("component.gift-card.launch", given[1].0),
+        ("components.gift-card.env.TOKEN", given[0].0),
+        ("components.gift-card.launch", given[1].0),
     ];
     assert_eq!(set.collect::<Vec<_>>(), expected);
     let shown = format!("{taken:?}");

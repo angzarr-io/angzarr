@@ -23,7 +23,7 @@ async fn the_scheduler_its_list_and_delivery_are_registered() {
     listed_in(&mut registry, MemoryAlarms::default())
         .await
         .expect("added");
-    let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
+    let kinds = ["agg-scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     let expected = [
         ComponentKind::Aggregate,
         ComponentKind::Projector,
@@ -41,7 +41,7 @@ async fn a_second_scheduler_is_refused() {
         .await
         .expect("added");
     let refused = listed_in(&mut registry, MemoryAlarms::default()).await;
-    assert_taken(refused, "scheduler");
+    assert_taken(refused, "agg-scheduler");
 }
 
 /// `refused` names `taken` as the component that is registered already.
@@ -65,7 +65,7 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
         matches!(&failed, Err(SchedulerError::List { list, .. }) if list == LIST),
         "{failed:?}"
     );
-    let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
+    let kinds = ["agg-scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     assert_eq!(kinds, [None; 3]);
     table.is_away(false);
     let again = listed_in(&mut registry, table).await;
@@ -86,7 +86,7 @@ async fn a_name_that_the_application_has_already_leaves_nothing() {
 
         let refused = listed_in(&mut registry, table.clone()).await;
         assert_taken(refused, taken);
-        assert_eq!(registry.kind_of("scheduler"), None, "{taken}");
+        assert_eq!(registry.kind_of("agg-scheduler"), None, "{taken}");
         assert!(!table.is_made(), "{taken}");
     }
 }
@@ -97,8 +97,8 @@ async fn a_name_that_the_application_has_already_leaves_nothing() {
 #[tokio::test]
 async fn an_aggregate_that_is_taken_leaves_nothing() {
     let mut here = Registry::new();
-    let mut own = DESCRIPTORS.descriptor("scheduler").expect("declared");
-    own.name = "agg-scheduler".to_string();
+    let mut own = DESCRIPTORS.descriptor("agg-scheduler").expect("declared");
+    own.name = "own-scheduler".to_string();
     here.aggregate(own, Scheduler::default).expect("registered");
     let mut elsewhere = Registry::new();
     (elsewhere.remote("scheduler", Remote::new(Elsewhere))).expect("routed");

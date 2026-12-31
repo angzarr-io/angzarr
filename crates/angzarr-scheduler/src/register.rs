@@ -73,15 +73,16 @@ async fn listed_in(
     Ok(Alarms { list })
 }
 
-/// Refused as the registry refuses the first of the three that it cannot take: it
+/// Refused as the registry refuses the first of the three that it cannot take, or the
+/// streams that another component owns: it
 /// takes nothing back, and a table is made before it is asked.
 fn all_free(registry: &Registry) -> Result<(), Misconfigured> {
-    let mut names = [Scheduler::NAME, list::DECLARED, delivery::DECLARED].into_iter();
+    let mut names = [scheduler::DECLARED, list::DECLARED, delivery::DECLARED].into_iter();
     let catalog = registry.catalog();
     let mut aggregates = catalog.aggregates().chain(catalog.remotes());
     let owned = aggregates.any(|aggregate| aggregate == Scheduler::NAME);
-    let taken = owned.then_some(Scheduler::NAME);
-    match taken.or_else(|| names.find(|name| registry.kind_of(name).is_some())) {
+    let taken = names.find(|name| registry.kind_of(name).is_some());
+    match taken.or(owned.then_some(Scheduler::NAME)) {
         Some(name) => Err(Misconfigured::DuplicateComponent {
             component: name.to_string(),
         }),

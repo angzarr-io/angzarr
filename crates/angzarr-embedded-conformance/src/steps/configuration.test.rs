@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use angzarr_app::App;
+use angzarr_embedded::v1::ComponentKind;
 use angzarr_embedded::{log, Registry};
-use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentKindConfig, HostConfig};
-use angzarr_embedded_host::{HostError, Languages, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{HostConfig, HostError, TokioSpawn, TokioTime};
 use file_system::Os;
 use test_dir::TestDir;
 use tokio::runtime::Runtime;
@@ -191,7 +191,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the start fails, and the platform is told both components, and the name that both would have$",
         |w, _| {
             let told = w.apps.configured.refused();
-            for part in ["gift-card", "gift_card", "ANGZARR_COMPONENT_GIFT_CARD_"] {
+            for part in ["gift-card", "gift_card", "ANGZARR_COMPONENTS_GIFT_CARD_"] {
                 assert!(told.contains(part), "{part}: {told}");
             }
             done()
@@ -252,16 +252,17 @@ fn sent(signal: &str, whom: &str) -> bool {
 
 /// An application with a child, told to stop, and again while its `main` has not ended.
 fn is_told_twice(folder: &std::path::Path) {
-    let child = Child::new(folder, ComponentKindConfig::Aggregate, ORDER);
-    let mut component = child.component();
+    let child = Child::new(folder, ComponentKind::Aggregate, ORDER);
+    let mut components = Child::entries(&[child]);
+    let component = &mut components[0].1;
     let group = folder.join("group").to_string_lossy().into_owned();
     let mut launch: Vec<String> = ["sh", "-c", GOES_ON].map(String::from).to_vec();
     launch.push(group);
     launch.extend(component.launch.take().expect("its launch"));
     component.launch = Some(launch);
-    component.inherit_env = true;
+    component.inherit_env = Some(true);
     let mut config = HostConfig {
-        components: vec![component],
+        components,
         ..HostConfig::default()
     };
     config.store.in_memory = true;
@@ -269,16 +270,7 @@ fn is_told_twice(folder: &std::path::Path) {
     runtime(2, None).block_on(async {
         let (spawn, time) = (Arc::new(TokioSpawn::current()), TokioTime::new());
         let nothing = |_: &mut Registry| Ok(());
-        let languages = Languages::builtin();
-        let app = angzarr_app::run_with(
-            config,
-            "/tmp",
-            languages,
-            Arc::new(files),
-            spawn,
-            time,
-            nothing,
-        );
+        let app = angzarr_app::run_with(config, "/tmp", Arc::new(files), spawn, time, nothing);
         let app = app.await.expect("it starts");
         let terminated = app.terminated().expect("it hears them");
         let own = std::process::id().to_string();

@@ -245,6 +245,7 @@ fn a_command_handler_registers_by_its_descriptor() {
         Some(Misconfigured::DescriptorNotItsComponent {
             component: "hello".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "hello".to_string(),
         }),
         "a descriptor of another aggregate"
     );
@@ -314,6 +315,7 @@ fn another_aggregates_description_is_refused_under_the_components_name() {
         Err(Misconfigured::DescriptorNotItsComponent {
             component: "greeter".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "greeter".to_string(),
         })
     );
 }
@@ -372,6 +374,7 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         Err(Misconfigured::DescriptorNotItsComponent {
             component: "hello".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "hello".to_string(),
         }),
         "another aggregate's is no description of it again (decision 14.157)"
     );
@@ -467,6 +470,7 @@ fn a_component_described_again_keeps_its_name() {
         Err(Misconfigured::DescriptorNotItsComponent {
             component: GREETER.to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "hello".to_string(),
         })
     );
     description.replace(greeter_of("hello")).unwrap();

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use super::*;
-use crate::{Expose, StoreConfig};
+use crate::{ComponentConfig, Expose, StoreConfig};
 
 fn variables(given: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
     let owned = given.iter().map(|(name, held)| (name.into(), held.into()));
@@ -32,6 +32,10 @@ fn table() -> String {
             "number" => ("", "a number".to_string()),
             "list" => ("", "a list".to_string()),
             "text" => ("", "text".to_string()),
+            "date-and-time" => {
+                let such = "a date and time with its zone, as `2027-01-01T00:00:00Z`";
+                ("", such.to_string())
+            }
             other => panic!("the page has no words for {other}"),
         };
         format!("{table}| `{key}` | `{variable}{more}` | {takes} |\n")
@@ -62,7 +66,7 @@ fn the_names_are_those_that_were_ruled() {
     for (key, variable) in [
         ("retry.max_retries", "ANGZARR_RETRY_MAX_RETRIES"),
         ("store.snapshots.every", "ANGZARR_STORE_SNAPSHOTS_EVERY"),
-        ("component.<name>.dir", "ANGZARR_COMPONENT_<NAME>_DIR"),
+        ("components.<name>.dir", "ANGZARR_COMPONENTS_<NAME>_DIR"),
     ] {
         let named = listed.iter().find(|s| s.key == key).expect(key);
         assert_eq!(named.variable, variable);
@@ -74,32 +78,30 @@ fn the_names_are_those_that_were_ruled() {
 #[test]
 fn the_programs_own_components_are_listed_where_the_file_lists_none() {
     let here = InProgram {
-        components: vec![
-            ("gift-card".to_string(), ComponentKindConfig::Aggregate),
-            ("policy-card".to_string(), ComponentKindConfig::Policy),
-        ],
+        components: vec!["gift-card".to_string(), "policy-card".to_string()],
         aggregates: Some(vec!["card".to_string()]),
     };
     let given = [
-        ("ANGZARR_COMPONENT_GIFT_CARD_EXPOSE", "ip"),
+        ("ANGZARR_COMPONENTS_GIFT_CARD_EXPOSE", "ip"),
         ("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_CARD_EVERY", "7"),
     ];
-    for text in ["", "component: []\n"] {
+    for text in ["", "components: {}\n", "components:\n"] {
         assert!(!HostConfig::lists_components(text));
         let (config, taken) = read(text, &given, &here).expect("read");
-        let of = |at: usize| {
-            let entry = &config.components[at];
-            (
-                entry.name.as_str(),
-                entry.kind,
-                entry.language.as_str(),
-                entry.expose,
-            )
+        let entry = |name: &str, expose| {
+            let entry = ComponentConfig {
+                expose,
+                ..ComponentConfig::default()
+            };
+            (name.to_string(), entry)
         };
-        let kinds = (ComponentKindConfig::Aggregate, ComponentKindConfig::Policy);
-        assert_eq!(of(0), ("gift-card", kinds.0, "rust", Some(Expose::Ip)));
-        assert_eq!(of(1), ("policy-card", kinds.1, "rust", None));
-        assert_eq!(config.components.len(), 2);
+        assert_eq!(
+            config.components,
+            [
+                entry("gift-card", Some(Expose::Ip)),
+                entry("policy-card", None)
+            ]
+        );
         assert_eq!(config.store.snapshots.aggregate["card"].every.get(), 7);
         assert_eq!(taken.unknown(), [""; 0]);
     }
@@ -110,14 +112,14 @@ fn the_programs_own_components_are_listed_where_the_file_lists_none() {
 #[test]
 fn a_file_that_lists_components_is_not_added_to() {
     let here = InProgram {
-        components: vec![("till".to_string(), ComponentKindConfig::Aggregate)],
+        components: vec!["till".to_string()],
         aggregates: None,
     };
-    let text = "schema_version: 7\ncomponent:\n  - {name: cart, kind: aggregate, language: rust}\n";
+    let text = "schema_version: 7\ncomponents: {cart: {}}\n";
     assert!(HostConfig::lists_components(text));
     let (config, _) = read(text, &[], &here).expect("read");
     assert_eq!(config.components.len(), 1);
-    assert_eq!(config.components[0].name, "cart");
+    assert_eq!(config.components[0].0, "cart");
 }
 
 /// Why: with nothing given, an application is what the defaults say, and a wrong file is
@@ -162,7 +164,7 @@ fn an_aggregates_variable_goes_by_the_aggregates_name() {
     let of = |name: &str| format!("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_{name}_EVERY");
     let (right, wrong) = (of("GIFT_CARD"), of("AGG_GIFT_CARD"));
     let given = [(right.as_str(), "7"), (wrong.as_str(), "8")];
-    let listed = "component:\n  - {name: agg-gift-card, kind: aggregate, language: rust}\n";
+    let listed = "components: {agg-gift-card: {}}\n";
     let own =
         "store: {snapshots: {aggregate: {gift-card: {every: 9}, agg-gift-card: {every: 9}}}}\n";
     for (text, in_file) in [

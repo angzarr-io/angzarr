@@ -5,40 +5,29 @@ listen: 127.0.0.1:50051       # a client's calls are taken here; no port unless 
                               # said, and nothing on it is encrypted
 management_listen: "[::1]:50052"  # an operator's calls, likewise
 
-component:
-  - name: table
-    kind: aggregate              # required: aggregate, policy, projector or upcaster
-    language: rust            # in-process: registered by main.rs, not launched
+components:                   # each by its own name, as the program registers it, or as
+                              # the launched one describes itself
+  agg-table:                  # no `launch`: it runs inside this program
     expose: loopback          # reachable through the host's listener from
-                              # this machine; ip from the network; none (the
-                              # default) from nowhere
-  - name: policy-table-player
-    kind: policy              # in-process too: main.rs registers it
-    language: rust
-  - name: player
-    kind: aggregate
-    language: python          # launched as `uv run --locked -m player.serve`
-    entry: [-m, player.serve]
+                              # this machine; ip from the network; none from
+                              # nowhere. By default ip with `listen`, else none
+  policy-table-player: {}     # inside this program too
+  agg-player:                 # a program of its own: its whole launch command
+    launch: [uv, run, --locked, python, -m, player, agg-player]
     dir: aggregates/player
     env:
       PLAYER_SEATS: "6"
     inherit_env: false        # `env` alone (true, the default: the
                               # host's environment beneath `env`)
-  - name: table-player
-    kind: policy              # a PolicyService child
-    language: python
-    entry: [-m, table_player.serve]
+    upcaster:                 # what brings its old events to their present form
+      launch: [uv, run, --locked, python, -m, player, agg-player-upcaster]
+      dir: aggregates/player
+  policy-table-dealer:
     streams_at_once: 20       # its events of so many streams at once; 8 unless
                               # said; a projector's and a reactor's too
-  - name: table-upcaster
-    kind: upcaster            # the table's inputs are upcast through it
-    upcasts: table
-    language: python
-    entry: [-m, table_upcaster.serve]
-  - name: dealer
-    kind: aggregate
-    language: go              # loaded by the application, with no default:
-    launch: [./bin/dealer]    # the launch command is given
+    handle_from: 2027-01-01T00:00:00Z   # nothing older; a reactor's too
+  agg-dealer:
+    launch: [./bin/dealer]
 
 supervision:
   handshake_timeout_ms: 10000
@@ -84,13 +73,12 @@ retry:
                               # (0: never), then dead-lettered; waiting
   max_race_runs: 10           # a command that keeps losing its write to
                               # another write to its stream runs this often,
-                              # then is dead-lettered (0: never again, the
-                              # conflict back to the caller, retryable, not
-                              # dead-lettered); waiting
+                              # the first included, then is given up (a
+                              # policy's dead-lettered); at least 1; waiting
   initial_backoff_ms: 100     # this long first,
   multiplier: 2.0             # this many times longer each retry,
   max_backoff_ms: 5000        # at most this long,
-  jitter: 0.2                 # less up to this fraction of it at random
+  jitter: 0.2                 # more or less up to this fraction of it at random
   suspend_after: 128          # an event handler stopped for good on this many
                               # streams is suspended until an operator resumes
                               # it (at least 1)

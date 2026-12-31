@@ -19,16 +19,10 @@ const PROTOS: &[&str] = &[
 
 const CONFIG: &str = "\
 schema_version: 7
-component:
-  - name: wallet
-    kind: aggregate
-    language: rust
-  - name: table
-    kind: aggregate
-    language: rust
-  - name: policy-wallet-table
-    kind: policy
-    language: rust
+components:
+  wallet: {}
+  table: {}
+  policy-wallet-table: {}
 ";
 
 /// An application of the buy-in's protos.

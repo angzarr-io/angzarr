@@ -52,16 +52,16 @@ use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
 use angzarr_coordinator_grpc::Keepalive;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::log::NotDescribed;
-use angzarr_embedded::{Backoff, Misconfigured, SignedDuration, Spawn, Time, TimeLimit};
-use angzarr_proto::v1::{self as pb, component_descriptor::Kind, RuntimeCondition};
+use angzarr_embedded::{Backoff, SignedDuration, Spawn, Time, TimeLimit};
+use angzarr_proto::v1::{self as pb, RuntimeCondition};
 use tokio::sync::oneshot;
 use tonic::transport::{Channel, Endpoint};
 
-use crate::config::{ComponentKindConfig, Supervision};
+use crate::config::Supervision;
 use crate::error::HostError;
 use crate::host::{
     describe, described_not, described_well, hosted, registered_by, unobserved, ChildExit, End,
-    Host, Hosted, Observer, Supervised, SupervisorEvent,
+    Host, Observer, Supervised, SupervisorEvent,
 };
 use crate::remote::{causes, Link};
 use crate::rpc::{connect_once, Ended};
@@ -251,17 +251,13 @@ impl Attach {
             keeper.run(stopped, up).await;
             let _ = end.send(ChildExit::LetGo);
         }));
-        let (kind, descriptor) = came_up.await.map_err(|_| HostError::RuntimeGone)?;
+        let descriptor = came_up.await.map_err(|_| HostError::RuntimeGone)?;
         let timed = (self.call_within, self.time);
-        let beside = beside.map(|beside| beside.of(&descriptor, timed.clone()));
+        let beside = beside.map(|beside| beside.of(&descriptor.name, timed.clone()));
         let name = component.get().to_string();
-        let parts = (name.clone(), descriptor, link, timed);
         let supervised = Supervised {
+            hosted: hosted(name.clone(), descriptor, link, timed),
             name,
-            hosted: match kind {
-                Some(kind) => hosted(kind, parts, String::new()),
-                None => Hosted::Ingester(Box::new(parts.1)),
-            },
             stop: Mutex::new(Some(stop)),
             ended: tokio::sync::Mutex::new(End::Awaited(ended)),
         };
@@ -325,8 +321,8 @@ struct Keeper {
     pulse: Pulse,
 }
 
-/// The first description taken, and its kind ([`attachable`]).
-type First = oneshot::Sender<(Option<ComponentKindConfig>, pb::ComponentDescriptor)>;
+/// The first description taken.
+type First = oneshot::Sender<pb::ComponentDescriptor>;
 
 impl Keeper {
     /// Keeps the process described until `stop`, the first description taken told
@@ -375,21 +371,18 @@ impl Keeper {
                 return failing;
             }
         };
-        let kind = match self.registered(&descriptor, up.is_some()) {
-            Ok(kind) => kind,
-            Err(error) => {
-                self.refused(&error).await;
-                // Held, unused: its end says that the process may be another.
-                let _ = ended.await;
-                drop(channel);
-                return failing;
-            }
-        };
+        if let Err(error) = self.registered(&descriptor, up.is_some()) {
+            self.refused(&error).await;
+            // Held, unused: its end says that the process may be another.
+            let _ = ended.await;
+            drop(channel);
+            return failing;
+        }
         // Published before the start hears of it, so that the handler it hands
         // back reaches the process at once.
         let _ = self.given(channel.clone(), &Holds::Logic);
         if let Some(up) = up.take() {
-            let _ = up.send((kind, descriptor));
+            let _ = up.send(descriptor);
         }
         self.told(SupervisorEvent::Applied(true)).await;
         let given = self.held(&channel, ended, &Holds::Logic).await;
@@ -430,18 +423,17 @@ impl Keeper {
     }
 
     /// `descriptor` registered in place of the one held, unless it is the
-    /// `first`; its kind. Refused as the module's docs say.
+    /// `first`. Refused as the module's docs say.
     fn registered(
         &self,
         descriptor: &pb::ComponentDescriptor,
         first: bool,
-    ) -> Result<Option<ComponentKindConfig>, HostError> {
+    ) -> Result<(), HostError> {
         let name = self.component.name.get().unwrap_or(&descriptor.name);
         described_well(name, descriptor)?;
-        let kind = attachable(name, descriptor)?;
         registered_by(name, &self.link, descriptor, first)?;
         let _ = self.component.name.set(descriptor.name.clone());
-        Ok(kind)
+        Ok(())
     }
 
     /// The `failed`th try in a row, which failed: an alert once the quick tries
@@ -477,27 +469,6 @@ impl Keeper {
 
     async fn told(&self, event: SupervisorEvent<'_>) {
         (self.observer)(self.component.get(), &event).await;
-    }
-}
-
-/// The kind of `descriptor`, of those that can be attached to: an aggregate, a
-/// policy, a projector or a reactor; none for an ingester, which is not called.
-fn attachable(
-    component: &str,
-    descriptor: &pb::ComponentDescriptor,
-) -> Result<Option<ComponentKindConfig>, HostError> {
-    match &descriptor.kind {
-        Some(Kind::Aggregate(_)) => Ok(Some(ComponentKindConfig::Aggregate)),
-        Some(Kind::Policy(_)) => Ok(Some(ComponentKindConfig::Policy)),
-        Some(Kind::Projector(_)) => Ok(Some(ComponentKindConfig::Projector)),
-        Some(Kind::Reactor(_)) => Ok(Some(ComponentKindConfig::Reactor)),
-        Some(Kind::Ingester(_)) => Ok(None),
-        _ => Err(HostError::Descriptor {
-            aggregate: component.to_string(),
-            cause: Misconfigured::DescriptorNoKind {
-                component: component.to_string(),
-            },
-        }),
     }
 }
 

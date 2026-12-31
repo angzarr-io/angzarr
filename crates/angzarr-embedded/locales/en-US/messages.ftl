@@ -44,6 +44,7 @@ compensation-no-fact-of = a refusal is compensated with { $payload_type }, which
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
 name-with-nul = the component { $component } has a NUL character in its name, or in the name of an aggregate it names, which not every store can hold
 handles-no-events = a number of streams at once is set for "{ $component }", which handles no events here: only a policy, a projector or a reactor does. Take its streams_at_once out, or name the one that is meant
+no-start-time = a start time is set for "{ $component }", which is no policy and no reactor here: only these two take one. Take its handle_from out, or name the one that is meant
 zero-limit = the limit { $limit } is zero, which would let nothing through: give it more, or leave it out
 policy-output-no-body = an output holds neither a command nor a fact
 malformed-delete = the delete is malformed in its { $field }

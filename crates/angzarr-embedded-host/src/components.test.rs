@@ -1,10 +1,10 @@
 //! The host carries policy and projector children beside its aggregates.
 //!
-//! - A `component` entry of `kind: policy` is a `PolicyService` child, run
-//!   by the kernel as any policy of its source; one of `kind: projector`
-//!   a `ProjectorService` child, run after each commit of its source's
+//! - A child that describes itself as a policy is a `PolicyService`, run
+//!   by the kernel as any policy of its source; one that is a projector
+//!   a `ProjectorService`, run after each commit of its source's
 //!   events, its failures following the four classes (decision 14.37). A
-//!   child that describes itself as another kind is refused at start.
+//!   child that describes itself as nothing that is launched is refused at start.
 //!
 //! Each reader runs beside the call, as an App runs it
 //! (`angzarr_embedded::testing::Attended`), and its failure, never the
@@ -37,11 +37,11 @@ use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic;
 
 use super::Host;
-use crate::config::{ComponentConfig, ComponentKindConfig};
+use crate::config::{ComponentConfig, Launch};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH, INPUT_ENV,
-    KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
+    aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, HEALTH_ENV, HOLD,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
 };
 use crate::hooks::Hooks;
 use test_dir::TestFile;
@@ -266,33 +266,24 @@ fn log_lines(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
-    for (k, v) in env {
-        aggregate.env.insert(k.to_string(), v.to_string());
-    }
-    aggregate
-}
-
 // ---------------------------------------------------------------------
 // A remote policy.
 // ---------------------------------------------------------------------
 
-/// A remote policy `table-wallet`, `kind: policy`, from `table` to
+/// A remote policy `table-wallet`, from `table` to
 /// `wallet`, logging its calls to `log`.
-fn policy_aggregate(log: &Path) -> ComponentConfig {
-    let mut policy = with_env(
+fn policy_aggregate(log: &Path) -> Entry {
+    with(
         aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
             (LOG_ENV, log.to_str().unwrap()),
         ],
-    );
-    policy.kind = ComponentKindConfig::Policy;
-    policy
+    )
 }
 
-/// `kind: policy` launches a `PolicyService` child, handed back as a
+/// A child that describes itself as a policy is handed back as a
 /// policy (named by its descriptor, its sources its descriptor's inputs,
 /// what it sends its descriptor's), never as an aggregate.
 #[test]
@@ -417,19 +408,17 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
 // A remote projector.
 // ---------------------------------------------------------------------
 
-/// A remote projector `table-view`, `kind: projector`, of `table`,
+/// A remote projector `table-view`, of `table`,
 /// logging its calls to `log`.
-fn projector_aggregate(log: &Path) -> ComponentConfig {
-    let mut projector = with_env(
+fn projector_aggregate(log: &Path) -> Entry {
+    with(
         aggregate("table-view", "table-view", mode::SERVE),
         &[
             (KIND_ENV, kind::PROJECTOR),
             (INPUT_ENV, "table"),
             (LOG_ENV, log.to_str().unwrap()),
         ],
-    );
-    projector.kind = ComponentKindConfig::Projector;
-    projector
+    )
 }
 
 /// The host, the in-process table and the remote projector, registered.
@@ -669,24 +658,68 @@ fn lettered(store: &MemoryStore, key: &str, failures: u32) {
 }
 
 // ---------------------------------------------------------------------
-// The kind a child is configured as.
+// The kind a child describes itself as.
 // ---------------------------------------------------------------------
 
-/// A child that describes itself as another kind than its `kind` says is
-/// refused at start: here a `kind: policy` child that is an aggregate.
+/// Why: an ingester sends and is never called, so one that is launched here would be a
+/// component that nothing becomes of; a host that is attached to one takes it.
 #[test]
-fn a_child_of_another_kind_than_configured_is_refused() {
-    let mut policy = aggregate("table-wallet", "table-wallet", mode::SERVE);
-    policy.kind = ComponentKindConfig::Policy;
-    let refused = Host::start_blocking(config(vec![policy])).err();
+fn a_launched_ingester_is_refused() {
+    let ingester = aggregate("feed", "feed", mode::SERVE);
+    let ingester = with(ingester, &[(KIND_ENV, kind::INGESTER)]);
     assert_eq!(
-        refused,
-        Some(HostError::KindMismatch {
-            aggregate: "table-wallet".to_string(),
-            configured: "policy".to_string(),
-            described: "AGGREGATE".to_string(),
+        Host::start_blocking(config(vec![ingester])).err(),
+        Some(HostError::Descriptor {
+            aggregate: "feed".to_string(),
+            cause: angzarr_embedded::Misconfigured::DescriptorNoKind {
+                component: "feed".to_string(),
+            },
         })
     );
+}
+
+/// Why: an upcaster stands in its component's entry. One with an entry of its own would be
+/// refused as a component of no kind, which says neither what is wrong nor what to write.
+#[test]
+fn an_upcaster_with_an_entry_of_its_own_is_told_where_it_belongs() {
+    let upcaster = aggregate("order-upcaster", "agg-order-upcaster", mode::SERVE);
+    let env = [
+        (KIND_ENV, kind::UPCASTER),
+        (crate::fake_child::NAME_ENV, "agg-order"),
+    ];
+    let upcaster = with(upcaster, &env);
+    let refused = Host::start_blocking(config(vec![upcaster])).err().unwrap();
+    assert_eq!(
+        refused,
+        HostError::UpcasterApart {
+            aggregate: "agg-order-upcaster".to_string(),
+            component: "agg-order".to_string(),
+        }
+    );
+    let told = format!("{refused:?}");
+    assert!(told.contains("`components.agg-order-upcaster`"), "{told}");
+    assert!(told.contains("under `agg-order`'s `upcaster:`"), "{told}");
+}
+
+/// Why: whoever says where a program starts, and not which, has forgotten the `launch`: the
+/// component would be looked for in the application's own program, and what he wrote would
+/// do nothing. It is told before any child starts.
+#[test]
+fn what_goes_with_a_launch_is_refused_without_one() {
+    let (name, mut entry) = crate::fake_child::in_program("agg-order");
+    entry.dir = Some("order".into());
+    let refused = Host::start_blocking(config(vec![(name, entry)])).err();
+    let refused = refused.expect("nothing is launched there");
+    assert_eq!(
+        refused,
+        HostError::NoLaunch {
+            aggregate: "agg-order".to_string(),
+            setting: "dir",
+        }
+    );
+    let told = format!("{refused:?}");
+    assert!(told.contains("`components.agg-order.dir`"), "{told}");
+    assert!(told.contains("`launch`"), "{told}");
 }
 
 /// A policy or projector child that names no input aggregate is refused at
@@ -698,9 +731,9 @@ fn a_reader_child_with_no_input_is_refused_under_its_key() {
     let policy_log = log_file("policy-no-input");
     let projector_log = log_file("projector-no-input");
     let mut policy = policy_aggregate(&policy_log);
-    policy.env.remove(INPUT_ENV);
+    policy.1.env.remove(INPUT_ENV);
     let mut projector = projector_aggregate(&projector_log);
-    projector.env.remove(INPUT_ENV);
+    projector.1.env.remove(INPUT_ENV);
     for (child, name, kind) in [
         (policy, "table-wallet", "COMPONENT_KIND_POLICY"),
         (projector, "table-view", "COMPONENT_KIND_PROJECTOR"),
@@ -794,7 +827,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
 fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
     let log = log_file("policy-no-input");
     let mut policy = policy_aggregate(&log);
-    policy.env.remove(INPUT_ENV);
+    policy.1.env.remove(INPUT_ENV);
     let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
         refused,
@@ -808,24 +841,29 @@ fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
     );
 }
 
-/// A `kind = "upcaster"` sidecar child for `table` (decision 14.39),
+/// The entry of the `Table` component, which is in the program and has a sidecar
+/// (decision 14.39), its child given `env` besides,
 /// launched by the host and serving `UpcasterService`, described as the
-/// upcaster of the `Table` component (decision 14.155).
-fn upcaster_aggregate() -> ComponentConfig {
-    let mut upcaster = with_env(
-        aggregate("table", "Table", mode::SERVE),
-        &[(KIND_ENV, kind::UPCASTER)],
-    );
-    upcaster.name = "table-upcaster".to_string();
-    upcaster.kind = ComponentKindConfig::Upcaster;
-    upcaster.upcasts = Some("table".to_string());
-    upcaster
+/// upcaster of `Table` (decision 14.155).
+fn table_upcast(env: &[(&str, &str)]) -> Entry {
+    let kind = [(KIND_ENV, kind::UPCASTER)];
+    let (name, child) = with(with(aggregate("table", "Table", mode::SERVE), &kind), env);
+    let entry = ComponentConfig {
+        upcaster: Some(Launch {
+            command: child.launch.unwrap_or_default(),
+            dir: None,
+            env: child.env,
+            inherit_env: false,
+        }),
+        ..ComponentConfig::default()
+    };
+    (name, entry)
 }
 
 /// The host, the in-process table and the table's remote upcaster,
 /// registered.
 fn upcast() -> (Host, Arc<Registry>) {
-    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![table_upcast(&[])])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -836,23 +874,23 @@ fn upcast() -> (Host, Arc<Registry>) {
     (host, registry)
 }
 
-/// `kind = "upcaster"` launches an `UpcasterService` child, handed back as
-/// its aggregate's sidecar, never as an aggregate.
+/// An entry's `upcaster` launches an `UpcasterService` child, handed back as
+/// its component's sidecar, never as an aggregate.
 #[test]
 fn an_upcaster_child_comes_up_as_its_aggregates_sidecar() {
-    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![table_upcast(&[])])).expect("the host starts");
     let upcaster = host
-        .upcaster("table-upcaster")
+        .upcaster("Table-upcaster")
         .expect("handed back as an upcaster");
-    assert_eq!(upcaster.configured(), "table-upcaster");
-    assert_eq!(upcaster.upcasts(), "table");
+    assert_eq!(upcaster.configured(), "Table-upcaster");
+    assert_eq!(upcaster.upcasts(), "Table");
     let shown = format!("{upcaster:?}");
     assert!(
-        shown.contains("table-upcaster") && shown.contains("\"table\""),
+        shown.contains("Table-upcaster") && shown.contains("\"Table\""),
         "{shown}"
     );
-    assert!(host.handler("table-upcaster").is_none(), "not an aggregate");
-    assert!(host.upcaster("table").is_none());
+    assert!(host.handler("Table-upcaster").is_none(), "not an aggregate");
+    assert!(host.upcaster("Table").is_none());
 }
 
 /// A remote upcaster sidecar upcasts its aggregate's inputs before the kernel
@@ -948,19 +986,6 @@ fn a_remote_upcasters_failing_rule_is_a_bug() {
     assert_eq!(failure.recovery(), angzarr_embedded::Recovery::Bug);
 }
 
-/// An upcaster that names no aggregate to upcast is refused at start.
-#[test]
-fn an_upcaster_naming_no_aggregate_is_refused() {
-    let mut upcaster = upcaster_aggregate();
-    upcaster.upcasts = None;
-    assert_eq!(
-        Host::start_blocking(config(vec![upcaster])).err(),
-        Some(HostError::UpcasterNoAggregate {
-            aggregate: "table-upcaster".to_string(),
-        })
-    );
-}
-
 /// Whether `failure` is the upcast's `Unavailable`: the sidecar is not
 /// serving (C-0681).
 fn not_serving<R>(failure: &Failure<R>) -> bool {
@@ -985,13 +1010,10 @@ fn not_serving<R>(failure: &Failure<R>) -> bool {
 fn a_sidecar_is_up_only_while_its_health_reports_serving() {
     let socket = TestFile::new("angzarr-ctl", "c.sock");
     let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let sidecar = with_env(
-        upcaster_aggregate(),
-        &[
-            (HEALTH_ENV, health::NOT_SERVING),
-            (CONTROL_ENV, socket.to_str().unwrap()),
-        ],
-    );
+    let sidecar = table_upcast(&[
+        (HEALTH_ENV, health::NOT_SERVING),
+        (CONTROL_ENV, socket.to_str().unwrap()),
+    ]);
     let (applied, acted) = std::sync::mpsc::channel();
     let hooks = Hooks {
         applied: Some(applied),
@@ -1070,13 +1092,10 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
 fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
     let socket = TestFile::new("angzarr-ctl", "a.sock");
     let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let sidecar = with_env(
-        upcaster_aggregate(),
-        &[
-            (HEALTH_ENV, health::NOT_SERVING),
-            (CONTROL_ENV, socket.to_str().unwrap()),
-        ],
-    );
+    let sidecar = table_upcast(&[
+        (HEALTH_ENV, health::NOT_SERVING),
+        (CONTROL_ENV, socket.to_str().unwrap()),
+    ]);
     let (applied, acted) = std::sync::mpsc::channel();
     let (judged, checked) = std::sync::mpsc::channel();
     let clock = crate::clock::ManualClock::drawing(0.5);
@@ -1136,7 +1155,7 @@ fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
 /// delivered, retryable as any unreachable sidecar's is.
 #[test]
 fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
-    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![table_upcast(&[])])).expect("the host starts");
     let mut registry = Registry::new();
     let mut table = descriptor("Table", "test.table.v1.State");
     if let Some(component_descriptor::Kind::Aggregate(aggregate)) = table.kind.as_mut() {
@@ -1174,7 +1193,7 @@ fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
 #[test]
 fn a_sidecar_whose_health_is_unknown_is_not_up() {
     for status in [health::UNKNOWN, health::SERVICE_UNKNOWN] {
-        let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, status)]);
+        let sidecar = table_upcast(&[(HEALTH_ENV, status)]);
         let (applied, acted) = std::sync::mpsc::channel();
         let hooks = Hooks {
             applied: Some(applied),
@@ -1217,13 +1236,13 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
 /// refusal that waited it out would not come within the test's guard.
 #[test]
 fn a_sidecar_serving_no_health_is_refused_at_start() {
-    let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, health::NONE)]);
+    let sidecar = table_upcast(&[(HEALTH_ENV, health::NONE)]);
     let mut config = config(vec![sidecar]);
     config.supervision.handshake_timeout_ms = 3_600_000u64.try_into().unwrap();
     assert_eq!(
         Host::start_blocking(config).err(),
         Some(HostError::NotServing {
-            component: "table-upcaster".to_string(),
+            component: "Table-upcaster".to_string(),
             status: "UNIMPLEMENTED".to_string(),
             timeout_ms: 3_600_000,
             exited: None,

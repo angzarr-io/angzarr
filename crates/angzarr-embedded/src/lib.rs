@@ -459,6 +459,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         component: "ledger".to_string(),
     }));
     samples.push(Box::new(Misconfigured::Unnamed));
+    samples.push(Box::new(Misconfigured::NoStartTime {
+        component: "stock".to_string(),
+    }));
     samples.push(Box::new(Misconfigured::HandlesNoEvents {
         component: "stock".to_string(),
     }));
@@ -729,6 +732,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::DescriptorNotItsComponent {
             component: component(),
             kind: kind(v1::ComponentKind::Policy),
+            described: "table".to_string(),
         },
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),

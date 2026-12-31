@@ -127,6 +127,32 @@ fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
     );
 }
 
+/// Why: a program registers its own components before its host starts any child, so that a
+/// slip costs nothing; and an upcaster among them may be of a child's aggregate. It waits
+/// for that, and is refused if none came.
+#[test]
+fn an_upcaster_waits_for_an_aggregate_that_is_still_to_come() {
+    let of_account = || Upcaster::new("ahead", "account");
+    for comes in [true, false] {
+        let mut registry = Registry::with_more_to_come();
+        registry.upcast_with("account", of_account()).unwrap();
+        if comes {
+            let own = Upcaster::new("own", "account");
+            crate::toys::register::<crate::toys::Account>(&mut registry, own).unwrap();
+        }
+        let missing = Misconfigured::UpcasterUnknownAggregate {
+            aggregate: "account".to_string(),
+        };
+        assert_eq!(registry.complete().err(), (!comes).then_some(missing));
+        let ready = comes.then_some(crate::UpcasterReadiness::Ready);
+        assert_eq!(registry.catalog().upcaster_readiness("account"), ready);
+    }
+    let mut complete = Registry::with_more_to_come();
+    complete.complete().unwrap();
+    let late = complete.upcast_with("account", of_account()).err();
+    assert!(late.is_some(), "none is still to come");
+}
+
 /// A remote aggregate is listed apart from the aggregates handled here, and is
 /// no kind here; an aggregate of its name is refused as taken.
 #[test]

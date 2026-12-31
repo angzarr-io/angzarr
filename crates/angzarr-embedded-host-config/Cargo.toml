@@ -18,6 +18,9 @@ angzarr-yaml = { path = "../angzarr-yaml" }
 # `LoadProblem`): already in the graph through it.
 coded-diagnostic = { workspace = true }
 serde = { version = "1", features = ["derive"] }
+# The date and time of a component's `handle_from`: the type that angzarr's interface has
+# for one (angzarr-proto's `time`), without the messages beside it there.
+jiff = { workspace = true }
 
 [lints]
 workspace = true

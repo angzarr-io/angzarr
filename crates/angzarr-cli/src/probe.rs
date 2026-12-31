@@ -5,10 +5,7 @@
 
 use std::io::{self, Write};
 
-use angzarr_embedded_host::{
-    ComponentConfig, ComponentKindConfig, HostConfig, Input, Language, Languages, Outcome, Probed,
-    Step, Supervision,
-};
+use angzarr_embedded_host::{HostConfig, Input, Outcome, Probed, Program, Step, Supervision};
 use cli_support::Failure;
 use file_system::Fs;
 use presentation::line::Line;
@@ -20,11 +17,10 @@ use crate::error::CliError;
 use crate::output::{Answer, PROG, Shown, table};
 use crate::run::World;
 
-/// What a probe is made with: the component, the languages it may be launched
-/// by, the config's time limits, and what its child is handed.
+/// What a probe is made with: the program that is launched, the config's time
+/// limits, and what it is handed.
 pub(crate) struct Launching<'a> {
-    pub(crate) component: &'a ComponentConfig,
-    pub(crate) languages: Languages,
+    pub(crate) program: &'a Program,
     pub(crate) supervision: &'a Supervision,
     pub(crate) input: Input,
 }
@@ -37,19 +33,18 @@ pub(crate) fn run(
 ) -> Result<Answer<Report>, Failure> {
     let config =
         angzarr_embedded_host::config::read(world.fs, &args.config).map_err(CliError::Host)?;
-    let component = listed(&config, args)?;
+    let program = launched(&config, args)?;
     let probed = (world.probe)(Launching {
-        component,
-        languages: languages(component),
+        program: &program,
         supervision: &config.supervision,
-        input: input(args, component, world.fs)?,
+        input: input(args, &program, world.fs)?,
     })?;
-    let value = Report::of(&component.name, &probed, catalog);
+    let value = Report::of(&program.name, &probed, catalog);
     let step_that = |outcome: &str| value.steps.iter().find(|step| step.outcome == outcome);
     let short = step_that("failed").or_else(|| step_that("not-run"));
     let failure = short.filter(|_| !value.passed).map(|step| {
         Failure::of(CliError::ProbeFailed {
-            component: component.name.clone(),
+            component: program.name.clone(),
             step: step.step.to_string(),
         })
     });
@@ -59,21 +54,21 @@ pub(crate) fn run(
     })
 }
 
-/// The `component` entry that `args` names.
-fn listed<'a>(config: &'a HostConfig, args: &Probe) -> Result<&'a ComponentConfig, CliError> {
-    let mut components = config.components.iter();
-    components
-        .find(|component| component.name == args.component)
-        .ok_or_else(|| CliError::ProbeNotListed {
-            component: args.component.clone(),
-            config: args.config.display().to_string(),
-        })
+/// The program that `args` names, of those that the config has launched: a component's, or
+/// the upcaster's of one, by that name and `-upcaster`.
+fn launched(config: &HostConfig, args: &Probe) -> Result<Program, CliError> {
+    let mut programs = config.programs().into_iter();
+    let program = programs.find(|program| program.name == args.component);
+    program.ok_or_else(|| CliError::ProbeNotListed {
+        component: args.component.clone(),
+        config: args.config.display().to_string(),
+    })
 }
 
-/// What `component` is handed: the command or event that `args` names, of the
-/// aggregate it names, else of one named as the component is. An upcaster is
+/// What `program` is handed: the command or event that `args` names, of the
+/// aggregate it names, else of the one that the part says of itself. An upcaster is
 /// handed nothing by the probe, so it needs none.
-fn input(args: &Probe, component: &ComponentConfig, fs: &dyn Fs) -> Result<Input, CliError> {
+fn input(args: &Probe, program: &Program, fs: &dyn Fs) -> Result<Input, CliError> {
     let payload = match &args.payload {
         Some(path) => fs.read(path).map_err(|e| CliError::PayloadUnreadable {
             path: path.display().to_string(),
@@ -81,28 +76,17 @@ fn input(args: &Probe, component: &ComponentConfig, fs: &dyn Fs) -> Result<Input
         })?,
         None => Vec::new(),
     };
-    let aggregate = args.aggregate.as_deref().unwrap_or(&component.name);
+    let aggregate = args.aggregate.as_deref().unwrap_or_default();
     match (&args.command, &args.event) {
         (Some(command), _) => Ok(Input::command(aggregate, command, payload)),
         (None, Some(event)) => Ok(Input::event(aggregate, event, payload)),
-        (None, None) if component.kind == ComponentKindConfig::Upcaster => {
+        // One that has an entry of its own by mistake too: the probe says where it belongs.
+        (None, None) if program.upcasts.is_some() || program.name.ends_with("-upcaster") => {
             Ok(Input::event(aggregate, "", payload))
         }
         (None, None) => Err(CliError::ProbeNoInput {
-            component: component.name.clone(),
-            kind: component.kind.as_str().to_string(),
+            component: program.name.clone(),
         }),
-    }
-}
-
-/// The languages that `component` may be launched by: the built-in ones, and
-/// its own, as a child that its `launch` starts. This program loads no
-/// application, so it knows no other language's default launch.
-fn languages(component: &ComponentConfig) -> Languages {
-    let builtin = Languages::builtin();
-    match builtin.get(&component.language) {
-        Some(_) => builtin,
-        None => builtin.with(Language::child(component.language.clone())),
     }
 }
 

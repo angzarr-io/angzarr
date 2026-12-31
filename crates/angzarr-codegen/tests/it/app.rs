@@ -15,7 +15,7 @@ use crate::common;
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
     AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile,
-    UseError, app, child_components, in_process_components, lint_app, remote_aggregates,
+    UseError, Warning, app, in_process_components, launched_components, lint_app,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
@@ -425,46 +425,23 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
         false,
     )
     .unwrap();
-    // What the e2e hand-wrote, with every component listed, each with its
-    // kind (the owner's config rulings): the player a Python child, the
-    // rest in process.
+    // What the e2e hand-wrote, with every component listed: the player a
+    // Python child with its whole launch line, the rest in process.
     let hand = "schema_version: 7\
-                \ncomponent:\
-                \n  - name: table\
-                \n    kind: aggregate\
-                \n    language: rust\
-                \n  - name: player\
-                \n    kind: aggregate\
-                \n    language: python\
+                \ncomponents:\
+                \n  table: {}\
+                \n  player:\
+                \n    launch: [uv, run, --locked, angzarr-player]\
                 \n    dir: player\
-                \n    entry: [angzarr-player]\
-                \n  - name: wallet\
-                \n    kind: aggregate\
-                \n    language: rust\
-                \n  - name: buy-in\
-                \n    kind: aggregate\
-                \n    language: rust\
-                \n  - name: policy-table-wallet\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-table-player\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-player-table\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-table-buy-in\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-wallet-buy-in\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-buy-in-wallet\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-buy-in-table\
-                \n    kind: policy\
-                \n    language: rust\
+                \n  wallet: {}\
+                \n  buy-in: {}\
+                \n  policy-table-wallet: {}\
+                \n  policy-table-player: {}\
+                \n  policy-player-table: {}\
+                \n  policy-table-buy-in: {}\
+                \n  policy-wallet-buy-in: {}\
+                \n  policy-buy-in-wallet: {}\
+                \n  policy-buy-in-table: {}\
                 \nstore:\
                 \n  in_memory: true\
                 \n";
@@ -472,23 +449,6 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
         settings(&file(&files, "angzarr.yaml").source),
         settings(hand)
     );
-    // examples-rust's remote_player: the same components, its `dir` an
-    // environment variable's and its handshake a slow first `uv` run's. It
-    // is a version-1 file, which reads as the current version: its stamp is
-    // not a setting the generated one must share.
-    let remote_player = "component:\
-                         \n  - name: table\
-                         \n    kind: aggregate\
-                         \n    language: rust\
-                         \n  - name: player\
-                         \n    kind: aggregate\
-                         \n    language: python\
-                         \n    entry: [angzarr-player]\
-                         \n";
-    let generated = settings(&file(&files, "angzarr.yaml").source);
-    for line in settings(remote_player) {
-        assert!(generated.contains(&line), "{line}: {generated:?}");
-    }
 }
 
 /// IoC audit F26: the seeded config's header tells the truth about which
@@ -783,9 +743,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
     .unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert!(
-        config.contains(
-            "  - name: table\n    kind: aggregate\n    language: rust\n    expose: loopback\n"
-        ),
+        config.contains("  table:\n    expose: loopback\n"),
         "{config}"
     );
     assert!(
@@ -825,20 +783,12 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     // The user moved the table to a Go child of their own and kept the
     // player in Rust; the seed still says the player is Python.
     let mine = "schema_version: 7\
-                \ncomponent:\
-                \n  - name: table\
-                \n    kind: aggregate\
-                \n    language: go\
+                \ncomponents:\
+                \n  table:\
                 \n    launch: [./bin/table]\
-                \n  - name: player\
-                \n    kind: aggregate\
-                \n    language: rust\
-                \n  - name: policy-table-player\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-player-table\
-                \n    kind: policy\
-                \n    language: rust\
+                \n  player: {}\
+                \n  policy-table-player: {}\
+                \n  policy-player-table: {}\
                 \n";
     let files = app(
         &descriptors(BLACKJACK),
@@ -867,6 +817,11 @@ fn generating_twice_from_the_same_inputs_is_byte_identical() {
     assert_eq!(first, second);
 }
 
+/// The blackjack application's components, as a refusal lists them.
+const BLACKJACKS: &str = "table, player, wallet, buy-in, policy-table-wallet, \
+                          policy-table-player, policy-player-table, policy-table-buy-in, \
+                          policy-wallet-buy-in, policy-buy-in-wallet, policy-buy-in-table";
+
 #[test]
 fn a_seed_naming_a_component_the_protos_lack_is_refused() {
     let seeded = AppSeed {
@@ -884,10 +839,7 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
         ),
         Err(CodegenError::App(AppError::NoSuchComponent {
             name: "dealer".to_string(),
-            known: "table, player, wallet, buy-in, policy-table-wallet, policy-table-player, \
-                    policy-player-table, policy-table-buy-in, policy-wallet-buy-in, \
-                    policy-buy-in-wallet, policy-buy-in-table"
-                .to_string(),
+            known: BLACKJACKS.to_string(),
         }))
     );
 }
@@ -895,10 +847,8 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
 #[test]
 fn an_existing_config_with_lints_is_refused() {
     let mine = "schema_version: 7\
-                \ncomponent:\
-                \n  - name: dealer\
-                \n    kind: aggregate\
-                \n    language: rust\
+                \ncomponents:\
+                \n  dealer: {}\
                 \n";
     let refused = app(
         &descriptors(BLACKJACK),
@@ -939,36 +889,91 @@ fn unlisted(component: &str, kind: &str) -> AppLint {
 }
 
 /// Why: a component left out of the config, of whatever kind, is refused when the
-/// application starts; its author is told before.
+/// application starts; its author is told before. A name that the protos lack is no lint: it
+/// may be a package's or a hand-written component's, as `agg-scheduler` is.
 #[test]
-fn lint_app_flags_an_unknown_component_a_duplicate_and_every_unlisted_one() {
+fn lint_app_flags_every_unlisted_component_and_takes_a_name_that_the_protos_lack() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: dealer\
-                  \n    kind: aggregate\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  agg-scheduler: {}\
                   \n";
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
         [
-            AppLint::DuplicateComponent {
-                name: "table".to_string()
-            },
-            AppLint::UnknownComponent {
-                name: "dealer".to_string(),
-                kind: "aggregate".to_string(),
-            },
             unlisted("player", "AGGREGATE"),
             unlisted("policy-table-player", "POLICY"),
             unlisted("policy-player-table", "POLICY"),
         ]
     );
+}
+
+/// Why: a name that no proto declares may be a slip, which the start tells late where a
+/// package may bring it; and it may be right, so it is a warning. The scheduler is known.
+#[test]
+fn lint_app_warns_of_a_name_that_no_proto_declares() {
+    let set = descriptors(BLACKJACK);
+    let config = "schema_version: 7\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  player: {}\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\
+                  \n  agg-scheduler: {}\
+                  \n  reactor-typo: {}\
+                  \n";
+    let found = lint_app("angzarr.yaml", config, &set, TABLE_AND_PLAYER).unwrap();
+    assert_eq!(found.lints, []);
+    let of_the_protos = angzarr_codegen::warnings(&set, TABLE_AND_PLAYER).unwrap();
+    let told: Vec<_> = (found.warnings.into_iter())
+        .filter(|one| !of_the_protos.contains(one))
+        .collect();
+    let undeclared = Warning::Undeclared {
+        component: "reactor-typo".to_string(),
+    };
+    assert_eq!(told, [undeclared]);
+}
+
+/// Why: each of these does nothing in the application, or stops its start, and its author
+/// is told before: an upcaster beside its component and not in it, what goes with a
+/// `launch` where there is none, and an `expose` on the scheduler, which only the
+/// application's own components reach.
+#[test]
+fn lint_app_flags_an_entry_that_can_do_nothing() {
+    let listed = "schema_version: 7\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  player: {}\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\n";
+    let name = |name: &str| name.to_string();
+    for (entry, lint) in [
+        (
+            "table-upcaster: {launch: [./upcaster]}",
+            AppLint::UpcasterApart {
+                name: name("table-upcaster"),
+                component: name("table"),
+            },
+        ),
+        (
+            "by-hand: {inherit_env: true}",
+            AppLint::NoLaunch {
+                name: name("by-hand"),
+                setting: "inherit_env",
+            },
+        ),
+        (
+            "agg-scheduler: {expose: loopback}",
+            AppLint::ExposedByPackage {
+                name: name("agg-scheduler"),
+            },
+        ),
+    ] {
+        assert_eq!(
+            lints(&format!("{listed}  {entry}\n"), TABLE_AND_PLAYER),
+            [lint]
+        );
+    }
 }
 
 /// Why: a policy that is given once more under a name of its own (`with_name`) needs an
@@ -977,25 +982,17 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_every_unlisted_one() {
 #[test]
 fn lint_app_takes_a_policy_under_a_name_of_its_own() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: python\
-                  \n  - name: policy-table-player-far\
-                  \n    kind: policy\
-                  \n    language: python\
-                  \n  - name: policy-table-player\
-                  \n    kind: policy\
-                  \n    language: rust\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  player:\
+                  \n    launch: [uv, run, --locked, angzarr-player]\
+                  \n  policy-table-player-far:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-table-player-far]\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\
                   \n";
     assert_eq!(lints(config, TABLE_AND_PLAYER), []);
-    let misspelt = config.replace("table-player\n", "tabel-player\n");
+    let misspelt = config.replace("policy-table-player: {}", "policy-tabel-player: {}");
     assert_eq!(
         lints(&misspelt, TABLE_AND_PLAYER),
         [unlisted("policy-table-player", "POLICY")]
@@ -1008,13 +1005,9 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
     // player, which nothing of the application owns. Unlisted, it is no part of
     // the application, and no lint.
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  policy-player-table: {}\
                   \n";
     let files = [BLACKJACK[0], BLACKJACK[2]];
     assert_eq!(
@@ -1025,10 +1018,8 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
         }]
     );
     let table = "schema_version: 7\
-                 \ncomponent:\
-                 \n  - name: table\
-                 \n    kind: aggregate\
-                 \n    language: rust\
+                 \ncomponents:\
+                 \n  table: {}\
                  \n";
     assert_eq!(lints(table, &files), []);
 }
@@ -1038,14 +1029,10 @@ fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
     // A Python child serving the player-to-table policy, by its name from
     // the protos, beside the table alone.
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: python\
-                  \n    entry: [-m, player_table.serve]\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  policy-player-table:\
+                  \n    launch: [uv, run, --locked, -m, player_table.serve]\
                   \n";
     let files = [BLACKJACK[0], BLACKJACK[2]];
     assert_eq!(
@@ -1062,22 +1049,13 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
     let files = &BLACKJACK[..4];
     let set = descriptors(BLACKJACK);
     let base = "schema_version: 7\
-                \ncomponent:\
-                \n  - name: table\
-                \n    kind: aggregate\
-                \n    language: rust\
-                \n  - name: player\
-                \n    kind: aggregate\
-                \n    language: python\
-                \n  - name: policy-table-wallet\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-table-player\
-                \n    kind: policy\
-                \n    language: rust\
-                \n  - name: policy-player-table\
-                \n    kind: policy\
-                \n    language: rust\
+                \ncomponents:\
+                \n  table: {}\
+                \n  player:\
+                \n    launch: [uv, run, --locked, angzarr-player]\
+                \n  policy-table-wallet: {}\
+                \n  policy-table-player: {}\
+                \n  policy-player-table: {}\
                 \n";
     assert_eq!(
         lint_app("angzarr.yaml", base, &set, files).unwrap().lints,
@@ -1086,10 +1064,8 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         },]
     );
-    // The wallet declared remote, a child of its own: no lint.
-    let remote = format!(
-        "{base}  - name: wallet\n    kind: aggregate\n    language: go\n    launch: [./bin/wallet]\n"
-    );
+    // The wallet served by a child of its own: no lint.
+    let remote = format!("{base}  wallet:\n    launch: [./bin/wallet]\n");
     assert_eq!(
         lint_app("angzarr.yaml", &remote, &set, files)
             .unwrap()
@@ -1101,95 +1077,46 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
 #[test]
 fn lint_app_flags_exposing_anything_but_an_aggregate() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table:\
                   \n    expose: ip\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: python\
-                  \n  - name: policy-table-player\
-                  \n    kind: policy\
-                  \n    language: python\
+                  \n  player:\
+                  \n    launch: [uv, run, --locked, angzarr-player]\
+                  \n  policy-table-player:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-table-player]\
                   \n    expose: loopback\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
-                  \n  - name: table-view\
-                  \n    kind: projector\
-                  \n    language: python\
-                  \n    expose: ip\
-                  \n  - name: table-mail\
-                  \n    kind: reactor\
-                  \n    language: python\
+                  \n  policy-player-table: {}\
+                  \n  table-view:\
+                  \n    launch: [uv, run, --locked, angzarr-table-view]\
                   \n    expose: ip\
                   \n";
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
-        [
-            AppLint::NotExposable {
-                name: "policy-table-player".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
-            },
-            AppLint::NotExposable {
-                name: "table-view".to_string(),
-                kind: "COMPONENT_KIND_PROJECTOR".to_string(),
-            },
-            AppLint::NotExposable {
-                name: "table-mail".to_string(),
-                kind: "COMPONENT_KIND_REACTOR".to_string(),
-            },
-        ],
-        "an exposed aggregate is fine; the rest is not checked against the protos"
+        [AppLint::NotExposable {
+            name: "policy-table-player".to_string(),
+            kind: "COMPONENT_KIND_POLICY".to_string(),
+        },],
+        "an exposed aggregate is fine, and what a name is that the protos lack is not known"
     );
 }
 
 #[test]
-fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
+fn lint_app_flags_an_empty_launch_of_a_component_and_of_an_upcaster() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: cobol\
-                  \n  - name: policy-table-player\
-                  \n    kind: policy\
-                  \n    language: rust\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table:\
+                  \n    upcaster: {launch: []}\
+                  \n  player:\
+                  \n    launch: []\
+                  \n  policy-table-player: {}\
+                  \n  policy-player-table: {}\
                   \n";
+    let empty = |name: &str| AppLint::EmptyLaunch {
+        name: name.to_string(),
+    };
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
-        [AppLint::UnknownLanguage {
-            name: "player".to_string(),
-            language: "cobol".to_string(),
-        }]
-    );
-    let empty = "schema_version: 7\
-                 \ncomponent:\
-                 \n  - name: table\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n  - name: player\
-                 \n    kind: aggregate\
-                 \n    language: python\
-                 \n    launch: []\
-                 \n  - name: policy-table-player\
-                 \n    kind: policy\
-                 \n    language: rust\
-                 \n  - name: policy-player-table\
-                 \n    kind: policy\
-                 \n    language: rust\
-                 \n";
-    assert_eq!(
-        lints(empty, TABLE_AND_PLAYER),
-        [AppLint::EmptyLaunch {
-            name: "player".to_string()
-        }]
+        [empty("table-upcaster"), empty("player")]
     );
 }
 
@@ -1201,13 +1128,12 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         // An unknown key, of a component and of a table.
         (
             "schema_version: 7\
-             \ncomponent:\
-             \n  - name: player\
-             \n    kind: aggregate\
-             \n    language: python\
+             \ncomponents:\
+             \n  player:\
+             \n    launch: [uv, run, --locked, angzarr-player]\
              \n    lanuch: [x]\
              \n",
-            "component[0].lanuch",
+            "components.player.lanuch",
         ),
         (
             "schema_version: 7\
@@ -1216,25 +1142,30 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
              \n",
             "retry.max_race_runz",
         ),
-        // A value outside a closed set.
-        (
-            "schema_version: 7\
-             \ncomponent:\
-             \n  - name: table\
-             \n    kind: saga\
-             \n    language: rust\
-             \n",
-            "component[0].kind",
-        ),
+        // Each of the form before this one: a list, a kind and a language.
         (
             "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    kind: aggregate\
-             \n    language: rust\
+             \n",
+            "component",
+        ),
+        (
+            "schema_version: 7\
+             \ncomponents:\
+             \n  table: {kind: aggregate}\
+             \n",
+            "components.table.kind",
+        ),
+        // A value outside a closed set.
+        (
+            "schema_version: 7\
+             \ncomponents:\
+             \n  table:\
              \n    expose: world\
              \n",
-            "component[0].expose",
+            "components.table.expose",
         ),
         (
             "schema_version: 7\
@@ -1242,15 +1173,6 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
              \n  max_race_runs: 0\
              \n",
             "retry.max_race_runs",
-        ),
-        // A component with no kind (the owner's ruling: kind is required).
-        (
-            "schema_version: 7\
-             \ncomponent:\
-             \n  - name: table\
-             \n    language: rust\
-             \n",
-            "component[0].kind",
         ),
         // A key of the wrong type.
         (
@@ -1277,10 +1199,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     }
     // The old TOML is not the host's config, and neither is a file of a
     // newer version.
-    for config in [
-        "[[component]]\nname = \"table\"\nkind = \"aggregate\"\nlanguage = \"rust\"\n",
-        "schema_version: 8\n",
-    ] {
+    for config in ["[[component]]\nname = \"table\"\n", "schema_version: 8\n"] {
         assert!(
             matches!(
                 lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), BLACKJACK),
@@ -1307,53 +1226,20 @@ fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
     ));
 }
 
+/// Why: a build leaves out of the program what a child process serves: every component with
+/// a `launch` of its own. One whose upcaster alone is launched runs here.
 #[test]
-fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
+fn launched_components_are_those_with_a_launch_of_their_own() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: python\
-                  \n  - name: dealer\
-                  \n    kind: aggregate\
-                  \n    language: rust\
-                  \n    launch: [./dealer]\
-                  \n  - name: table-view\
-                  \n    kind: projector\
-                  \n    language: python\
+                  \ncomponents:\
+                  \n  table: {}\
+                  \n  wallet: {upcaster: {launch: [./upcasts]}}\
+                  \n  player: {launch: [./player]}\
+                  \n  policy-table-player: {launch: [./policy]}\
                   \n";
     assert_eq!(
-        remote_aggregates(config).unwrap(),
-        ["player".to_string(), "dealer".to_string()]
-    );
-}
-
-/// What a child process serves besides an aggregate: every policy, projector
-/// or upcaster not in Rust, or given a `launch`, by name.
-#[test]
-fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
-    let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: python\
-                  \n  - name: policy-table-player\
-                  \n    kind: policy\
-                  \n    language: python\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
-                  \n  - name: table-view\
-                  \n    kind: projector\
-                  \n    language: rust\
-                  \n    launch: [./view]\
-                  \n";
-    assert_eq!(
-        child_components(config).unwrap(),
-        ["policy-table-player".to_string(), "table-view".to_string()]
+        launched_components(config).unwrap(),
+        ["player".to_string(), "policy-table-player".to_string()]
     );
 }
 
@@ -1362,14 +1248,11 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
 #[test]
 fn in_process_components_are_all_that_no_child_serves() {
     let config = "schema_version: 7\
-                  \ncomponent:\
-                  \n  - name: table\
-                  \n    kind: aggregate\
-                  \n    language: rust\
+                  \ncomponents:\
+                  \n  table:\
                   \n    launch: [./table]\
-                  \n  - name: policy-table-player\
-                  \n    kind: policy\
-                  \n    language: python\
+                  \n  policy-table-player:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-table-player]\
                   \n";
     let set = descriptors(BLACKJACK);
     assert_eq!(
@@ -1391,7 +1274,7 @@ fn a_projector_of_a_child_processs_aggregate_is_listed() {
         let generated = app(&set, files, seed, None, None, false).unwrap();
         file(&generated, "angzarr.yaml")
             .source
-            .contains(&format!("- name: {name}\n    kind: projector\n"))
+            .contains(&format!("\n  {name}: {{}}\n"))
     };
     // The ledger is two projectors, each of one aggregate's events.
     for name in ["projector-wallet-ledger", "projector-table-ledger"] {
@@ -1424,7 +1307,7 @@ fn a_projector_of_a_child_processs_aggregate_is_listed() {
     assert!(
         file(&files, "angzarr.yaml")
             .source
-            .contains("- name: projector-slot-view\n    kind: projector\n"),
+            .contains("\n  projector-slot-view: {}\n"),
         "{}",
         file(&files, "angzarr.yaml").source
     );
@@ -1444,14 +1327,14 @@ fn a_projector_is_listed_wherever_its_aggregates_are() {
         let generated = app(&set, files, &configured("duo"), None, None, false).unwrap();
         file(&generated, "angzarr.yaml")
             .source
-            .contains(&format!("- name: {name}\n    kind: projector\n"))
+            .contains(&format!("\n  {name}: {{}}\n"))
     };
     assert!(listed("projector-duo-view", DUO));
     assert!(listed("projector-duo-view", &[DUO[0], DUO[2]]));
 }
 
 #[test]
-fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
+fn an_exposure_opens_its_component_alone_and_one_naming_none_is_refused() {
     let seeded = AppSeed {
         expose: vec![("table".to_string(), Exposure::Ip)],
         ..blackjack()
@@ -1469,7 +1352,7 @@ fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
     // An entry that says nothing is reached as far as the port is, so whoever names one
     // component means the others to be kept back, and only that says so.
     assert_eq!(config.matches("expose: ip").count(), 1, "{config}");
-    let aggregates = config.matches("kind: aggregate").count();
+    let aggregates = 4;
     assert_eq!(config.matches("expose: none").count(), aggregates - 1);
     assert_eq!(config.matches("expose: ").count(), aggregates, "{config}");
     let nowhere = AppSeed {
@@ -1485,12 +1368,9 @@ fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
             None,
             false
         ),
-        Err(CodegenError::App(AppError::Refused {
-            first: AppLint::UnknownComponent {
-                name: "nowhere".to_string(),
-                kind: "aggregate".to_string(),
-            },
-            more: Vec::new(),
+        Err(CodegenError::App(AppError::NoSuchComponent {
+            name: "nowhere".to_string(),
+            known: BLACKJACKS.to_string(),
         }))
     );
 }
@@ -1515,25 +1395,20 @@ fn language(name: &str, language: &str) -> (String, String) {
     (name.to_string(), language.to_string())
 }
 
-/// `config`'s entry for `name`, from its `- name:` to the next entry or
-/// mapping.
+/// `config`'s entry for `name`, to the next entry or key.
 fn entry<'a>(config: &'a str, name: &str) -> &'a str {
     let at = config
-        .find(&format!("  - name: {name}\n"))
+        .find(&format!("\n  {name}:"))
         .unwrap_or_else(|| panic!("no {name}:\n{config}"));
-    let rest = &config[at..];
-    let end = rest[1..]
-        .find("\n  - ")
-        .map(|i| i + 1)
-        .or_else(|| rest.find("\n\n"))
-        .or_else(|| rest.find("\nstore:"))
-        .unwrap_or(rest.len());
-    &rest[..end]
+    let rest = &config[at + 1..];
+    let ends = |(at, _): &(usize, &str)| !rest[at + 1..].starts_with("    ");
+    let end = rest.match_indices('\n').find(ends).map(|(at, _)| at);
+    &rest[..end.unwrap_or(rest.len())]
 }
 
 /// Every kind takes its language from the seed, by its name in the
-/// application: a Python one is a child, its `dir` and entry point the
-/// project `angzarr scaffold python` writes for that name.
+/// application: a Python one is a child, its `dir` and the program that it
+/// launches the project `angzarr scaffold python` writes for that name.
 #[test]
 fn a_seed_puts_each_component_it_names_in_its_language() {
     let seeded = AppSeed {
@@ -1555,12 +1430,13 @@ fn a_seed_puts_each_component_it_names_in_its_language() {
     let config = &file(&files, "angzarr.yaml").source;
     assert_eq!(
         entry(config, "policy-table-player"),
-        "  - name: policy-table-player\n    kind: policy\n    language: python\n    \
-         dir: policy-table-player\n    entry: [angzarr-policy-table-player]"
+        "  policy-table-player:\n    \
+         launch: [uv, run, --locked, angzarr-policy-table-player]\n    \
+         dir: policy-table-player"
     );
     assert_eq!(
         entry(config, "policy-player-table"),
-        "  - name: policy-player-table\n    kind: policy\n    language: rust"
+        "  policy-player-table: {}"
     );
     // The Python policy is the child's: no module of it in lib.rs.
     let lib = &file(&files, "src/lib.rs").source;
@@ -1596,8 +1472,9 @@ fn a_seed_puts_a_projector_in_its_language() {
             &file(&files, "angzarr.yaml").source,
             "projector-wallet-ledger"
         ),
-        "  - name: projector-wallet-ledger\n    kind: projector\n    language: python\n    \
-         dir: projector-wallet-ledger\n    entry: [angzarr-projector-wallet-ledger]"
+        "  projector-wallet-ledger:\n    \
+         launch: [uv, run, --locked, angzarr-projector-wallet-ledger]\n    \
+         dir: projector-wallet-ledger"
     );
 }
 
@@ -1614,21 +1491,16 @@ fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
         let files = app(&descriptors(THING), THING, &seeded, None, None, false).unwrap();
         assert_eq!(
             entry(&file(&files, "angzarr.yaml").source, "a1-b"),
-            "  - name: a1-b
-    kind: aggregate
-    language: python
-    \
-             dir: things
-    entry: [angzarr-things]",
+            "  a1-b:\n    launch: [uv, run, --locked, angzarr-things]\n    dir: things",
             "{name}"
         );
     }
 }
 
-/// A language the host has no launch for is written as given, and the
-/// lint refuses it: a `launch` is the user's to add.
+/// A language that no project is written in has no line that launches it, which is the
+/// user's to add: the application is refused, and is not Rust in silence.
 #[test]
-fn a_seed_in_a_language_with_no_launch_is_refused() {
+fn a_seed_in_a_language_that_no_project_is_written_in_is_refused() {
     let seeded = AppSeed {
         languages: vec![language("policy-table-player", "go")],
         ..blackjack()
@@ -1643,9 +1515,8 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
             false
         ),
         Err(CodegenError::App(AppError::Refused {
-            first: AppLint::UnknownLanguage {
+            first: AppLint::EmptyLaunch {
                 name: "policy-table-player".to_string(),
-                language: "go".to_string(),
             },
             more: Vec::new(),
         }))

@@ -265,16 +265,16 @@ angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package sh
 
 # With a component in Python: a child process, in a project of its own beside the host
 # config (angzarr.yaml), which buf and uv are run for.
-angzarr scaffold app --lang rust --lang cart=python -I protos --dir till shop/v1/cart.proto
+angzarr scaffold app --lang rust --lang agg-cart=python -I protos --dir till shop/v1/cart.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto
 # The part in Python again, once its protos have changed.
-angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
+angzarr scaffold python -I protos --dir till/cart --component agg-cart shop/v1/cart.proto
 # That child, launched as the application launches it and taken through the child
 # protocol. For a Python child this ends in a failed `serving` step, exit code 32: the
 # angzarr-client that the project is pinned to does not serve the health name
 # `angzarr-readiness`, which the protocol asks for.
-angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
+angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
 An application's parts are a library (`lib.rs`), so that a second program and a test in

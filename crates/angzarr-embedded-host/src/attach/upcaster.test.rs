@@ -8,6 +8,7 @@ use std::sync::Arc;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::testing::{Logged, MemoryStore};
 use angzarr_embedded::{Backoff, Registry, SignedDuration};
+use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{self as pb, RuntimeCondition, UpcastRule, UpcasterDescriptor};
 use coded_diagnostic::Diagnostic;
 use tokio::sync::mpsc;

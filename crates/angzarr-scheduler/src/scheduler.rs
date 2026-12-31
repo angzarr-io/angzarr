@@ -35,6 +35,9 @@ pub fn scheduler_of(target: &Cover) -> SchedulerAggregateRoot {
     SchedulerAggregateRoot::natural(&text).expect("the scheduler's name holds no ':'")
 }
 
+/// The component's name, which is not that of its streams.
+pub(crate) const DECLARED: &str = "agg-scheduler";
+
 /// The alarms of one target that are set, by name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Scheduler {
@@ -53,7 +56,7 @@ struct Alarm {
 
 /// Registers the scheduler.
 pub(crate) fn register(registry: &mut Registry) -> Result<(), Misconfigured> {
-    let descriptor = DESCRIPTORS.descriptor(Scheduler::NAME)?;
+    let descriptor = DESCRIPTORS.descriptor(DECLARED)?;
     registry.aggregate(descriptor, Scheduler::default)?;
     Ok(())
 }

@@ -23,7 +23,7 @@
 //!   buffering, `deserialize_any`) see every scalar as its text and null as
 //!   unit: nothing is guessed, so such a target's numbers are strings.
 //! - **Every failure is a [`DecodeError`]:** a code, the key path
-//!   ([`DecodeError::key_path`], `component[1].kind`), what was expected
+//!   ([`DecodeError::key_path`], `components.agg-player.launch[1]`), what was expected
 //!   ([`Expected`]) and what was found, and never English. A type's own
 //!   refusal (`de::Error::custom`) keeps its text verbatim as the arg
 //!   `ext_err_txt` (the platform's rule for a third party's text).
@@ -88,6 +88,10 @@ pub enum Expected {
     /// An address and a port (`127.0.0.1:50051`): a type that reads a text refuses one with
     /// this as what it expected (`de::Error::invalid_value`).
     Address,
+    /// A date and time with its zone (`2027-01-01T00:00:00Z`), refused likewise. The type
+    /// that reads the text is a newtype by the name of this token, so that a trace of its
+    /// settings ([`crate::variables`]) answers it with such a text.
+    Instant,
 }
 
 /// As [`Expected::token`].
@@ -123,6 +127,7 @@ impl Expected {
             Expected::Enum => "enum",
             Expected::Any => "any",
             Expected::Address => "address-and-port",
+            Expected::Instant => "date-and-time",
         }
     }
 
@@ -279,6 +284,10 @@ impl std::error::Error for DecodeError {}
 impl Diagnostic for DecodeError {
     fn code(&self) -> &str {
         match self.problem {
+            DecodeProblem::Type {
+                expected: Expected::Sequence,
+                ..
+            } => code!("decode-no-list"),
             DecodeProblem::Type { .. } => code!("decode-type"),
             DecodeProblem::Scalar { .. } => code!("decode-scalar"),
             DecodeProblem::Range { .. } => code!("decode-range"),
@@ -391,8 +400,9 @@ enum Pending {
     /// `invalid_type`, `invalid_value`, `invalid_length`: judged against the
     /// node, not serde's English.
     Unexpected,
-    /// `invalid_value` of a text that is to be an [`Expected::Address`].
-    NoAddress,
+    /// `invalid_value` of a text that is to be an [`Expected::Address`] or an
+    /// [`Expected::Instant`].
+    Unlike(Expected),
     /// `invalid_value` of a number, by its [`Range`]'s token.
     Outside(String),
     /// `custom`: the type's own text.
@@ -414,7 +424,7 @@ impl fmt::Display for Failure {
             .fmt(f),
             Pending::Custom(text) => f.write_str(text),
             Pending::Unexpected => f.write_str(code!("decode-type")),
-            Pending::NoAddress => f.write_str(code!("decode-scalar")),
+            Pending::Unlike(_) => f.write_str(code!("decode-scalar")),
             Pending::Outside(_) => f.write_str(code!("decode-range")),
             Pending::Missing(key) => DecodeError {
                 path,
@@ -442,8 +452,11 @@ impl de::Error for Failure {
         let expected = expected.to_string();
         Failure::pending(match expected {
             range if range.starts_with(RANGE) => Pending::Outside(range),
-            address if address == Expected::Address.token() => Pending::NoAddress,
-            _ => Pending::Unexpected,
+            token => {
+                let texts = [Expected::Address, Expected::Instant];
+                let is = texts.into_iter().find(|one| one.token() == token);
+                is.map_or(Pending::Unexpected, Pending::Unlike)
+            }
         })
     }
 
@@ -497,8 +510,8 @@ impl Failure {
                     found: at.kind(),
                 },
             },
-            Pending::NoAddress => DecodeProblem::Scalar {
-                expected: Expected::Address,
+            Pending::Unlike(expected) => DecodeProblem::Scalar {
+                expected,
                 text: at.found(),
             },
             Pending::Outside(expected) => DecodeProblem::Range {
@@ -1039,6 +1052,10 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
         DecodeProblem::Type {
             expected: Expected::String,
             found: Kind::Sequence,
+        },
+        DecodeProblem::Type {
+            expected: Expected::Sequence,
+            found: Kind::Scalar,
         },
         DecodeProblem::Scalar {
             expected: Expected::U16,

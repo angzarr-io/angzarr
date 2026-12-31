@@ -16,14 +16,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use angzarr_embedded::log::NotDescribed;
 use angzarr_embedded::Spawn;
-use angzarr_proto::v1::{component_descriptor::Kind, ComponentDescriptor};
 use tokio::sync::oneshot;
 
 use super::{Attach, Holds, Keeper, Named, Place, Pulse};
-use crate::config::ComponentKindConfig;
 use crate::error::HostError;
-use crate::host::{hosted, ChildExit, End, Supervised, SupervisorEvent};
-use crate::remote::{causes, Link, Timed};
+use crate::host::{ChildExit, End, Hosted, Supervised, SupervisorEvent};
+use crate::remote::{causes, Link, RemoteUpcaster, Timed};
 
 /// An upcaster that is kept already, its component not known yet.
 pub(super) struct Beside {
@@ -70,19 +68,14 @@ impl Attach {
 }
 
 impl Beside {
-    /// It as the upcaster of the component that `descriptor` describes.
-    pub(super) fn of(self, descriptor: &ComponentDescriptor, timed: Timed) -> Supervised {
-        let name = format!("{}-upcaster", descriptor.name);
+    /// It as the upcaster of `component`.
+    pub(super) fn of(self, component: &str, timed: Timed) -> Supervised {
+        let name = format!("{component}-upcaster");
         let _ = self.component.name.set(name.clone());
-        let upcasts = match &descriptor.kind {
-            Some(Kind::Aggregate(aggregate)) => aggregate.aggregate.clone(),
-            // An event handler's own.
-            _ => descriptor.name.clone(),
-        };
-        let parts = (name.clone(), Default::default(), self.link, timed);
+        let upcaster = RemoteUpcaster::new(name.clone(), component.to_string(), self.link, timed);
         Supervised {
             name,
-            hosted: hosted(ComponentKindConfig::Upcaster, parts, upcasts),
+            hosted: Hosted::Upcaster(upcaster),
             stop: Mutex::new(Some(self.stop)),
             ended: tokio::sync::Mutex::new(End::Awaited(self.ended)),
         }

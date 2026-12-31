@@ -612,7 +612,7 @@ async fn a_start_time_for_what_is_no_policy_or_reactor_is_refused_at_start() {
             .component_handles_from(component, Timestamp::UNIX_EPOCH);
         let refused = app.start().await.err().map(|error| error.to_string());
         let component = component.to_string();
-        let named = Misconfigured::UnknownComponent { component }.to_string();
+        let named = Misconfigured::NoStartTime { component }.to_string();
         assert_eq!(refused.is_none(), taken, "{refused:?}");
         assert!(refused.is_none_or(|refused| refused.contains(&named)));
     }

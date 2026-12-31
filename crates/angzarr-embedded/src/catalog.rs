@@ -306,6 +306,7 @@ fn described(
         return Err(Misconfigured::DescriptorNotItsComponent {
             component: component.to_string(),
             kind: ComponentKind::Aggregate.as_str_name().to_string(),
+            described: descriptor.name,
         });
     }
     let current: BTreeSet<String> = (aggregates.events.iter().map(|event| &event.type_name))
@@ -374,6 +375,9 @@ pub struct Catalog {
     ingesters: IngesterSends,
     /// The calls of business logic that are open.
     open_calls: OpenCalls,
+    /// The upcasters given before their aggregates, by aggregate, where those may still come
+    /// ([`Registry::with_more_to_come`](super::Registry::with_more_to_come)).
+    upcasters_ahead: Option<BTreeMap<String, Upcaster>>,
 }
 
 /// A reader listed here: its name and its kind.
@@ -472,6 +476,18 @@ impl Catalog {
         })
     }
 
+    /// Has the upcasters of aggregates that are still to come wait for them.
+    pub(crate) fn more_to_come(&mut self) {
+        self.upcasters_ahead = Some(BTreeMap::new());
+    }
+
+    /// Gives them their aggregates' payloads, refused as [`Catalog::upcast_with`] refuses.
+    pub(crate) fn all_came(&mut self) -> Result<(), Misconfigured> {
+        let ahead = self.upcasters_ahead.take().unwrap_or_default();
+        let mut ahead = ahead.into_iter();
+        ahead.try_for_each(|(aggregate, upcaster)| self.upcast_with(&aggregate, upcaster))
+    }
+
     /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
     /// by its rules as registered (decision 14.155); refused for an
     /// aggregate not listed here, and for the first problem 14.155 finds in
@@ -481,7 +497,13 @@ impl Catalog {
         aggregate: &str,
         upcaster: Upcaster,
     ) -> Result<(), Misconfigured> {
-        in_process(self.listed_mut(aggregate)?, upcaster)
+        match (&mut self.upcasters_ahead, self.aggregates.get(aggregate)) {
+            (Some(ahead), None) => {
+                ahead.insert(aggregate.to_string(), upcaster);
+                Ok(())
+            }
+            _ => in_process(self.listed_mut(aggregate)?, upcaster),
+        }
     }
 
     /// Upcast the payloads of `of`, an aggregate or a reader listed here, through
@@ -904,6 +926,17 @@ impl Catalog {
         }
     }
 
+    /// Whether the aggregate that `component` owns is handled here and has an upcaster in
+    /// process, one with a rule.
+    pub fn upcasts_itself(&self, component: &str) -> bool {
+        let mut listed = self.aggregates.values();
+        let its = listed.find(|listed| listed.described().name == component);
+        its.is_some_and(|its| {
+            let held = upcast_rules::read(&its.shared.held);
+            matches!(&*held, Some(Held::InProcess(routes)) if !routes.rules().is_empty())
+        })
+    }
+
     /// The aggregates handled here whose payloads something upcasts, in name
     /// order, then the readers so.
     pub(crate) fn upcast(&self) -> impl Iterator<Item = &str> {
@@ -995,7 +1028,7 @@ impl Catalog {
     }
 
     /// The name of the component that owns `aggregate`, its descriptor's
-    /// (decision 14.87): what a host's `component` entry lists it by. `None`
+    /// (decision 14.87): what a host's config lists it by. `None`
     /// for an aggregate not handled here.
     pub fn component_name(&self, aggregate: &str) -> Option<String> {
         (self.aggregates.get(aggregate)).map(|listed| listed.described().name.clone())

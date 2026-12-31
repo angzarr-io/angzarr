@@ -37,7 +37,7 @@ use crate::tests::policy::{bare, locked, Reaction, Root};
 use crate::tests::policy_facts::{alerted, the_events_letter};
 use crate::tests::world::{root, Coordinator};
 
-/// The scheduler's aggregate, its list and its policy, by name.
+/// The scheduler's streams, and its list and its policy by name.
 const SCHEDULER: &str = "scheduler";
 const LIST: &str = "projector-scheduler-list";
 const DELIVERY: &str = "policy-scheduler-delivery";

@@ -187,6 +187,7 @@ impl<R: Stores> App<R> {
             streams_at_once: BTreeMap::new(),
             put_back_after: None,
             room: crate::door::ROOM,
+            in_program: Vec::new(),
         }
     }
 

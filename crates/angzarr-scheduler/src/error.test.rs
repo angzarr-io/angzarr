@@ -44,7 +44,7 @@ fn every_error_has_its_message() {
 #[test]
 fn a_refusal_of_the_registrys_keeps_its_code() {
     let refused = Misconfigured::DuplicateComponent {
-        component: "scheduler".to_string(),
+        component: "agg-scheduler".to_string(),
     };
     let error = SchedulerError::from(refused.clone());
     assert_eq!(error.code(), refused.code());

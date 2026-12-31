@@ -13,17 +13,18 @@ use crate::error::catalog;
 
 const CONFIG: &str = "\
 schema_version: 7
-component:
-  - {name: player-aggregate, language: python, kind: aggregate}
-  - {name: seats, language: elixir, kind: policy, launch: [seats-serve]}
-  - {name: old-players, language: python, kind: upcaster, upcasts: player}
+components:
+  agg-player: {launch: [player-serve], upcaster: {launch: [player-upcasts]}}
+  seats: {launch: [seats-serve]}
+  seats-upcaster: {launch: [seats-upcasts]}
+  agg-table: {}
 ";
 
 /// What the probe of `args` was handed, the child ending as `found`.
 struct Ran {
     /// As its `Debug` shows it: the message is the library's.
     input: Option<String>,
-    language_known: bool,
+    program: Option<Program>,
     answer: Result<Answer<Report>, Failure>,
 }
 
@@ -35,11 +36,11 @@ fn ran(args: &Probe, found: Vec<(Step, Outcome)>) -> Ran {
     };
     put("/angzarr.yaml", CONFIG.as_bytes());
     put("/payload", b"encoded");
-    let seen = RefCell::new((None, false));
+    let seen = RefCell::new((None, None));
     let answer = {
         let probe = |launching: Launching<'_>| {
-            let language = launching.languages.get(&launching.component.language);
-            seen.replace((Some(format!("{:?}", launching.input)), language.is_some()));
+            let input = format!("{:?}", launching.input);
+            seen.replace((Some(input), Some(launching.program.clone())));
             Ok(Probed {
                 steps: found.clone(),
             })
@@ -52,10 +53,10 @@ fn ran(args: &Probe, found: Vec<(Step, Outcome)>) -> Ran {
         };
         run(args, &world, &catalog().unwrap())
     };
-    let (input, language_known) = seen.into_inner();
+    let (input, program) = seen.into_inner();
     Ran {
         input,
-        language_known,
+        program,
         answer,
     }
 }
@@ -77,14 +78,15 @@ fn code(ran: Ran) -> (String, cli_support::Exit) {
 }
 
 /// The command goes to the aggregate the line names, which need not be named
-/// as its component is, with the message the file holds.
+/// as its component is, with the message the file holds; without one, to the one that the
+/// part itself says.
 #[test]
 fn a_component_is_handed_the_message_of_the_line() {
     let line = Probe {
         command: Some("/a.Sit".to_string()),
         aggregate: Some("player".to_string()),
         payload: Some(PathBuf::from("/payload")),
-        ..args("player-aggregate")
+        ..args("agg-player")
     };
     let expected = Input::command("player", "/a.Sit", b"encoded".to_vec());
     assert_eq!(ran(&line, Vec::new()).input, Some(format!("{expected:?}")));
@@ -92,35 +94,51 @@ fn a_component_is_handed_the_message_of_the_line() {
         event: Some("/a.Sat".to_string()),
         ..args("seats")
     };
-    let expected = Input::event("seats", "/a.Sat", Vec::new());
+    let expected = Input::event("", "/a.Sat", Vec::new());
     assert_eq!(ran(&line, Vec::new()).input, Some(format!("{expected:?}")));
 }
 
-/// A language that an application adds is unknown to this program, but the
-/// config's `launch` says how to start its child, which is all a probe needs.
+/// Why: a component and its upcaster are two programs of one entry, and each is probed as
+/// the application would launch it.
 #[test]
-fn a_component_of_an_applications_own_language_is_probed_by_its_launch() {
+fn a_component_and_its_upcaster_are_each_probed_by_its_own_launch() {
     let line = Probe {
-        event: Some("/a.Sat".to_string()),
-        ..args("seats")
+        command: Some("/a.Sit".to_string()),
+        ..args("agg-player")
     };
-    assert!(ran(&line, Vec::new()).language_known);
+    let upcaster = args("agg-player-upcaster");
+    for (line, command, upcasts) in [
+        (line, "player-serve", None),
+        (upcaster, "player-upcasts", Some("agg-player".to_string())),
+    ] {
+        let program = ran(&line, Vec::new()).program.expect("it is probed");
+        assert_eq!(program.launch.command, [command]);
+        assert_eq!(program.upcasts, upcasts);
+    }
 }
 
-/// The probe hands an upcaster nothing, so it is asked for nothing.
+/// The probe hands an upcaster nothing, so it is asked for nothing; nor is one that has an
+/// entry of its own by mistake, which the probe then tells.
 #[test]
 fn an_upcaster_needs_no_message_and_every_other_kind_does() {
-    assert!(ran(&args("old-players"), Vec::new()).answer.is_ok());
+    for upcaster in ["agg-player-upcaster", "seats-upcaster"] {
+        assert!(
+            ran(&args(upcaster), Vec::new()).answer.is_ok(),
+            "{upcaster}"
+        );
+    }
     let refused = code(ran(&args("seats"), Vec::new()));
     let expected = "angzarr-cli-probe-no-input".to_string();
     assert_eq!(refused, (expected, cli_support::Exit::REFUSED));
 }
 
 #[test]
-fn a_component_that_the_config_does_not_list_is_refused() {
-    let refused = code(ran(&args("nobody"), Vec::new()));
-    let expected = "angzarr-cli-probe-not-listed".to_string();
-    assert_eq!(refused, (expected, cli_support::Exit::REFUSED));
+fn a_component_that_the_config_does_not_launch_is_refused() {
+    for name in ["nobody", "agg-table"] {
+        let refused = code(ran(&args(name), Vec::new()));
+        let expected = "angzarr-cli-probe-not-listed".to_string();
+        assert_eq!(refused, (expected, cli_support::Exit::REFUSED), "{name}");
+    }
 }
 
 /// A payload that is not there must not be probed as an empty message.
@@ -129,7 +147,7 @@ fn a_payload_that_cannot_be_read_fails_before_a_child_starts() {
     let line = Probe {
         command: Some("/a.Sit".to_string()),
         payload: Some(PathBuf::from("/nowhere")),
-        ..args("player-aggregate")
+        ..args("agg-player")
     };
     let ran = ran(&line, Vec::new());
     assert_eq!(ran.input, None);
@@ -157,7 +175,7 @@ fn a_failed_step_fails_the_command_and_is_named_with_why() {
         (Step::Handle, Outcome::NotRun),
         (Step::Shutdown, Outcome::NotRun),
     ];
-    let answer = ran(&args("old-players"), found).answer.unwrap();
+    let answer = ran(&args("agg-player-upcaster"), found).answer.unwrap();
     let failure = answer.failure.expect("a failure");
     assert_eq!(failure.exit, cli_support::Exit::FAILED);
     let said = failure.cause.to_string();
@@ -188,7 +206,7 @@ fn a_probe_without_a_clean_shutdown_does_not_pass() {
         (Step::Serving, Outcome::NotRun),
         (Step::Shutdown, Outcome::NotRun),
     ];
-    let answer = ran(&args("old-players"), found).answer.unwrap();
+    let answer = ran(&args("agg-player-upcaster"), found).answer.unwrap();
     assert!(!answer.value.passed);
     let failure = answer.failure.expect("a failure");
     assert!(failure.cause.to_string().contains("serving"));
@@ -203,7 +221,7 @@ fn a_probe_that_ended_in_a_clean_shutdown_passes() {
         (Step::Handle, Outcome::NotRun),
         (Step::Shutdown, Outcome::Passed),
     ];
-    let answer = ran(&args("old-players"), found).answer.unwrap();
+    let answer = ran(&args("agg-player-upcaster"), found).answer.unwrap();
     assert!(answer.failure.is_none());
     assert!(answer.value.passed);
 }
