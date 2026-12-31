@@ -15,11 +15,13 @@ since the coordinator does not say by itself what it serves. The examples are of
 release `shop`.
 
 Once, the protos that your coordinator is built with. In a checkout of this repository, go to
-the version that is installed, not `main`: `helm list --namespace shop` shows it as
-`APP VERSION`, and its tag has a `v` before it.
+the release that is installed, not `main`. The deployment says which it is, and its tag has a
+`v` before it:
 
 ```bash
-git checkout v0.5.1
+chart=$(kubectl --namespace shop get deployment projector-stock-reservations \
+    --output 'jsonpath={.metadata.labels.helm\.sh/chart}')
+git checkout "v${chart#angzarr-}"
 git clone https://github.com/angzarr-io/angzarr-project target/angzarr-project
 git -C target/angzarr-project checkout "$(sed -n 's/^angzarr-project = .*rev = "\([^"]*\)".*/\1/p' Cargo.toml)"
 ```
