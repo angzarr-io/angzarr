@@ -54,10 +54,11 @@ impl<'a> Logic<'a> {
     }
 
     /// The arguments of a reason that may be about either: [`Logic::arg`], and the same
-    /// name as `name`, which every answer has, for the reason's English [proposed].
-    pub fn args(self) -> [(String, String); 2] {
+    /// name as `name`, which every answer has, for the reason's English [proposed]. As
+    /// whatever the caller's error keeps its arguments in.
+    pub fn args<N: From<&'static str>, V: From<&'a str>>(self) -> [(N, V); 2] {
         let (arg, name) = self.arg();
-        [reason_args::NAME, arg].map(|arg| (arg.to_string(), name.to_string()))
+        [reason_args::NAME, arg].map(|arg| (arg.into(), name.into()))
     }
 }
 

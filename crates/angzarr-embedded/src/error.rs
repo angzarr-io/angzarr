@@ -647,11 +647,8 @@ impl KernelError {
                 cause,
                 ext_err_txt,
             } => {
-                let mut args = vec![
-                    (args::NAME, s.aggregate.as_str().into()),
-                    (args::AGGREGATE, s.aggregate.as_str().into()),
-                    (args::CAUSE, cause.as_str().into()),
-                ];
+                let mut args = Vec::from(Logic::Aggregate(&s.aggregate).args());
+                args.push((args::CAUSE, cause.as_str().into()));
                 let text = ext_err_txt.as_deref();
                 args.extend(text.map(|text| (args::EXT_ERR_TXT, text.into())));
                 args
