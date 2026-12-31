@@ -30,7 +30,7 @@ mod tests {
     fn registered() -> Registry {
         let mut registry = Registry::new();
         let components = crate::Components {
-            catalog: crate::default_catalog::DefaultCatalog,
+            catalog: crate::default_catalog::DefaultCatalog {},
             order: DefaultOrder::default(),
         };
         registry.with(components).expect("it registers");
@@ -72,7 +72,7 @@ mod tests {
     /// to restore one.
     #[test]
     fn an_aggregate_declaring_no_state_takes_no_snapshot() {
-        let mut catalog = adapters::Catalog(crate::default_catalog::DefaultCatalog);
+        let mut catalog = adapters::Catalog(crate::default_catalog::DefaultCatalog {});
         assert_eq!(State::snapshot(&catalog), None);
         assert_eq!(
             State::restore(&mut catalog, ()),
