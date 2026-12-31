@@ -86,4 +86,6 @@ def test_a_decision_answers_its_events_and_the_folded_state(channel):
     ]
     state = unpacked(answer.accepted.state, player_pb2.PlayerState())
     assert state == player_pb2.PlayerState(decisions=1)
-    assert answer.program_version == "0.1.0"
+    # The program version, under the field's name in the messages that the pinned client
+    # ships, which are its own spec's.
+    assert answer.rules_version == "0.1.0"

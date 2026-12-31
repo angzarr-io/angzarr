@@ -62,7 +62,7 @@ pub use project::{python_reroots, reroot_python};
 
 /// The angzarr Python package (angzarr-client-python) the scaffold depends
 /// on, pinned by commit: every project this CLI scaffolds gets this one.
-pub const CLIENT_PYTHON_REV: &str = "e272eb2dd63bccc315da9f9c1c71a44eafcbd52b";
+pub const CLIENT_PYTHON_REV: &str = "9bd606caee6e2d7cabdf1084fa2d161022efde9a";
 /// Where [`CLIENT_PYTHON_REV`] is fetched from.
 pub const CLIENT_PYTHON_GIT: &str = "https://github.com/angzarr-io/angzarr-client-python";
 
