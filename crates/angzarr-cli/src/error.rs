@@ -198,6 +198,16 @@ pub(crate) fn without_effect(options: &[&str], path: &str) -> Report {
         .arg("path", path)
 }
 
+/// A warning that the library or manifest at `path`, its author's, lacks `lines`, without which the
+/// main at `main`, new beside it, does not compile.
+pub(crate) fn kept_lacks(path: &str, main: &str, lines: &str) -> Report {
+    Report::new(code!("kept-lacks"))
+        .with_severity(Severity::Warn)
+        .arg("path", path)
+        .arg("main", main)
+        .arg("lines", lines)
+}
+
 impl From<CliError> for Failure {
     fn from(error: CliError) -> Failure {
         Failure::of(error)

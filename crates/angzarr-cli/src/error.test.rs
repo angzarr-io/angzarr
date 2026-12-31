@@ -70,12 +70,16 @@ fn every_failure_has_a_message_that_uses_exactly_its_args() {
         code!("package-malformed-fix"),
         code!("probe-no-input-fix"),
         code!("options-without-effect-fix"),
+        code!("kept-lacks-fix"),
     ];
     let fixes = fixes.map(|fix| Box::new(Report::new(fix)) as Box<dyn Diagnostic>);
     let samples: Vec<Box<dyn Diagnostic>> = (samples().into_iter())
         .map(|error| Box::new(error) as Box<dyn Diagnostic>)
         .chain(fixes)
-        .chain([Box::new(without_effect(&["options"], "path")) as Box<dyn Diagnostic>])
+        .chain([
+            Box::new(without_effect(&["options"], "path")) as Box<dyn Diagnostic>,
+            Box::new(kept_lacks("path", "main", "lines")),
+        ])
         .collect();
     assert_eq!(check(EN_US.0, EN_US.1, &samples), Vec::new());
 }

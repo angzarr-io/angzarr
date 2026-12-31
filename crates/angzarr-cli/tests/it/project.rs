@@ -215,6 +215,34 @@ fn a_rerun_without_a_config_says_that_main_is_as_it_was() {
     assert!(err.contains(kept), "{err}");
 }
 
+/// Why: a library that was there is its author's, and the new main takes from it what it
+/// does not have. He is told which lines to add, or he meets the compiler's errors.
+#[test]
+fn a_library_that_was_there_gets_a_warning_with_the_lines_to_add() {
+    let dir = workspace();
+    disk::write(&dir.path().join("shop/src/lib.rs"), "//! Mine.\n");
+    let line = "scaffold app --lang rust --format text -I protos --dir shop";
+    let (exit, _, err) = ended(&mut over_protos(dir.path(), line));
+    assert_eq!(exit, Some(0), "{err}");
+    let lines = "shop/src/lib.rs is kept as it is, and shop/src/main.rs does not compile \
+                 until it has:\nangzarr_embedded::include_generated!();\npub mod default_";
+    assert!(err.contains(lines), "{err}");
+}
+
+/// Why: the same of a manifest that was there, which has no dependency of angzarr's.
+#[test]
+fn a_manifest_that_was_there_gets_a_warning_with_the_dependencies_to_add() {
+    let dir = workspace();
+    let mine = "[package]\nname = \"shop\"\n\n[dependencies]\n";
+    disk::write(&dir.path().join("shop/Cargo.toml"), mine);
+    let line = "scaffold app --lang rust --format text -I protos --dir shop";
+    let (exit, _, err) = ended(&mut over_protos(dir.path(), line));
+    assert_eq!(exit, Some(0), "{err}");
+    let lines = "shop/Cargo.toml is kept as it is, and shop/src/main.rs does not compile \
+                 until it has:\n[dependencies]\nangzarr-app = {";
+    assert!(err.contains(lines), "{err}");
+}
+
 /// protoc's own words reach the user: which proto, and what is wrong with it.
 #[test]
 fn a_proto_that_is_not_there_fails_with_protocs_words() {

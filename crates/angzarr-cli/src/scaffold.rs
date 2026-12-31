@@ -34,7 +34,8 @@ struct File {
     /// generator no longer writes, its author's to delete) or `deleted` (a
     /// generated file of a component that is gone).
     action: &'static str,
-    /// The functions that its author has yet to write.
+    /// The functions that its author has yet to write; of a library or a manifest, the
+    /// lines that he has yet to add.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lacks: Vec<String>,
     /// The functions for messages that the protos no longer declare.
@@ -140,7 +141,6 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             path,
             wire: args.domain_wire.clone(),
         }),
-        in_workspace: false,
     };
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();
@@ -152,7 +152,8 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
         &seed,
     );
     let mut done = done.map_err(CliError::Build)?;
-    let notes = without_effect(args, &done);
+    let mut notes = without_effect(args, &done);
+    notes.extend(kept_lacks(&args.dir, &done));
     for project in python_parts(args, &languages, world)? {
         done.extend(python_project(&project, world)?);
     }
@@ -200,6 +201,24 @@ fn python_parts(
         })
     };
     Ok(in_python.filter_map(of).collect())
+}
+
+/// A warning for the author's library and one for his manifest, in the project `dir`, of
+/// the lines that it lacks and the new main needs.
+fn kept_lacks(dir: &Path, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
+    let main = shown(&dir.join("src/main.rs"));
+    let lacks = |file: &Scaffolded| match file {
+        Scaffolded::Kept { path, notes }
+            if (path.ends_with("src/lib.rs") || path.ends_with("Cargo.toml"))
+                && !notes.lacks.is_empty() =>
+        {
+            let lines = notes.lacks.join("\n");
+            let warning = crate::error::kept_lacks(&shown(path), &main, &format!("\n{lines}"));
+            Some(Box::new(warning) as Box<dyn Diagnostic>)
+        }
+        _ => None,
+    };
+    done.iter().filter_map(lacks).collect()
 }
 
 /// The options of `args` that are only ever written into a file that `done`

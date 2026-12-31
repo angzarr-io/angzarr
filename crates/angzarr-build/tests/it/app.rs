@@ -65,7 +65,6 @@ fn seed() -> AppSeed {
         in_memory: true,
         angzarr_build: None,
         domain: None,
-        in_workspace: false,
     }
 }
 
@@ -727,11 +726,85 @@ fn an_application_inside_a_workspace_gets_no_profiles() {
         scaffold(&root.join(at), SHOP, &seed());
         read(&root, &format!("{at}/Cargo.toml")).contains("[profile.")
     };
-    let workspace = "[workspace]\nmembers = [\"games/*\"]\nexclude = [\"apart\"]\n";
+    let workspace = "[workspace]\nmembers = [\"games/*\"]\nexclude = [\"apart\", \"./aside\"]\n";
     assert!(!profiled(workspace, "shop"));
     assert!(!profiled(workspace, "games/rust/shop"));
     assert!(profiled(workspace, "apart/shop"));
+    assert!(profiled(workspace, "aside/shop"));
     assert!(profiled("[package]\nname = \"above\"\n", "shop"));
+}
+
+/// Why: a crate that begins as a library (`cargo new --lib`), or whose programs are in
+/// `src/bin`, keeps its lib.rs, and gets a main that takes from it what only the
+/// scaffold's has. The lines that it lacks are told, or the main does not compile and
+/// nobody says why; not those that are there, nor in a later run, where the main is the
+/// author's too and may do without them.
+#[test]
+fn a_library_that_was_there_is_told_the_lines_that_the_new_main_needs() {
+    let root = empty_dir();
+    let mine = "//! Mine.\n\npub mod rules;\n// pub mod default_cart;\n";
+    let lacks = |root: &Path| {
+        let done = scaffold(root, SHOP, &seed());
+        let kept = done.into_iter().find_map(|done| match done {
+            Scaffolded::Kept { path, notes } if path.ends_with("src/lib.rs") => Some(notes),
+            _ => None,
+        });
+        kept.expect("it is the author's").lacks
+    };
+    crate::disk::create_dir_all(root.join("src")).unwrap();
+    crate::disk::write(root.join("src/lib.rs"), mine).unwrap();
+    let both = [
+        "angzarr_embedded::include_generated!();",
+        "pub mod default_cart;",
+    ];
+    assert_eq!(lacks(&root), both);
+    assert_eq!(read(&root, "src/lib.rs"), mine);
+    assert_eq!(lacks(&root), Vec::<String>::new());
+
+    crate::disk::remove_file(root.join("src/main.rs")).unwrap();
+    let mine = format!("{mine}{}\n", both[0]);
+    crate::disk::write(root.join("src/lib.rs"), mine).unwrap();
+    assert_eq!(lacks(&root), both[1..]);
+}
+
+/// Why: the manifest that `cargo new` wrote is the author's too, and has nothing of
+/// angzarr. What the new main, the generated code and build.rs need and it lacks is told,
+/// each line below the heading of its table; not what he has in a form of his own, nor
+/// in a later run, whose main may do without.
+#[test]
+fn a_manifest_that_was_there_is_told_the_dependencies_that_it_lacks() {
+    let root = empty_dir();
+    let mine = "[package]\nname = \"shop\"\n\n[dependencies]\n\
+                prost.workspace = true\ntokio = \"1\"\n\n\
+                [dependencies.angzarr-embedded]\npath = \"../angzarr\"\n";
+    crate::disk::write(root.join("Cargo.toml"), mine).unwrap();
+    let lacks = |root: &Path| {
+        let done = scaffold(root, SHOP, &seed());
+        let kept = done.into_iter().find_map(|done| match done {
+            Scaffolded::Kept { path, notes } if path.ends_with("Cargo.toml") => Some(notes),
+            _ => None,
+        });
+        kept.expect("it is the author's").lacks
+    };
+    let told = lacks(&root);
+    let names: Vec<&str> = (told.iter())
+        .map(|line| line.split(" = ").next().unwrap())
+        .collect();
+    let expected = [
+        "[dependencies]",
+        "angzarr-app",
+        "angzarr-proto",
+        "prost-types",
+        "tracing-subscriber",
+        "[dev-dependencies]",
+        "angzarr-embedded",
+        "[build-dependencies]",
+        "angzarr-build",
+    ];
+    assert_eq!(names, expected, "{told:?}");
+    assert!(told[6].contains("test-support"), "{told:?}");
+    assert_eq!(read(&root, "Cargo.toml"), mine);
+    assert_eq!(lacks(&root), Vec::<String>::new());
 }
 
 /// Why: whose domain layer an application uses is said in its manifest, whether it has

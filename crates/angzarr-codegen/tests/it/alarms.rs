@@ -30,7 +30,6 @@ fn seed() -> AppSeed {
         in_memory: false,
         angzarr_build: None,
         domain: None,
-        in_workspace: false,
     }
 }
 
@@ -79,7 +78,7 @@ fn the_first_implementation_of_one_imports_the_applications_own_layer() {
 /// learns of alarms is what he forgot.
 #[test]
 fn an_application_with_such_a_policy_takes_the_scheduler() {
-    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed(), None, None).unwrap();
+    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed(), None, None, false).unwrap();
     let main = source(&files, "src/main.rs");
     assert!(
         main.contains("        .with_package(angzarr_scheduler::package)\n"),
@@ -90,6 +89,8 @@ fn an_application_with_such_a_policy_takes_the_scheduler() {
         main.contains("offer: default_offer::DefaultOffer::default(),"),
         "{main}"
     );
+    let warned = "such as that an\n/// alarm went off";
+    assert!(main.contains(warned), "{main}");
     let manifest = source(&files, "Cargo.toml");
     assert!(manifest.contains("\nangzarr-scheduler = {"), "{manifest}");
     // The time in its messages, which the generated code names as prost's.
@@ -97,10 +98,19 @@ fn an_application_with_such_a_policy_takes_the_scheduler() {
 
     // Of an application that sets none, neither.
     let wallet = "buyin/v1/wallet.proto";
-    let files = app(&descriptors(&[wallet]), &[wallet], &seed(), None, None).unwrap();
+    let files = app(
+        &descriptors(&[wallet]),
+        &[wallet],
+        &seed(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     for path in ["src/main.rs", "Cargo.toml"] {
         let written = source(&files, path);
         assert!(!written.contains("scheduler"), "{written}");
+        assert!(!written.contains("alarm"), "{written}");
         assert!(!written.contains("prost-types"), "{written}");
     }
 }
@@ -117,7 +127,7 @@ fn the_main_with_alarms_is_code_this_workspace_compiles() {
         name: "angzarr-build-alarms-app".to_string(),
         ..seed()
     };
-    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed, None, None).unwrap();
+    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed, None, None, false).unwrap();
     let main = source(&files, "src/main.rs");
     let compiled = include_str!("../../../angzarr-build-alarms-app/src/main.rs");
     assert_eq!(of(main), of(compiled));
