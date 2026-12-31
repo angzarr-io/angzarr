@@ -96,7 +96,10 @@ impl From<angzarr_coordinator_base::UpcastError> for UpcastError {
     fn from(error: angzarr_coordinator_base::UpcastError) -> UpcastError {
         use angzarr_coordinator_base::{RuleProblem, UpcastError as Asked};
         let (at, error) = match error {
-            Asked::Unavailable { cause } => (None, UpcastError::Unavailable { cause }),
+            Asked::Unavailable { cause } => {
+                let handler = None;
+                (None, UpcastError::Unavailable { handler, cause })
+            }
             Asked::Failed { at, source, error } => {
                 let error = Report::of(&KernelError::Router(error));
                 (at, UpcastError::Rule { source, error })

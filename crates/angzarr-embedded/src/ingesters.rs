@@ -17,6 +17,7 @@ use angzarr_ports::buffer::{fact_page, feed_line, target_line, Buffer, Ids};
 use angzarr_ports::buffer::{Line, Place, TakeIn, TakenIn};
 use angzarr_ports::{Store, StoreError, StreamRef, Timestamp, Touched};
 use angzarr_proto::ids::UuidError;
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{fact_page::Provenance, reason_args as args, EventMeta, EventPage};
 use angzarr_proto::v1::{AngzarrReason, Cover, DeliveryOutcome, ReferenceBook};
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
@@ -224,7 +225,7 @@ impl<S: Store + Buffer + 'static> TakesIn<S> {
     fn untaken(&self, lines: &[Lined], error: StoreError) -> CodedError {
         let none = Cover::default();
         let of = lines.first().map_or(&none, |line| &line.cover);
-        coded(&on_write(&self.name, of, error))
+        coded(&on_write(Logic::Component(&self.name), of, error))
     }
 
     /// Another copy was first at `request`'s feed, which `stands` there.

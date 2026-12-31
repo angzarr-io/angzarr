@@ -1639,9 +1639,7 @@ impl Supervisor {
         if !child.serving() {
             upcaster.stays_away(&not_alive(&self.aggregate, &self.supervision));
         } else if undescribed {
-            upcaster.stays_away(&angzarr_embedded::UpcasterUndescribed {
-                component: self.aggregate.clone(),
-            });
+            upcaster.stays_away(&upcaster.undescribed());
         }
     }
 

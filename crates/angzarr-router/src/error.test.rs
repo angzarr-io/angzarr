@@ -620,7 +620,7 @@ fn a_handler_that_ran_never_answers_that_it_was_away() {
         (AngzarrReason::ComponentStopped, "component"),
         (AngzarrReason::StoreUnavailable, "cause"),
         (AngzarrReason::StoreLost, "cause"),
-        (AngzarrReason::UpcasterUnavailable, "component"),
+        (AngzarrReason::UpcasterUnavailable, "aggregate"),
     ] {
         let told = CodedError::spec(reason, [arg(name, "x")]);
         assert_eq!(told.code, Code::Unavailable);

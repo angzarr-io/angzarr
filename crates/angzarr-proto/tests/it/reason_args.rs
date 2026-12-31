@@ -53,7 +53,7 @@ fn a_keys_args_are_its_options() {
     assert_eq!(AngzarrReason::NoComponentsRegistered.args(), &[] as &[&str]);
     assert_eq!(
         AngzarrReason::ProgramVersionMismatch.args(),
-        &["stream", "component", "registered", "reported"]
+        &["stream", "aggregate", "registered", "reported"]
     );
     // Decision 14.124: a refusal is an OK answer, so the only refusal key
     // is the bug of one its command does not declare.
@@ -66,15 +66,16 @@ fn a_keys_args_are_its_options() {
         AngzarrReason::ExpectedSequenceMismatch.args(),
         &[reason_args::EXPECTED, reason_args::ACTUAL]
     );
-    // Decision 14.156: a busy or stopped component names it, and a passed
-    // deadline names the instant it fell, whichever runtime answers.
+    // Decision 14.156: a busy or stopped component names it, an aggregate by
+    // its streams, and a passed deadline names the instant it fell, whichever
+    // runtime answers.
     assert_eq!(
         AngzarrReason::ComponentBusy.args(),
-        &[reason_args::COMPONENT]
+        &[reason_args::AGGREGATE, reason_args::COMPONENT]
     );
     assert_eq!(
         AngzarrReason::ComponentStopped.args(),
-        &[reason_args::COMPONENT]
+        &[reason_args::AGGREGATE, reason_args::COMPONENT]
     );
     assert_eq!(
         AngzarrReason::DeadlinePassed.args(),

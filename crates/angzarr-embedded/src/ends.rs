@@ -10,6 +10,7 @@
 //! No snapshot covers an end: the write that records one carries none. So
 //! whoever reads a stream from a snapshot on is handed its end.
 
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{event_page, meta_event, MetaEvent, StreamEnded};
 use angzarr_proto_transport_distributed::v1::{
     end_stream_response::Outcome, EndStreamRequest, EndStreamResponse, Ended as StreamIsEnded,
@@ -169,7 +170,13 @@ impl Kernel {
                 Err(refused) if matches!(refused.first(), StoreError::Conflict { .. }) => {
                     self.overtaken(stream, &refused, &mut tries).await?;
                 }
-                Err(failed) => return Err(on_write(&stream.aggregate, stream, failed)),
+                Err(failed) => {
+                    return Err(on_write(
+                        Logic::Aggregate(&stream.aggregate),
+                        stream,
+                        failed,
+                    ))
+                }
             }
         }
     }

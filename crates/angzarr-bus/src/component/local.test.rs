@@ -76,10 +76,8 @@ fn a_full_inbox_answers_component_busy_at_once_and_never_blocks() {
 /// reasons.proto (decision 14.60).
 #[test]
 fn the_component_busy_key_is_the_specs_and_names_the_component() {
-    assert_eq!(
-        angzarr_proto::reason_key_args("ANGZARR_REASON_COMPONENT_BUSY"),
-        Some(&["component"][..])
-    );
+    let declared = angzarr_proto::reason_key_args("ANGZARR_REASON_COMPONENT_BUSY");
+    assert!(declared.expect("a spec key").contains(&"component"));
 }
 
 /// Why: a request's answer is its own (a one-shot reply per call): two

@@ -91,6 +91,7 @@ use angzarr_embedded::{
     TimeLimit, Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
     CatchUpOutcome, DeleteStreamResponse, DiscardDeadLetterRequest, EndStreamRequest,
@@ -559,17 +560,16 @@ impl<R: Stores> App<R> {
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
         let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
-        let component = self.registry().catalog().component_name(aggregate);
-        let component = component.unwrap_or_else(|| aggregate.to_string());
-        let passed = self.passed_to(key, (component, cover), call, (refused, stored));
+        let to = (Logic::Aggregate(aggregate), cover);
+        let passed = self.passed_to(key, to, call, (refused, stored));
         passed.await
     }
 
-    /// [`App::passed`], to the component of this name, of the stream if it is of one.
+    /// [`App::passed`], to `whose` logic, of the stream if it is of one.
     pub(crate) async fn passed_to<T, E, F>(
         &self,
         key: &R::Key,
-        (component, cover): (String, Option<&Cover>),
+        (whose, cover): (Logic<'_>, Option<&Cover>),
         call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
         (refused, stored): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
     ) -> Result<T, E>
@@ -578,7 +578,7 @@ impl<R: Stores> App<R> {
         E: Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
-        let place = self.door.enter(component).map_err(refused)?;
+        let place = self.door.enter(whose).map_err(refused)?;
         let open = match self.open_in(key).await {
             Ok(open) => open,
             Err(_) if self.door.is_cut() => {

@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use angzarr_ports::trace::brought;
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{reason_args, AngzarrReason, CommandBook, Cover, ReferenceBook};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto::v1::{AngzarrReason, CommandBook, Cover, ReferenceBook};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::{call, from_status, to_status};
 use angzarr_proto_transport_distributed::v1::{
@@ -321,8 +322,9 @@ impl CommandReceiver {
         let stream = message.subject.rsplit_once('.');
         let stream = stream.and_then(|(stream, _)| subject::stream(&self.prefix, stream));
         let aggregate = stream.unwrap_or_default().aggregate;
-        let component = (reason_args::COMPONENT.to_string(), aggregate);
-        let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [component]);
+        let (arg, name) = Logic::Aggregate(&aggregate).arg();
+        let whose = (arg.to_string(), name.to_string());
+        let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [whose]);
         self.fail(&message, &to_status(&stopped)).await;
     }
 }

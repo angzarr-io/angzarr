@@ -120,12 +120,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the second caller is answered UNAVAILABLE with reason (\w+) and arg component "([\w-]+)"$"#,
+        r#"^the second caller is answered UNAVAILABLE with reason (\w+) and arg aggregate "([\w-]+)"$"#,
         |w, c| {
             let second = w.answer();
             assert_eq!(second.status(), Some(status("UNAVAILABLE")), "{second:?}");
             assert_eq!(second.reason(), Some(c.text(0)));
-            assert_eq!(second.arg("component"), Some(c.text(1)));
+            assert_eq!(second.arg("aggregate"), Some(c.text(1)));
             done()
         },
     ),
@@ -259,7 +259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
             assert_eq!(answer.reason(), Some(c.text(1)));
             if !c.text(2).is_empty() {
-                assert_eq!(answer.arg("component"), Some(c.text(2)), "{answer:?}");
+                assert_eq!(answer.arg("aggregate"), Some(c.text(2)), "{answer:?}");
             }
             let asked = w.said.asked;
             assert_eq!(w.business("order").delivered().len(), asked);

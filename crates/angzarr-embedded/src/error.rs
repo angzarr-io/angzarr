@@ -22,7 +22,7 @@ use std::fmt;
 
 use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
-use angzarr_proto::unreachable;
+use angzarr_proto::unreachable::{self, Logic};
 use angzarr_proto::v1::reason_args::CAUSE;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::v1::{Cover, Uuid};
@@ -72,7 +72,7 @@ pub enum KernelError {
     /// at (`HandleResponse.program_version`, C-0558): a handler bug, refused
     /// with nothing persisted.
     /// angzarr's INTERNAL, `ANGZARR_REASON_PROGRAM_VERSION_MISMATCH`
-    /// (decision 14.56), its `component` the stream's aggregate, with
+    /// (decision 14.56), its `aggregate` the stream's, with
     /// `registered` and `reported`.
     ProgramVersionMismatch {
         stream: Box<Cover>,
@@ -83,8 +83,7 @@ pub enum KernelError {
     /// `state_type`, not `registered`, the state type its aggregate is
     /// registered with (C-0818; decision 14.102): a handler bug, refused
     /// with nothing persisted. angzarr's INTERNAL,
-    /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `component` the stream's
-    /// aggregate.
+    /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `aggregate` the stream's.
     StateTypeMismatch {
         stream: Box<Cover>,
         registered: String,
@@ -234,8 +233,12 @@ pub enum UpcastError {
     /// The upcaster sidecar could not be reached, or answered under a
     /// retryable status (decision 14.39): what needs upcasting waits, and
     /// a caller is answered UNAVAILABLE, to retry. `cause` is why, as the
-    /// sidecar's port reported it.
-    Unavailable { cause: Report },
+    /// sidecar's port reported it. `handler` is the event handler whose own
+    /// upcaster it is; `None`: it is the aggregate's.
+    Unavailable {
+        handler: Option<String>,
+        cause: Report,
+    },
     /// The upcaster answered keys that are not exactly the payloads asked:
     /// for a stream's pages, each page's sequence once; for a lone payload,
     /// one payload keyed `NoSequence` (docs/design/upcasting.md §5 and §6:
@@ -261,10 +264,15 @@ pub enum UpcastError {
 /// longer: it counts as unreachable until it is described (decision
 /// 14.155), the cause of [`UpcastError::Unavailable`].
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UpcasterUndescribed {
-    /// Whose payloads it upcasts: an aggregate, or an event handler by its name.
-    pub component: String,
+pub enum UpcasterUndescribed {
+    /// The aggregate's of this name.
+    Aggregates(String),
+    /// The own one of the event handler of this name.
+    Handlers(String),
 }
+
+const UPCASTER_UNDESCRIBED: &str = code!("upcaster-undescribed");
+const HANDLERS_UPCASTER_UNDESCRIBED: &str = code!("handlers-upcaster-undescribed");
 
 impl fmt::Display for UpcasterUndescribed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -276,11 +284,19 @@ impl std::error::Error for UpcasterUndescribed {}
 
 impl Diagnostic for UpcasterUndescribed {
     fn code(&self) -> &str {
-        code!("upcaster-undescribed")
+        match self {
+            UpcasterUndescribed::Aggregates(_) => UPCASTER_UNDESCRIBED,
+            UpcasterUndescribed::Handlers(_) => HANDLERS_UPCASTER_UNDESCRIBED,
+        }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        vec![("component", self.component.as_str().into())]
+        let whose = match self {
+            UpcasterUndescribed::Aggregates(name) => Logic::Aggregate(name),
+            UpcasterUndescribed::Handlers(name) => Logic::Component(name),
+        };
+        let (arg, name) = whose.arg();
+        vec![(arg, name.into())]
     }
 }
 
@@ -314,19 +330,33 @@ impl<R> Failure<R> {
 }
 
 impl UpcastError {
+    /// This failure, of the upcaster that the event handler `handler` has of its own.
+    pub(crate) fn of_handler(self, handler: &str) -> UpcastError {
+        match self {
+            UpcastError::Unavailable { cause, .. } => UpcastError::Unavailable {
+                handler: Some(handler.to_string()),
+                cause,
+            },
+            error => error,
+        }
+    }
+
     /// This failure for `aggregate`, as a coordinator answers it: an
     /// upcaster that cannot be reached
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component`, and its failure
-    /// as `cause` and `cause.<arg>`), any other the upcaster's bug, INTERNAL
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate`, or `component` for an
+    /// event handler's own; and its failure as `cause` and `cause.<arg>`), any other the upcaster's bug, INTERNAL
     /// under its own code.
     pub fn coded(&self, aggregate: &str) -> angzarr_router::error::CodedError {
-        use angzarr_proto::v1::{reason_args, AngzarrReason};
+        use angzarr_proto::v1::AngzarrReason;
         match self {
-            UpcastError::Unavailable { .. } => super::route::spec_coded(
-                AngzarrReason::UpcasterUnavailable,
-                std::iter::once((reason_args::COMPONENT.to_string(), aggregate.to_string()))
-                    .chain(flat_args(self)),
-            ),
+            UpcastError::Unavailable { handler, .. } => {
+                let whose =
+                    (handler.as_deref()).map_or(Logic::Aggregate(aggregate), Logic::Component);
+                super::route::spec_coded(
+                    AngzarrReason::UpcasterUnavailable,
+                    std::iter::once(named(whose)).chain(flat_args(self)),
+                )
+            }
             bug => angzarr_router::error::CodedError::from_diagnostic(
                 angzarr_router::error::Code::Internal,
                 &bug.to_wire(),
@@ -345,7 +375,7 @@ impl KernelError {
     /// UNAVAILABLE (decision 14.49). A store's error is answered as every
     /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
     /// table), and an upcaster sidecar that could not be reached is
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component` and `cause`),
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` or `component`, and `cause`),
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
     pub fn as_coded(&self) -> Option<angzarr_router::error::CodedError> {
@@ -565,7 +595,7 @@ impl KernelError {
                 registered,
                 reported,
             } => vec![
-                (args::COMPONENT, s.aggregate.as_str().into()),
+                (args::AGGREGATE, s.aggregate.as_str().into()),
                 (args::REGISTERED, registered.as_str().into()),
                 (args::REPORTED, reported.as_str().into()),
             ],
@@ -574,7 +604,7 @@ impl KernelError {
                 registered,
                 state_type,
             } => vec![
-                (args::COMPONENT, s.aggregate.as_str().into()),
+                (args::AGGREGATE, s.aggregate.as_str().into()),
                 (args::REGISTERED, registered.as_str().into()),
                 (args::STATE_TYPE, state_type.as_str().into()),
             ],
@@ -655,7 +685,7 @@ pub(crate) fn crashed(error: &KernelError) -> bool {
     match error {
         KernelError::Router(coded) if coded.is_crash() => true,
         KernelError::Upcast {
-            error: UpcastError::Unavailable { cause },
+            error: UpcastError::Unavailable { cause, .. },
             ..
         } if cause_of(cause).as_deref() == Some(HandlerPanicked.as_str_name()) => true,
         error => unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF),
@@ -715,9 +745,13 @@ pub(crate) fn logic_away(error: &KernelError) -> bool {
     match error {
         KernelError::Router(coded) if coded.key == unread => true,
         KernelError::Upcast {
-            error: UpcastError::Unavailable { cause },
+            error: UpcastError::Unavailable { cause, .. },
             ..
-        } if [unread, code!("upcaster-undescribed")].contains(&cause.code()) => true,
+        } if [unread, UPCASTER_UNDESCRIBED, HANDLERS_UPCASTER_UNDESCRIBED]
+            .contains(&cause.code()) =>
+        {
+            true
+        }
         error => unanswered(error).is_some_and(|cause| unreachable::is_away(&cause)),
     }
 }
@@ -750,7 +784,7 @@ pub(crate) fn unanswered(error: &KernelError) -> Option<String> {
         KernelError::HandlerUnavailable { cause, .. } => Some(cause.clone()),
         KernelError::Router(coded) if coded.key == key => coded.args.get(CAUSE).cloned(),
         KernelError::Upcast {
-            error: UpcastError::Unavailable { cause },
+            error: UpcastError::Unavailable { cause, .. },
             ..
         } if cause.code() == key => cause_of(cause),
         _ => None,
@@ -767,7 +801,7 @@ pub(crate) fn told_as(error: &KernelError) -> String {
         KernelError::Store(error) => error.cause_code().to_string(),
         KernelError::HandlerUnavailable { cause, .. } if is_code(cause) => cause.clone(),
         KernelError::Upcast {
-            error: UpcastError::Unavailable { cause },
+            error: UpcastError::Unavailable { cause, .. },
             ..
         } => (cause_of(cause).filter(|cause| is_code(cause)))
             .unwrap_or_else(|| cause.code().to_string()),
@@ -955,7 +989,7 @@ impl Diagnostic for UpcastError {
                 ("source", source.as_str().into()),
                 ("error", Arg::nested(error)),
             ],
-            UpcastError::Unavailable { cause } => vec![("cause", Arg::nested(cause))],
+            UpcastError::Unavailable { cause, .. } => vec![("cause", Arg::nested(cause))],
             UpcastError::AnswerKeys => Vec::new(),
             UpcastError::OfEvent { sequence, error } => {
                 let sequence = ("sequence", (*sequence).into());
@@ -998,18 +1032,21 @@ pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
     angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
 }
 
-/// `error`, `component`'s write to `stream` refused with it: a write larger
-/// than the store takes is the component's bug, INTERNAL
+/// `whose` name, under the argument that a reason has for it.
+fn named(whose: Logic<'_>) -> (String, String) {
+    let (arg, name) = whose.arg();
+    (arg.to_string(), name.to_string())
+}
+
+/// `error`, a write to `stream` of what `whose` logic gave, refused with it: a write
+/// larger than the store takes is that logic's bug, INTERNAL
 /// `ANGZARR_REASON_WRITE_TOO_LARGE`, never the store's (decision 14.189).
-pub(crate) fn on_write(component: &str, stream: &Cover, error: StoreError) -> KernelError {
+pub(crate) fn on_write(whose: Logic<'_>, stream: &Cover, error: StoreError) -> KernelError {
     use angzarr_proto::v1::{reason_args as args, AngzarrReason};
     if !matches!(error.first(), StoreError::TooLarge { .. }) {
         return KernelError::Store(error);
     }
-    let named = [
-        (args::COMPONENT.to_string(), component.to_string()),
-        (args::STREAM.to_string(), cover_text(stream)),
-    ];
+    let named = [named(whose), (args::STREAM.to_string(), cover_text(stream))];
     KernelError::Router(super::route::spec_coded(
         AngzarrReason::WriteTooLarge,
         named.into_iter().chain(flat_args(error.first())),

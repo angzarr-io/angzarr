@@ -18,6 +18,7 @@ use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
 use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StoreError, StreamRef};
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{Arg, Cause, SignedDuration};
+use angzarr_proto::unreachable::Logic;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 
@@ -154,23 +155,23 @@ where
     tokio::spawn(async move { app.handle(book).await })
 }
 
-/// The reason that `answered` failed for, which may pass, and the component it
-/// names.
+/// The reason that `answered` failed for, which may pass, and the aggregate it
+/// names, by its streams.
 pub(crate) fn turned_away<T>(
     answered: Result<T, Failure<std::convert::Infallible>>,
 ) -> (String, String) {
     match answered {
         Err(Failure::Kernel(KernelError::Router(refused))) => {
             assert_eq!(refused.code, Code::Unavailable);
-            (refused.key.clone(), refused.args["component"].clone())
+            (refused.key.clone(), refused.args["aggregate"].clone())
         }
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("accepted"),
     }
 }
 
-pub(crate) fn turned(reason: &str, component: &str) -> (String, String) {
-    (reason.to_string(), component.to_string())
+pub(crate) fn turned(reason: &str, aggregate: &str) -> (String, String) {
+    (reason.to_string(), aggregate.to_string())
 }
 
 pub(crate) fn applied(answered: Answered) {
@@ -458,7 +459,7 @@ async fn a_stop_cuts_off_a_write_that_does_not_end() {
     assert_eq!(soon(stop).await.stores, Ok(()));
     match soon(call).await.expect("answered") {
         Err(Failure::Kernel(KernelError::Store(unsure))) => {
-            let named = [("component", Arg::Str("order".to_string()))];
+            let named = [("aggregate", Arg::Str("order".to_string()))];
             let stopped = StoreError::transient(Cause::new(STOPPED, named));
             assert_eq!(unsure, stopped);
         }
@@ -578,7 +579,7 @@ fn a_store_as_a_call_has_it_says_whether_other_copies_use_it() {
         let door = crate::door::Door::new(std::num::NonZeroUsize::MIN);
         let at_door = crate::door::AtDoor {
             store: Arc::new(angzarr_embedded::Observed::new(store, Default::default())),
-            place: door.enter("order".to_string()).expect("room"),
+            place: door.enter(Logic::Aggregate("order")).expect("room"),
         };
         assert_eq!(at_door.is_shared(), shared);
     }

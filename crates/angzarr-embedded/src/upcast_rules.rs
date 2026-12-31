@@ -135,10 +135,12 @@ pub(crate) enum Held {
 }
 
 /// A sidecar's description, as the kernel holds it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Sidecar {
     /// The configured name its coordinator knows it by.
     pub(crate) name: String,
+    /// Why it cannot be asked before its first description: this names whose it is.
+    pub(crate) undescribed: UpcasterUndescribed,
     /// Its last answer to `Describe`; `None` before one, and once its
     /// connection went down.
     pub(crate) descriptor: Option<ComponentDescriptor>,
@@ -188,13 +190,25 @@ impl Reports {
 const UPCASTER_UNAVAILABLE: RuntimeCondition = RuntimeCondition::UpcasterUnavailable;
 
 impl Sidecar {
+    /// The one configured as `name`, not described yet.
+    pub(crate) fn new(name: &str, undescribed: UpcasterUndescribed) -> Sidecar {
+        Sidecar {
+            name: name.to_string(),
+            undescribed,
+            descriptor: None,
+            routes: None,
+            last: None,
+            refusal: None,
+            reports: None,
+            alerted: false,
+        }
+    }
+
     /// Why it cannot be asked: its description refused, or none held.
-    fn cause(&self, of: &str) -> Report {
+    fn cause(&self) -> Report {
         match &self.refusal {
             Some(refusal) => Report::of(refusal),
-            None => Report::of(&UpcasterUndescribed {
-                component: of.to_string(),
-            }),
+            None => Report::of(&self.undescribed),
         }
     }
 }
@@ -215,9 +229,9 @@ pub enum UpcasterReadiness {
 }
 
 impl Held {
-    /// The rules to route the payloads of `of` by; while a sidecar holds
+    /// The rules to route its payloads by; while a sidecar holds
     /// no checked description, [`UpcastError::Unavailable`], to retry.
-    pub(crate) fn routes(&self, of: &str) -> Result<Arc<Routes>, UpcastError> {
+    pub(crate) fn routes(&self) -> Result<Arc<Routes>, UpcastError> {
         let sidecar = match self {
             Held::InProcess(routes) => return Ok(Arc::clone(routes)),
             Held::Sidecar(sidecar) => sidecar,
@@ -228,7 +242,8 @@ impl Held {
                 ..
             } => Ok(Arc::clone(routes)),
             sidecar => Err(UpcastError::Unavailable {
-                cause: sidecar.cause(of),
+                handler: None,
+                cause: sidecar.cause(),
             }),
         }
     }
@@ -252,7 +267,7 @@ impl Held {
             sidecar.alerted = false;
         }
         if let Some(reports) = &sidecar.reports {
-            let why = (!ready).then(|| sidecar.cause(of).to_wire());
+            let why = (!ready).then(|| sidecar.cause().to_wire());
             reports.report(of, why);
         }
     }
@@ -358,6 +373,7 @@ pub(crate) fn write(held: &Shared) -> RwLockWriteGuard<'_, Option<Held>> {
 #[derive(Clone)]
 pub struct UpcasterDescription {
     pub(crate) of: String,
+    pub(crate) undescribed: UpcasterUndescribed,
     pub(crate) listed: super::catalog::ListedShared,
 }
 
@@ -384,6 +400,11 @@ impl UpcasterDescription {
     /// described again ([`UpcasterDescription::replace`]).
     pub fn withdraw(&self) {
         self.listed.withdraw_sidecar(&self.of);
+    }
+
+    /// What says of it that it is not described yet.
+    pub fn undescribed(&self) -> UpcasterUndescribed {
+        self.undescribed.clone()
     }
 
     /// Told by its coordinator that it stays away, for `why`: an alert, once for one

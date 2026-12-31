@@ -739,7 +739,7 @@ async fn a_stop_ends_every_subscription_and_tells_why() {
         let told = ended_with(books).await;
         assert_eq!(told.code(), Code::Unavailable);
         assert_eq!(reason(&told), "ANGZARR_REASON_COMPONENT_STOPPED");
-        assert_eq!(from_status(&told).args["component"], AGGREGATE);
+        assert_eq!(from_status(&told).args["aggregate"], AGGREGATE);
     }
     let stopped = tokio::time::timeout(PATIENCE, stopping).await;
     let stopped = stopped.expect("the stop waits for no subscriber that reads");

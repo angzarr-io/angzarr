@@ -7,6 +7,7 @@ use angzarr_coordinator::angzarr_coordinator_base::Refusal as _;
 use angzarr_embedded::angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::{DiagnosticToWire as _, Misconfigured, StoreError};
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto_transport_distributed::v1::{
     IngestRequest, IngestResponse, IngestService, PositionRequest, PositionResponse,
 };
@@ -82,7 +83,7 @@ where
             std::convert::identity as fn(CodedError) -> _,
             |error: StoreError| error.coded(),
         );
-        let to = (self.name.clone(), None);
+        let to = (Logic::Component(&self.name), None);
         let passed = self.app.passed_to(&self.key, to, call, refusals);
         by(self.app.time(), deadline, passed).await
     }

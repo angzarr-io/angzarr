@@ -837,7 +837,7 @@ async fn a_stop_answers_what_is_under_way_and_takes_no_more() {
     let error = soon(late).await.unwrap_err();
     assert_eq!(error.code, Code::Unavailable);
     assert_eq!(error.key, "ANGZARR_REASON_COMPONENT_STOPPED");
-    assert_eq!(arg(&error, "component"), DESK);
+    assert_eq!(arg(&error, "aggregate"), DESK);
     let later = handled(&sender, &books[1]).await.unwrap_err();
     assert_eq!(later.key, UNAVAILABLE);
     assert!(!serving.ended.is_finished(), "it has a call under way");
