@@ -312,7 +312,7 @@ pub(super) enum Fails {
 /// answer.
 pub(super) fn unanswered(component: &str, cause: &str) -> CodedError {
     use crate::v1::{reason_args as args, AngzarrReason};
-    let args = [(args::AGGREGATE, component), (args::CAUSE, cause)];
+    let args = [(args::COMPONENT, component), (args::CAUSE, cause)];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }

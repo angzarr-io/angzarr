@@ -18,7 +18,7 @@ use crate::by_hand::{now, Hold, Host};
 use crate::toys::prelude::*;
 use crate::toys::{accepted, at, cover, nth, registry, Account, AccountCmd};
 use crate::traced::Traced;
-use crate::v1::Cover;
+use crate::v1::{AngzarrReason, Cover};
 use crate::{Failure, Kernel, KernelError, Payload as _, Registry, Settings};
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -47,8 +47,85 @@ async fn asked(
 #[track_caller]
 fn unavailable(error: &CodedError, component: &str, cause: &str) {
     assert_eq!(error.key, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    assert_eq!(error.args["aggregate"], component);
+    assert_eq!(error.args["component"], component);
     assert_eq!(error.args["cause"], cause, "which of the three it is");
+}
+
+/// Why (reason-keys.md section 10.8): whoever reads the error knows an aggregate by the
+/// name of its streams, which its component's name need not be, and an event handler by
+/// its own. One argument for both would hold now the one and now the other.
+#[tokio::test]
+async fn logic_that_hangs_is_named_as_an_aggregate_or_as_a_handler() {
+    let stream = cover("account", 1);
+    for (named, not) in [
+        (("aggregate", "account"), "component"),
+        (("component", "teller"), "aggregate"),
+    ] {
+        let (host, hold) = (Host::default(), Arc::new(Hold::default()));
+        let kernel = kernel(&host);
+        hold.hang([&stream]);
+        let ask = || {
+            let (hold, about) = (Arc::clone(&hold), stream.clone());
+            let call = move || async move {
+                hold.enter(&about);
+                Ok(())
+            };
+            let watch = match not {
+                "component" => kernel.watch_aggregate("teller"),
+                _ => kernel.watch("teller"),
+            };
+            watched(watch, &stream, call)
+        };
+        let mut first = pin!(ask());
+        assert!(now(first.as_mut()).await.is_none());
+        hold.asked(1).await;
+        host.time.pass(LIMIT);
+        for (asked, cause) in [(first.await, PAST_LIMIT), (ask().await, STILL_RUNNING)] {
+            let args = asked.expect_err("it hangs").args;
+            assert_eq!((named.0, &*args[named.0]), named);
+            assert_eq!((args.get(not), &*args["cause"]), (None, cause));
+        }
+        hold.let_go();
+        host.threads.ended();
+    }
+}
+
+/// Why (C-2104): a hang here is not tried again, for the next call would hang as well.
+/// Whether it is here, only the name says, and an aggregate's is not its component's:
+/// taken for that, the limits of the wrong component decide.
+#[test]
+fn a_hang_is_one_of_the_component_that_the_error_names() {
+    let host = Host::default();
+    let mut registry = Registry::new();
+    let mut descriptor = crate::toys::generated::<Account>();
+    descriptor.name = "teller".to_string();
+    let logic = Arc::clone(
+        crate::toys::registry()
+            .handler("account")
+            .expect("registered"),
+    );
+    let hold = Arc::default();
+    registry
+        .command_handler("account", Held { logic, hold }, descriptor)
+        .unwrap();
+    let settings = host.within(LIMIT, Settings::new(registry));
+    let kernel = Kernel::new(settings.component_without_limit("account"));
+    let told = |arg: &str, name: &str, cause: &str| {
+        let args = [(arg, name), ("cause", cause)];
+        let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+        KernelError::Router(CodedError::spec(AngzarrReason::HandlerUnavailable, args))
+    };
+    for (arg, name, cause, hangs) in [
+        ("component", "view", PAST_LIMIT, true),
+        ("component", "view", STILL_RUNNING, true),
+        ("component", "view", BROKEN_OFF, false),
+        ("component", "account", PAST_LIMIT, false),
+        ("aggregate", "account", PAST_LIMIT, true),
+        ("aggregate", "elsewhere", PAST_LIMIT, false),
+    ] {
+        let error = told(arg, name, cause);
+        assert_eq!(kernel.hangs(&error), hangs, "{arg} {name} {cause}");
+    }
 }
 
 /// Why (ruling 492; C-2306, no limit): a host that sets no limit pays for none:

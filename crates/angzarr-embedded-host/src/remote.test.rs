@@ -17,7 +17,8 @@ use crate::RemoteCoordinator;
 /// `status` as the generated client reads one from `component`'s child.
 fn answered(component: &str, status: &tonic::Status) -> CodedError {
     let path = "io.angzarr.component.v1.PolicyService/React";
-    angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { component, path }, status)
+    let of = Whose::Component(component);
+    angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { of, path }, status)
 }
 
 /// What tonic gives where nothing listens: a status that no server sent, whose
@@ -109,7 +110,7 @@ fn an_unavailable_status_is_retryable() {
     assert_eq!(
         coded.args,
         BTreeMap::from([
-            (args::AGGREGATE.to_string(), "player".to_string()),
+            (args::COMPONENT.to_string(), "player".to_string()),
             (
                 angzarr_proto::v1::reason_args::CAUSE.to_string(),
                 causes::TRANSPORT.to_string()
@@ -126,7 +127,7 @@ fn an_unavailable_status_is_retryable() {
 
 #[test]
 fn a_child_not_running_is_retryable() {
-    let coded = unavailable("player", causes::NOT_RUNNING);
+    let coded = unavailable(Whose::Component("player"), causes::NOT_RUNNING);
     assert_eq!(
         coded,
         CodedError {
@@ -135,7 +136,7 @@ fn a_child_not_running_is_retryable() {
                 .as_str_name()
                 .to_string(),
             args: BTreeMap::from([
-                (args::AGGREGATE.to_string(), "player".to_string()),
+                (args::COMPONENT.to_string(), "player".to_string()),
                 (
                     angzarr_proto::v1::reason_args::CAUSE.to_string(),
                     causes::NOT_RUNNING.to_string()
@@ -147,17 +148,72 @@ fn a_child_not_running_is_retryable() {
     assert!(is_retryable(&coded));
 }
 
+/// Why (reason-keys.md section 10.8): whoever reads the error knows an aggregate by the
+/// name of its streams, which its component's name need not be, and an event handler by
+/// its own. One argument for both would hold now the one and now the other.
+#[tokio::test]
+async fn logic_that_gave_no_answer_is_named_as_an_aggregate_or_as_a_handler() {
+    let component = || "task".to_string();
+    let owned = pb::AggregateDescriptor {
+        aggregate: "tasks".to_string(),
+        ..Default::default()
+    };
+    let descriptor = pb::ComponentDescriptor {
+        name: component(),
+        program_version: "1".to_string(),
+        kind: Some(pb::component_descriptor::Kind::Aggregate(owned)),
+    };
+    let away = Arc::new(Link::default());
+    away.withdraw(causes::NOT_RUNNING);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let nobody = Arc::new(Link::default());
+    nobody.publish(lazily(addr));
+    for (link, cause) in [(away, causes::NOT_RUNNING), (nobody, causes::TRANSPORT)] {
+        let link = || Arc::clone(&link);
+        let named = |error: Option<CodedError>| {
+            let args = error.expect("nobody is there").args;
+            assert_eq!(args[args::CAUSE], cause);
+            [args::AGGREGATE, args::COMPONENT].map(|name| args.get(name).cloned())
+        };
+        let tasks = RemoteCommandHandler::new(component(), descriptor.clone(), link(), timed(LONG));
+        let asked = tasks.handle(&Default::default(), Deadline::NONE).await;
+        assert_eq!(named(asked.err()), [Some("tasks".to_string()), None]);
+        let policy = RemotePolicyHandler::new(component(), Default::default(), link(), timed(LONG));
+        let asked = policy.react(&event_of("tasks"), Deadline::NONE).await;
+        assert_eq!(named(asked.err()), [None, Some(component())]);
+        // A sidecar is named by whom it upcasts for: its own name is in no message.
+        let served = "tasks".to_string();
+        let sidecar = RemoteUpcaster::new("old".to_string(), served, link(), timed(LONG));
+        let mut owns = Registry::new();
+        owns.command_handler("tasks", tasks, descriptor.clone())
+            .unwrap();
+        let call = cpb::UpcastCall {
+            payloads: vec![Default::default()],
+        };
+        let name = || Some("tasks".to_string());
+        for (registry, want) in [(owns, [name(), None]), (Registry::new(), [None, name()])] {
+            let asked = sidecar
+                .within(&registry)
+                .upcast(&call, Deadline::NONE)
+                .await;
+            assert_eq!(named(asked.err()), want);
+        }
+    }
+}
+
 /// An unreachable remote handler is answered under the spec's key
 /// (decision 14.49): ANGZARR_REASON_HANDLER_UNAVAILABLE, UNAVAILABLE, a
 /// retryable bug.
 #[test]
 fn unavailability_is_the_specs_key() {
     assert_eq!(
-        unavailable("player", causes::TIMEOUT).key,
+        unavailable(Whose::Component("player"), causes::TIMEOUT).key,
         "ANGZARR_REASON_HANDLER_UNAVAILABLE"
     );
     assert_eq!(
-        unavailable("player", causes::TIMEOUT).code,
+        unavailable(Whose::Component("player"), causes::TIMEOUT).code,
         rpc::Code::Unavailable
     );
 }
@@ -577,7 +633,10 @@ async fn a_child_past_the_call_timeout_is_unavailable() {
     let (toy, handler) = remote_toy(SHORT).await;
     for deadline in [Deadline::NONE, Deadline::within(LONG)] {
         let error = (handler.react(&event_of("stalls"), deadline).await).expect_err("never");
-        assert_eq!(error, unavailable("player", causes::TIMEOUT));
+        assert_eq!(
+            error,
+            unavailable(Whose::Component("player"), causes::TIMEOUT)
+        );
     }
     let given = [Deadline::NONE, Deadline::within(LONG)];
     assert_eq!(*toy.given.lock().unwrap(), given);
@@ -600,7 +659,10 @@ async fn a_calls_timeout_passes_on_the_hosts_time() {
         .await
         .expect("held on tokio's time")
         .expect_err("never");
-    assert_eq!(error, unavailable("player", causes::TIMEOUT));
+    assert_eq!(
+        error,
+        unavailable(Whose::Component("player"), causes::TIMEOUT)
+    );
     passes.await.unwrap();
 }
 

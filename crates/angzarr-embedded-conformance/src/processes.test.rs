@@ -28,7 +28,7 @@ use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
-use angzarr_proto_status::call::{unavailable, TRANSPORT};
+use angzarr_proto_status::call::{unavailable, Whose, TRANSPORT};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
@@ -218,7 +218,7 @@ impl Reached {
         match self.away.load(Ordering::SeqCst) {
             false => Ok(()),
             // As its client says where there is none.
-            true => Err(unavailable(&self.aggregate, TRANSPORT)),
+            true => Err(unavailable(Whose::Aggregate(&self.aggregate), TRANSPORT)),
         }
     }
 

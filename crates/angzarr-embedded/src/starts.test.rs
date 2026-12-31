@@ -238,7 +238,7 @@ fn descriptor(idempotent: bool) -> ComponentDescriptor {
 
 /// The error a program answers its caller with that gave no answer, for `cause`.
 fn unanswered(cause: &str) -> CodedError {
-    let args = [(args::AGGREGATE, BOOKER), (args::CAUSE, cause)];
+    let args = [(args::COMPONENT, BOOKER), (args::CAUSE, cause)];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }

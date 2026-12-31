@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use angzarr_embedded::Time;
 use angzarr_proto::v1 as pb;
-use angzarr_proto_status::call::unavailable;
+use angzarr_proto_status::call::{unavailable, Whose};
 use angzarr_router::cpb::{
     self, CommandHandlerService, PolicyService, ProjectorService, ReactorService, UpcasterService,
 };
@@ -33,8 +33,7 @@ use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 use tonic::transport::Channel;
 
-use angzarr_embedded::{Description, Misconfigured, UpcasterDescription};
-use angzarr_proto::v1::reason_args as args;
+use angzarr_embedded::{Description, Misconfigured, Registry, UpcasterDescription};
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
@@ -46,8 +45,7 @@ use angzarr_proto_component::v1::{
 };
 
 /// The values of a remote handler's `cause` when it gave no answer
-/// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `aggregate` names the
-/// component's).
+/// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`).
 pub use angzarr_proto::unreachable as causes;
 
 /// Whether a remote handler's error is worth retrying: the child was
@@ -169,6 +167,22 @@ impl Remote {
         self.link.registered().descriptor.clone()
     }
 
+    /// Whose logic the child runs, as its descriptor says.
+    fn whose(&self) -> Whose<'_> {
+        match self.aggregate() {
+            Some(aggregate) => Whose::Aggregate(aggregate),
+            None => Whose::Component(&self.name),
+        }
+    }
+
+    /// The aggregate that its component owns, if it is one's.
+    fn aggregate(&self) -> Option<&str> {
+        match &self.descriptor.kind {
+            Some(pb::component_descriptor::Kind::Aggregate(owned)) => Some(&owned.aggregate),
+            _ => None,
+        }
+    }
+
     /// `call` on the current child's channel, awaited on the caller's
     /// runtime until it answers or the call timeout passes on the host's
     /// time (retryable, [`causes::TIMEOUT`]). No thread is blocked: the
@@ -182,19 +196,19 @@ impl Remote {
     where
         Fut: std::future::Future<Output = Result<T, CodedError>>,
     {
-        let name = &self.name;
+        let whose = self.whose();
         let channel = self
             .link
             .channel
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let channel = channel.map_err(|cause| unavailable(name, cause))?;
-        let asked = call(name.clone(), channel, Arc::clone(&self.time));
+        let channel = channel.map_err(|cause| unavailable(whose, cause))?;
+        let asked = call(whose.name().to_string(), channel, Arc::clone(&self.time));
         tokio::select! {
             biased;
             answer = asked => answer,
-            () = self.time.sleep(self.call_timeout) => Err(unavailable(name, causes::TIMEOUT)),
+            () = self.time.sleep(self.call_timeout) => Err(unavailable(whose, causes::TIMEOUT)),
         }
     }
 }
@@ -232,10 +246,7 @@ impl RemoteCommandHandler {
 
     /// The aggregate that its component owns, as its first child described it.
     pub fn aggregate(&self) -> &str {
-        match &self.inner.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Aggregate(owned)) => &owned.aggregate,
-            _ => "",
-        }
+        self.inner.aggregate().unwrap_or_default()
     }
 
     /// The descriptor its current child answered `Describe` with (its
@@ -383,6 +394,8 @@ impl RemotePolicyHandler {
 pub struct RemoteUpcaster {
     inner: Arc<Remote>,
     upcasts: String,
+    /// Whether what it upcasts for is an aggregate, not an event handler.
+    is_aggregates: bool,
 }
 
 impl RemoteUpcaster {
@@ -401,6 +414,17 @@ impl RemoteUpcaster {
                 time,
             }),
             upcasts,
+            is_aggregates: true,
+        }
+    }
+
+    /// This one, for what `registry` has under the name that it upcasts for: an
+    /// aggregate or an event handler, which an error names each in its own way.
+    pub(crate) fn within(&self, registry: &Registry) -> Self {
+        let mut aggregates = registry.catalog().aggregates();
+        RemoteUpcaster {
+            is_aggregates: aggregates.any(|aggregate| aggregate == self.upcasts),
+            ..self.clone()
         }
     }
 
@@ -432,7 +456,7 @@ impl std::fmt::Debug for RemoteUpcaster {
 
 impl UpcasterService for RemoteUpcaster {
     /// `Upcast` on the child. A child that cannot be reached is
-    /// [`is_retryable`], naming the aggregate it upcasts.
+    /// [`is_retryable`], naming whom it upcasts for.
     fn upcast<'a>(
         &'a self,
         request: &'a cpb::UpcastCall,
@@ -446,17 +470,24 @@ impl UpcasterService for RemoteUpcaster {
                     client.upcast(request, deadline).await
                 })
                 .await
-                .map_err(|error| self.naming_its_aggregate(error))
+                .map_err(|error| self.naming_whom_it_serves(error))
         })
     }
 }
 
 impl RemoteUpcaster {
-    /// `error`, one of a child that cannot be reached naming the aggregate.
-    fn naming_its_aggregate(&self, mut error: CodedError) -> CodedError {
+    /// `error`, one of a child that cannot be reached naming whom it upcasts for in its
+    /// own name's place.
+    fn naming_whom_it_serves(&self, mut error: CodedError) -> CodedError {
         if is_retryable(&error) {
-            let aggregate = args::AGGREGATE.to_string();
-            error.args.insert(aggregate, self.upcasts.clone());
+            let served = match self.is_aggregates {
+                true => Whose::Aggregate(&self.upcasts),
+                false => Whose::Component(&self.upcasts),
+            };
+            let (own, _) = self.inner.whose().arg();
+            error.args.remove(own);
+            let (arg, name) = served.arg();
+            error.args.insert(arg.to_string(), name.to_string());
         }
         error
     }

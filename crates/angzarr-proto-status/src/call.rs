@@ -14,7 +14,7 @@
 //! ([`CodedError::received`]). Three answers are the client's own:
 //!
 //! - one whose service could not be reached is
-//!   `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the component, `cause`
+//!   `ANGZARR_REASON_HANDLER_UNAVAILABLE` for whose it is, `cause`
 //!   [`TRANSPORT`], the transport's own text verbatim as `ext_err_txt`;
 //! - one that had begun to be sent and ended with neither an answer nor the service's
 //!   status is the same under `cause` [`BROKEN_OFF`]: whether anything had been sent, this
@@ -75,6 +75,7 @@ use tonic::metadata::AsciiMetadataValue;
 use tonic::{ConnectError, Request, Response, Status, Streaming};
 
 pub use angzarr_ports::Time;
+pub use angzarr_proto::unreachable::Whose;
 
 use crate::{details_of, from_status, to_status, unreached};
 
@@ -115,9 +116,8 @@ const CLOSES_WITHIN: Duration = Duration::from_secs(1);
 /// Which call is asked, and of whom.
 #[derive(Clone, Copy, Debug)]
 pub struct Call<'a> {
-    /// The component's name, or its aggregate's: what an error that it
-    /// cannot be reached names.
-    pub component: &'a str,
+    /// Whose logic it is: what an error that it cannot be reached names.
+    pub of: Whose<'a>,
     /// The call's gRPC path (`package.Service/Method`).
     pub path: &'a str,
 }
@@ -326,7 +326,7 @@ async fn closed<T>(mut answers: Streaming<T>, call: Call<'_>, time: &dyn Time) {
 fn too_many(call: Call<'_>) {
     tracing::warn!(
         parent: None,
-        component = call.component,
+        component = call.of.name(),
         call = call.path,
         "the business logic answered with no event waiting for an answer: a bug of the logic's. \
          The answer is not used, and the call is closed",
@@ -747,7 +747,7 @@ pub fn failed(call: Call<'_>, status: &Status) -> CodedError {
 /// `status` where the service did not send it: `call` unanswered, for `cause`.
 fn not_reached(call: Call<'_>, status: &Status, cause: &str) -> Option<CodedError> {
     let text = unreached(status)?;
-    let mut error = unavailable(call.component, cause);
+    let mut error = unavailable(call.of, cause);
     (error.args).insert(reason_args::EXT_ERR_TXT.to_string(), text);
     Some(error)
 }
@@ -783,13 +783,10 @@ fn said(call: Call<'_>, status: &Status) -> CodedError {
     error.received()
 }
 
-/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for `component`, for `cause`.
-pub fn unavailable(component: &str, cause: &str) -> CodedError {
-    let arg = |name: &str, value: &str| (name.to_string(), value.to_string());
-    let args = [
-        arg(reason_args::AGGREGATE, component),
-        arg(reason_args::CAUSE, cause),
-    ];
+/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the logic of `of`, for `cause`.
+pub fn unavailable(of: Whose<'_>, cause: &str) -> CodedError {
+    let args = [of.arg(), (reason_args::CAUSE, cause)];
+    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }
 

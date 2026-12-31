@@ -411,6 +411,11 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
+    // Named as an event handler's: `KernelError::HandlerUnavailable` names an aggregate.
+    samples.push(Box::new(KernelError::Router(watched::late(
+        "view",
+        &sample_stream(),
+    ))));
     samples.push(Box::new(policy::OutputNoBody));
     samples.push(Box::new(policy::CompensationNoFactOf {
         aggregate: "account".to_string(),

@@ -171,7 +171,8 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
 
 /// A kernel error the spec keys is its key, verbatim, in process and on the
 /// wire alike, with exactly the args the key declares and the status its
-/// key travels with (decision 14.60); every other has no wire answer of the
+/// key travels with (decision 14.60). Of the two that name whose logic gave no answer
+/// (reason-keys.md section 10.8) it has `aggregate`, for it is an aggregate's; every other has no wire answer of the
 /// coordinator's, or answers under the coordinator's key for it.
 #[test]
 fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
@@ -185,13 +186,16 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
     for (error, status) in spec_keyed(stream) {
         let declared = angzarr_proto::reason_key_args(error.code())
             .unwrap_or_else(|| panic!("{} is no spec key", error.code()));
+        let is_an_aggregates = matches!(error, KernelError::HandlerUnavailable { .. });
+        let mut declared = declared.to_vec();
+        declared.retain(|arg| !(is_an_aggregates && *arg == "component"));
         let given: Vec<&str> = error.args().iter().map(|(n, _)| *n).collect();
         assert_eq!(given, declared, "{error:?}");
         let coded = error.as_coded().expect("a coordinator's answer");
         assert_eq!(coded.key, error.code());
         assert_eq!(coded.code, status, "{error:?}");
         let names: Vec<&str> = coded.args.keys().map(String::as_str).collect();
-        let mut sorted = declared.to_vec();
+        let mut sorted = declared;
         sorted.sort_unstable();
         assert_eq!(names, sorted, "{error:?}");
     }

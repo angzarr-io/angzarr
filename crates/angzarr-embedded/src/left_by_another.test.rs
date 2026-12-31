@@ -174,7 +174,7 @@ async fn a_suspended_handler_is_left_alone_and_goes_on_by_itself_once_it_is_resu
 
 /// The answer for a program that is not there.
 fn not_running() -> CodedError {
-    let args = [(args::AGGREGATE, PROJECTOR), (args::CAUSE, NOT_RUNNING)];
+    let args = [(args::COMPONENT, PROJECTOR), (args::CAUSE, NOT_RUNNING)];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }

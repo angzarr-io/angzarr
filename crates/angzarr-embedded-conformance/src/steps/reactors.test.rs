@@ -782,7 +782,7 @@ impl ReactorService for Instance {
                 midway.goes_on.notified().await;
             }
             if std::mem::take(&mut self.seen().breaks_off) {
-                let away = [("aggregate", "order"), ("cause", "broken-off")];
+                let away = [("component", "ShipmentBooker"), ("cause", "broken-off")];
                 let away = away.map(|(name, value)| (name.to_string(), value.to_string()));
                 return Err(CodedError::spec(AngzarrReason::HandlerUnavailable, away));
             }

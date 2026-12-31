@@ -79,6 +79,23 @@ const EACH: [(&str, &str); 2] = [
     ("io.angzarr.component.v1.ProjectorService", "Project"),
 ];
 
+/// The services that are asked of an aggregate, by the name of its streams; every other
+/// one is asked of a component, by its own name.
+const AGGREGATES: [&str; 4] = [
+    "io.angzarr.component.v1.CommandHandlerService",
+    "io.angzarr.transport.distributed.v1.CommandHandlerCoordinatorService",
+    "io.angzarr.transport.distributed.v1.EventQueryService",
+    "io.angzarr.transport.distributed.v1.StreamAdminService",
+];
+
+/// Whom `service` is asked of: the variant of `Whose`, and in words.
+fn whose(service: &Service) -> (&'static str, &'static str) {
+    match AGGREGATES.contains(&full_name(service).as_str()) {
+        true => ("Aggregate", "an aggregate"),
+        false => ("Component", "a component"),
+    }
+}
+
 /// Whether `method` is one of [`EACH`].
 fn is_each(service: &Service, method: &Method) -> bool {
     let full = full_name(service);
@@ -361,6 +378,7 @@ fn grpc_of(service: &Service) -> String {
         module(service, "server"),
     );
     let full = full_name(service);
+    let (_, asked_of) = whose(service);
     let (mut asks, mut answers) = (String::new(), String::new());
     for method in &service.methods {
         let (input, output) = (
@@ -385,22 +403,22 @@ pub mod {grpc} {{
     /// same one.
     #[derive(Clone)]
     pub struct Client<T> {{
-        component: String,
+        name: String,
         client: super::{client}::{name}Client<T>,
         time: ::std::sync::Arc<dyn call::Time>,
     }}
 
     impl<T> Client<T> {{
-        /// The service of `component` (what an error that it cannot be
-        /// reached names) that `client` reaches: the channel and what
+        /// The service of `name`, {asked_of} (what an error that it cannot
+        /// be reached names), that `client` reaches: the channel and what
         /// intercepts it are the caller's.
         pub fn new(
-            component: impl Into<String>,
+            name: impl Into<String>,
             client: super::{client}::{name}Client<T>,
             time: ::std::sync::Arc<dyn call::Time>,
         ) -> Self {{
             Client {{
-                component: component.into(),
+                name: name.into(),
                 client,
                 time,
             }}
@@ -437,6 +455,7 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
         from_inside(taken(service, method)),
         given(service, method, output),
     );
+    let (whose, _) = whose(service);
     let asked = match (method.client_streaming, gathered(service, method)) {
         _ if is_each(service, method) => format!(
             r#"let delivery = request.delivery.clone();
@@ -489,7 +508,7 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
             deadline: ::angzarr_proto::Deadline,
         ) -> ::angzarr_proto::BoxFuture<'a, Result<{gives}, ::angzarr_proto::CodedError>> {{
             let mut client = self.client.clone();
-            let to = call::Call {{ component: &self.component, path: {path} }};
+            let to = call::Call {{ of: call::Whose::{whose}(&self.name), path: {path} }};
             {asked}
         }}
 "#

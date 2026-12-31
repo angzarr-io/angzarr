@@ -763,8 +763,8 @@ fn register_sidecar(
     upcaster: &RemoteUpcaster,
 ) -> Result<(), Misconfigured> {
     let mut registered = upcaster.link().registered();
-    let description =
-        registry.upcast_sidecar(upcaster.upcasts(), upcaster.configured(), upcaster.clone())?;
+    let port = upcaster.within(registry);
+    let description = registry.upcast_sidecar(upcaster.upcasts(), upcaster.configured(), port)?;
     if registered.descriptor != pb::ComponentDescriptor::default() {
         // A refusal leaves the sidecar unreachable, and is logged.
         let _ = description.replace(registered.descriptor.clone());
@@ -1914,7 +1914,7 @@ pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostErro
         };
     }
     let call = angzarr_proto_status::call::Call {
-        component,
+        of: angzarr_proto_status::call::Whose::Component(component),
         path: component_service_calls::DESCRIBE,
     };
     let coded = angzarr_proto_status::call::failed(call, status);

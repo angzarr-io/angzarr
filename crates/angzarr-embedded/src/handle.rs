@@ -1057,7 +1057,9 @@ impl<'k> Run<'k> {
         let input = &contextual.command;
         let registry = self.kernel.registry();
         let component = registry.catalog().component_name(input.aggregate());
-        let watch = component.as_ref().and_then(|name| self.kernel.watch(name));
+        let watch = component
+            .as_ref()
+            .and_then(|name| self.kernel.watch_aggregate(name));
         self.kernel
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());

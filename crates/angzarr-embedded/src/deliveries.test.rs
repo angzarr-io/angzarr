@@ -220,7 +220,7 @@ async fn a_failure_leaves_those_before_it_handled_and_names_its_own_event() {
 #[tokio::test(start_paused = true)]
 async fn a_call_that_breaks_off_goes_on_after_the_last_event_handled() {
     let args = [
-        (args::AGGREGATE, PROJECTOR),
+        (args::COMPONENT, PROJECTOR),
         (args::CAUSE, unreachable::BROKEN_OFF),
     ];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));

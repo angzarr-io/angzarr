@@ -29,7 +29,7 @@ use crate::{OnRetryable, Payload as _, Settings};
 
 /// What the projector's caller is told where it gives no answer.
 fn unanswered(cause: &str) -> CodedError {
-    let args = [(args::AGGREGATE, PROJECTOR), (args::CAUSE, cause)];
+    let args = [(args::COMPONENT, PROJECTOR), (args::CAUSE, cause)];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }

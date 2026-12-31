@@ -5,6 +5,10 @@
 //! In [`is_away`]'s the logic could not be reached and nothing was given to
 //! it, so it handled nothing. Under the others the call was sent, and nobody can
 //! say how far the logic came (handler-contract.md section 9).
+//!
+//! [`Whose`] names the logic in such an answer.
+
+use crate::v1::reason_args;
 
 /// Its process is not running: it is being started again.
 pub const NOT_RUNNING: &str = "not-running";
@@ -19,6 +23,34 @@ pub const TRANSPORT: &str = "transport";
 pub const BROKEN_OFF: &str = "broken-off";
 /// The call was not answered within the platform's limit.
 pub const TIMEOUT: &str = "timeout";
+
+/// Whose business logic a call asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose<'a> {
+    /// An aggregate's, by the name of its streams, as whoever sends to it knows it: its
+    /// component's name may be another.
+    Aggregate(&'a str),
+    /// Another component's, by its own name.
+    Component(&'a str),
+}
+
+impl<'a> Whose<'a> {
+    /// The name.
+    pub fn name(self) -> &'a str {
+        match self {
+            Whose::Aggregate(name) | Whose::Component(name) => name,
+        }
+    }
+
+    /// The argument that `ANGZARR_REASON_HANDLER_UNAVAILABLE` names it under, and the
+    /// name: each kind has its own, so nobody takes the one for the other.
+    pub fn arg(self) -> (&'static str, &'a str) {
+        match self {
+            Whose::Aggregate(name) => (reason_args::AGGREGATE, name),
+            Whose::Component(name) => (reason_args::COMPONENT, name),
+        }
+    }
+}
 
 /// Whether `cause` says that the logic was given nothing.
 pub fn is_away(cause: &str) -> bool {

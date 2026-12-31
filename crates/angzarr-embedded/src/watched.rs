@@ -40,7 +40,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Spawn, Time};
-use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
+use angzarr_proto::unreachable::{Whose, BROKEN_OFF, NOT_RUNNING};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use futures_channel::oneshot;
@@ -62,6 +62,8 @@ pub(crate) const STILL_RUNNING: &str = "still-running";
 #[derive(Clone, Copy)]
 pub(crate) struct Watch<'k> {
     component: &'k str,
+    /// Whether it is an aggregate's, not an event handler's.
+    is_aggregates: bool,
     limit: Duration,
     spawn: &'k dyn Spawn,
     time: &'k dyn Time,
@@ -69,14 +71,25 @@ pub(crate) struct Watch<'k> {
 }
 
 impl Kernel {
-    /// What holds `component`'s calls to its limit; none, it has no limit.
+    /// What holds the calls of `component`, an event handler, to its limit; none, it has
+    /// no limit.
     pub(crate) fn watch<'k>(&'k self, component: &'k str) -> Option<Watch<'k>> {
         Some(Watch {
             component,
+            is_aggregates: false,
             limit: self.settings.limit_of(component)?,
             spawn: self.settings.spawner()?,
             time: self.time(),
             memory: &self.memory,
+        })
+    }
+
+    /// [`Kernel::watch`], of `component` that owns an aggregate.
+    pub(crate) fn watch_aggregate<'k>(&'k self, component: &'k str) -> Option<Watch<'k>> {
+        let is_aggregates = true;
+        self.watch(component).map(|watch| Watch {
+            is_aggregates,
+            ..watch
         })
     }
 
@@ -91,19 +104,18 @@ impl Kernel {
     /// message's target's: another try would hang as well, or not be made. One
     /// in another process may be another by then.
     pub(crate) fn hangs(&self, error: &KernelError) -> bool {
+        let owner = |aggregate: &str| self.registry().catalog().component_name(aggregate);
         let (component, cause) = match error {
             KernelError::HandlerUnavailable { stream, cause, .. } => {
-                let catalog = self.registry().catalog();
-                (catalog.component_name(&stream.aggregate), Some(cause))
+                (owner(&stream.aggregate), Some(cause))
             }
             KernelError::Router(error)
                 if error.key == AngzarrReason::HandlerUnavailable.as_str_name() =>
             {
                 let arg = |name| error.args.get(name);
-                (
-                    arg(reason_args::AGGREGATE).cloned(),
-                    arg(reason_args::CAUSE),
-                )
+                let handler = arg(reason_args::COMPONENT).cloned();
+                let owner = || arg(reason_args::AGGREGATE).and_then(|name| owner(name));
+                (handler.or_else(owner), arg(reason_args::CAUSE))
             }
             _ => return false,
         };
@@ -114,18 +126,26 @@ impl Kernel {
 }
 
 impl Watch<'_> {
+    /// Whose calls about `stream` it holds.
+    fn whose<'a>(&'a self, stream: &'a Cover) -> Whose<'a> {
+        match self.is_aggregates {
+            true => Whose::Aggregate(&stream.aggregate),
+            false => Whose::Component(self.component),
+        }
+    }
+
     /// Why the component is not asked about `stream` now, where an earlier call
     /// of it still runs.
     pub(crate) fn still_runs(&self, stream: &Cover) -> Option<CodedError> {
         let runs = self.memory.still_runs(self.component, stream);
-        runs.then(|| unanswered(self.component, stream, STILL_RUNNING))
+        runs.then(|| unanswered(self.whose(stream), stream, STILL_RUNNING))
     }
 
     /// As [`Watch::still_runs`], where that call left the event at `sequence` its
     /// dead letter: another try would say nothing new.
     pub(crate) fn has_letter(&self, stream: &Cover, sequence: u64) -> Option<CodedError> {
         let kept = (self.memory).has_letter(self.component, stream, sequence);
-        kept.then(|| unanswered(self.component, stream, STILL_RUNNING))
+        kept.then(|| unanswered(self.whose(stream), stream, STILL_RUNNING))
     }
 
     /// The dead letter of `stream`'s event at `sequence` was kept.
@@ -139,16 +159,17 @@ pub(crate) fn is_past_limit(cause: &str) -> bool {
     [PAST_LIMIT, STILL_RUNNING].contains(&cause)
 }
 
-/// `component` had not answered about `stream` when whoever asked it stopped
-/// waiting.
+/// The event handler `component` had not answered about `stream` when whoever asked it
+/// stopped waiting.
 pub(crate) fn late(component: &str, stream: &Cover) -> CodedError {
-    unanswered(component, stream, PAST_LIMIT)
+    unanswered(Whose::Component(component), stream, PAST_LIMIT)
 }
 
-fn unanswered(component: &str, stream: &Cover, cause: &str) -> CodedError {
+fn unanswered(whose: Whose<'_>, stream: &Cover, cause: &str) -> CodedError {
+    let (whose, name) = whose.arg();
     let args = [
         (reason_args::STREAM, cover_text(stream)),
-        (reason_args::AGGREGATE, component.to_string()),
+        (whose, name.to_string()),
         (reason_args::CAUSE, cause.to_string()),
     ];
     let args = args.map(|(name, value)| (name.to_string(), value));
@@ -201,10 +222,10 @@ where
                 true => BROKEN_OFF,
                 false => NOT_RUNNING,
             };
-            Err(unanswered(watch.component, stream, cause))
+            Err(unanswered(watch.whose(stream), stream, cause))
         }
         None if crashed => Err(CodedError::panicked()),
-        None => Err(late(watch.component, stream)),
+        None => Err(unanswered(watch.whose(stream), stream, PAST_LIMIT)),
     }
 }
 
@@ -219,7 +240,13 @@ pub(crate) async fn within<T>(
         return call.await;
     };
     let answered = first(call, limit).await;
-    answered.unwrap_or_else(|| Err(unanswered(&stream.aggregate, stream, PAST_LIMIT)))
+    answered.unwrap_or_else(|| {
+        Err(unanswered(
+            Whose::Aggregate(&stream.aggregate),
+            stream,
+            PAST_LIMIT,
+        ))
+    })
 }
 
 /// `work`'s output, or none where `limit` ends first.
