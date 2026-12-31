@@ -950,10 +950,12 @@ fn terminate(child: &mut Child) {
 
 /// Starts the child `command` runs. A child is reached on a Unix socket
 /// (the child protocol's transport, [`connect_unix`]), so a platform with
-/// none starts no child (`crate::without_unix`'s `spawn`).
+/// none starts no child (`crate::without_unix`'s `spawn`). It is in a process group of its
+/// own: a terminal's Ctrl-C goes to the whole group of the program, and a child is ended
+/// by its host alone, once the calls under way are over.
 #[cfg(unix)]
 fn spawn(command: &mut Command) -> std::io::Result<Child> {
-    command.spawn()
+    command.process_group(0).spawn()
 }
 
 /// The longest Unix socket path, in bytes: the portable minimum of

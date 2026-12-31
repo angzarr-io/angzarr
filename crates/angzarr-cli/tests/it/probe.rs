@@ -76,10 +76,34 @@ fn a_probe_told_to_end_ends_its_child_first() {
     }
 }
 
+/// Why: a terminal sends Ctrl-C to every process of the program's group. A child in it
+/// would end at once, at the calls that the program still waits for; it is the program
+/// that ends its children, once it is done with them.
+#[test]
+fn a_terminals_ctrl_c_is_not_the_childs() {
+    use std::os::unix::process::CommandExt as _;
+    let dir = TestDir::new("angzarr-cli-probe-group");
+    let child = "trap 'echo >hit' INT; trap '' TERM; echo $$ >pid.new; mv pid.new pid; \
+                 while :; do sleep 0.01; done";
+    let graces = "supervision:\n  shutdown_grace_ms: 500\n  terminate_grace_ms: 100\n";
+    configure(&dir, &["sh", "-c", child], graces);
+    let mut probe = angzarr(dir.path(), &["probe", "player", "--command", SIT]);
+    probe.stdout(std::process::Stdio::null()).process_group(0);
+    let mut probe = probe.spawn().unwrap();
+    while !dir.path().join("pid").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(sent("-INT", &format!("-{}", probe.id())));
+    assert_eq!(probe.wait().unwrap().code(), Some(32));
+    assert!(!dir.path().join("hit").exists(), "the child had it too");
+}
+
 /// Whether `kill` could send `signal` to the process `pid`.
 fn sent(signal: &str, pid: &str) -> bool {
     let mut kill = std::process::Command::new("kill");
-    let kill = kill.args([signal, pid]).stderr(std::process::Stdio::null());
+    let kill = kill
+        .args([signal, "--", pid])
+        .stderr(std::process::Stdio::null());
     kill.status().unwrap().success()
 }
 
