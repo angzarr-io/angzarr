@@ -118,11 +118,6 @@ mod answered_deletes_tests;
 #[path = "tries.test.rs"]
 mod tries_tests;
 
-// An event that waited, and waits no more.
-#[cfg(test)]
-#[path = "released.test.rs"]
-mod released_tests;
-
 // What an ingester's program hands in, sent on from the buffer.
 #[cfg(test)]
 #[path = "ingesters.test.rs"]

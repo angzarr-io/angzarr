@@ -191,10 +191,6 @@ before is known by its id. So a restart or a peak at the target leaves no dead l
 - The cost: a target that is gone for good, or always too busy, shows only in the alerts. Its streams wait until a release sends
   elsewhere, or until they are deleted. And a handler with two targets holds back the stream for both.
 
-**Its end.** If the waiting raised an alert, the application is told once when the event waits no more: when it was handled, or when its stream was deleted and the handler has handled that; for what sends to a broker, when nothing of the stream is left to send. It is told inside the program, with the handler,
-the stream and the sequence, and the log has a line. It is no event. A dead letter ends the waiting too, and has an alert of its own, so nothing more is told. While the handler is suspended the event still waits. A start knows nothing of alerts
-before it, so a display begins empty then; what still waits raises its alert anew.
-
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
 was one try, as for any transient. So it is when a call to another process breaks off after the event was sent; while the logic is then
 away, nothing more is counted. If both share a process, both are gone: there is no dead letter and no alert, and the

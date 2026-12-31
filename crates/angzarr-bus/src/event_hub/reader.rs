@@ -264,7 +264,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 return (self.away(stream, None, task, (error, 1)), None);
             }
         };
-        self.handler.stands(stream, position, true);
         let step = Box::pin(self.step(stream, position, task));
         let stepped = unless_panicked(step).await;
         match stepped.unwrap_or_else(|| Err(CodedError::panicked())) {
@@ -298,7 +297,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
         match self.next(stream, position, task).await.map_err(coded)? {
             Read::End => {
-                self.handler.stands(stream, position, false);
+                self.handler.nothing_waits(stream);
                 Ok((Ended::At { next, end }, None))
             }
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
@@ -391,7 +390,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
-                self.handler.stands(stream, next, true);
                 Ok((Ended::At { next, end }, Some(answer)))
             }
             // It names no event of its book, or one past it.

@@ -174,33 +174,3 @@ async fn a_connection_lost_is_logged_and_told_to_the_host() {
     assert_eq!(lines, [("WARN".into(), why), ("ERROR".into(), why)]);
     assert_eq!(*told.lock().unwrap(), 2);
 }
-
-/// Why (C-2480): whoever reads the log for what waits finds the end there as they found
-/// the alert, by handler, stream and event, though the host gave no callback. It is good
-/// news: at error it would call a person once more.
-#[test]
-fn the_end_of_a_wait_is_logged_and_is_no_alert() {
-    let logged = Logged::new();
-    let stream = angzarr_embedded::v1::Cover {
-        aggregate: "table".to_string(),
-        root: Some(angzarr_embedded::v1::Uuid::from_bytes([1; 16])),
-        edition: None,
-    };
-    let told = super::telling(&super::logged(super::unheard()), "the store");
-    tracing::dispatcher::with_default(&logged.dispatch(), || {
-        told(&angzarr_bus::Report::Released {
-            subscription: BROKEN,
-            stream: &stream,
-            sequence: 7,
-        });
-    });
-    let lines = logged.of(angzarr_embedded::log::BUS);
-    let [line] = &lines[..] else {
-        panic!("one line: {lines:?}");
-    };
-    assert_eq!(line.level.to_string(), "INFO");
-    let said = ["subscription", "sequence", "outcome"].map(|field| line.field(field));
-    assert_eq!(said, [Some(BROKEN), Some("7"), Some("released")]);
-    let named = line.field("stream").expect("the stream");
-    assert!(named.starts_with("table/"), "{named}");
-}
