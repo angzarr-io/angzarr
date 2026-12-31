@@ -74,6 +74,8 @@ entry says of env and resources is said of it. */}}
     {{- /* Each name once: of two, a server-side apply takes neither. */}}
     {{- $own := ternary .is.env list $isAlone | default list }}
     {{- $names := dict }}
+    {{- if .is.handleFrom }}{{ $_ := set $names "ANGZARR_HANDLE_FROM" true }}{{ end }}
+    {{- if .is.streamsAtOnce }}{{ $_ := set $names "ANGZARR_STREAMS_AT_ONCE" true }}{{ end }}
     {{- range $own }}{{ $_ := set $names .name true }}{{ end }}
     {{- range $values.coordinator.env }}
     {{- if not (hasKey $names .name) }}

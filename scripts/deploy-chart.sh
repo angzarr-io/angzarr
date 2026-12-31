@@ -93,6 +93,16 @@ has "the scheduler's own resources" $'limits:\nmemory: 1Gi' "$own"
 has "the scheduler's own variable" $'name: ANGZARR_LOG\nvalue: debug' "$own"
 [ "$(grep -c 'name: ANGZARR_LOG$' <<< "$own")" = 1 ] || fail "a variable of the scheduler's is there twice: $own"
 
+# Why: `coordinator.env` is for every component. Of two variables of one name the last wins
+# without a word, or neither does, and a component's own number would be passed over.
+both='components: {reactor-a: {image: a, handleFrom: "2027-01-01T00:00:00Z", streamsAtOnce: 20}}
+coordinator: {env: [{name: ANGZARR_STREAMS_AT_ONCE, value: "5"}, {name: ANGZARR_HANDLE_FROM, value: "2020-01-01T00:00:00Z"}]}'
+both=$(template shop deploy/chart --values - <<< "$both")
+for own in 'ANGZARR_STREAMS_AT_ONCE|"20"' 'ANGZARR_HANDLE_FROM|"2027-01-01T00:00:00Z"'; do
+    has "a component's own value beside everybody's" $'name: '"${own%|*}"$'\nvalue: '"${own#*|}" "$both"
+    [ "$(grep -c "name: ${own%|*}$" <<< "$both")" = 1 ] || fail "a variable of a component's is there twice: $both"
+done
+
 # What means nothing for it is refused, and whoever wrote it is told why.
 means_nothing() {
     local said
