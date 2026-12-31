@@ -8,6 +8,12 @@ use crate::domain::*;
 #[derive(Clone, Debug, Default)]
 pub struct DefaultTally;
 
+impl From<std::io::Error> for Bug {
+    fn from(error: std::io::Error) -> Bug {
+        Bug::new("file-failed").arg("ext_err_txt", error)
+    }
+}
+
 impl Tally for DefaultTally {
     async fn posted(&mut self, _event: &Posted, ctx: &ProjectionContext) -> Result<(), Bug> {
         println!("tally: Posted from {}", ctx.stream().aggregate);

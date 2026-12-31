@@ -102,6 +102,7 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
  "angzarr-proto-transport-distributed",
+ "angzarr-store-remote",
  "angzarr-store-sqlite",
  "test-dir",
  "tokio",

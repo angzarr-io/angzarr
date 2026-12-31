@@ -248,6 +248,26 @@ fn a_projectors_context_holds_the_whole_metadata() {
     assert_eq!(small.recorded_at(), instant(3));
 }
 
+/// Why (ruling 878): what a projector keeps, it keeps by the root of the stream that
+/// the event is of, and asks for it as a policy and a reactor do. A stream without a
+/// root (one only a test builds) has the empty one, as theirs has.
+#[test]
+fn a_projector_asks_for_the_root_as_a_policy_and_a_reactor_do() {
+    let trigger = trigger();
+    let stream = trigger.stream.clone().unwrap();
+    let ctx = ProjectionContext::of(stream.clone(), 4, full_meta());
+    assert_eq!(Some(ctx.source_root()), stream.root.as_ref());
+    let policys = PolicyContext::of(trigger, full_meta());
+    assert_eq!(ctx.source_root(), policys.source_root());
+
+    let rootless = crate::v1::Cover {
+        root: None,
+        ..stream
+    };
+    let ctx = ProjectionContext::of(rootless, 4, full_meta());
+    assert_eq!(ctx.source_root(), &crate::v1::Uuid::default());
+}
+
 /// A projector keeping the metadata of each event it is handed.
 struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
 

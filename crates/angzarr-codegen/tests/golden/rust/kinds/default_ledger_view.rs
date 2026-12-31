@@ -9,6 +9,17 @@ use crate::domain::*;
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLedgerView;
 
+// With this, once in the program, `?` makes a `Bug` of a file's error. The error of a
+// database, or of any other crate, is done alike.
+//
+// impl From<std::io::Error> for Bug {
+//     fn from(error: std::io::Error) -> Bug {
+//         Bug::new("file-failed").arg("ext_err_txt", error)
+//     }
+// }
+//
+// Add `.retryable(RetryableStatus::Unavailable)` where a later try may succeed.
+
 impl LedgerView for DefaultLedgerView {
     async fn posted(&mut self, _event: &Posted, _ctx: &ProjectionContext) -> Result<(), Bug> {
         unwritten!("Write what it leads to, then delete this line.");

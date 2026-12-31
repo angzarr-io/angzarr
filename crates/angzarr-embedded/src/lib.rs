@@ -332,7 +332,7 @@ pub use store::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
-pub use stream::{decode_events, Envelope, Stream};
+pub use stream::{decode_events, read_stream, Envelope, Stream};
 pub use suspension::resume_unopened;
 pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use unwritten::Unwritten;

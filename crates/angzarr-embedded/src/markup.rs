@@ -902,11 +902,7 @@ impl PolicyContext {
     /// The context of the event `trigger` names, delivered with `meta`:
     /// how the kernel builds it from the committed event.
     pub fn of(trigger: EventRef, meta: EventMeta) -> Self {
-        let source_root = trigger
-            .stream
-            .as_ref()
-            .and_then(|cover| cover.root.clone())
-            .unwrap_or_default();
+        let source_root = root_of(trigger.stream.as_ref());
         PolicyContext {
             trigger,
             source_root,
@@ -1150,6 +1146,12 @@ async fn project_event<P: AsyncProjector>(
 pub type Projecting<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Bug>> + Send + 'a>>;
 
+/// The root of `stream`; the empty one, of a context built by hand that names none.
+fn root_of(stream: Option<&Cover>) -> Uuid {
+    let root = stream.and_then(|stream| stream.root.clone());
+    root.unwrap_or_default()
+}
+
 /// When the event that `meta` is of was recorded; a context built by hand may
 /// say nothing of it, which is the epoch.
 fn recorded_at(meta: &EventMeta) -> Timestamp {
@@ -1164,6 +1166,7 @@ fn recorded_at(meta: &EventMeta) -> Timestamp {
 #[derive(Clone, PartialEq, Debug)]
 pub struct ProjectionContext {
     stream: Cover,
+    source_root: Uuid,
     sequence: u64,
     meta: EventMeta,
 }
@@ -1189,6 +1192,7 @@ impl ProjectionContext {
     /// how the kernel builds it from the committed event.
     pub fn of(stream: Cover, sequence: u64, meta: EventMeta) -> Self {
         ProjectionContext {
+            source_root: root_of(Some(&stream)),
             stream,
             sequence,
             meta,
@@ -1198,6 +1202,13 @@ impl ProjectionContext {
     /// The source stream.
     pub fn stream(&self) -> &Cover {
         &self.stream
+    }
+
+    /// The root of the stream the event was recorded on, the source's, as a policy's
+    /// context has it ([`PolicyContext::source_root`]). The kernel's stream always has
+    /// one; a context built by hand of a stream without one has the empty root.
+    pub fn source_root(&self) -> &Uuid {
+        &self.source_root
     }
 
     /// The event's sequence in its stream.
