@@ -33,6 +33,9 @@ sea-query = { version = "1.0.2", features = ["thread-safe"] }
 # The clock's wait for the first of several things, and the list's word to it
 # that an alarm was set. No runtime: the clock's task is the host's.
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
+# An alarm that is due and does not go off is told to nobody but the log, where the host
+# takes the clock with the rest (src/package.rs).
+tracing = { workspace = true }
 
 [dev-dependencies]
 # The kernel's test support: given, when and then on one stream in memory.

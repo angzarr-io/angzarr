@@ -17,8 +17,9 @@
 //!   of a database that the host hands in, SQLite or Postgres ([`register`]);
 //! - Delivery, a policy: an alarm that fired becomes the target's fact.
 //!
-//! What it returns, [`Alarms`], makes the [`Clock`], which tells the scheduler
-//! what is due. No alarm fires until the host runs it. This crate opens no
+//! An application that angzarr-app starts takes all of it at one call, [`package`], and has
+//! nothing more to do. For any other host, what [`register`] returns, [`Alarms`], makes the
+//! [`Clock`], which tells the scheduler what is due. No alarm fires until the host runs it. This crate opens no
 //! connection, starts no task and reads no time but the host's:
 //!
 //! ```no_run
@@ -75,8 +76,9 @@
 //! Beside the kernel: angzarr-store-sql, whose `SqlTables` runs the list's
 //! statements in a database that this crate does not know, and sea-query, which
 //! builds them; angzarr-proto, prost and prost-types, which the generated
-//! wire types name; and tokio's `select!` and its watch channel, for the clock's
-//! wait for whichever comes first, with none of its runtime.
+//! wire types name; tokio's `select!` and its watch channel, for the clock's
+//! wait for whichever comes first, with none of its runtime; and tracing, for what
+//! [`package`]'s clock tells the log.
 //!
 //! [durable timer]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#durable-timer
 
@@ -87,6 +89,7 @@ mod delivery;
 mod error;
 mod list;
 mod outputs;
+mod package;
 mod register;
 mod scheduler;
 mod sql;
@@ -103,6 +106,7 @@ mod server;
 pub use clock::Clock;
 pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
+pub use package::{Beside, CLOCK, package};
 pub use register::{Alarms, register};
 pub use scheduler::scheduler_of;
 

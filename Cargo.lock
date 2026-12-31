@@ -824,6 +824,7 @@ dependencies = [
  "sea-query",
  "test-dir",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
