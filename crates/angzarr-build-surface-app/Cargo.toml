@@ -30,7 +30,7 @@ tokio = { workspace = true, features = ["rt"] }
 # (`Stream::execute`), the in-memory store and `block_on_ready`; and `delete`,
 # for the delete a handler of a stream is told of.
 [dev-dependencies]
-# What `angzarr scaffold rust` writes of a reactor, compiled by a test, and
+# What `angzarr scaffold components` writes of a reactor, compiled by a test, and
 # the spec's protos that it reads.
 angzarr-build.workspace = true
 angzarr-project.workspace = true

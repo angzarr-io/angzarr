@@ -1,6 +1,6 @@
 //! `angzarr`: the command line for angzarr projects.
 //!
-//! - `angzarr scaffold app | rust | python` starts a project from its protos,
+//! - `angzarr scaffold app | components | python` starts a project from its protos,
 //!   and adds the components that they gained;
 //! - `angzarr lint app` checks a host config against the protos;
 //! - `angzarr probe <component>` takes one component that a child process

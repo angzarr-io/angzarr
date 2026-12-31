@@ -342,7 +342,7 @@ fn test_an_orphaned_generated_file_under_gen_is_deleted() {
     );
 }
 
-/// `scaffold_into`, what `angzarr scaffold rust` calls, writes snapshots
+/// `scaffold_into`, what `angzarr scaffold components` calls, writes snapshots
 /// for exactly the components declaring their state (decision 14.170): the
 /// order's implementation takes them, the catalog's, declaring none, does
 /// not.

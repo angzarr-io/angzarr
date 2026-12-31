@@ -268,7 +268,7 @@ impl ApprovalsSchedulerPolicyRefusal {
 /// ApprovalsSchedulerPolicy: the interface of
 /// `wiring.policies.v1.ApprovalsSchedulerPolicy`, generated from its protos:
 /// its first implementation, `DefaultApprovalsSchedulerPolicy`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
+/// (`angzarr scaffold components` writes it once), and the generated adapter
 /// (`adapters::ApprovalsSchedulerPolicy`, generic over its implementation,
 /// `DefaultApprovalsSchedulerPolicy` unless another is named) carries the
 /// markup and calls it.
@@ -297,8 +297,8 @@ impl ApprovalsSchedulerPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn approval_requested(
@@ -341,7 +341,7 @@ for SchedulerApprovalsPolicySends {}
 /// SchedulerApprovalsPolicy: the interface of
 /// `wiring.policies.v1.SchedulerApprovalsPolicy`, generated from its protos:
 /// its first implementation, `DefaultSchedulerApprovalsPolicy`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
+/// (`angzarr scaffold components` writes it once), and the generated adapter
 /// (`adapters::SchedulerApprovalsPolicy`, generic over its implementation,
 /// `DefaultSchedulerApprovalsPolicy` unless another is named) carries the
 /// markup and calls it.
@@ -370,8 +370,8 @@ for SchedulerApprovalsPolicySends {}
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait SchedulerApprovalsPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn fired(

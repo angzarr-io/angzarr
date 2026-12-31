@@ -1,5 +1,5 @@
 //! DefaultLedgerAuditPolicy: the first implementation of `LedgerAuditPolicy`, the generated domain layer's
-//! interface, written once by `angzarr scaffold rust` and yours from then on:
+//! interface, written once by `angzarr scaffold components` and yours from then on:
 //! `--missing` adds the functions it lacks. One that is not written yet warns when
 //! it is built, and fails when it is run.
 

@@ -1,4 +1,4 @@
-//! The marker in the files that `angzarr scaffold rust` writes, angzarr-embedded's
+//! The marker in the files that `angzarr scaffold components` writes, angzarr-embedded's
 //! `unwritten!`, compiled by itself: this workspace denies the warning that it is for.
 
 use std::process::{Command, Output};

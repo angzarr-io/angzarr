@@ -13,8 +13,16 @@ use presentation::{Catalog, CatalogError};
 pub(crate) enum CliError {
     /// An `--expose` that is not `<name>=loopback` or `<name>=ip`.
     ExposeMalformed { value: String },
-    /// A `--language` that is not `<name>=<language>`.
-    LanguageMalformed { value: String },
+    /// No `--lang` says what the project is written in.
+    LanguageUnsaid,
+    /// A `--lang` that names no language that code is written in.
+    LanguageUnknown { value: String },
+    /// Two of them say what the project is written in.
+    LanguageTwice,
+    /// The project is to be in Python, which is written for each component alone.
+    LanguageNotWhole,
+    /// A `--lang` for the one component `name`, where all are in the project's.
+    LanguageOfPart { name: String },
     /// A `--package` that is not `<package>=<crate>`.
     PackageMalformed { value: String },
     /// The lint found `count` problems in `config`.
@@ -54,7 +62,11 @@ impl Diagnostic for CliError {
     fn code(&self) -> &str {
         match self {
             CliError::ExposeMalformed { .. } => code!("expose-malformed"),
-            CliError::LanguageMalformed { .. } => code!("language-malformed"),
+            CliError::LanguageUnsaid => code!("language-unsaid"),
+            CliError::LanguageUnknown { .. } => code!("language-unknown"),
+            CliError::LanguageTwice => code!("language-twice"),
+            CliError::LanguageNotWhole => code!("language-not-whole"),
+            CliError::LanguageOfPart { .. } => code!("language-of-part"),
             CliError::PackageMalformed { .. } => code!("package-malformed"),
             CliError::Lints { .. } => code!("lints"),
             CliError::Build(error) => error.code(),
@@ -73,10 +85,14 @@ impl Diagnostic for CliError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             CliError::ExposeMalformed { value }
-            | CliError::LanguageMalformed { value }
+            | CliError::LanguageUnknown { value }
             | CliError::PackageMalformed { value } => {
                 vec![("value", value.as_str().into())]
             }
+            CliError::LanguageUnsaid | CliError::LanguageTwice | CliError::LanguageNotWhole => {
+                Vec::new()
+            }
+            CliError::LanguageOfPart { name } => vec![("name", name.as_str().into())],
             CliError::Lints { config, count } => vec![
                 ("config", config.as_str().into()),
                 ("count", u64::try_from(*count).unwrap_or(u64::MAX).into()),
@@ -124,7 +140,11 @@ impl ExitClass for CliError {
     fn exit(&self) -> Exit {
         match self {
             CliError::ExposeMalformed { .. }
-            | CliError::LanguageMalformed { .. }
+            | CliError::LanguageUnsaid
+            | CliError::LanguageUnknown { .. }
+            | CliError::LanguageTwice
+            | CliError::LanguageNotWhole
+            | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }
             | CliError::ProbeNoInput { .. } => Exit::REFUSED,
@@ -150,12 +170,15 @@ fn asks_in_vain(error: &BuildError) -> bool {
         error,
         BuildError::OwnRootHoldsAngzarrOptions { .. }
             | BuildError::Codegen(
-                CodegenError::App(AppError::Refused { .. } | AppError::DomainPath { .. })
-                    | CodegenError::Use(
-                        UseError::NoDomainPath { .. }
-                            | UseError::PythonNoAggregate { .. }
-                            | UseError::PythonUnsendable { .. }
-                    )
+                CodegenError::App(
+                    AppError::Refused { .. }
+                        | AppError::DomainPath { .. }
+                        | AppError::NoSuchComponent { .. }
+                ) | CodegenError::Use(
+                    UseError::NoDomainPath { .. }
+                        | UseError::PythonNoAggregate { .. }
+                        | UseError::PythonUnsendable { .. }
+                )
             )
     )
 }

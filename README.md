@@ -245,18 +245,19 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 
 ```bash
 # An application that builds: manifest, build script, main and components.
-angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
+angzarr scaffold app --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A component that the protos gained later: its file, which you then declare in main.rs,
 # and list in angzarr.yaml if there is one. --missing adds the functions that a file lacks.
-angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
+angzarr scaffold components --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A handler in a crate of its own, of another crate's events: say which crate has them.
-angzarr scaffold rust -I tell/proto -I shop/proto --package shop.v1=::shop --src tell/src tell/v1/board.proto
+angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package shop.v1=::shop --dir tell tell/v1/board.proto
 
 # With a component in Python: a child process, in a project of its own beside the host
 # config (angzarr.yaml), which buf and uv are run for.
-angzarr scaffold app -I protos --dir till --language cart=python shop/v1/cart.proto
+angzarr scaffold app --lang rust --lang cart=python -I protos --dir till shop/v1/cart.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto
+# The part in Python again, once its protos have changed.
 angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
 # That child, launched as the application launches it and taken through the child
 # protocol. For a Python child this ends in a failed `serving` step, exit code 32: the

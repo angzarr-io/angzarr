@@ -1,7 +1,7 @@
 //! The scaffold, split so the user never edits a generated file and a run
 //! never rewrites the user's: per component its interface (a trait over the
 //! domain types) in the generated domain layer, and its implementation, the
-//! user's, written once (`angzarr scaffold rust`) and never overwritten,
+//! user's, written once (`angzarr scaffold components`) and never overwritten,
 //! `--missing` adding the required methods it lacks; and the adapters, the
 //! CLI's, regenerated every build, carrying angzarr-embedded's markup and
 //! delegating to the interface. Pinned by golden files

@@ -45,7 +45,7 @@ fn a_git_source_of_protos_needs_its_commit() {
 /// The host refuses a command run no times, so no config is written with it.
 #[test]
 fn a_command_is_run_at_least_once() {
-    let none = "angzarr scaffold app -I protos --max-race-runs 0 p.proto";
+    let none = "angzarr scaffold app --lang rust -I protos --max-race-runs 0 p.proto";
     assert_eq!(refused(none), ErrorKind::ValueValidation);
 }
 

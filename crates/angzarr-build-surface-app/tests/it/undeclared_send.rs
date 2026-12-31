@@ -463,7 +463,7 @@ fn one_feed_in_two_tasks_does_not_compile() {
     assert!(error.contains("no method named `clone`"), "{error}");
 }
 
-/// What `angzarr scaffold rust` writes of `protos`, found under `own` with
+/// What `angzarr scaffold components` writes of `protos`, found under `own` with
 /// angzarr's of the spec, its layers at `domain`: each file's name and source.
 fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(String, String)> {
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold"));

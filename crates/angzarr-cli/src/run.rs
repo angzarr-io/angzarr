@@ -183,8 +183,8 @@ fn ran(
         Command::Scaffold(Scaffold::App(args)) => {
             finish(&voice, scaffold::app(&args, world), out, err)
         }
-        Command::Scaffold(Scaffold::Rust(args)) => {
-            finish(&voice, scaffold::rust(&args, world), out, err)
+        Command::Scaffold(Scaffold::Components(args)) => {
+            finish(&voice, scaffold::components(&args, world), out, err)
         }
         Command::Scaffold(Scaffold::Python(args)) => {
             finish(&voice, scaffold::python(&args, world), out, err)

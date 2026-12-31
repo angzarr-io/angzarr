@@ -4193,10 +4193,10 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
 }
 
 /// Wallet: the interface of `buyin.v1.Wallet`, generated from its protos: its
-/// first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Wallet`, generic over
-/// its implementation, `DefaultWallet` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultWallet`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Wallet`,
+/// generic over its implementation, `DefaultWallet` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -4250,10 +4250,10 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 }
 
 /// BuyIn: the interface of `buyin.v1.BuyIn`, generated from its protos: its
-/// first implementation, `DefaultBuyIn`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::BuyIn`, generic over
-/// its implementation, `DefaultBuyIn` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultBuyIn`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::BuyIn`,
+/// generic over its implementation, `DefaultBuyIn` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -4303,10 +4303,10 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 }
 
 /// Table: the interface of `buyin.v1.Table`, generated from its protos: its
-/// first implementation, `DefaultTable`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Table`, generic over
-/// its implementation, `DefaultTable` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultTable`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Table`,
+/// generic over its implementation, `DefaultTable` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -4359,8 +4359,8 @@ for TableBuyInPolicySends {}
 
 /// TableBuyInPolicy: the interface of `buyin.v1.TableBuyInPolicy`, generated
 /// from its protos: its first implementation, `DefaultTableBuyInPolicy`, is
-/// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::TableBuyInPolicy`, generic over its implementation,
+/// yours (`angzarr scaffold components` writes it once), and the generated
+/// adapter (`adapters::TableBuyInPolicy`, generic over its implementation,
 /// `DefaultTableBuyInPolicy` unless another is named) carries the markup and
 /// calls it.
 ///
@@ -4388,8 +4388,8 @@ for TableBuyInPolicySends {}
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait TableBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn seat_requested(
@@ -4417,8 +4417,8 @@ for WalletBuyInPolicySends {}
 
 /// WalletBuyInPolicy: the interface of `buyin.v1.WalletBuyInPolicy`, generated
 /// from its protos: its first implementation, `DefaultWalletBuyInPolicy`, is
-/// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::WalletBuyInPolicy`, generic over its implementation,
+/// yours (`angzarr scaffold components` writes it once), and the generated
+/// adapter (`adapters::WalletBuyInPolicy`, generic over its implementation,
 /// `DefaultWalletBuyInPolicy` unless another is named) carries the markup and
 /// calls it.
 ///
@@ -4446,8 +4446,8 @@ for WalletBuyInPolicySends {}
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(
@@ -4542,8 +4542,8 @@ impl BuyInWalletPolicyRefusal {
 
 /// BuyInWalletPolicy: the interface of `buyin.v1.BuyInWalletPolicy`, generated
 /// from its protos: its first implementation, `DefaultBuyInWalletPolicy`, is
-/// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::BuyInWalletPolicy`, generic over its implementation,
+/// yours (`angzarr scaffold components` writes it once), and the generated
+/// adapter (`adapters::BuyInWalletPolicy`, generic over its implementation,
 /// `DefaultBuyInWalletPolicy` unless another is named) carries the markup and
 /// calls it.
 ///
@@ -4571,8 +4571,8 @@ impl BuyInWalletPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_started(
@@ -4683,8 +4683,8 @@ impl WalletTablePolicyRefusal {
 
 /// WalletTablePolicy: the interface of `buyin.v1.WalletTablePolicy`, generated
 /// from its protos: its first implementation, `DefaultWalletTablePolicy`, is
-/// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::WalletTablePolicy`, generic over its implementation,
+/// yours (`angzarr scaffold components` writes it once), and the generated
+/// adapter (`adapters::WalletTablePolicy`, generic over its implementation,
 /// `DefaultWalletTablePolicy` unless another is named) carries the markup and
 /// calls it.
 ///
@@ -4712,8 +4712,8 @@ impl WalletTablePolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn captured(

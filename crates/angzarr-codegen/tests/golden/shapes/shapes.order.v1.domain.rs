@@ -1224,10 +1224,10 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 }
 
 /// Order: the interface of `shapes.order.v1.Order`, generated from its protos:
-/// its first implementation, `DefaultOrder`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Order`, generic over
-/// its implementation, `DefaultOrder` unless another is named) carries the
-/// markup and calls it.
+/// its first implementation, `DefaultOrder`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Order`,
+/// generic over its implementation, `DefaultOrder` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its

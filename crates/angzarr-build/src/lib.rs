@@ -1,7 +1,7 @@
 //! What a crate's `build.rs` calls to generate its code from its protos, into
 //! `OUT_DIR` and never into the source tree: [`generate`], or [`Generation`] for another
 //! layout than `proto/`. And the one thing written into the source tree, once, as the
-//! user's: the scaffold ([`scaffold_into`], behind `angzarr scaffold rust`).
+//! user's: the scaffold ([`scaffold_into`], behind `angzarr scaffold components`).
 //!
 //! [`generate`] reads the build environment itself (`OUT_DIR`, `PROTOC` and Cargo's
 //! variables) and prints what it tells Cargo, so a calling build script needs none of

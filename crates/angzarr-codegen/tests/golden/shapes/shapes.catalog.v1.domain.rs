@@ -931,7 +931,7 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
 
 /// Catalog: the interface of `shapes.catalog.v1.Catalog`, generated from its
 /// protos: its first implementation, `DefaultCatalog`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
+/// scaffold components` writes it once), and the generated adapter
 /// (`adapters::Catalog`, generic over its implementation, `DefaultCatalog`
 /// unless another is named) carries the markup and calls it.
 ///

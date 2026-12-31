@@ -38,15 +38,34 @@ fn a_package_is_named_with_the_crate_that_has_it() {
     }
 }
 
+/// Why (ruling 805): the language is said on the line and never guessed, once for the
+/// project and by its name for a part that differs. Each slip is told as what it is.
 #[test]
-fn a_language_is_a_component_and_what_it_is_written_in() {
-    let python = ("wallet".to_string(), "python".to_string());
-    assert_eq!(language("wallet=python"), Ok(python));
-    for value in ["wallet", "wallet=", "=python"] {
-        let refused = CliError::LanguageMalformed {
+fn the_language_is_said_once_and_by_name_for_a_part_that_differs() {
+    let said = |line: &str| {
+        let said: Vec<String> = line.split_whitespace().map(String::from).collect();
+        Languages::of(&said).map(|languages| languages.parts)
+    };
+    let parts = |parts: &[(&str, &str)]| {
+        let owned = parts
+            .iter()
+            .map(|(name, it)| (name.to_string(), it.to_string()));
+        Ok(owned.collect::<Vec<_>>())
+    };
+    assert_eq!(said("rust"), Ok(Vec::new()));
+    assert_eq!(said("rust counter=python"), parts(&[("counter", "python")]));
+    // One in the project's own language too: a name that no part has is found by it.
+    let both = [("counter", "python"), ("game", "rust")];
+    assert_eq!(said("counter=python rust game=rust"), parts(&both));
+    assert_eq!(said(""), Err(CliError::LanguageUnsaid));
+    assert_eq!(said("counter=python"), Err(CliError::LanguageUnsaid));
+    assert_eq!(said("rust rust"), Err(CliError::LanguageTwice));
+    assert_eq!(said("python"), Err(CliError::LanguageNotWhole));
+    for value in ["go", "Rust", "counter=go", "counter=", "=python"] {
+        let unknown = CliError::LanguageUnknown {
             value: value.to_string(),
         };
-        assert_eq!(language(value), Err(refused));
+        assert_eq!(said(&format!("rust {value}")), Err(unknown));
     }
 }
 

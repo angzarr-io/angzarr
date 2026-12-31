@@ -15,9 +15,13 @@ fn samples() -> Vec<CliError> {
         CliError::ExposeMalformed {
             value: text("value"),
         },
-        CliError::LanguageMalformed {
+        CliError::LanguageUnsaid,
+        CliError::LanguageUnknown {
             value: text("value"),
         },
+        CliError::LanguageTwice,
+        CliError::LanguageNotWhole,
+        CliError::LanguageOfPart { name: text("name") },
         CliError::Lints {
             config: text("config"),
             count: 2,
@@ -59,7 +63,7 @@ fn samples() -> Vec<CliError> {
 fn every_failure_has_a_message_that_uses_exactly_its_args() {
     let fixes = [
         code!("expose-malformed-fix"),
-        code!("language-malformed-fix"),
+        code!("language-not-whole-fix"),
         code!("package-malformed-fix"),
         code!("probe-no-input-fix"),
         code!("options-without-effect-fix"),
@@ -109,7 +113,11 @@ fn a_refusal_a_finding_and_a_breakage_end_the_program_differently() {
     for error in samples() {
         let expected = match error {
             CliError::ExposeMalformed { .. }
-            | CliError::LanguageMalformed { .. }
+            | CliError::LanguageUnsaid
+            | CliError::LanguageUnknown { .. }
+            | CliError::LanguageTwice
+            | CliError::LanguageNotWhole
+            | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }
             | CliError::ProbeNoInput { .. } => Exit::REFUSED,

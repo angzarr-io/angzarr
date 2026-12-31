@@ -756,7 +756,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     let what = handling(component.kind);
     let head = format!(
         "{interface}: the interface of `{marker}`, generated from its protos: its \
-         first implementation, `{default}`, is yours (`angzarr scaffold rust` writes \
+         first implementation, `{default}`, is yours (`angzarr scaffold components` writes \
          it once), and the generated adapter (`adapters::{interface}`, generic over \
          its implementation, `{default}` unless another is named) carries the \
          markup and calls it."
@@ -766,7 +766,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
                  and resumes a fresh implementation from (`markup::Snapshots`).";
     let ends = "`stream_deleted` and `stream_ended` answer the delete and the end of a \
                 stream it follows. Until it is written, each fails as unimplemented, and \
-                leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with the one \
+                leaves a dead letter: `angzarr scaffold components --missing` adds both, each with the one \
                 line to delete where nothing is to be done.";
     let mut paragraphs = vec![head.as_str(), what];
     match component.kind {
@@ -843,7 +843,7 @@ fn impl_source(
     let written = |m: &Method| m.body.filter(|_| held);
     let mut out = format!(
         "//! {name}: the first implementation of `{interface}`, the generated domain layer's\n\
-         //! interface, written once by `angzarr scaffold rust` and yours from then on:\n\
+         //! interface, written once by `angzarr scaffold components` and yours from then on:\n\
          //! `--missing` adds the functions it lacks. One that is not written yet warns when\n\
          //! it is built, and fails when it is run.\n\n"
     );

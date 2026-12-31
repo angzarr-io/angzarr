@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use file_system::Fs as _;
 use test_dir::TestDir;
 
 use crate::{angzarr, disk, ended, value};
@@ -32,9 +33,20 @@ fn over_protos(dir: &Path, line: &str) -> Command {
 }
 
 fn scaffolded(dir: &Path, more: &str) {
-    let line = format!("scaffold app -I protos --dir shop{more}");
-    let (exit, _, err) = ended(&mut over_protos(dir, &line));
+    let line = format!("scaffold app --lang rust -I protos --dir shop{more}");
+    let (exit, _, err) = ended(with_tools(dir, &mut over_protos(dir, &line)));
     assert_eq!(exit, Some(0), "{err}");
+}
+
+/// `command` with stand-ins for buf and uv, which note that they ran, and where.
+fn with_tools<'a>(dir: &Path, command: &'a mut Command) -> &'a mut Command {
+    let bin = dir.join("bin");
+    for tool in ["buf", "uv"] {
+        disk::write_script(&bin.join(tool), &format!("echo \"$@\" >>{tool}.ran"));
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(bin).chain(std::env::split_paths(&path));
+    command.env("PATH", std::env::join_paths(path).unwrap())
 }
 
 /// What an application asks for that only a config can say, so that it has one.
@@ -67,7 +79,7 @@ fn a_policy_that_sets_alarms_needs_no_include_for_the_schedulers_proto() {
         let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
         assert_eq!((exit, err.as_str()), (Some(0), ""));
     };
-    ran("scaffold app -I protos --dir offers --max-retries 7");
+    ran("scaffold app --lang rust -I protos --dir offers --max-retries 7");
     let main = disk::read(&dir.path().join("offers/src/main.rs"));
     assert!(main.contains("default_offer_deadline"), "{main}");
     let build = disk::read(&dir.path().join("offers/build.rs"));
@@ -91,7 +103,7 @@ fn a_scaffolded_application_passes_the_lint() {
 #[test]
 fn a_scaffolded_application_is_as_its_line_describes_it() {
     let dir = workspace();
-    let more = " --name till --expose wallet=loopback --language buyin=python \
+    let more = " --name till --expose wallet=loopback --lang buyin=python \
                 --max-retries 7 --max-race-runs 9 --in-memory";
     scaffolded(dir.path(), more);
     let config = disk::read(&dir.path().join("shop/angzarr.yaml"));
@@ -154,12 +166,12 @@ fn a_config_that_does_not_load_is_said_with_what_is_wrong_in_it() {
 #[test]
 fn a_line_that_the_protos_contradict_is_refused() {
     let dir = workspace();
-    let app = "scaffold app --format text -I protos --dir shop";
+    let app = "scaffold app --lang rust --format text -I protos --dir shop";
     let python = "scaffold python --format text -I protos --dir wallet --no-lock --component";
     for line in [
         format!("{app} --expose nobody=ip"),
         format!("{app} --expose policy-table-buyin=ip"),
-        format!("{app} --language nobody=python"),
+        format!("{app} --lang nobody=python"),
         format!("{python} nobody"),
         format!("{python} ../../x"),
     ] {
@@ -174,7 +186,7 @@ fn a_line_that_the_protos_contradict_is_refused() {
 fn a_rerun_says_which_options_had_no_effect() {
     let dir = workspace();
     scaffolded(dir.path(), CONFIGURED);
-    let line = "scaffold app --format text -I protos --dir shop";
+    let line = "scaffold app --lang rust --format text -I protos --dir shop";
     let (_, _, err) = ended(&mut over_protos(dir.path(), line));
     assert_eq!(err, "", "nothing was asked for in vain");
     let more = format!("{line} --in-memory --expose wallet=ip --name other");
@@ -195,7 +207,7 @@ fn a_rerun_says_which_options_had_no_effect() {
 fn a_rerun_without_a_config_says_that_main_is_as_it_was() {
     let dir = workspace();
     scaffolded(dir.path(), "");
-    let line = "scaffold app --format text -I protos --dir shop --in-memory --expose wallet=ip";
+    let line = "scaffold app --lang rust --format text -I protos --dir shop --in-memory --expose wallet=ip";
     let (exit, _, err) = ended(&mut over_protos(dir.path(), line));
     assert_eq!(exit, Some(0), "{err}");
     let kept = "shop/src/main.rs is kept as it is, so --expose, --in-memory had no effect";
@@ -209,6 +221,7 @@ fn a_proto_that_is_not_there_fails_with_protocs_words() {
     let line = [
         "scaffold",
         "app",
+        "--lang=rust",
         "-I",
         "protos",
         "--format=text",
@@ -227,14 +240,14 @@ fn protoc_is_the_one_the_environment_names() {
     disk::write_script(&protoc, "echo this one >&2; exit 1");
     let mut scaffold = over_protos(
         dir.path(),
-        "--format text scaffold app -I protos --dir shop",
+        "--format text scaffold app --lang rust -I protos --dir shop",
     );
     let (exit, _, err) = ended(scaffold.env("PROTOC", &protoc));
     assert_eq!(exit, Some(32), "{err}");
     assert!(err.contains("this one"), "{err}");
 }
 
-/// A component that the protos gained later is `scaffold rust`'s to write, and
+/// A component that the protos gained later is `scaffold components`'s to write, and
 /// an author's file is completed only when that is asked for.
 #[test]
 fn a_component_gained_later_is_scaffolded_into_the_sources() {
@@ -247,15 +260,21 @@ fn a_component_gained_later_is_scaffolded_into_the_sources() {
         let found = files.as_array().unwrap().iter().find(of_wallet).cloned();
         found.unwrap()["action"].as_str().unwrap().to_string()
     };
-    assert_eq!(action("scaffold rust -I protos"), "created");
-    assert_eq!(action("scaffold rust -I protos"), "kept");
+    assert_eq!(
+        action("scaffold components --lang rust -I protos"),
+        "created"
+    );
+    assert_eq!(action("scaffold components --lang rust -I protos"), "kept");
     let wallet = dir.path().join("src/default_wallet.rs");
     let text = disk::read(&wallet);
     let (before, last) = text.rsplit_once("\n    fn ").unwrap();
     disk::write(&wallet, &format!("{}}}\n", before));
     assert!(!last.is_empty());
-    assert_eq!(action("scaffold rust -I protos"), "kept");
-    assert_eq!(action("scaffold rust --missing -I protos"), "completed");
+    assert_eq!(action("scaffold components --lang rust -I protos"), "kept");
+    assert_eq!(
+        action("scaffold components --lang rust --missing -I protos"),
+        "completed"
+    );
     let name = last.split('(').next().unwrap();
     assert!(
         disk::read(&wallet).contains(&format!("fn {name}(")),
@@ -314,7 +333,15 @@ fn a_handler_of_another_crates_events_names_their_types_there() {
         ("policy", "default_again.rs"),
     ] {
         let scaffold = |more: &[&str]| {
-            let line = ["scaffold", "rust", "-I", "tell", "-I", "shop"];
+            let line = [
+                "scaffold",
+                "components",
+                "--lang=rust",
+                "-I",
+                "tell",
+                "-I",
+                "shop",
+            ];
             let mut line = angzarr(dir.path(), &[&line, more].concat());
             ended(line.arg(format!("tell/v1/{kind}.proto")))
         };
@@ -334,16 +361,10 @@ fn a_handler_of_another_crates_events_names_their_types_there() {
 #[test]
 fn a_python_project_is_generated_by_buf_and_locked_by_uv() {
     let dir = workspace();
-    let bin = dir.path().join("bin");
-    for tool in ["buf", "uv"] {
-        disk::write_script(&bin.join(tool), &format!("echo \"$@\" >>{tool}.ran"));
-    }
     let run = |more: &str| {
         let line = format!("scaffold python -I protos --component wallet --dir wallet{more}");
-        let path = std::env::var_os("PATH").unwrap();
-        let path = std::iter::once(bin.clone()).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(path).unwrap();
-        let (exit, _, err) = ended(over_protos(dir.path(), &line).env("PATH", path));
+        let mut command = over_protos(dir.path(), &line);
+        let (exit, _, err) = ended(with_tools(dir.path(), &mut command));
         assert_eq!(exit, Some(0), "{err}");
     };
     let project = dir.path().join("wallet");
@@ -354,6 +375,75 @@ fn a_python_project_is_generated_by_buf_and_locked_by_uv() {
     assert!(!locked(&project).unwrap());
     run("");
     assert_eq!(disk::read(&project.join("uv.ran")), "lock\n");
+}
+
+/// Why (ruling 805): one line writes an application with a part in Python whole: the
+/// config that launches the part, and beside it the project that is launched. It is found
+/// by the component's name or its aggregate's, and an author's logic is left alone.
+#[test]
+fn an_application_with_a_part_in_python_is_written_with_its_project() {
+    let dir = workspace();
+    scaffolded(dir.path(), " --lang wallet=python");
+    let config = disk::read(&dir.path().join("shop/angzarr.yaml"));
+    assert!(config.contains("dir: wallet"), "{config}");
+    let project = dir.path().join("shop/wallet");
+    assert!(project.join("pyproject.toml").exists());
+    assert_eq!(disk::read(&project.join("uv.ran")), "lock\n");
+    let logic = project.join("src/angzarr_wallet/default_wallet.py");
+    let mine = format!("{}\n# mine\n", disk::read(&logic));
+    disk::write(&logic, &mine);
+    scaffolded(dir.path(), " --lang wallet=python");
+    assert_eq!(disk::read(&logic), mine);
+}
+
+/// Why: the config is the author's, who moves a project where he wants it: a second one
+/// at the first place would be launched by nothing, and edited by somebody for nothing.
+#[test]
+fn a_python_project_that_was_moved_is_written_where_the_config_has_it() {
+    let dir = workspace();
+    scaffolded(dir.path(), " --lang wallet=python");
+    let config = dir.path().join("shop/angzarr.yaml");
+    let moved = disk::read(&config).replace("dir: wallet", "dir: parts/wallet");
+    disk::write(&config, &moved);
+    let first = dir.path().join("shop/wallet");
+    disk::real().remove_dir_all(&first).unwrap();
+    scaffolded(dir.path(), " --lang wallet=python");
+    assert!(dir.path().join("shop/parts/wallet/pyproject.toml").exists());
+    assert!(!dir.path().join("shop/wallet").exists());
+}
+
+/// Why (ruling 805): a line without a language is told what to say, in the words that it
+/// is to be said in; and a name that no part has, which there are.
+#[test]
+fn what_is_said_wrong_of_a_language_is_told_with_what_to_say() {
+    let dir = workspace();
+    let list = "say the language: --lang rust or --lang python";
+    let from = "--format text -I protos";
+    for (line, told) in [
+        (format!("scaffold app {from}"), list),
+        (format!("scaffold components {from}"), list),
+        (format!("scaffold app --lang go {from}"), list),
+        (
+            format!("scaffold app --lang python {from}"),
+            "--lang <name>=python",
+        ),
+        (
+            format!("scaffold app --lang rust --lang nobody=python {from}"),
+            "wallet",
+        ),
+        (
+            format!("scaffold app --lang rust --lang nobody=rust {from}"),
+            "wallet",
+        ),
+    ] {
+        let (exit, _, err) = ended(&mut over_protos(dir.path(), &line));
+        assert_eq!(exit, Some(48), "{line}: {err}");
+        assert!(err.contains(told), "{line}: {err}");
+    }
+    assert!(
+        !dir.path().join("Cargo.toml").exists(),
+        "nothing is written"
+    );
 }
 
 /// buf itself takes what the command hands it, whichever includes angzarr's

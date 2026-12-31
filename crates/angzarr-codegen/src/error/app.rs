@@ -28,6 +28,9 @@ pub enum AppError {
     /// A manifest that does not read as one, or whose
     /// `[package.metadata.angzarr.domain]` is malformed.
     Manifest { ext_err_txt: String },
+    /// The seed gives a language to `name`, which no component of the protos is called;
+    /// `known` are those that there are, comma-separated.
+    NoSuchComponent { name: String, known: String },
     /// A domain crate's path, or its wire types', that is no Rust path.
     DomainPath { path: String },
 }
@@ -46,6 +49,7 @@ impl Diagnostic for AppError {
             AppError::Config { .. } => AngzarrReason::ConfigInvalid.as_str_name(),
             AppError::Refused { first, .. } => first.code(),
             AppError::Manifest { .. } => code!("app-manifest"),
+            AppError::NoSuchComponent { .. } => code!("app-no-such-component"),
             AppError::DomainPath { .. } => code!("app-domain-path"),
         }
     }
@@ -58,6 +62,7 @@ impl Diagnostic for AppError {
             ],
             AppError::Refused { first, .. } => first.args(),
             AppError::Manifest { ext_err_txt } => texts![ext_err_txt],
+            AppError::NoSuchComponent { name, known } => texts![name, known],
             AppError::DomainPath { path } => texts![path],
         }
     }
@@ -92,6 +97,10 @@ pub(super) fn samples() -> Vec<AppError> {
         },
         AppError::Manifest {
             ext_err_txt: text("ext_err_txt"),
+        },
+        AppError::NoSuchComponent {
+            name: text("name"),
+            known: text("known"),
         },
         AppError::DomainPath { path: text("path") },
     ]

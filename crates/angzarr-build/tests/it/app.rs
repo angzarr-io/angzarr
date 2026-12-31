@@ -10,7 +10,7 @@ use angzarr_build::{
     AppSeed, BuildError, DomainCrate, Includes, Protoc, RetrySeed, Scaffolded, app_scaffold_into,
     lint_app,
 };
-use angzarr_codegen::{AppError, AppLint, CodegenError};
+use angzarr_codegen::{AppError, AppLint, CodegenError, Exposure};
 use coded_diagnostic::Diagnostic;
 
 use test_dir::TestDir;
@@ -379,7 +379,7 @@ fn a_manifests_drifted_pin_is_reported_and_the_manifest_kept() {
 fn a_config_with_lints_is_refused_and_nothing_is_written() {
     let root = empty_dir();
     let dealer = AppSeed {
-        languages: vec![("dealer".to_string(), "python".to_string())],
+        expose: vec![("dealer".to_string(), Exposure::Ip)],
         ..configured()
     };
     let refused = app_scaffold_into(

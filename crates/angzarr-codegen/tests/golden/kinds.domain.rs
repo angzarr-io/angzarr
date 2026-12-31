@@ -3804,10 +3804,10 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 }
 
 /// Ledger: the interface of `kinds.v1.Ledger`, generated from its protos: its
-/// first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Ledger`, generic over
-/// its implementation, `DefaultLedger` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultLedger`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Ledger`,
+/// generic over its implementation, `DefaultLedger` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -3859,10 +3859,10 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 }
 
 /// Audit: the interface of `kinds.v1.Audit`, generated from its protos: its
-/// first implementation, `DefaultAudit`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Audit`, generic over
-/// its implementation, `DefaultAudit` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultAudit`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Audit`,
+/// generic over its implementation, `DefaultAudit` unless another is named)
+/// carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -3893,7 +3893,7 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 
 /// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its
 /// protos: its first implementation, `DefaultLedgerView`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
+/// scaffold components` writes it once), and the generated adapter
 /// (`adapters::LedgerView`, generic over its implementation,
 /// `DefaultLedgerView` unless another is named) carries the markup and calls
 /// it.
@@ -3905,8 +3905,8 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
@@ -3939,10 +3939,10 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 }
 
 /// Tally: the interface of `kinds.v1.Tally`, generated from its protos: its
-/// first implementation, `DefaultTally`, is yours (`angzarr scaffold rust`
-/// writes it once), and the generated adapter (`adapters::Tally`, generic over
-/// its implementation, `DefaultTally` unless another is named) carries the
-/// markup and calls it.
+/// first implementation, `DefaultTally`, is yours (`angzarr scaffold
+/// components` writes it once), and the generated adapter (`adapters::Tally`,
+/// generic over its implementation, `DefaultTally` unless another is named)
+/// carries the markup and calls it.
 ///
 /// One async method per projected event, of any of its source aggregates
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
@@ -3951,8 +3951,8 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait Tally: ::core::marker::Send + 'static {
     fn posted(
@@ -4075,8 +4075,8 @@ impl LedgerAuditPolicyRefusal {
 
 /// LedgerAuditPolicy: the interface of `kinds.v1.LedgerAuditPolicy`, generated
 /// from its protos: its first implementation, `DefaultLedgerAuditPolicy`, is
-/// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::LedgerAuditPolicy`, generic over its implementation,
+/// yours (`angzarr scaffold components` writes it once), and the generated
+/// adapter (`adapters::LedgerAuditPolicy`, generic over its implementation,
 /// `DefaultLedgerAuditPolicy` unless another is named) carries the markup and
 /// calls it.
 ///
@@ -4104,8 +4104,8 @@ impl LedgerAuditPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
-/// the one line to delete where nothing is to be done.
+/// leaves a dead letter: `angzarr scaffold components --missing` adds both,
+/// each with the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(

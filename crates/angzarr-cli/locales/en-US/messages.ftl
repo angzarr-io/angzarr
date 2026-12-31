@@ -5,8 +5,12 @@
 
 expose-malformed = --expose { $value } is not <name>=loopback or <name>=ip
 expose-malformed-fix = name an aggregate's component and how far it may be reached, e.g. --expose player=loopback
-language-malformed = --language { $value } is not <name>=<language>
-language-malformed-fix = name the component as its protos do, and its language, e.g. --language player=python
+language-unsaid = say the language: --lang rust or --lang python
+language-unknown = --lang { $value } names no language that code is written in; say the language: --lang rust or --lang python
+language-twice = the project has one language: say --lang rust once, and --lang <name>=python for a component in another
+language-not-whole = a whole project in Python is not written: only a component is
+language-not-whole-fix = say --lang rust, and --lang <name>=python for each component in Python
+language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes
 package-malformed = --package { $value } is not <package>=<crate>
 package-malformed-fix = name the proto package and the crate that has its types, as Rust names it, e.g. --package shop.v1=::shop
 lints = { $config } does not fit its protos ({ $count ->

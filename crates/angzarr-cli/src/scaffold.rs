@@ -9,13 +9,14 @@ use angzarr_build::{
     AppSeed, DomainCrate, Existing, Exposure, LayerPaths, Notes, ProtoInput, PythonApp, RetrySeed,
     Scaffolded,
 };
+use angzarr_embedded_host::{angzarr_embedded_host_config::FILE_NAME as HOST_CONFIG, config};
 use cli_support::Failure;
 use coded_diagnostic::Diagnostic;
 use file_system::{Fs, normalize_lexically};
 use presentation::Typed;
 use serde::Serialize;
 
-use crate::args::{App, Python, Rust};
+use crate::args::{App, Components, PROGRAM_VERSION, Python};
 use crate::error::CliError;
 use crate::output::{Answer, Shown, table};
 use crate::run::{Imports, World};
@@ -117,6 +118,7 @@ impl File {
 
 /// `angzarr scaffold app`: an application on angzarr-embedded that builds.
 pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failure> {
+    let languages = Languages::of(&args.languages)?;
     let includes = (args.protos.includes.iter())
         .map(|include| seen_from(world.fs, &args.dir, include))
         .collect::<Result<_, _>>()?;
@@ -126,7 +128,7 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             None => directory_name(world.fs, &args.dir)?,
         },
         includes,
-        languages: read_all(&args.languages, language)?,
+        languages: languages.parts.clone(),
         expose: read_all(&args.expose, exposure)?,
         retry: RetrySeed {
             max_retries: args.max_retries,
@@ -148,19 +150,65 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
         &world.protoc(imports.includes(&own)),
         &seed,
     );
-    let done = done.map_err(CliError::Build)?;
+    let mut done = done.map_err(CliError::Build)?;
     let notes = without_effect(args, &done);
+    for project in python_parts(args, &languages, world)? {
+        done.extend(python_project(&project, world)?);
+    }
     Ok(Answer {
         notes,
         ..Files::of(done)
     })
 }
 
+/// The projects of the parts that `languages` has in Python, each beside the host config
+/// that names it: one that the author's config has otherwise is none.
+fn python_parts(
+    args: &App,
+    languages: &Languages,
+    world: &World<'_>,
+) -> Result<Vec<Python>, CliError> {
+    let mut in_python = languages.in_python().peekable();
+    if in_python.peek().is_none() {
+        return Ok(Vec::new());
+    }
+    let config = config::read(world.fs, &args.dir.join(HOST_CONFIG)).map_err(CliError::Host)?;
+    // The config's folders are read as where they are; the answer names them as the line does.
+    let root = world.fs.canonicalize(&args.dir);
+    let root = root.unwrap_or_else(|_| args.dir.clone());
+    let of = |name: &str| {
+        // By the component's name, or by its aggregate's, which the project has.
+        let project = config.components.iter().find_map(|listed| {
+            let dir = listed.dir.as_ref()?;
+            let project = dir.file_name()?.to_str()?;
+            let its = listed.language == PYTHON && (listed.name == name || project == name);
+            its.then(|| (dir, project.to_string()))
+        });
+        let (dir, project) = project?;
+        Some(Python {
+            protos: args.protos.clone(),
+            dir: dir
+                .strip_prefix(&root)
+                .map_or_else(|_| dir.clone(), |own| args.dir.join(own)),
+            component: project,
+            proto_git: None,
+            proto_ref: None,
+            program_version: PROGRAM_VERSION.to_string(),
+            missing: false,
+            no_lock: false,
+        })
+    };
+    Ok(in_python.filter_map(of).collect())
+}
+
 /// The options of `args` that are only ever written into a file that `done`
 /// kept, a warning for each file.
 fn without_effect(args: &App, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
     let config = [
-        ("--language", !args.languages.is_empty()),
+        (
+            "--lang",
+            args.languages.iter().any(|said| said.contains('=')),
+        ),
         ("--expose", !args.expose.is_empty()),
         ("--max-retries", args.max_retries.is_some()),
         ("--max-race-runs", args.max_race_runs.is_some()),
@@ -200,8 +248,14 @@ fn shown(path: &Path) -> String {
     path.strip_prefix(".").unwrap_or(path).display().to_string()
 }
 
-/// `angzarr scaffold rust`: each component's first implementation.
-pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Failure> {
+/// `angzarr scaffold components`: each component's first implementation.
+pub(crate) fn components(args: &Components, world: &World<'_>) -> Result<Answer<Files>, Failure> {
+    if let Some(part) = Languages::of(&args.languages)?.parts.first() {
+        return Err(CliError::LanguageOfPart {
+            name: part.0.clone(),
+        }
+        .into());
+    }
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();
     let packages = read_all(&args.packages, package)?;
@@ -213,7 +267,7 @@ pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Fail
     let (wire, domain) = (below("wire"), below("domain"));
     let done = angzarr_build::scaffold_with_into(
         world.fs,
-        &args.src,
+        &args.dir.join("src"),
         &strs(&args.protos.protos),
         &world.protoc(imports.includes(&own)),
         existing(args.missing),
@@ -228,20 +282,16 @@ pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Fail
 /// `angzarr scaffold python`: a project that serves one component, its message
 /// types generated by buf and its dependencies locked by uv.
 pub(crate) fn python(args: &Python, world: &World<'_>) -> Result<Answer<Files>, Failure> {
-    let app = PythonApp {
+    Ok(Files::of(python_project(args, world)?))
+}
+
+/// The project of `args`, written, generated and locked.
+fn python_project(args: &Python, world: &World<'_>) -> Result<Vec<Scaffolded>, CliError> {
+    let app = &PythonApp {
         aggregate: args.component.clone(),
         protos: proto_input(args),
         program_version: args.program_version.clone(),
     };
-    Ok(Files::of(python_project(args, &app, world)?))
-}
-
-/// The project of `app`, written, generated and locked.
-fn python_project(
-    args: &Python,
-    app: &PythonApp,
-    world: &World<'_>,
-) -> Result<Vec<Scaffolded>, CliError> {
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();
     let protos = strs(&args.protos.protos);
@@ -310,15 +360,54 @@ fn exposure(value: &str) -> Result<(String, Exposure), CliError> {
     Ok((how.0.to_string(), how.1))
 }
 
-/// `<name>=<language>`.
-fn language(value: &str) -> Result<(String, String), CliError> {
-    match value.split_once('=') {
-        Some((name, language)) if !name.is_empty() && !language.is_empty() => {
-            Ok((name.to_string(), language.to_string()))
+/// The languages that code is written in.
+const RUST: &str = "rust";
+const PYTHON: &str = "python";
+
+/// What each `--lang` of a line says, the application being in Rust.
+#[derive(Debug, PartialEq, Eq)]
+struct Languages {
+    /// Each part that has one said, by name, as a seed has them.
+    parts: Vec<(String, String)>,
+}
+
+impl Languages {
+    /// Refused: a line that does not say the application's language, says it twice, or
+    /// says one that no code is written in; and an application in Python.
+    fn of(said: &[String]) -> Result<Languages, CliError> {
+        let (mut whole, mut parts) = (None, Vec::new());
+        for value in said {
+            let (name, language) = match value.split_once('=') {
+                Some((name, language)) if !name.is_empty() => (Some(name), language),
+                _ => (None, value.as_str()),
+            };
+            if ![RUST, PYTHON].contains(&language) {
+                return Err(CliError::LanguageUnknown {
+                    value: value.clone(),
+                });
+            }
+            match name {
+                Some(name) => parts.push((name.to_string(), language.to_string())),
+                None if whole.replace(language).is_some() => {
+                    return Err(CliError::LanguageTwice);
+                }
+                None => {}
+            }
         }
-        _ => Err(CliError::LanguageMalformed {
-            value: value.to_string(),
-        }),
+        match whole {
+            Some(PYTHON) => Err(CliError::LanguageNotWhole),
+            Some(_) => Ok(Languages { parts }),
+            None => Err(CliError::LanguageUnsaid),
+        }
+    }
+
+    /// The names of the parts that are in Python.
+    fn in_python(&self) -> impl Iterator<Item = &str> {
+        let python = |(_, language): &&(String, String)| language == PYTHON;
+        self.parts
+            .iter()
+            .filter(python)
+            .map(|(name, _)| name.as_str())
     }
 }
 

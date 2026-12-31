@@ -9,11 +9,12 @@ file-not-in-set = { $file } is not in the descriptor set
 member-taken = { $declared } would generate the name { $name } in { $item }, which has that name itself: rename it
 no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
-no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold rust` (--package { $package }=::the_crate)
+no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold components` (--package { $package }=::the_crate)
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
 python-unsendable = { $component } sends { $sends }, which the Python client cannot carry: it has no output that names the aggregate; write this policy in Rust
 app-manifest = the manifest does not read as one: { $ext_err_txt }
+app-no-such-component = no component is called { $name }; there are: { $known }
 app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust does (examples_proto, not examples-proto)
 app-unknown-language = { $name } is in { $language }, which has no default launch; give it a launch
 app-empty-launch = { $name }'s launch names no program

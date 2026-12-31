@@ -179,6 +179,7 @@ pub fn app(
     manifest: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
+    are_there(&components, seed)?;
     let seeded = || crate::headed(FILE_NAME, seeded_config(&components, seed));
     let config_text = match config {
         Some(text) => Some(text.to_string()),
@@ -233,6 +234,27 @@ pub fn app(
         ));
     }
     Ok(files)
+}
+
+/// Refused: a language that `seed` gives to what none of `components` is called, whether
+/// by its own name or by its aggregate's.
+fn are_there(components: &[Component], seed: &AppSeed) -> Result<(), AppError> {
+    let entries = listed_ones(components);
+    let known = |name: &String| {
+        let its = |entry: &(&Component, Kind)| entry.0.component_name == *name;
+        entries.iter().any(its) || model::owner(components, name).is_some()
+    };
+    let mut names = seed.languages.iter().map(|(name, _)| name);
+    let Some(name) = names.find(|name| !known(name)) else {
+        return Ok(());
+    };
+    let known = entries
+        .iter()
+        .map(|(component, _)| component.component_name.as_str());
+    Err(AppError::NoSuchComponent {
+        name: name.clone(),
+        known: known.collect::<Vec<_>>().join(", "),
+    })
 }
 
 /// The host config `text`, refused where it has lints.
@@ -660,13 +682,13 @@ impl Entry {
         }
     }
 
-    /// An aggregate the seed names that the protos lack, listed for the lint to
+    /// An aggregate that the seed exposes and the protos lack, listed for the lint to
     /// name.
-    fn unknown(name: &str, language: &str) -> Entry {
+    fn unknown(name: &str) -> Entry {
         Entry {
             name: name.to_string(),
             kind: Kind::Aggregate,
-            language: language.to_string(),
+            language: "rust".to_string(),
             project: None,
         }
     }
@@ -747,33 +769,32 @@ fn pair(key: &str, value: Value) -> (String, Value) {
     (key.to_string(), value)
 }
 
-/// The entries a seed makes for `components`, in the config's order: every
-/// aggregate (Rust, or a Python child for an aggregate the seed names); every
-/// policy both of whose aggregates are among them; every projector, each in
-/// Rust; no reactor, which may go unlisted, and no ingester, which the config has no word
-/// for; then each name the seed gives that is none of them, and each exposure naming
-/// nothing listed, for the lint to name.
-fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
+/// The components of `components` that a seeded config lists, in its order: every
+/// aggregate, policy and projector; no reactor, which may go unlisted, and no ingester,
+/// which the config has no word for.
+fn listed_ones(components: &[Component]) -> Vec<(&Component, Kind)> {
     let runs = application(components);
-    let mut entries: Vec<Entry> = [Kind::Aggregate, Kind::Policy, Kind::Projector]
+    let of = |kind| {
+        let its = runs
+            .iter()
+            .filter(move |c| config_kind(c.kind) == Some(kind));
+        its.map(move |c| (*c, kind)).collect::<Vec<_>>()
+    };
+    [Kind::Aggregate, Kind::Policy, Kind::Projector]
         .into_iter()
-        .flat_map(|kind| {
-            (runs.iter())
-                .filter(move |c| config_kind(c.kind) == Some(kind))
-                .map(move |c| (*c, kind))
-        })
-        .map(|(c, kind)| Entry::of(c, kind, seed))
-        .collect();
-    for (name, language) in &seed.languages {
-        let known =
-            entries.iter().any(|e| &e.name == name) || model::owner(components, name).is_some();
-        if !known {
-            entries.push(Entry::unknown(name, language));
-        }
-    }
+        .flat_map(of)
+        .collect()
+}
+
+/// The entries a seed makes for `components`: each that is listed ([`listed_ones`]), in
+/// Rust or in the language that the seed says; then each exposure naming nothing listed,
+/// for the lint to name.
+fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
+    let listed = listed_ones(components).into_iter();
+    let mut entries: Vec<Entry> = listed.map(|(c, kind)| Entry::of(c, kind, seed)).collect();
     for (name, _) in &seed.expose {
         if !entries.iter().any(|e| &e.name == name) {
-            entries.push(Entry::unknown(name, "rust"));
+            entries.push(Entry::unknown(name));
         }
     }
     entries

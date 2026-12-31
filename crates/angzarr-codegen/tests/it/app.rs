@@ -684,12 +684,12 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
     };
     assert_eq!(
         app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None),
-        Err(CodegenError::App(AppError::Refused {
-            first: AppLint::UnknownComponent {
-                name: "dealer".to_string(),
-                kind: "aggregate".to_string(),
-            },
-            more: Vec::new(),
+        Err(CodegenError::App(AppError::NoSuchComponent {
+            name: "dealer".to_string(),
+            known: "table, player, wallet, buy-in, policy-table-wallet, policy-table-player, \
+                    policy-player-table, policy-table-buy-in, policy-wallet-buy-in, \
+                    policy-buy-in-wallet, policy-buy-in-table"
+                .to_string(),
         }))
     );
 }
