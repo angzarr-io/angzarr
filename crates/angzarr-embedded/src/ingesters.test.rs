@@ -1018,6 +1018,8 @@ async fn what_waits_behind_a_cut_off_throw_out_goes_on<S: Kept>(then: Then, stor
     let calls = world.kernel.ingester(&store, INGESTER);
     let calls = calls.expect("an ingester");
     let live = world.started_over(&store).await;
+    // Its look at what a stop left is over: a late one would give the bad fact again.
+    live.quiet().await;
     world.desk.answers(&cover("stock", 7), [fails_for_good()]);
     let facts = [paid(7, 3, "pi_3"), paid(7, 4, "pi_4")];
     of_none(&calls, facts).await.expect("confirmed");
