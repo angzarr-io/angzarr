@@ -245,3 +245,49 @@ async fn a_start_time_for_a_projector_or_an_aggregate_is_refused_in_words() {
         until("it says why", said).await;
     }
 }
+
+/// Why (BUS-FEED-008): the reactor waits for its printer nearly all the time, so receipts
+/// come out sooner only if it has more of them printed at once. No receipt of these is
+/// ever done, so twenty are in print only where it works on twenty streams at once.
+async fn twenty_are_printed_at_once(name: &str, broker: Broker) {
+    let mut world = World::open(name, broker).await;
+    let printer = Print::taking(u32::MAX);
+    world.settings = vec![
+        ("ANGZARR_STREAMS_AT_ONCE", "20".to_string()),
+        ("ANGZARR_LOGIC_WITHIN", "24h".to_string()),
+    ];
+    world.adds(RECEIPTS, RECEIPTS, printer.told()).await;
+    world.callers.receives("lamp", 100_000).await;
+    for n in 1..=30 {
+        world.callers.orders(n, "lamp", n).await;
+    }
+    let busy = async || (printer.in_print().len() == 20).then_some(());
+    until("twenty are in print", busy).await;
+}
+
+// @spec C-2604
+#[tokio::test(flavor = "multi_thread")]
+async fn twenty_are_printed_at_once_over_nats() {
+    twenty_are_printed_at_once("streams_nats", Broker::nats()).await;
+}
+
+// @spec C-2604
+#[tokio::test(flavor = "multi_thread")]
+async fn twenty_are_printed_at_once_over_rabbitmq() {
+    twenty_are_printed_at_once("streams_rabbitmq", Broker::RabbitMq).await;
+}
+
+/// Why (BUS-FEED-008): an operator who gives an aggregate a number of streams at once
+/// believes that he made it faster. He is told, in words, that it has none.
+// @spec C-2605
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_at_once_for_an_aggregate_are_refused_in_words() {
+    let mut world = World::open("unhandled", Broker::nats()).await;
+    world.settings = vec![("ANGZARR_STREAMS_AT_ONCE", "20".to_string())];
+    let lines = Lines::default();
+    world.replace_coordinator("stock", &lines).await;
+    assert_eq!(world.ended("stock").await.code(), Some(1));
+    let told = "ANGZARR_STREAMS_AT_ONCE is set for \"stock\", which handles no events";
+    let said = async || (lines.all().into_iter()).find(|said| said.contains(told));
+    until("it says why", said).await;
+}

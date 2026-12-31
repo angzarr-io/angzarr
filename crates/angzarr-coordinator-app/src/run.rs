@@ -421,6 +421,27 @@ fn handling_from(
     }
 }
 
+/// `builder` with the number of streams at once that `settings` give the component of
+/// `descriptor`, if any: a policy's, a projector's or a reactor's.
+///
+/// # Errors
+///
+/// It is given to another.
+fn working_on(
+    builder: AppBuilder<Arc<PostgresStore>>,
+    settings: &Settings,
+    descriptor: &ComponentDescriptor,
+) -> Result<AppBuilder<Arc<PostgresStore>>, Report> {
+    let component = descriptor.name.clone();
+    match (settings.streams_at_once, Has::of(descriptor)) {
+        (None, _) => Ok(builder),
+        (Some(streams), Has::Events(_)) => {
+            Ok(builder.component_streams_at_once(component, streams.get()))
+        }
+        _ => Err(report(AppError::NoHandler { component })),
+    }
+}
+
 impl Has<'_> {
     /// As the component of `descriptor` does.
     fn of(descriptor: &ComponentDescriptor) -> Has<'_> {
@@ -500,6 +521,7 @@ async fn started(
         .spawn_on(Arc::clone(&on.spawn))
         .logic_within(settings.logic_within);
     let builder = handling_from(builder, settings, &descriptor)?;
+    let builder = working_on(builder, settings, &descriptor)?;
     let builder = match &opened.sending {
         Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
         None => builder,

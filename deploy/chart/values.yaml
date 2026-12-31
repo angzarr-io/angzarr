@@ -38,6 +38,7 @@
 #   reactor-order-receipt:
 #     image: registry.example/shop-reactor-order-receipt:1.4.0
 #     handleFrom: "2027-01-01T00:00:00Z"
+#     streamsAtOnce: 20              # 8 unless said; see below
 #   ingester-bank-payments:
 #     image: registry.example/shop-ingester-bank-payments:1.4.0
 #   agg-scheduler: {}                # for an application with alarms, see below
@@ -48,6 +49,12 @@
 # the date and time, with its zone, of its first installation, and never another after
 # that. A new application needs none. A projector shows the whole history and takes
 # none, nor does an aggregate or an ingester: its coordinator says so and does not run.
+#
+# A policy, a projector and a reactor work on `streamsAtOnce` streams at once, one event
+# of each, in each copy. A higher number helps one that waits long for something outside,
+# as for a mail server; that must then bear so many calls at once from every copy. More
+# than 256 do nothing more. An aggregate and an ingester take none: the coordinator says
+# so and does not run.
 #
 # With more than one of `replicas`, whoever subscribes to an aggregate hears only what
 # the copy that it reached has recorded, and nothing says that something is missing.

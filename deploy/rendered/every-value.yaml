@@ -634,6 +634,8 @@ spec:
               value: 45s
             - name: ANGZARR_HANDLE_FROM
               value: "2027-01-01T00:00:00Z"
+            - name: ANGZARR_STREAMS_AT_ONCE
+              value: "20"
             - name: ANGZARR_LOG
               value: debug
           ports:

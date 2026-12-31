@@ -82,12 +82,17 @@ impl Inside for Nothing {
 /// needs its database and its broker alone, and passes over what is said of a process.
 #[test]
 fn a_program_with_components_inside_asks_for_no_process() {
-    let more = [(name::SOCKET, "nowhere"), (name::HANDLE_FROM, "yesterday")];
+    let more = [
+        (name::SOCKET, "nowhere"),
+        (name::HANDLE_FROM, "yesterday"),
+        (name::STREAMS_AT_ONCE, "0"),
+    ];
     let told: Vec<_> = NEEDED[1..].iter().chain(&more).copied().collect();
     let settings = Settings::told(&environment(&told), Some(Arc::new(Nothing)));
     let settings = settings.expect("enough");
     assert!(matches!(settings.of, Of::Inside(_)));
     assert_eq!(settings.handle_from, None);
+    assert_eq!(settings.streams_at_once, None);
 }
 
 /// Why (ruling 624): a deployment names its three places and nothing else.
@@ -109,6 +114,7 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.logic_within, Duration::from_secs(30));
     assert_eq!(settings.stop_within, Duration::from_secs(20));
     assert_eq!(settings.handle_from, None, "the whole history");
+    assert_eq!(settings.streams_at_once, None, "the core's own");
     assert_eq!(settings.taken_in_at, None);
     assert_eq!(log_level(&environment(&[])), tracing::Level::INFO);
 }
@@ -129,6 +135,7 @@ fn everything_can_be_set() {
         (name::LOGIC_WITHIN, "2m"),
         (name::STOP_WITHIN, "1m 5s"),
         (name::HANDLE_FROM, "1970-01-01T01:00:05+01:00"),
+        (name::STREAMS_AT_ONCE, "300"),
         (name::LOG, "debug"),
     ]);
     let settings = settings.expect("taken");
@@ -148,6 +155,8 @@ fn everything_can_be_set() {
     assert_eq!(settings.stop_within, Duration::from_secs(65));
     let from = settings.handle_from.map(|from| from.as_second());
     assert_eq!(from, Some(5));
+    let at_once = settings.streams_at_once.map(|streams| streams.get());
+    assert_eq!(at_once, Some(300));
     assert_eq!(
         log_level(&environment(&[(name::LOG, "debug")])),
         tracing::Level::DEBUG
@@ -188,6 +197,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         (name::LOGIC_WITHIN, "0s"),
         (name::STOP_WITHIN, "20"),
         (name::HANDLE_FROM, "2027-01-01"),
+        (name::STREAMS_AT_ONCE, "0"),
         (name::LOG, "loud"),
     ]);
     let wanted = [
@@ -206,6 +216,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         name::LOGIC_WITHIN,
         name::STOP_WITHIN,
         name::HANDLE_FROM,
+        name::STREAMS_AT_ONCE,
         name::LOG,
     ];
     assert_eq!(variables(&wrong.expect_err("all are")), wanted);

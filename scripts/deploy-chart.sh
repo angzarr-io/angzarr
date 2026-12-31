@@ -52,6 +52,8 @@ refused "an upcaster's misspelt value" 'components: {agg-order: {image: a, upcas
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
 refused "a start time that is a date alone" 'components: {reactor-a: {image: a, handleFrom: "2027-01-01"}}'
+refused "no stream at once" 'components: {reactor-a: {image: a, streamsAtOnce: 0}}'
+refused "a number of streams in quotes" 'components: {reactor-a: {image: a, streamsAtOnce: "20"}}'
 refused "a value beside the components that switches the scheduler on" 'scheduler: true'
 refused "a scheduler's misspelt value" 'components: {agg-scheduler: {replica: 2}}'
 refused "a scheduler without its braces, which would else be none" 'components: {agg-scheduler: }'
@@ -99,6 +101,7 @@ means_nothing() {
 }
 means_nothing '{upcaster: {image: a}}' "agg-scheduler takes no \`upcaster\`"
 means_nothing '{handleFrom: "2027-01-01T00:00:00Z"}' "agg-scheduler takes no \`handleFrom\`"
+means_nothing '{streamsAtOnce: 20}' "agg-scheduler takes no \`streamsAtOnce\`"
 means_nothing '{restartHung: false}' "agg-scheduler takes no \`restartHung\`"
 
 # Its tables are made ready as any component's, by its own image.
