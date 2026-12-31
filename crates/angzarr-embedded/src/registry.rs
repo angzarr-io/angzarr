@@ -516,7 +516,9 @@ impl Registry {
     /// description.
     ///
     /// Refused for a name not registered here
-    /// ([`Misconfigured::UpcasterUnknownAggregate`]).
+    /// ([`Misconfigured::UpcasterUnknownAggregate`]): for a launched aggregate, give it where
+    /// that is registered, in a package (angzarr-app's `Starting::with_package`), or by
+    /// angzarr-embedded-host's `Configured::registry` in a host of your own.
     pub fn upcast_sidecar<P: UpcasterService + 'static>(
         &mut self,
         aggregate: &str,

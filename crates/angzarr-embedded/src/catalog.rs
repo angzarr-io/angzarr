@@ -926,6 +926,17 @@ impl Catalog {
         }
     }
 
+    /// Whether the aggregate that `component` owns is handled here and has an upcaster in
+    /// process, one with a rule.
+    pub fn upcasts_itself(&self, component: &str) -> bool {
+        let mut listed = self.aggregates.values();
+        let its = listed.find(|listed| listed.described().name == component);
+        its.is_some_and(|its| {
+            let held = upcast_rules::read(&its.shared.held);
+            matches!(&*held, Some(Held::InProcess(routes)) if !routes.rules().is_empty())
+        })
+    }
+
     /// The aggregates handled here whose payloads something upcasts, in name
     /// order, then the readers so.
     pub(crate) fn upcast(&self) -> impl Iterator<Item = &str> {

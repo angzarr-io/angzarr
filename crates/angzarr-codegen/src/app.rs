@@ -478,6 +478,9 @@ pub enum AppLint {
     /// An entry that launches an upcaster, by its name (`<component>-upcaster`), beside the
     /// component's own and not in it.
     UpcasterApart { name: String, component: String },
+    /// An ingester of the protos that an entry launches: angzarr calls nothing of it, and
+    /// its author runs it himself.
+    IngesterLaunched { name: String },
     /// The scheduler's entry with an `expose` that is not `none`: it is a package's, and
     /// nobody reaches it from outside.
     ExposedByPackage { name: String },
@@ -500,6 +503,7 @@ impl Diagnostic for AppLint {
             AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
             AppLint::NoLaunch { .. } => return code!("app-no-launch"),
             AppLint::UpcasterApart { .. } => return code!("app-upcaster-apart"),
+            AppLint::IngesterLaunched { .. } => return code!("app-ingester-launched"),
             AppLint::ExposedByPackage { .. } => return code!("app-exposed-by-package"),
         };
         key.as_str_name()
@@ -524,7 +528,9 @@ impl Diagnostic for AppLint {
             AppLint::PolicySourceAbsent { policy, aggregate } => {
                 named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
             }
-            AppLint::EmptyLaunch { name } | AppLint::ExposedByPackage { name } => texts![name],
+            AppLint::EmptyLaunch { name }
+            | AppLint::IngesterLaunched { name }
+            | AppLint::ExposedByPackage { name } => texts![name],
             AppLint::NoLaunch { name, setting } => {
                 vec![
                     ("name", name.as_str().into()),
@@ -561,6 +567,7 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             name: text("name"),
             component: text("component"),
         }),
+        Box::new(AppLint::IngesterLaunched { name: text("name") }),
         Box::new(AppLint::ExposedByPackage { name: text("name") }),
     ]
 }
@@ -660,6 +667,9 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                 policy: name(),
                 aggregate: source.clone(),
             });
+        }
+        if component.kind == ComponentKind::Ingester && entry.launch.is_some() {
+            lints.push(AppLint::IngesterLaunched { name: name() });
         }
         let exposed = entry.expose.unwrap_or_default() != Expose::None;
         if exposed && component.kind != ComponentKind::Aggregate {

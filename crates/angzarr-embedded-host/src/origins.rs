@@ -171,7 +171,12 @@ fn about(error: &HostError) -> About<'_> {
         // An upcaster has an entry as soon as one variable of it is set.
         E::EmptyLaunch { aggregate }
         | E::NoLaunch { aggregate, .. }
+        | E::LaunchedToo {
+            aggregate,
+            upcaster: false,
+        }
         | E::UpcasterApart { aggregate, .. } => runs(aggregate, &[]),
+        E::LaunchedToo { aggregate, .. } => of(aggregate, &["upcaster.launch"]),
         E::Spawn { aggregate, .. } => with(
             &[("program", "launch")],
             runs(aggregate, &["supervision.socket_dir"]),

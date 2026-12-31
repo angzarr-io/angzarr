@@ -67,6 +67,9 @@ The application does not start
   scheduler's, it is known only once the database is open, for the package may bring it;
 - with an upcaster that has an entry of its own. The error names the component that it
   belongs under;
+- with a component, or an upcaster, that the program contains and the file launches too. The
+  error says which of the two to take out;
+- with an ingester that is launched, since angzarr calls nothing of one: run it yourself;
 - with `dir`, `env` or `inherit_env` and no `launch`, or with a key that has nothing after it;
 - if the file lists components, but not one that the program contains. A reactor may be left
   out, and so may what a package brings, such as the scheduler;

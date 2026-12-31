@@ -24,8 +24,8 @@ async fn read(path: &Path) -> Result<HostConfig, HostError> {
 }
 
 /// Why: a component that is in the program and launched too would answer twice for one
-/// name. The program's own are registered first and the children after them, and the second
-/// of a name is refused; what is not refused is the kernel's registry.
+/// name, and its author is told which of the two to take out; what is not refused is the
+/// kernel's registry.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_both_in_the_program_and_launched_is_refused() {
     let mut config = player_config();
@@ -40,6 +40,8 @@ async fn what_is_both_in_the_program_and_launched_is_refused() {
     let duplicate = Misconfigured::DuplicateComponent {
         component: "player".to_string(),
     };
+    // Its entry has another name than what the program registers, so only the aggregate,
+    // which the child says that it owns, is there twice.
     assert_eq!(
         refused,
         Some(HostError::Register {
@@ -616,6 +618,96 @@ mod listing {
         let none = crate::fake_child::config(vec![]);
         let unlisted = crate::contained(&none, &registry, true).err();
         assert!(matches!(unlisted, Some(HostError::NotListed { .. })));
+    }
+
+    /// Why: two of one component, or two upcasters of one, is a move out of the program that
+    /// was half made. It is told before a child runs, with what to take out.
+    #[test]
+    fn what_is_in_the_program_and_launched_too_is_told_with_the_remedy() {
+        use angzarr_embedded::Upcaster;
+        let (old, new) = ("test.left.v0.Meet", "test.left.v1.Meet");
+        let launched = || crate::fake_child::aggregate("left", "left", mode::SERVE);
+        let upcast = || {
+            let (name, mut entry) = in_program("left");
+            entry.upcaster = Some(crate::config::Launch {
+                command: crate::fake_child::launch(),
+                dir: None,
+                env: Default::default(),
+                inherit_env: true,
+            });
+            (name, entry)
+        };
+        let twice = |upcaster| HostError::LaunchedToo {
+            aggregate: "left".to_string(),
+            upcaster,
+        };
+        for (entry, compiled, told) in [
+            (launched(), None, Some(twice(false))),
+            (upcast(), Some(vec![(old, new)]), Some(twice(true))),
+            // One without a rule upcasts nothing.
+            (upcast(), Some(vec![]), None),
+            (upcast(), None, None),
+        ] {
+            let mut registry = Registry::new();
+            let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+            (registry.command_handler("left", meeting, descriptor("left"))).unwrap();
+            if let Some(rules) = compiled {
+                let none = Upcaster::new("left-upcaster", "left");
+                let upcaster = rules.into_iter().fold(none, |all, (old, new)| {
+                    all.on_event(old, new, |any| Ok(any.clone()))
+                });
+                registry.upcast_with("left", upcaster).unwrap();
+            }
+            let config = crate::fake_child::config(vec![entry]);
+            assert_eq!(crate::contained(&config, &registry, false).err(), told);
+        }
+        for (upcaster, takes) in [
+            (false, "take out the `launch`"),
+            (true, "take out the `upcaster:`"),
+        ] {
+            let told = format!("{:?}", twice(upcaster));
+            assert!(
+                told.contains("`components.left`") && told.contains(takes),
+                "{told}"
+            );
+        }
+    }
+
+    /// Why: which aggregate a launched component owns is known once it runs, so an upcaster
+    /// that the program has for it, beside the one of its entry, is found then, and never
+    /// given up in silence.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launched_components_two_upcasters_are_refused() {
+        use angzarr_embedded::Upcaster;
+        let mut config = player_config();
+        config.store.in_memory = true;
+        config.components[0].1.upcaster = Some(crate::config::Launch {
+            command: crate::fake_child::launch(),
+            dir: None,
+            env: [
+                (crate::fake_child::MODE_ENV, mode::SERVE),
+                (
+                    crate::fake_child::KIND_ENV,
+                    crate::fake_child::kind::UPCASTER,
+                ),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into(),
+            inherit_env: false,
+        });
+        let register = |registry: &mut Registry| {
+            let upcaster = Upcaster::new("own", "player").on_event(
+                "test.player.v1.Noted",
+                "test.player.v1.NotedAgain",
+                |any| Ok(any.clone()),
+            );
+            registry.upcast_with("player", upcaster).map(drop)
+        };
+        let twice = HostError::LaunchedToo {
+            aggregate: "PlayerAggregate".to_string(),
+            upcaster: true,
+        };
+        assert_eq!(run_config(&config, register).await.err(), Some(twice));
     }
 
     /// A reactor registered in process is what an entry of its name lists.

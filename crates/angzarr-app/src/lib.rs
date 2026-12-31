@@ -198,7 +198,9 @@ impl Starting {
     /// With `components`: the generated `Components { .. }`, one adapter
     /// (`adapters::Wallet(value)`), or a function that registers them
     /// (`|registry: &mut Registry| ..`). Called again, it adds more. One that cannot be
-    /// taken is what [`Starting::start`] fails with.
+    /// taken is what [`Starting::start`] fails with. They are registered before a launched
+    /// component is: an `UpcasterService` for a launched aggregate is given by
+    /// [`Starting::with_package`], or by [`Configured::registry`] in a host of your own.
     pub fn with(mut self, components: impl Register + Send + 'static) -> Starting {
         let before = self.components;
         self.components = Box::new(move |registry| {

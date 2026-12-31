@@ -499,7 +499,7 @@ pub struct Launch {
     /// relative one is taken from the config file's folder by a host that
     /// reads the file, from the working directory in a config parsed from
     /// text ([`HostConfig::in_folder`]).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "said")]
     pub dir: Option<PathBuf>,
     /// Environment variables set for the child, beside `ANGZARR_SOCKET`,
     /// over the host's environment it inherits; all of its environment

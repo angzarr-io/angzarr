@@ -4,8 +4,8 @@
 //! `tests/it/undeclared_send.rs`).
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ProtoError, adapters, descriptors, markup_domain, policies,
-    register, scaffold, warnings,
+    AppLint, CodegenError, MarkupError, ProtoError, adapters, descriptors, lint_app, markup_domain,
+    policies, register, scaffold, warnings,
 };
 use angzarr_proto::v1::ComponentDescriptor;
 use angzarr_proto::v1::component_descriptor::Kind;
@@ -54,6 +54,23 @@ message PaymentsFeed {{
 }}
 "#
     )
+}
+
+/// Why: angzarr calls nothing of an ingester, so a host refuses to launch one, at each
+/// start; its author, who runs it himself, is told before.
+#[test]
+fn lint_app_flags_an_ingester_that_is_launched() {
+    let set = settling(SENDS);
+    let lints = |feed: &str| {
+        let config = format!("schema_version: 7\ncomponents:\n  payment: {{}}\n{feed}");
+        let found = lint_app("angzarr.yaml", &config, &set, &[FILE]).unwrap();
+        found.lints
+    };
+    let launched = AppLint::IngesterLaunched {
+        name: "payments-feed".to_string(),
+    };
+    assert_eq!(lints("  payments-feed: {launch: [./feed]}\n"), [launched]);
+    assert_eq!(lints(""), []);
 }
 
 const SENDS: &str = "message Sends { RecordSettled record_settled = 1; }";

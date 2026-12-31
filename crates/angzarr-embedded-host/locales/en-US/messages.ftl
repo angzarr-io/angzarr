@@ -8,6 +8,8 @@
 
 no-launch = `components.{ $component }.{ $setting }` goes with a `launch`, which the entry does not have: say there what starts the component; one that is part of the program needs neither
 upcaster-apart = `components.{ $entry }` launches the upcaster of `{ $component }`: put it under `{ $component }`'s `upcaster:`
+launched-too = `components.{ $component }` launches a component that the program has registered itself: take out the `launch`, or do not register it
+upcaster-launched-too = `components.{ $component }` launches an upcaster, and the program has registered one of that component itself: take out the `upcaster:`, or do not register it
 exposed-by-package = `components.{ $component }.expose` opens nothing: no component of that name is the program's own, and what a package brings, such as the scheduler, nobody reaches from outside
 spawn = component "{ $aggregate }": could not start "{ $program }" ({ $kind }: { $ext_err_txt })
 exited-early = component "{ $component }" exited before it reported SERVING (status { $status })

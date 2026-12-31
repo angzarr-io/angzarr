@@ -60,6 +60,9 @@ pub enum HostError {
         aggregate: String,
         component: String,
     },
+    /// The program that `aggregate`'s entry launches, the component's or, `upcaster`, that of
+    /// its upcaster, is what the application's own program has registered too.
+    LaunchedToo { aggregate: String, upcaster: bool },
     /// An entry with an `expose` that is not `none`, of what the application's program does
     /// not register itself: a package's component at most, which nobody outside reaches.
     ExposedByPackage { aggregate: String },
@@ -351,6 +354,10 @@ impl Diagnostic for HostError {
             HostError::Rerouted { .. } => return code!("rerouted"),
             HostError::NoLaunch { .. } => return code!("no-launch"),
             HostError::UpcasterApart { .. } => return code!("upcaster-apart"),
+            HostError::LaunchedToo {
+                upcaster: false, ..
+            } => return code!("launched-too"),
+            HostError::LaunchedToo { upcaster: true, .. } => return code!("upcaster-launched-too"),
             HostError::ExposedByPackage { .. } => return code!("exposed-by-package"),
             HostError::EmptyLaunch { .. } => return E::LaunchEmpty.as_str_name(),
             HostError::NotServing { .. } => return E::ChildNotServing.as_str_name(),
@@ -385,6 +392,7 @@ impl Diagnostic for HostError {
             } => vec![("entry", d.as_str().into()), component(of)],
             HostError::EmptyLaunch { aggregate: d }
             | HostError::ExposedByPackage { aggregate: d }
+            | HostError::LaunchedToo { aggregate: d, .. }
             | HostError::DescriptorChanged { aggregate: d, .. }
             | HostError::NotRegistered { aggregate: d } => vec![component(d)],
             HostError::Rerouted { component: d, kind }
@@ -601,6 +609,14 @@ fn component_samples() -> Vec<HostError> {
             component: d(),
         },
         HostError::ExposedByPackage { aggregate: d() },
+        HostError::LaunchedToo {
+            aggregate: d(),
+            upcaster: false,
+        },
+        HostError::LaunchedToo {
+            aggregate: d(),
+            upcaster: true,
+        },
         HostError::Spawn {
             aggregate: d(),
             program: "uv".to_string(),

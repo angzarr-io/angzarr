@@ -396,6 +396,11 @@ fn a_key_with_nothing_after_it_is_refused_by_its_name() {
         let (_, path) = refused_at(&body);
         assert_eq!(path, format!("components.agg-player.{key}"));
     }
+    for key in ["launch", "dir", "env", "inherit_env"] {
+        let body = format!("components: {{agg-player: {{upcaster: {{{key}: }}}}}}\n");
+        let (_, path) = refused_at(&body);
+        assert_eq!(path, format!("components.agg-player.upcaster.{key}"));
+    }
 }
 
 /// Why: `dir`, `env` and `inherit_env` say how a program is started, so beside no `launch`

@@ -134,7 +134,8 @@ pub fn in_program(catalog: &Catalog) -> InProgram {
 
 /// Holds `registry`, what an application's program has registered itself, to `config`, before
 /// a child is started or a store opened ([`HostError::NotListed`],
-/// [`HostError::NotExposable`]). An entry without a `launch` that names nothing in it is
+/// [`HostError::NotExposable`], and [`HostError::LaunchedToo`] for what the program has and
+/// an entry launches). An entry without a `launch` that names nothing in it is
 /// refused ([`HostError::NotRegistered`]), unless packages are still to come, `with_packages`:
 /// it may be one's then, but not with an `expose`, which would open nothing
 /// ([`HostError::ExposedByPackage`]).
@@ -143,6 +144,7 @@ pub fn contained(
     registry: &Registry,
     with_packages: bool,
 ) -> Result<(), HostError> {
+    not_twice(config, registry)?;
     held(config, registry)?;
     let mut elsewhere = (config.components.iter())
         .filter(|(name, entry)| entry.launch.is_none() && registry.kind_of(name).is_none());
@@ -153,6 +155,33 @@ pub fn contained(
         }),
         Some((name, _)) => Err(HostError::NotRegistered {
             aggregate: name.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses what `registry`, of the program's own components, has and an entry of `config`
+/// launches too ([`HostError::LaunchedToo`]).
+fn not_twice(config: &HostConfig, registry: &Registry) -> Result<(), HostError> {
+    let launched = config.components.iter();
+    let mut launched = launched.filter(|(_, entry)| entry.launch.is_some());
+    match launched.find(|(name, _)| registry.kind_of(name).is_some()) {
+        Some((name, _)) => Err(HostError::LaunchedToo {
+            aggregate: name.clone(),
+            upcaster: false,
+        }),
+        None => one_upcaster(config, registry),
+    }
+}
+
+/// Refuses an entry of `config` with an `upcaster` where `registry` has one of the
+/// component's in process.
+fn one_upcaster(config: &HostConfig, registry: &Registry) -> Result<(), HostError> {
+    let mut upcast = (config.components.iter()).filter(|(_, entry)| entry.upcaster.is_some());
+    match upcast.find(|(name, _)| registry.catalog().upcasts_itself(name)) {
+        Some((name, _)) => Err(HostError::LaunchedToo {
+            aggregate: name.clone(),
+            upcaster: true,
         }),
         None => Ok(()),
     }
@@ -206,8 +235,11 @@ fn registered(
         cause: Report::of(&e),
     };
     registry.with(components).map_err(refused)?;
+    not_twice(config, &registry)?;
     host.register_components(&mut registry).map_err(refused)?;
     registry.complete().map_err(refused)?;
+    // Whose aggregate a launched component owns is known only now.
+    one_upcaster(config, &registry)?;
     host.register_upcasters(&mut registry).map_err(refused)?;
     held(config, &registry)?;
     Ok(registry)

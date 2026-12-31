@@ -235,7 +235,7 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
         (
             "ANGZARR_COMPONENTS_WALLET_LAUNCH",
             "[secret]",
-            "could not start",
+            "do not register it",
         ),
     ] {
         let with_child = listed();

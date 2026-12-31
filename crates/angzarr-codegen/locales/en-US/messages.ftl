@@ -22,6 +22,7 @@ app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust 
 app-empty-launch = { $name }'s launch names no program
 app-no-launch = `components.{ $name }.{ $setting }` goes with a `launch`, which the entry does not have: say there what starts the component; one that is part of the program needs neither
 app-upcaster-apart = `components.{ $name }` launches the upcaster of `{ $component }`: put it under `{ $component }`'s `upcaster:`
+app-ingester-launched = `components.{ $name }` launches an ingester, of which angzarr calls nothing: take the entry out, and run that program yourself
 app-exposed-by-package = `components.{ $name }.expose` opens nothing: the scheduler comes with its package, and nobody reaches it from outside
 facts-of-one-name = { $message } takes { $first } and { $second }, two facts of one name: it says by the name alone which events it records for a fact, so it can take one of them; leave the other to another aggregate, or rename it
 aggregate-name = the aggregate of { $component } is "{ $aggregate }"; name it with ASCII letters, digits, - and _, starting with a letter
