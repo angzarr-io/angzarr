@@ -19,6 +19,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Default::default(),
+        streams_at_once: None,
     }
 }
 

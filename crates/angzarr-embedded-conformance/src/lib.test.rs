@@ -202,6 +202,8 @@ pub(crate) mod store_each;
 mod store_transfer;
 #[path = "steps/streams.test.rs"]
 mod streams;
+#[path = "steps/streams_at_once.test.rs"]
+pub(crate) mod streams_at_once;
 #[path = "steps/subscriptions.test.rs"]
 pub(crate) mod subscriptions;
 #[path = "steps/suspension.test.rs"]
@@ -270,6 +272,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         ingesting::STEPS,
         own_database::STEPS,
         stops::STEPS,
+        streams_at_once::STEPS,
         catch_up::STEPS,
         command_buses::STEPS,
         configuration::STEPS,

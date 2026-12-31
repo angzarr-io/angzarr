@@ -28,6 +28,8 @@ component:
     kind: policy              # a PolicyService child
     language: python
     entry: [-m, table_player.serve]
+    streams_at_once: 20       # its events of so many streams at once; 8 unless
+                              # said; a projector's and a reactor's too
   - name: table-upcaster
     kind: upcaster            # the table's inputs are upcast through it
     upcasts: table

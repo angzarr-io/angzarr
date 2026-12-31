@@ -176,6 +176,7 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 | `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
 | `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `reactor`, `upcaster` |
 | `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |
+| `component.<name>.streams_at_once` | `ANGZARR_COMPONENT_<NAME>_STREAMS_AT_ONCE` | a whole number |
 | `component.<name>.launch` | `ANGZARR_COMPONENT_<NAME>_LAUNCH` | a list |
 | `component.<name>.entry` | `ANGZARR_COMPONENT_<NAME>_ENTRY` | a list |
 | `component.<name>.dir` | `ANGZARR_COMPONENT_<NAME>_DIR` | text |

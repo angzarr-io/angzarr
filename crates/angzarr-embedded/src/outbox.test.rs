@@ -19,7 +19,7 @@ use futures_util::FutureExt as _;
 use tokio::sync::{oneshot, Semaphore};
 
 use super::tests::busy;
-use super::{EventHandlers, OnTasks, INSTANCES};
+use super::{EventHandlers, OnTasks};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
@@ -829,7 +829,7 @@ struct Quick<'w> {
 impl Spawn for Quick<'_> {
     fn spawn(&self, mut task: BoxFuture<'static, ()>) {
         // The instances and the dispatcher come before it.
-        if self.given.fetch_add(1, Ordering::SeqCst) != INSTANCES.get() + 1 {
+        if self.given.fetch_add(1, Ordering::SeqCst) != crate::DEFAULT_STREAMS_AT_ONCE.get() + 1 {
             return Tasks.spawn(task);
         }
         assert!(task.as_mut().now_or_never().is_some(), "nothing waits");

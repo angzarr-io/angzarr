@@ -240,6 +240,7 @@ impl Child {
             env: BTreeMap::from(env),
             inherit_env: false,
             expose: Default::default(),
+            streams_at_once: None,
         }
     }
 

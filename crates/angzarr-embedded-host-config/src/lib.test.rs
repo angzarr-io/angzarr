@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
 use angzarr_yaml::versioned::LoadProblem;
@@ -19,6 +19,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: None,
+        streams_at_once: None,
     }
 }
 
@@ -92,6 +93,7 @@ fn a_current_file_loads() {
     let mut table_player = aggregate("table-player", "python");
     table_player.kind = ComponentKindConfig::Policy;
     table_player.entry = strings(&["-m", "table_player.serve"]);
+    table_player.streams_at_once = NonZeroUsize::new(20);
     let mut upcaster = aggregate("table-upcaster", "python");
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
@@ -528,6 +530,19 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     assert_eq!(retry(""), Ok(RetryConfig::default()));
     let (_, none) = refused_at("retry:\n  suspend_after: 0\n");
     assert!(none.starts_with("retry.suspend_after"), "{none}");
+}
+
+/// Why (BUS-FEED-008): a handler that worked on no stream would stand still without a
+/// word, so the file is refused where it says that.
+#[test]
+fn no_streams_at_once_are_refused_at_their_key() {
+    for wrong in ["0", "many"] {
+        let body = format!(
+            "component:\n  - {{name: a, kind: policy, language: rust, streams_at_once: {wrong}}}\n"
+        );
+        let (_, at) = refused_at(&body);
+        assert!(at.starts_with("component[0].streams_at_once"), "{at}");
+    }
 }
 
 /// `store` names the SQLite file, or none on disk.

@@ -237,10 +237,22 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
             "[secret]",
             "could not start",
         ),
+        (
+            "ANGZARR_COMPONENT_WALLET_STREAMS_AT_ONCE",
+            "20",
+            "handles no events",
+        ),
+        (
+            "ANGZARR_COMPONENT_WALLET_STREAMS_AT_ONCE",
+            "0",
+            "integer-from-1",
+        ),
     ] {
         let list = "component:\n  - {name: wallet, kind: aggregate, language: rust}\n";
         let text = match variable.contains("PLAYER") || variable.contains("SUPERVISION") {
             true => Some(LISTED),
+            // Looked at once the list is found whole.
+            false if variable.ends_with("STREAMS_AT_ONCE") => None,
             false if variable.contains("WALLET") => Some(list),
             false => None,
         };

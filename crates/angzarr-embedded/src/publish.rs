@@ -22,6 +22,7 @@
 //!   from here, and meets the failure there, so no other stream waits for it.
 
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::event_hub::{self, AnyFeed, Publisher, StreamKey};
@@ -33,7 +34,7 @@ use angzarr_router::Deadline;
 use coded_diagnostic::{Diagnostic, Report};
 
 use crate::event_handler::held;
-use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State, INSTANCES};
+use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State};
 use crate::handle::Kernel;
 use crate::v1::{Cover, EventPage};
 use crate::DiagnosticToWire as _;
@@ -41,6 +42,12 @@ use crate::DiagnosticToWire as _;
 /// The name by which events wait for the publisher in a store, and that its reports give. No
 /// component can have it.
 pub const PUBLISHER: &str = "angzarr.publisher";
+
+/// Of how many streams the publisher sends events at once.
+const AT_ONCE: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(streams) => streams,
+    None => NonZeroUsize::MIN,
+};
 
 /// A [`Publish`] as the settings hold it: object-safe, the broker's error
 /// erased once, here ([`PublishFailure`]). Every [`Publish`] is one.
@@ -173,7 +180,7 @@ impl<S: EventStore + 'static> Publishing<S> {
                 to,
             },
             store: Arc::clone(store),
-            instances: INSTANCES,
+            instances: AT_ONCE,
             retry: on.retry,
             coded: |error| CodedError::from_diagnostic(Code::Unavailable, &error.to_wire()),
             held: Arc::new(left),

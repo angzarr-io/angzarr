@@ -17,7 +17,6 @@ use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Scripted, View};
 use crate::event_handlers::tests::busy;
-use crate::event_handlers::INSTANCES;
 use crate::toys::prelude::*;
 use crate::toys::{cover, sref};
 use crate::v1::{
@@ -25,6 +24,7 @@ use crate::v1::{
     EventMeta, EventPage, EventRef, Produced, Sequence,
 };
 use crate::Remote;
+use crate::DEFAULT_STREAMS_AT_ONCE;
 use crate::{Registry, StoreError};
 
 /// A policy of the order that answers its event 10 with `answers`, and no
@@ -657,7 +657,7 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
     // Every instance is at other orders: the order 1 has to wait for one.
     let failures = std::mem::take(&mut view.0.lock().unwrap().failures);
     let gate = busy(view);
-    let others = INSTANCES.get();
+    let others = DEFAULT_STREAMS_AT_ONCE.get();
     for n in 2..2 + others as u128 {
         world.records("order", n, 0).await;
     }

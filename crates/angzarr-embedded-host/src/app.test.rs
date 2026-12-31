@@ -812,6 +812,7 @@ mod owed_at_a_crash {
             env: Default::default(),
             inherit_env: false,
             expose: None,
+            streams_at_once: None,
         }
     }
 

@@ -64,12 +64,6 @@ use super::sources::Sources;
 use super::taken_by_none;
 use super::trace_steps;
 
-/// How many streams one handler works on at once.
-pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
-    Some(instances) => instances,
-    None => NonZeroUsize::MIN,
-};
-
 /// What a hub answers of a stream it was asked for; none, it was not asked.
 pub(crate) type Asked = Option<Answering>;
 
@@ -114,6 +108,8 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 struct Started<S: Store + Delete + DeadLetterStore + 'static> {
     handler: Arc<EventHandler<S>>,
     hub: Hub<EventHandler<S>>,
+    /// How many streams it works on at once.
+    at_once: NonZeroUsize,
 }
 
 impl<S: Store + Delete + DeadLetterStore + 'static> Started<S> {
@@ -122,10 +118,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Started<S> {
     /// with them by itself.
     fn answered(&self, (stream, head): (&StreamKey, u64), called: Answering) -> Answering {
         let (handler, stream) = (Arc::clone(&self.handler), stream.clone());
-        let unsaved = async move {
-            let places = INSTANCES.get();
-            Ok(handler.unsaved(&stream, head, places).await)
-        };
+        let places = self.at_once.get();
+        let unsaved = async move { Ok(handler.unsaved(&stream, head, places).await) };
         Box::pin(first(called, Box::pin(unsaved)))
     }
 }
@@ -309,11 +303,12 @@ impl Starting<'_> {
             .telling(Arc::clone(&self.on.told))
             .waiting(self.on.retry, Arc::clone(&self.time));
         let handler = Arc::new(handler);
+        let at_once = self.kernel.settings().streams_at_once(&name);
         let parts = Parts {
             positions: (self.hears.positions)(handler.positions()),
             handler: Arc::clone(&handler),
             events: Arc::clone(events),
-            instances: INSTANCES,
+            instances: at_once,
             retry: self.on.retry,
         };
         let sources = self.kernel.registry().sources_of(&name);
@@ -326,7 +321,11 @@ impl Starting<'_> {
             let (cutting, cut) = angzarr_bus::stop();
             Arc::new(Running {
                 name,
-                hub: Mutex::new(State::Runs(Started { handler, hub })),
+                hub: Mutex::new(State::Runs(Started {
+                    handler,
+                    hub,
+                    at_once,
+                })),
                 cutting,
                 cut,
                 traces: Arc::clone(self.kernel.settings().traced_by()),

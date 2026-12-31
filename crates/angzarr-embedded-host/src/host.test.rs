@@ -129,6 +129,7 @@ fn in_process_aggregates_are_left_to_the_caller() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
+        streams_at_once: None,
     };
     let host = started(vec![
         table,
@@ -590,6 +591,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
+        streams_at_once: None,
     };
     let mut config = config(vec![player]);
     config.supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
