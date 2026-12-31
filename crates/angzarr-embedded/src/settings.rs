@@ -2,7 +2,7 @@
 //! by the host's builder and shared by every kernel made over it.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +29,13 @@ use super::state_cache::StateCache;
 pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
     Some(streams) => streams,
     None => NonZeroU32::MIN,
+};
+
+/// How many streams an event handler works on at once, unless the application says
+/// otherwise ([`Settings::component_streams_at_once`]).
+pub const DEFAULT_STREAMS_AT_ONCE: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(streams) => streams,
+    None => NonZeroUsize::MIN,
 };
 
 /// What an application's kernels run on: the registry, how a step is
@@ -58,6 +65,9 @@ pub struct Settings {
     /// The policies and reactors that have a start time, by name
     /// ([`Settings::component_handles_from`]).
     start_times: BTreeMap<String, Timestamp>,
+    /// The handlers that work on another number of streams at once than
+    /// [`DEFAULT_STREAMS_AT_ONCE`] ([`Settings::component_streams_at_once`]).
+    streams_at_once: BTreeMap<String, NonZeroUsize>,
     /// The host's executor ([`Settings::spawn_on`]).
     spawn: Option<Arc<dyn Spawn>>,
     snapshots: SnapshotPolicy,
@@ -92,6 +102,7 @@ impl Settings {
             components_within: BTreeMap::new(),
             given_up_after: BTreeMap::new(),
             start_times: BTreeMap::new(),
+            streams_at_once: BTreeMap::new(),
             spawn: None,
             snapshots: SnapshotPolicy::default(),
             cache: None,
@@ -365,6 +376,22 @@ impl Settings {
         self
     }
 
+    /// Has the policy, projector or reactor `component`, by the name it is registered as,
+    /// work on `streams` streams at once, one event of each: [`DEFAULT_STREAMS_AT_ONCE`]
+    /// until given. More help one that waits long for something outside. Fed by a broker,
+    /// it never works on more than the events that it may hold unfinished.
+    ///
+    /// Any other name has no effect, and [`Kernel::new`](crate::Kernel::new) does not say
+    /// so. A host that starts an App (`angzarr-embedded-host`) is refused it at the start.
+    pub fn component_streams_at_once(
+        mut self,
+        component: impl Into<String>,
+        streams: NonZeroUsize,
+    ) -> Settings {
+        self.streams_at_once.insert(component.into(), streams);
+        self
+    }
+
     /// Runs on `spawn`, the host's executor, each call of business logic that
     /// has a limit ([`Settings::logic_within`]). Until given, every call runs
     /// where it is made, and none has a limit.
@@ -461,6 +488,13 @@ impl Settings {
     /// ([`Settings::component_handles_from`]).
     pub(crate) fn start_time(&self, component: &str) -> Option<Timestamp> {
         self.start_times.get(component).copied()
+    }
+
+    /// How many streams the event handler `component` works on at once
+    /// ([`Settings::component_streams_at_once`]).
+    pub fn streams_at_once(&self, component: &str) -> NonZeroUsize {
+        let own = self.streams_at_once.get(component);
+        own.copied().unwrap_or(DEFAULT_STREAMS_AT_ONCE)
     }
 
     /// Whether the host gave its time ([`Settings::time_with`]).

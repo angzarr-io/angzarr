@@ -2,6 +2,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{Answer, Registry};
 use angzarr_proto::time::SignedDuration;
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 use test_dir::TestDir;
@@ -241,6 +242,7 @@ mod exposure {
             env: Default::default(),
             inherit_env: false,
             expose: Some(expose),
+            streams_at_once: None,
         }
     }
 
@@ -436,6 +438,7 @@ mod listing {
             env: Default::default(),
             inherit_env: false,
             expose: None,
+            streams_at_once: None,
         }
     }
 
@@ -514,6 +517,44 @@ mod listing {
         )
         .await;
         assert!(app.is_ok(), "{:?}", app.err());
+    }
+
+    /// Why (BUS-FEED-008): whoever writes how many streams a handler works on at once must
+    /// get that many, and one who writes it for a component that handles no events is
+    /// told, not left to believe it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handler_works_on_the_streams_at_once_of_its_entry_and_no_other_component_has_any() {
+        let ran_with = async |kind: ComponentKindConfig, streams: u16| {
+            let kinds = [
+                ("left", ComponentKindConfig::Aggregate),
+                ("left-view", ComponentKindConfig::Projector),
+                ("left-upcaster", ComponentKindConfig::Upcaster),
+            ];
+            let entries = kinds.map(|(name, of)| ComponentConfig {
+                upcasts: (of == ComponentKindConfig::Upcaster).then(|| "left".to_string()),
+                streams_at_once: NonZeroU16::new(streams).filter(|_| of == kind),
+                ..listed(name, of)
+            });
+            let with = With {
+                projector: true,
+                ..With::default()
+            };
+            ran(entries.to_vec(), with).await
+        };
+        let app = ran_with(ComponentKindConfig::Projector, 20).await;
+        let of = |app: SqliteApp| kernel(&app).settings().streams_at_once("left-view");
+        assert_eq!(of(app.expect("it starts")).get(), 20);
+        let app = ran_with(ComponentKindConfig::Projector, 0).await;
+        assert_eq!(of(app.expect("it starts")).get(), 8, "unless said");
+        for (kind, component) in [
+            (ComponentKindConfig::Aggregate, "left"),
+            (ComponentKindConfig::Upcaster, "left-upcaster"),
+        ] {
+            let component = component.to_string();
+            let cause = Report::of(&Misconfigured::HandlesNoEvents { component });
+            let refused = ran_with(kind, 20).await.err();
+            assert_eq!(refused, Some(HostError::Register { cause }));
+        }
     }
 
     /// Why (component-options.md, component_name): an entry names a component by

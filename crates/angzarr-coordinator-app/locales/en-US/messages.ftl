@@ -25,6 +25,7 @@ migrations-pending = the database lacks { $pending } of this program's migration
 handle-from-projector = ANGZARR_HANDLE_FROM is set for "{ $component }", a projector, which takes no start time: it shows the whole history, and would lack all that is older. Take the setting away
 handle-from-aggregate = ANGZARR_HANDLE_FROM is set for "{ $component }", an aggregate, which takes no start time: it handles no other component's events. Take the setting away
 handle-from-ingester = ANGZARR_HANDLE_FROM is set for "{ $component }", an ingester, which takes no start time: it handles no events, and where a feed begins is its program's to say. Take the setting away
+streams-at-once-no-handler = ANGZARR_STREAMS_AT_ONCE is set for "{ $component }", which handles no events: only a policy, a projector or a reactor does. Take the setting away
 bus-not-connected = the event bus has not been reached since the start: it is tried on, and nothing that is recorded is lost
 nothing-inside = this program has no component in it, so there is nothing to run: whoever builds it has to register one
 migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `{ $program } migrate` goes on from there

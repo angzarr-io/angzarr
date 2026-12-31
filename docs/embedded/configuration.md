@@ -181,6 +181,19 @@ application's environment, unless its `inherit_env` is `false`. It does not inhe
 variables that a setting was taken from `[proposed]`: a child that is an angzarr
 application itself would open your database. Give a child what it needs in its `env`.
 
+## Streams at once
+
+A policy, a projector and a reactor handle one event of each of so many streams at the same
+time, `streams_at_once`: 8 unless you say otherwise. An aggregate and an upcaster handle no
+events, and the application does not start where one is given a number.
+
+- **What it costs:** each takes about 1.8 KB of memory from the start on, whether or not
+  there is work for it.
+- **A backlog stays where it is:** a copy of a pod that is added later takes over none of
+  the events that the first one already holds, up to 256.
+- **With 1, a handler must not wait for itself:** one whose own code sends a command and
+  waits until the handler has seen what came of it on another stream stands still.
+
 ## Every setting
 
 What each one does is explained in the documentation of the crate
@@ -195,6 +208,7 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 | `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
 | `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `reactor`, `upcaster` |
 | `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |
+| `component.<name>.streams_at_once` | `ANGZARR_COMPONENT_<NAME>_STREAMS_AT_ONCE` | a whole number from 1 to 65535; 8 if not said; [a policy, a projector or a reactor](#streams-at-once) alone |
 | `component.<name>.launch` | `ANGZARR_COMPONENT_<NAME>_LAUNCH` | a list |
 | `component.<name>.entry` | `ANGZARR_COMPONENT_<NAME>_ENTRY` | a list |
 | `component.<name>.dir` | `ANGZARR_COMPONENT_<NAME>_DIR` | text |

@@ -20,6 +20,7 @@
 //! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
 //! | `ANGZARR_HANDLE_FROM` | From when on a policy or a reactor handles what is recorded: a fixed date and time, as `2027-01-01T00:00:00Z`, the same at every start. A projector and an aggregate take none | the whole history, with a reactor's acts |
+//! | `ANGZARR_STREAMS_AT_ONCE` | How many streams a policy, a projector or a reactor works on at once, one event of each: 1 or more. More than 256 do nothing more, for one copy holds no more of a broker's events. An aggregate and an ingester take none | 8 |
 //! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
 //!
 //! **OpenTelemetry is built in, and on by default:** give the address of a collector in
@@ -39,6 +40,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,6 +73,7 @@ pub mod name {
     pub const LOGIC_WITHIN: &str = "ANGZARR_LOGIC_WITHIN";
     pub const STOP_WITHIN: &str = "ANGZARR_STOP_WITHIN";
     pub const HANDLE_FROM: &str = "ANGZARR_HANDLE_FROM";
+    pub const STREAMS_AT_ONCE: &str = "ANGZARR_STREAMS_AT_ONCE";
     pub const LOG: &str = "ANGZARR_LOG";
 }
 
@@ -92,6 +95,8 @@ pub struct Settings {
     /// From when on a policy or a reactor handles what is recorded, if not from the
     /// first event on.
     pub handle_from: Option<Timestamp>,
+    /// How many streams a policy, a projector or a reactor works on at once, if it is said.
+    pub streams_at_once: Option<NonZeroU16>,
 }
 
 /// What is coordinated.
@@ -218,6 +223,11 @@ impl Settings {
             true => None,
             false => from.if_set(instant, |value| value.parse().ok()),
         };
+        let count = (name::STREAMS_AT_ONCE, Asked::Count);
+        let streams_at_once = match is_inside {
+            true => None,
+            false => from.if_set(count, |value| value.parse().ok()),
+        };
         // The log is there before the settings are ([`log_level`]).
         from.one((name::LOG, Asked::LogLevel), Some("info"), level);
         let all = (|| {
@@ -233,6 +243,7 @@ impl Settings {
                 logic_within: logic_within?,
                 stop_within: stop_within?,
                 handle_from,
+                streams_at_once,
             })
         })();
         match all {

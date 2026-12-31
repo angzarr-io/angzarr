@@ -478,6 +478,7 @@ fn client_pythons_child_shim_passes_every_step() {
         // uv needs the host's PATH and HOME.
         inherit_env: true,
         expose: Default::default(),
+        streams_at_once: None,
     };
     let mut supervision = config(vec![]).supervision;
     supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();

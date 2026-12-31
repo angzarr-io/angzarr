@@ -81,7 +81,7 @@ const HOSTED: &[&str] = &[
     "C-2438", "C-2494#1", "C-2494#2", "C-2494#3", "C-2495#1", "C-2495#2", "C-2375#1", "C-2375#2",
     "C-2509", "C-2510", "C-2511#1", "C-2511#3", "C-2512", "C-1297", "C-1298", "C-2590", "C-2591",
     "C-2594#1", "C-2594#2", "C-2595", "C-2592", "C-1299", "C-2513", "C-2514", "C-2515", "C-2516#1",
-    "C-1300", "C-2517", "C-2520", "C-2599", "C-2593", "C-2518",
+    "C-1300", "C-2517", "C-2520", "C-2599", "C-2593", "C-2518", "C-2604", "C-2605",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -132,6 +132,8 @@ pub(crate) struct Hosted {
     pub(crate) component_within: Option<(String, Option<Duration>)>,
     /// The start time that the platform gives a handler, by its name.
     pub(crate) start_time: Option<(String, Timestamp)>,
+    /// How many streams at once the platform sets for a component, by its name.
+    pub(crate) streams_at_once: Option<(String, u16)>,
     /// The age that the platform has dead letters put back at, if a Given says.
     pub(crate) put_back_after: Option<Duration>,
     /// Whether a step that is tried again waits first, as its platform says, in
@@ -379,6 +381,23 @@ impl Beside {
 }
 
 impl Hosted {
+    /// `builder` with what the platform sets for one component alone.
+    fn of_one_component(&self, builder: AppBuilder<Arc<Store>>) -> AppBuilder<Arc<Store>> {
+        let builder = match self.component_within.clone() {
+            Some((component, Some(limit))) => builder.component_within(component, limit),
+            Some((component, None)) => builder.component_without_limit(component),
+            None => builder,
+        };
+        let builder = match self.start_time.clone() {
+            Some((component, start)) => builder.component_handles_from(component, start),
+            None => builder,
+        };
+        match self.streams_at_once.clone() {
+            Some((component, streams)) => builder.component_streams_at_once(component, streams),
+            None => builder,
+        }
+    }
+
     pub(crate) fn new() -> Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
@@ -407,6 +426,7 @@ impl Hosted {
             logic_within: None,
             component_within: None,
             start_time: None,
+            streams_at_once: None,
             put_back_after: None,
             waits_between_tries: false,
             elsewhere_within: None,
@@ -966,15 +986,7 @@ impl Coordinator {
             Some(events) => builder.publish_to(events),
             None => builder,
         };
-        let builder = match hosted.component_within.clone() {
-            Some((component, Some(limit))) => builder.component_within(component, limit),
-            Some((component, None)) => builder.component_without_limit(component),
-            None => builder,
-        };
-        let builder = match hosted.start_time.clone() {
-            Some((component, start)) => builder.component_handles_from(component, start),
-            None => builder,
-        };
+        let builder = hosted.of_one_component(builder);
         Ok(Built {
             builder,
             store,

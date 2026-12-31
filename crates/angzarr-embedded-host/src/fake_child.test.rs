@@ -310,6 +310,7 @@ pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> ComponentConfig {
         ]),
         inherit_env: false,
         expose: Default::default(),
+        streams_at_once: None,
     }
 }
 

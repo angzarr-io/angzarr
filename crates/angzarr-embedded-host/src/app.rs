@@ -184,6 +184,7 @@ impl<R: Stores> App<R> {
             components_within: BTreeMap::new(),
             zeroes: BTreeSet::new(),
             start_times: BTreeMap::new(),
+            streams_at_once: BTreeMap::new(),
             put_back_after: None,
             room: crate::door::ROOM,
         }

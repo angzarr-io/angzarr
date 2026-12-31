@@ -27,7 +27,9 @@ client.
 
 **An event handler runs on tasks of its own.** `component::start` gives the host's
 executor one dispatcher and a fixed number of instances, eight for each handler of an
-application, and starts nothing after that. The dispatcher holds what waits, stream
+application unless its host says another number for one
+(`AppBuilder::component_streams_at_once`, or `streams_at_once` in angzarr.yaml), and
+starts nothing after that. The dispatcher holds what waits, stream
 by stream, and an instance does one whole step: load, business logic, write.
 
 - **One stream, one thing at a time**, in order. Different streams run beside each

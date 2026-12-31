@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use angzarr_embedded::Misconfigured;
 use angzarr_embedded_host_config::angzarr_yaml::variables::{Given, Taken};
 use angzarr_embedded_host_config::variables::{undecided, InProgram};
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
@@ -137,13 +138,34 @@ impl Origins {
     /// What `error` may be about.
     fn about<'a>(&'a self, error: &'a HostError) -> About<'a> {
         match error {
-            HostError::Register { cause } => self.upcaster(cause),
+            HostError::Register { cause } => {
+                let no_handler = self.no_handler(cause);
+                no_handler.unwrap_or_else(|| self.upcaster(cause))
+            }
             HostError::Store { .. } if self.in_memory => About {
                 whole: &["store.in_memory"],
                 ..About::default()
             },
             error => about(error),
         }
+    }
+
+    /// The component that a variable gave a number of streams at once, and that `cause`
+    /// says handles no events.
+    fn no_handler(&self, cause: &Report) -> Option<About<'_>> {
+        let given = self.given.iter().filter_map(|given| {
+            let of_one = given.key.strip_prefix("component.")?;
+            of_one.strip_suffix(".streams_at_once")
+        });
+        let refused = |component: &str| Misconfigured::HandlesNoEvents {
+            component: component.to_string(),
+        };
+        let mut given = given.filter(|component| Report::of(&refused(component)) == *cause);
+        Some(About {
+            component: given.next()?,
+            of_it: &["streams_at_once"],
+            ..About::default()
+        })
     }
 
     /// The upcaster that the registry refused by `cause`, which tells it by the name

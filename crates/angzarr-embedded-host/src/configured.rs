@@ -2,7 +2,7 @@
 //! it, for whoever has the store that it is started on.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
@@ -27,6 +27,8 @@ pub struct Configured {
     exposure: Exposure,
     retry: OnRetryable,
     suspend_after: NonZeroU32,
+    /// Of the entries that say it.
+    streams_at_once: Vec<(String, NonZeroU16)>,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
 }
@@ -40,7 +42,7 @@ impl Configured {
     /// held to the in-process `component` entries by name and kind (one
     /// listed and not registered, [`HostError::NotRegistered`]; one
     /// registered and not listed, [`HostError::NotListed`]); the kernel's settings the config's
-    /// (`retry` and `store.snapshots`). On a refusal the host's children are
+    /// (`retry`, `store.snapshots` and each entry's `streams_at_once`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn of(
         config: &HostConfig,
@@ -55,6 +57,9 @@ impl Configured {
                 registry,
                 retry: on_retryable(&config.retry),
                 suspend_after: config.retry.suspend_after,
+                streams_at_once: (config.components.iter())
+                    .filter_map(|one| Some((one.name.clone(), one.streams_at_once?)))
+                    .collect(),
                 snapshots: snapshot_policy(&config.store.snapshots),
                 wedged_write_factor: config.store.wedged_write_factor,
             }),
@@ -66,13 +71,17 @@ impl Configured {
     /// `time`, the host's ([`App::builder`]), every other setting the
     /// builder's default until set, and the host's spawner still to be given ([`AppBuilder::spawn_on`]).
     pub fn stores<R: Stores>(self, stores: R, time: impl Time + 'static) -> AppBuilder<R> {
-        App::builder(stores, self.registry, time)
+        let app = App::builder(stores, self.registry, time)
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
             .suspend_after(self.suspend_after.get())
             .snapshot_policy(self.snapshots)
-            .wedged_write_factor(self.wedged_write_factor)
+            .wedged_write_factor(self.wedged_write_factor);
+        let given = self.streams_at_once.into_iter();
+        given.fold(app, |app, (component, streams)| {
+            app.component_streams_at_once(component, streams.get())
+        })
     }
 
     /// Its aggregates, by name: those that a setting of one may be of

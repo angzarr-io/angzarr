@@ -99,13 +99,14 @@ pub(crate) struct Apps {
     pub(crate) after_a_crash: crate::tests::after_a_crash::AfterACrash,
     /// What the application's settings are read from.
     pub(crate) configured: crate::tests::configuration::Configured,
+    /// The handler that works on so many streams at once.
+    pub(crate) at_once: crate::tests::streams_at_once::AtOnce,
     /// The handler that is to be told of a message, by name.
     pub(crate) told: Option<String>,
 }
 
-/// How many streams one handler handles at once (angzarr-embedded's
-/// `INSTANCES`).
-pub(crate) const INSTANCES: usize = 8;
+/// How many streams one handler handles at once, whose platform says nothing.
+pub(crate) const INSTANCES: usize = angzarr_embedded::DEFAULT_STREAMS_AT_ONCE.get();
 
 /// The names of the events the App records on `order`, one after another, each
 /// by a command of its own made before the first is sent.
