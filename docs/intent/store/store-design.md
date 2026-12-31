@@ -24,7 +24,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
-| **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, an operator throws it out, or its stream is deleted |
+| **Dead letters**, the bus's DLQ | each event that a handler failed on for good | its event is handled, or fails for good again, which leaves a new one *(planned)*; an operator throws it out; or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
 
@@ -35,7 +35,7 @@ snapshot if that is old enough, and else reads from the first event.
 and never compared with the events: a position may name a stream that this store has never seen. The cost: an older copy that is put back without them
 goes unnoticed.
 
-**A dead letter** holds the rejected event itself, though the event store still has it. Why is on the Bus page
+**A dead letter** holds the failed event itself, though the event store still has it. Why is on the Bus page
 ([The DLQ](../bus/bus-design.md#the-dlq)). The copy carries references to sensitive values *(planned)*, as the event does, and no values.
 
 **An edition's name** is part of the key of all that is kept for a stream. It is always empty until editions are built
@@ -50,6 +50,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
 | A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes. If only messages to streams that are over failed, the position moves past the event |
+| A dead letter's event is given again *(planned)* | A mark on the dead letter, which takes it off the DLQ. The entry in the outbox is not made again: a start, and the look on a shared database, read the marks beside it |
 | The broker has taken an event | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 

@@ -25,7 +25,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | Open stores, and a means to back one up if wanted | Keeps events and each handler's records, which may be in different stores |
 | A key store, if a component marks a field as sensitive *(planned)* | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker beside it if need be | Carries that store's events |
-| The bus's options: the age at which dead letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | No age is set unless the platform sets one; the number is 128 |
+| The bus's options: the pauses of an event that waits, and after how many crashes it is a dead letter *(planned)*; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | From 1 second to 10 minutes; 16, and with 0 never; 128 |
 | How many hops a message may be from the beginning of its chain: 100 unless the platform says otherwise, one number for the whole application | Sends none that is further, and the event that led to it goes on the DLQ |
 | A start time, for one policy or reactor by its name, that is not to act on older history: a fixed date, the same at every start | Gives it nothing that is older. For any other name, a projector's too, the App does not start. In Kubernetes it is the component's `handleFrom` in the chart `[proposed]`; without one, a reactor that is added to an application with a history acts on all of it |
 | How many streams a policy, a projector or a reactor works on at once, for one of them by its name: 8 unless the platform says otherwise, in each copy | Works on so many, one event of each. For any other component, or for zero, the App does not start |
@@ -100,7 +100,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **It comes as two images.** The ordinary one refuses every delete, and does not start a component that declares that it sends them. `angzarr-coordinator-delete` deletes streams for good. With that one, whoever may send an aggregate commands can delete its streams too, for a handler's delete goes where its commands go.
 
-**What it does not have yet** *(planned)*: a wait for a handler, which it refuses, since the handler is in another program; and a choice of the tries and their pauses, of when a handler is suspended, of dead letters that go back by themselves, of snapshots, calls at once and hops, of how long an ingester knows an id, or of memory for states, each of which has its default.
+**What it does not have yet** *(planned)*: a wait for a handler, which it refuses, since the handler is in another program; and a choice of the pauses, of the number of crashes, of when a handler is suspended, of snapshots, calls at once and hops, of how long an ingester knows an id, or of memory for states, each of which has its default.
 
 ### From one form to the other
 **Moving between the two** *(planned)* changes only what the platform hands in. A store moves whole, and a handler keeps its position if its records move too. A broker that is new after the move is sent only what is recorded from then on; handlers read what is older from the source. A library that exports a store and imports it (`angzarr-store-transfer`) is there; a move to Postgres is not tested. Distributed, the platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.
@@ -114,7 +114,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **What a call says.** With each message comes its stream, its sequence once it has one, its correlation if it has one, the message that caused it, and the time when it was recorded or, for a command or fact, accepted. A command that came without a correlation has its own id as one. So the logic needs no clock, and decides the same when it is asked again.
 
-**One stream for each thing.** A business process is called by one gRPC stream for each thing that it handles: opened, the thing sent, answered, closed. To decide a command, an aggregate is sent its history event by event, beginning with a snapshot if there is one, and then the command. So no history is too large. The logic keeps nothing between two, and an author's function is the same as inside the program. A stream that breaks off before its proper close is a crash of the logic, one try (Bus), and a history that came in part is thrown away whole. Logic to which nothing could be sent is not reached, and no try is counted. A machine that vanished closes nothing. gRPC's pings find it after about a minute `[proposed]`.
+**One stream for each thing.** A business process is called by one gRPC stream for each thing that it handles: opened, the thing sent, answered, closed. To decide a command, an aggregate is sent its history event by event, beginning with a snapshot if there is one, and then the command. So no history is too large. The logic keeps nothing between two, and an author's function is the same as inside the program. A stream that breaks off before its proper close is a crash of the logic (Bus), and a history that came in part is thrown away whole. Logic to which nothing could be sent is not reached, and nothing is counted. A machine that vanished closes nothing. gRPC's pings find it after about a minute `[proposed]`.
 
 **What a failure means.** A transient is what the logic itself calls one, or a crash, a hang past the platform's time, or, for a client's command or fact, logic that could not be reached. An event whose handler's logic, or whose message's target, could not be given it has not failed, and waits without a dead letter (Bus). All else is permanent, an answer that is not fit to be recorded included.
 
@@ -202,7 +202,7 @@ A process answers two questions of whatever supervises it ([health check](../../
 | Two ports in the supplied program | One port for everything; a check of its own | A network rule can tell ports apart, but not calls. The cost: one more setting. Whoever reaches management may do all of it; a finer check needs a program of your own. |
 
 ## Relies on
-- **Bus**: "How it works", "Two cases to know", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -003, -005, BUS-FEED-003, -004, BUS-STUCK-002, -003, BUS-CALL-001, -002.
+- **Bus**: "How it works", "Two cases to know", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -003, -005, BUS-FEED-003, -004, BUS-STUCK-002, -003, -007, -010, BUS-CALL-001, -002.
 - **Aggregates**: "Repeats and conflicts", AGG-REPEAT-001, for ids; "State, snapshots and old events", AGG-STATE-002, for translating.
 - **Handlers**: "Publishing"; "Deletes, ends and shreds", which the logic is told of.
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.

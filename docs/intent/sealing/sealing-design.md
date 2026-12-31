@@ -128,7 +128,7 @@ cost is every other value of that subject.
 **While one of them is away**, or if the platform supplied no key store, an event that holds a sensitive value waits, with
 what follows it in its stream, an alert and no dead letter, and goes on by itself. So does an event whose answer holds one
 while there is no key store. A caller is told to try again. A target that cannot fetch the values of a command or fact
-tells its sender the same, and after a few tries the event that led to the message goes on the DLQ there.
+tells its sender the same, and the event that led to the message waits there until they can be fetched *(planned)*.
 
 ## Keys
 There is one key for each subject. The platform writes the key store, or takes one, and keeps it apart from the event store
@@ -152,7 +152,7 @@ shred has entries in the outbox like any event, one for each coordinator that fo
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
-a few tries and a dead letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
+and a dead letter if it fails for good. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
 1. has the key destroyed, if it still lives `[proposed]`. So no
    value is deleted while its key lives. While the key store is away the coordinator
    waits, without a dead letter, and goes on by itself (Bus);

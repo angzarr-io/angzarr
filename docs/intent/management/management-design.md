@@ -8,7 +8,7 @@ prefix: MANAGE
 Management is what an operator sees of a running application and does to it. This part owns the asking and the answer.
 
 It does **not** own the [DLQ](../../prior-art.md#dead-letter-queue) (Bus), what an act does (the part named beside it), who may ask (the platform), or the grouping of alerts (monitoring). angzarr never
-replays, resumes, deletes or shreds by itself; putting dead letters back by age is the bus's. The words stand in the
+replays, resumes, deletes or shreds by itself; what goes on by itself is the bus's. The words stand in the
 [high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands
 there too.
 
@@ -31,8 +31,8 @@ there too.
 The first two cost the same however long the history is.
 
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
-whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself. The second says how many dead letters it has, and how old the oldest
-is: what has failed and needs someone. An event is in one of them, never in both, so what waits behind a dead letter is counted in the first. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. In the supplied program it is built in, and sends nothing until it is given the address of a collector, by OpenTelemetry's own variable `OTEL_EXPORTER_OTLP_ENDPOINT`.
+whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself, one that is tried again and again included. The second says how many dead letters it has, and how old the oldest
+is: what has failed and needs someone. An event is in one of them at most, so what waits behind a dead letter is counted in the first. One whose dead letter was put back counts in the first again, until it is handled or fails for good anew *(planned)* `[proposed]`. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. In the supplied program it is built in, and sends nothing until it is given the address of a collector, by OpenTelemetry's own variable `OTEL_EXPORTER_OTLP_ENDPOINT`.
 A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. A store that cannot be read is told of in the log, once; the last numbers are reported for an hour more, and then none until it can be read `[proposed]`: a gap says that nobody knows, where a 0 would say that all is well. So collect at least once an hour. Each copy of a program reports the whole: take the highest, not the sum.
 What waits for a [broker](../bus/bus-design.md#transports) is in the first pair too, under the name `angzarr.publisher`, as of one more handler. It has no dead letters.
 The limit: what was recorded before a handler was added, or before the release that brought the outbox, is in neither. Nobody sees that such a quiet stream waits, short of a backfill.
@@ -51,6 +51,11 @@ Every component's coordinator follows the stream of shreds. There it is looked a
 
 **Distributed**, each component answers for its own records. The admin application *(planned)* names one that could not be asked. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.
+
+**Alerts on the measures** *(planned)*. An event that may pass is tried without an end, and is on no DLQ, so somebody has to be told that it waits for too long. angzarr reports each failed try and each crash through OpenTelemetry, by handler, by the target that failed and by the reason, and the monitoring system decides whom it wakes.
+For Prometheus angzarr brings six rules, as a chart of their own, `angzarr-alerts-prometheus`: a handler falls behind; a target keeps failing; a handler crashes, from the first crash on and for as long as they go on; there are dead letters; a handler is suspended; a connection to the broker is down.
+Whoever runs Prometheus installs the chart once, with thresholds and labels of his own (MANAGE-ALERT-001). No application's installation brings it, since its rules belong to the one who is woken by them.
+The cost: with another monitoring system, or with none, nobody is told by the measures. The platform still has each alert in its log.
 
 ## Traces
 A **trace** is the steps of one request, each under the step that led to it, in the sense of [OpenTelemetry](../../prior-art.md#opentelemetry).
@@ -96,7 +101,7 @@ A step also says how long it took and how it ended. **It never says what a messa
 the message (Platform, *Transports*). The cost: it grows long where events lead to events, and a tracing system may cut it.
 
 **Not saved.** No trace is stored with an event. One that is read from the store is handled in the trace of **what caused it to be read**: the arriving event that showed the gap, and so the command behind it, or an operator's put-back or backfill. A new trace
-begins only where nothing with a trace caused it: a dead letter put back by its age, an alarm, or an event that a start hands on from the [outbox](../bus/bus-design.md#the-outbox), each in a trace of its own `[proposed]`. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
+begins only where nothing with a trace caused it: an alarm, or an event that a start hands on from the [outbox](../bus/bus-design.md#the-outbox), each in a trace of its own `[proposed]`. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
 the whole message `[proposed]`. While the events of one stream wait at a handler, the traces of its first 64 commits that wait are kept, and no more, so that what is kept does not grow with the wait. An event of
 a later commit begins a trace of its own, and never stands in another request's `[proposed]`.
 
@@ -111,7 +116,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 ## Acting
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
-| **Replay** | a dead letter, or all of one handler or of one stream | handled; or failed again, and why; or suspended, and nothing was tried | Bus |
+| **Replay** | a dead letter, or all of one handler or of one stream | at once *(planned)*: which are put back; and why any other is not, such as a suspended handler's | Bus |
 | **Throw out** | one dead letter, by its id; and, of the only copy of a fact that its feed waits for, that it may be lost `[proposed]` | that it is gone | Bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
@@ -119,18 +124,18 @@ ways: a listener that writes each step with its duration to the program's own lo
 | **End, or delete, a stream** | the stream, and an id for the request; handlers to wait for, if any (for a delete *(planned)*: one that names any is refused); for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
-**Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
-for the outcome of each dead letter's event. What waits behind it in its stream then follows without him.
+**Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator does not wait
+for the tries *(planned)*. Whether his repair helped he sees on the DLQ afterwards, and in the measures of what waits. What waits behind the event in its stream follows by itself.
 
 **Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus). An ingester's fact is lost with
 it, for the dead letter is its only copy. While its feed waits for it, the call is refused, and names the fact's type, stream and id. Only a caller who says `lose_only_copy` `[proposed]` has it thrown out all the same, and the feed goes on.
-**Put it back once more first. If that answers handled, it is recorded. Look in its stream before you enter it by hand.**
+**Put it back once more first. If it is then on no new dead letter and waits no more, it is recorded. Look in its stream before you enter it by hand.**
 **Warning: the fact may be a payment, and nothing brings it back.** Who put the same dead letter back meanwhile hears that it is there no more, never that it was
 handled `[proposed]`. One line of the log says which one it was.
 
 **Many streams.** A replay of all, or a backfill of all, takes its ordinary place among other work, so that a repair does not hold up today's work.
-Each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;
-it is safe to ask again. Only what waits behind a dead letter that was handled goes on all the same.
+Of a backfill each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;
+it is safe to ask again. What a replay put back goes on all the same.
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. That includes streams that it never began,
 and those that ended or were deleted while it was away: a delete is found by the mark that it left. A handler that sends or acts does so for
@@ -141,7 +146,7 @@ is suspended is left as it is.
 aggregate, and a resume ends only the suspension it names.
 
 **Suspended by the bus.** The bus sets a suspension itself (a [circuit breaker](../../prior-art.md#circuit-breaker)) when too many streams of a handler are stopped by permanent
-failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
+failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing of it is put back: resume first, then replay.
 A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start, or at a backfill. On a shared database the bus's own look for what waits finds these streams too, about 20 seconds later (Bus, *The outbox*).
 
 **Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
@@ -173,6 +178,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 |---|---|---|
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
+| The alert rules are a chart of their own *(planned)* | A part of the application's chart | One Prometheus serves many applications, and whoever is woken sets the thresholds. The cost: one more installation, and without it nobody is woken. |
 | An operator has a retired handler forgotten *(planned)* | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
 | An event at its handler stands in the command's trace | A trace of its own, with a link, as OpenTelemetry's conventions for messaging have it by default | One trace then follows one request. The conventions allow it where messages are processed one by one, and angzarr hands a handler one event at a time. The cost: long traces. |
 | The trace is not saved with an event | Save it in each event, as [Axon](https://docs.axoniq.io/axon-framework-reference/5.3/tracing/opentelemetry/) does | It would take some 55 bytes in every event for good, for what a tracing system usually keeps for days. The cost: what is read later shows in another trace than its own request's, and only the correlation id joins the two. |
@@ -180,7 +186,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | Before a delete, a look shows what it would take `[proposed]` *(planned)* | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
-- **Bus**: *The DLQ*, tries, suspensions (`BUS-STUCK-001` to `-006`, `-008`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
+- **Bus**: *When it fails*, *The DLQ*, suspensions (`BUS-STUCK-001` to `-004`, `-006` to `-010`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
 - **Aggregates**: ending and deleting a stream (`AGG-OVER-001`, `AGG-DELETE-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).
 - **Sealing**: closed values, the shred, the two looks (`SEAL-VALUE-002`, `SEAL-SHRED-001`, `-006`, `SEAL-LOOK-001`).
