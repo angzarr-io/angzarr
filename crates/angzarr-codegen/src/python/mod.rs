@@ -52,6 +52,7 @@ use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
 use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
+use crate::warnings::Warning;
 use dispatch::dispatch;
 use domain::domain_py;
 use logic::{implementation, interface};
@@ -224,6 +225,26 @@ pub fn python_protos(
 ) -> Result<Vec<String>, CodegenError> {
     let units = served_units(descriptor_set, files, app)?;
     Ok(proto_paths(&units).into_iter().collect())
+}
+
+/// What an author is told of `app`'s project ([`scaffold_python`]), which is written all
+/// the same: each aggregate that records events and declares no state
+/// ([`Warning::PythonStateless`]).
+pub fn python_warnings(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<Vec<Warning>, CodegenError> {
+    let units = served_units(descriptor_set, files, app)?;
+    let stateless = |c: &&Component| {
+        c.kind == ComponentKind::Aggregate && c.state.is_none() && !c.events.is_empty()
+    };
+    Ok((units.iter().map(|unit| &unit.component))
+        .filter(stateless)
+        .map(|component| Warning::PythonStateless {
+            component: component.marker.full_name().to_string(),
+        })
+        .collect())
 }
 
 /// What `app`'s project serves, of the components declared in `files`.

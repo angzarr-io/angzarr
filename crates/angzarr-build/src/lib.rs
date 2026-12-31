@@ -500,6 +500,18 @@ pub fn scaffold_python_into(
     write_scaffold(fs, root, files, existing)
 }
 
+/// What the author is told of the project that [`scaffold_python_into`] writes (see
+/// `angzarr_codegen::python_warnings`).
+pub fn python_warnings(
+    fs: &dyn Fs,
+    protos: &[&str],
+    protoc: &Protoc<'_>,
+    app: &PythonApp,
+) -> Result<Vec<Warning>, BuildError> {
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
+    angzarr_codegen::python_warnings(&bytes, protos, app).map_err(BuildError::Codegen)
+}
+
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto
 /// in their directories, so a component a scaffolded message names (a
 /// policy, a projector) is found without being scaffolded.
