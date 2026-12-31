@@ -209,6 +209,9 @@ pub fn decode_events<E: Payload>(
 /// store has them as they were written, and nothing here upcasts them: the application
 /// itself reads by its `App::read_stream`.
 ///
+/// A connection that stays open and falls silent ends by the time limit that the host sets
+/// on its channel (tonic's `Endpoint::http2_keep_alive_interval`); without one, this waits.
+///
 /// # Errors
 ///
 /// The store does not answer, or an event cannot be read: it is never left out.
