@@ -43,7 +43,8 @@ angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 # The catalog test checks the en-US catalog against the errors.
 coded-diagnostic.workspace = true
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# `test-util`: tests/it/connections.rs lets the wait for a busy pool pass at once.
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build).
