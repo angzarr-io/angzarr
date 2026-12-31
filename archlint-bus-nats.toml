@@ -1,7 +1,6 @@
 # The bus stays open to others than NATS (ruling 532), checked by `just archlint`
-# over every crate and tool of the workspace: how a bus carries is its own, and each
-# meets angzarr at the ports of angzarr-bus and at
-# `CommandHandlerCoordinatorService`. So no crate knows the NATS adapter or RabbitMQ's, in code or
+# over every crate and tool of the workspace: a bus carries events alone, how is its
+# own, and each meets angzarr at the ports of angzarr-bus. So no crate knows the NATS adapter or RabbitMQ's, in code or
 # in a manifest, dev-dependencies included, whatever name the manifest gives it: an
 # application wires one in. Excepted for both are the crate that runs the specification's
 # scenarios, over a real server where they ask for one (for RabbitMQ's [proposed]), and

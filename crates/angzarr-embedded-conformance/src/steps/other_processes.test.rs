@@ -3,7 +3,6 @@
 //! ([`crate::tests::processes`]).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_coordinator::{Allowlist, BodyKind};
 use angzarr_embedded::v1::{Cover, DeliveryOutcome};
@@ -100,21 +99,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^"inventory" "[\w-]+" records it, and its answer is lost$"#,
         |w, _| {
-            reached(w).loses_the_next_answer();
-            // The policy waits for the answer until time passes.
-            w.hosted().settles = false;
+            w.apps.processes[0].line.loses_the_next_answers();
+            // However long, the policy waits for the answer until the connection drops.
+            outlasts_its_target(w);
             done()
         },
     ),
     then(
         r#"^it is sent again under the same id, answered as a repeat, recorded once, and the position of "\w+" passes the event$"#,
         |w, _| {
-            until("it is recorded", || answers(w).len() == 1);
-            w.hosted().clock.advance_ending(LIMIT_OF_A_CALL);
-            w.hosted().settles = true;
-            w.settled();
-            let told = [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate];
-            assert_eq!(answers(w), told);
+            let stock = w.cover("inventory", "inv-7");
+            until("it is recorded", || {
+                events_of(w.elsewhere(0), &stock) == [RESERVE]
+            });
+            assert_eq!(answers(w), [], "no answer arrives");
+            w.apps.processes[0].line.drops();
+            goes_on_by_itself(w);
+            assert_eq!(answers(w), [DeliveryOutcome::Duplicate]);
+            assert_eq!(w.apps.processes[0].line.made(), 2, "lost, and made again");
             // Told apart by its id: its logic was given it once.
             recorded_elsewhere(w, 0, "inventory", "inv-7");
             passes(w, true);
@@ -204,9 +206,6 @@ pub(crate) struct Dropped {
     lines: [Line; 2],
 }
 
-/// How long a coordinator elsewhere is waited for, unless the platform says.
-const LIMIT_OF_A_CALL: Duration = Duration::from_secs(30);
-
 /// The command that the inventory's process sends an order (C-2301).
 const FLAG: &str = "FlagOrder";
 
@@ -234,7 +233,7 @@ fn reached(w: &Coordinator) -> &Reached {
     w.apps.reached.as_ref().expect("another process")
 }
 
-/// What the other process answered to each message that it recorded.
+/// What the other process answered to each message that it recorded, where that arrived.
 pub(crate) fn answers(w: &Coordinator) -> Vec<DeliveryOutcome> {
     reached(w).answers()
 }

@@ -157,7 +157,7 @@ Components pass messages to each other through their coordinators, never directl
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker. NATS JetStream and RabbitMQ are the first brokers.
+- **The event bus**, which carries events alone: in process, gRPC to another process, or a broker. NATS JetStream and RabbitMQ are the first brokers. Commands and facts are no part of this choice: between processes they go over gRPC, always.
 - **The store**: SQLite or Postgres.
 
 Both are interfaces, and what stands behind them can be exchanged ([ports and adapters](prior-art.md#ports-and-adapters)). More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
@@ -167,7 +167,7 @@ Both are interfaces, and what stands behind them can be exchanged ([ports and ad
 | Coordinators | all in one program | one process beside each component |
 | Business logic | in the same program, in child processes, or both | in a process of its own for each component |
 | Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network, one stream for each thing handled |
-| Usual bus | in process | a broker |
+| Usual event bus | in process | a broker |
 | Usual store | SQLite | Postgres |
 
 Every bus passes one shared set of tests, and so does every store. That is what makes one as good as another, a new one included.
@@ -179,7 +179,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing, replay and throwing one out | Carrying bytes; business meaning |
-| **Platform and transports** (in process, gRPC, NATS JetStream, RabbitMQ) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
+| **Platform and transports** (in process, gRPC, NATS JetStream, RabbitMQ) | Assembling, starting and stopping an application; running its parts together or apart; carrying events for the bus, and commands and facts between processes over gRPC; reading events, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What else an operator does: look, backfill, suspend *(planned)*, delete a stream, and ask for a shred *(planned)* | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
