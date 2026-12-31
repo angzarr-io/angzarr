@@ -10,7 +10,8 @@ use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
-use super::connect_unix;
+use super::connect_once;
+use crate::attach::Place;
 use crate::counted::Counting;
 
 /// Why: angzarr is a library and the host is in control (CLAUDE.md, IoC).
@@ -45,7 +46,7 @@ fn a_childs_channel_runs_its_tasks_on_the_hosts_spawner() {
     let spawner = Counting::on(host.handle().clone());
 
     caller.block_on(async {
-        let channel = connect_unix(socket.to_path_buf(), spawner.clone())
+        let (channel, _ended) = connect_once(&Place::socket(&*socket), spawner.clone())
             .await
             .expect("connects");
         let status = HealthClient::new(channel.clone())

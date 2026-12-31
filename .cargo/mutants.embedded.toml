@@ -65,5 +65,4 @@ exclude_re = [
     # there changes no code that is built, so no test can tell it apart.
     'crates/angzarr-embedded-host/src/without_unix\.rs:\d+:\d+: replace spawn -> std::io::Result<Child> with Ok\(Default::default\(\)\)$',
     'crates/angzarr-embedded-host/src/without_unix\.rs:\d+:\d+: replace terminate with \(\)$',
-    'crates/angzarr-embedded-host/src/without_unix\.rs:\d+:\d+: replace connect_unix -> Result<Channel, tonic::transport::Error> with Ok\(Default::default\(\)\)$',
 ]

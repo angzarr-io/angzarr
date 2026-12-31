@@ -158,6 +158,14 @@ pub(crate) const STOPPING: u8 = b'e';
 /// Read from the control socket, it makes the fake exit with code 0.
 pub(crate) const EXIT: u8 = b'x';
 
+/// Read from the control socket, it makes the fake close every connection to it, the
+/// calls on them included, and live on, taking new ones.
+pub(crate) const CLOSE: u8 = b'c';
+
+/// The connections made to the fake's socket: a second hold on each, to close it by.
+static CONNECTIONS: std::sync::Mutex<Vec<std::os::unix::net::UnixStream>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// The control socket's writing half, once the fake has connected: where
 /// a `...Hang` command says it arrived.
 static CONTROL: std::sync::OnceLock<tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>> =
@@ -630,6 +638,10 @@ async fn health_status(started: &str) -> tokio::sync::watch::Receiver<Held> {
             if byte[0] == EXIT {
                 std::process::exit(0);
             }
+            if byte[0] == CLOSE {
+                close_connections();
+                continue;
+            }
             let now = set.borrow().told(byte[0]);
             let _ = set.send(now);
         }
@@ -648,6 +660,21 @@ async fn stopped_by_stdin(set: std::sync::Arc<tokio::sync::watch::Sender<Held>>)
         use tokio::io::AsyncWriteExt;
         let _ = control.lock().await.write_all(&[STOPPING]).await;
     }
+}
+
+/// Every connection made so far closed, as a connection's own end closes it.
+fn close_connections() {
+    for connection in CONNECTIONS.lock().unwrap().drain(..) {
+        let _ = connection.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// `connection`, held to be closed too ([`close_connections`]).
+fn closable(connection: tokio::net::UnixStream) -> std::io::Result<tokio::net::UnixStream> {
+    use std::os::fd::AsFd;
+    let held = connection.as_fd().try_clone_to_owned()?;
+    CONNECTIONS.lock().unwrap().push(held.into());
+    Ok(connection)
 }
 
 fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
@@ -692,7 +719,7 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
                 .add_service(CommandHandlerServiceServer::new(fake)),
         };
         server
-            .serve_with_incoming(UnixListenerStream::new(listener))
+            .serve_with_incoming(UnixListenerStream::new(listener).map(|one| closable(one?)))
             .await
             .unwrap();
     });

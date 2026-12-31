@@ -52,7 +52,8 @@
 //!   unhealthy_restart_limit: 3      # at most this often, then left down,
 //!   unhealthy_reset_ms: 600000      # the count clearing once a child is
 //!                                   # healthy this long, unbroken
-//!   start_poll_ms: 20               # a starting child checked this often
+//!   start_poll_ms: 20               # a starting child checked this often, and
+//!                                   # one whose connection closed dialled
 //!                                   # until it is ready
 //!   liveness_failure_threshold: 3   # liveness failures in a row before a
 //!                                   # child is down
@@ -574,8 +575,9 @@ pub struct Supervision {
     /// names.
     pub socket_dir: Option<PathBuf>,
     /// How often a starting child is tried, its socket connected and its
-    /// health checked, beside its check interval, until it is ready; at
-    /// least 1.
+    /// health checked, beside its check interval, until it is ready; and one
+    /// that lives on after its connection closed, until it is connected to
+    /// again. At least 1.
     pub start_poll_ms: NonZeroU64,
     /// What each restart's wait is the last one's times
     /// (`initial_backoff_ms`, up to `max_backoff_ms`): a restart that

@@ -1,5 +1,5 @@
-//! The channels a remote component's gRPC stubs run on, to a child's Unix
-//! socket, or over one connection to a process that something else runs, the
+//! The channels a remote component's gRPC stubs run on, each over one connection, to a
+//! child's Unix socket or to a process that something else runs, the
 //! tasks they keep handed to the host's spawner (`OnSpawn`). The stubs
 //! themselves (`CommandHandlerService`, `ComponentService`,
 //! `PolicyService`, `ProjectorService`, `UpcasterService`) are
@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::io;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -35,7 +35,7 @@ use crate::without_unix::dial_unix;
 /// and one per call) are handed to the host, never spawned on the runtime
 /// the channel is made on.
 #[derive(Clone)]
-pub(crate) struct OnSpawn(pub(crate) Arc<dyn Spawn>);
+struct OnSpawn(Arc<dyn Spawn>);
 
 impl hyper::rt::Executor<BoxFuture<'static, ()>> for OnSpawn {
     fn execute(&self, task: BoxFuture<'static, ()>) {
@@ -43,34 +43,17 @@ impl hyper::rt::Executor<BoxFuture<'static, ()>> for OnSpawn {
     }
 }
 
-/// A channel to the server listening on the Unix socket at `socket`, its
-/// tasks handed to `spawn`, the host's spawner. The endpoint's URI is a
-/// placeholder tonic requires; every connection is the socket.
-#[cfg(unix)]
-pub(crate) async fn connect_unix(
-    socket: PathBuf,
-    spawn: Arc<dyn Spawn>,
-) -> Result<Channel, tonic::transport::Error> {
-    Endpoint::from_static("http://[::]:0")
-        .executor(OnSpawn(spawn))
-        .connect_with_connector(tower::service_fn(move |_: Uri| {
-            let socket = socket.clone();
-            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(socket).await?)) }
-        }))
-        .await
-}
-
 /// Ends, with nothing sent, once the connection it was handed out with has.
 pub(crate) type Ended = oneshot::Receiver<Infallible>;
+
+/// A channel of one connection, and that connection's end ([`connect_once`]).
+pub(crate) type Made = (Channel, Ended);
 
 /// A channel over one connection to the process at `place`, dialled here and
 /// never again, and that connection's end: once it has ended, every call on the
 /// channel fails as one that did not arrive. Its tasks are handed to `spawn`, the
 /// host's spawner. Refused with the system's text, or the transport's.
-pub(crate) async fn connect_once(
-    place: &Place,
-    spawn: Arc<dyn Spawn>,
-) -> Result<(Channel, Ended), String> {
+pub(crate) async fn connect_once(place: &Place, spawn: Arc<dyn Spawn>) -> Result<Made, String> {
     let (endpoint, io) = match &place.0 {
         At::Socket(path) => (
             Endpoint::from_static("http://[::]:0"),
