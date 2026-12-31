@@ -15,6 +15,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import pathlib
+import re
 import sys
 import types
 import typing
@@ -78,7 +79,12 @@ def sample(kind, depth=0):
         return None if depth > 3 else sample(args[0], depth)
     if dataclasses.is_dataclass(kind):
         hints = typing.get_type_hints(kind, vars(sys.modules[kind.__module__]), {})
-        return kind(**{name: sample(hint, depth + 1) for name, hint in hints.items()})
+        fields = {name: sample(hint, depth + 1) for name, hint in hints.items()}
+        # Of a oneof one is set, as the class says it: the last.
+        for oneof in re.findall(r"Only one of ([^.]*) may be set", " ".join((kind.__doc__ or "").split())):
+            for name in re.findall(r"``(\w+)``", oneof)[:-1]:
+                del fields[name]
+        return kind(**fields)
     if issubclass(kind, enum.Enum):
         return list(kind)[-1]
     of = {

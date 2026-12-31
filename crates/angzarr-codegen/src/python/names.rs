@@ -11,13 +11,12 @@ use std::collections::BTreeSet;
 use prost_reflect::{EnumDescriptor, FieldDescriptor, MessageDescriptor};
 
 use crate::common::{enum_name, message_name, snake, wire_name};
-use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model;
+use crate::error::{CodegenError, UseError};
 use crate::model::{Component, Input};
 
 use super::logic::{logic_name, methods, named_types};
 use super::project::proto_files;
-use super::{Unit, domain, reached, roots};
+use super::{Unit, domain, reached};
 
 /// Python's own words, which are no names.
 const KEYWORDS: &[&str] = &[
@@ -106,6 +105,41 @@ pub(super) fn enum_class(e: &EnumDescriptor) -> String {
 /// The class of the interface of the component named `component`.
 pub(super) fn interface(component: &str) -> String {
     free(component, &[BESIDE_TYPES, BESIDE_LOGIC].concat())
+}
+
+/// The name that the modules of the project of `unit` have for `name`, one of the angzarr
+/// library's or Python's `UUID`: its own, but where a message, an enum, a choice or the
+/// component has that, which keeps it. Then it is `AngzarrSkip`, `angzarr_alarm` or
+/// `PythonUUID`.
+pub(super) fn given(unit: &Unit, name: &str) -> String {
+    if !declared(unit).iter().any(|(_, theirs)| theirs == name) {
+        return name.to_string();
+    }
+    match name {
+        "UUID" => "PythonUUID".to_string(),
+        _ if name.starts_with(char::is_uppercase) => format!("Angzarr{name}"),
+        _ => format!("angzarr_{name}"),
+    }
+}
+
+/// Every class that the modules of the project of `unit` have of its protos, each with
+/// what it is of: its messages, enums and choices, its interface and the class of that.
+fn declared(unit: &Unit) -> Vec<(String, String)> {
+    let marker = unit.component.marker.full_name();
+    let logic = [logic_name(unit), super::logic::default_class(unit)];
+    let mut declared = classes(unit);
+    declared.extend(logic.map(|class| (marker.to_string(), class)));
+    declared
+}
+
+/// The classes of `domain.py`: its messages, enums and choices, each with what it is of.
+fn classes(unit: &Unit) -> Vec<(String, String)> {
+    let (messages, enums) = reached(unit);
+    (messages.iter())
+        .map(|m| (m.full_name().to_string(), class(m)))
+        .chain((enums.iter()).map(|e| (e.full_name().to_string(), enum_class(e))))
+        .chain((domain::choices(unit).into_iter()).map(|choice| (choice.of, choice.name)))
+        .collect()
 }
 
 /// The argument of `main.py`'s functions for the logic of `interface`.
@@ -349,8 +383,8 @@ fn modules(units: &[Unit]) -> Result<(), CodegenError> {
     distinct((files.into_iter()).map(|(file, module)| (file, module.join("."))))
 }
 
-/// Refuses a type that `unit` reaches whose name Python cannot say, the generated domain
-/// layer has for another, or two of them have: one module declares them all.
+/// Refuses a type that `unit` reaches whose name Python cannot say, and one of the name of
+/// another, or of what the library gives beside it: one module declares them all.
 fn types(unit: &Unit) -> Result<(), CodegenError> {
     let (messages, enums) = reached(unit);
     let declared: Vec<(&str, &str)> = (messages.iter().chain([&unit.component.marker]))
@@ -364,29 +398,9 @@ fn types(unit: &Unit) -> Result<(), CodegenError> {
             return Err(invalid(full, part));
         }
     }
-    let locals = (messages.iter().map(|m| (m.full_name(), message_name(m))))
-        .chain(enums.iter().map(|e| (e.full_name(), enum_name(e))));
-    let locals: Vec<(&str, String)> = locals.collect();
-    model::refuse_reserved(locals.iter().cloned())?;
-    // `domain.py` has the client's names beside the types, and a signature the UUID of
-    // Python's own library beside those that it names.
-    let clients = domain::reexported(unit);
-    let named = |full: &str| roots(unit).iter().any(|root| root.full_name() == full);
-    let reserved = |(full, local): &&(&str, String)| {
-        clients.contains(&local.as_str()) || (unit.sends() && local == "UUID" && named(full))
-    };
-    if let Some((full, local)) = locals.iter().find(reserved) {
-        return Err(ProtoError::ReservedName {
-            message: full.to_string(),
-            name: local.clone(),
-        }
-        .into());
-    }
-    let classes = (messages.iter().map(|m| (m.full_name(), class(m))))
-        .chain(enums.iter().map(|e| (e.full_name(), enum_class(e))))
-        .map(|(full, class)| (full.to_string(), class));
-    let choices = domain::choices(unit).into_iter();
-    distinct(classes.chain(choices.map(|choice| (choice.of, choice.name))))
+    let library = domain::library(unit).into_iter();
+    let library = library.map(|name| (format!("angzarr.router.{name}"), given(unit, name)));
+    distinct(classes(unit).into_iter().chain(library))
 }
 
 /// Refuses a field or an enum's value of the types that `unit` reaches whose name Python
@@ -424,7 +438,7 @@ fn interfaces(unit: &Unit) -> Result<(), CodegenError> {
     let marker = unit.component.marker.full_name();
     let interface = logic_name(unit);
     let own = [super::logic::default_class(unit), interface];
-    let named = named_types(&methods(unit));
+    let named = named_types(unit, &methods(unit));
     let (messages, _) = reached(unit);
     let mut both = (messages.iter()).filter(|m| named.contains(&class(m)));
     match both.find(|m| own.contains(&class(m))) {

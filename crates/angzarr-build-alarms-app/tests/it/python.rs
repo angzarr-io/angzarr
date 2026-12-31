@@ -1,5 +1,5 @@
 //! One application whose parts are all in Python, as `angzarr scaffold python` writes them,
-//! with their logic written: an aggregate, a policy, a projector and a reactor, each a child
+//! with their logic written: an aggregate, a policy, a projector and two reactors, each a child
 //! that angzarr launches, and the scheduler, for the policy's alarm.
 
 use std::path::Path;
@@ -27,7 +27,7 @@ const PROTO: &str = "parcel/v1/parcel.proto";
 const ROOT: [u8; 16] = [7; 16];
 
 /// Each part, its module that is its author's, and that module as he wrote it.
-const PARTS: [(&str, &str, &str); 4] = [
+const PARTS: [(&str, &str, &str); 5] = [
     (
         "agg-parcel",
         "default_parcel.py",
@@ -47,6 +47,11 @@ const PARTS: [(&str, &str, &str); 4] = [
         "reactor-parcel-label",
         "default_parcel_label.py",
         include_str!("../python/default_parcel_label.py"),
+    ),
+    (
+        "reactor-parcel-bell",
+        "default_parcel_bell.py",
+        include_str!("../python/default_parcel_bell.py"),
     ),
 ];
 
@@ -139,12 +144,28 @@ async fn shown(board: &Path, sequence: u64) -> String {
     waited.unwrap_or_else(|_| panic!("nothing is shown of the event {sequence}"))
 }
 
+/// What the bell has rung, once the stream ended for it.
+async fn rung(board: &Path) -> String {
+    let rung = async {
+        loop {
+            let rung = std::fs::read_to_string(board.join("bell")).unwrap_or_default();
+            if rung.ends_with("ended\n") {
+                return rung;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(SAFETY_NET, rung).await;
+    waited.expect("the bell rings for the end")
+}
+
 /// Why: each half of the contract is tested where it is made: the generated project on the
 /// library, and angzarr on children of its own. That an author's part in Python is started,
 /// asked and heard by angzarr, for each kind and with no line but his logic, is seen only
 /// here. What the projector shows at the end has come through all of them: the reactor's
 /// label, the alarm of the policy, the refusal of the command that it sent then, the fact
-/// that answered it, and the end of the stream.
+/// that answered it, and the end of the stream. The other reactor sends nothing, as most do:
+/// what it did it did once.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
 async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
@@ -170,5 +191,6 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     assert_eq!(shown(&board, 2).await, format!("{root} overdue"));
     assert_eq!(shown(&board, 3).await, format!("{root} lost to {root}"));
     assert_eq!(shown(&board, 4).await, format!("{root} ended"));
+    assert_eq!(rung(&board).await, "sent\nended\n");
     app.stop().await.expect("closed");
 }

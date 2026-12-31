@@ -13,6 +13,7 @@ from ``__main__.py``.
 from __future__ import annotations
 
 import inspect
+from typing import Any as _Any
 
 import angzarr.router as _az
 from angzarr.proto.io.angzarr.v1 import types_pb2 as _t
@@ -39,6 +40,15 @@ def _member(kind, number, field):
     except ValueError as exc:
         message, _, name = field.rpartition(".")
         raise _az.any_decode_error(f"/{message}", ValueError(f"{name}: {exc}")) from exc
+
+
+def _number(kind, value, field) -> _Any:
+    """``value``, a member of ``kind``, as the wire has it in ``field``; one of another
+    enum is refused."""
+    if not isinstance(value, kind):
+        given = type(value).__name__
+        raise _az.Bug("enum-member-of-another", field=field, given=given)
+    return int(value)
 
 
 def _plain(logic) -> None:
@@ -120,7 +130,7 @@ def _from_MoveDecided(value: _d.MoveDecided):
         table_root=value.table_root,
         round=value.round,
         seat=value.seat,
-        action=int(value.action),
+        action=_number(_d.MoveAction, value.action, "io.angzarr.examples.v1.MoveDecided.action"),
         cards=[_from_Card(v) for v in value.cards],
         total=value.total,
         soft=value.soft,
@@ -139,7 +149,7 @@ def _to_RecordMoveRefused(pb) -> _d.RecordMoveRefused:
 def _from_RecordMoveRefused(value: _d.RecordMoveRefused):
     return _io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.RecordMoveRefused(
         seat=value.seat,
-        action=int(value.action),
+        action=_number(_d.MoveAction, value.action, "io.angzarr.examples.v1.RecordMoveRefused.action"),
         reason=value.reason,
     )
 
@@ -155,7 +165,7 @@ def _to_MoveRefused(pb) -> _d.MoveRefused:
 def _from_MoveRefused(value: _d.MoveRefused):
     return _io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.MoveRefused(
         seat=value.seat,
-        action=int(value.action),
+        action=_number(_d.MoveAction, value.action, "io.angzarr.examples.v1.MoveRefused.action"),
         reason=value.reason,
     )
 
@@ -170,7 +180,7 @@ def _to_Card(pb) -> _d.Card:
 def _from_Card(value: _d.Card):
     return _io_dot_angzarr_dot_examples_dot_v1_dot_cards__pb2.Card(
         rank=value.rank,
-        suit=int(value.suit),
+        suit=_number(_d.Suit, value.suit, "io.angzarr.examples.v1.Card.suit"),
     )
 
 

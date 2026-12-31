@@ -198,9 +198,10 @@ impl Unit {
         self.component.kind
     }
 
-    /// Whether it sends, a policy or a reactor: [`served_units`] has no ingester.
-    fn sends(&self) -> bool {
-        self.component.is_wired()
+    /// Whether the functions of a policy or a reactor answer with anything: a message or an
+    /// alarm.
+    fn has_outputs(&self) -> bool {
+        !self.answers_with.is_empty() || self.has_alarms()
     }
 
     /// Whether a verdict is asked before each act: of a reactor, unless every act of

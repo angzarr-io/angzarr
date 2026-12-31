@@ -1,0 +1,110 @@
+// A shop's bell, whose messages have business names that the angzarr library has for things
+// of its own (Skip, Deliver, Alarm, Bug and others): in Python they stay the author's. Its
+// ringer is the most usual reactor, one that acts and sends nothing back; a goods sold is
+// known by a name or by a card, never by both, and has a mood that is not the kind of its
+// line.
+syntax = "proto3";
+package bell.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Till {
+  option (io.angzarr.v1.component) = {
+    component_name: "agg-till"
+    aggregate: {aggregate: "till"}
+  };
+  message Takes {
+    Sell sell = 1;
+    UUID uuid = 2;
+  }
+}
+
+message Sell {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Sold sold = 1;
+    Skip skip = 2;
+    Deliver deliver = 3;
+  }
+  message Refuses {
+    Bug bug = 1;
+    CommandContext command_context = 2;
+  }
+  oneof what {
+    string name = 1;
+    int32 card = 2;
+  }
+  Mood mood = 3;
+  repeated LineKind lines = 4;
+}
+
+message UUID {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Alarm alarm = 1;
+    Sold sold = 2;
+  }
+  message Refuses {
+    Bug bug = 1;
+  }
+}
+
+enum Mood {
+  MOOD_UNSPECIFIED = 0;
+  MOOD_GLAD = 1;
+  MOOD_SAD = 2;
+}
+
+enum LineKind {
+  LINE_KIND_UNSPECIFIED = 0;
+  LINE_KIND_HARD = 1;
+  LINE_KIND_SOFT = 2;
+}
+
+message Sold {
+  oneof what {
+    string name = 1;
+    int32 card = 2;
+  }
+  Mood mood = 3;
+  map<string, Mood> moods = 4;
+}
+
+message Skip {}
+
+message Deliver {}
+
+message Alarm {}
+
+message Bug {}
+
+message CommandContext {}
+
+message Ringer {
+  option (io.angzarr.v1.component) = {
+    component_name: "reactor-ringer"
+    reactor: {}
+  };
+  message Follows {
+    Sold sold = 1;
+    Skip skip = 2;
+    Deliver deliver = 3;
+  }
+}
+
+message Seller {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-seller"
+    policy: {}
+  };
+  message Follows {
+    Alarm alarm = 1;
+    Skip skip = 2;
+    Deliver deliver = 3;
+    Sold sold = 4;
+  }
+  message Sends {
+    Sell sell = 1;
+    UUID uuid = 2;
+  }
+}

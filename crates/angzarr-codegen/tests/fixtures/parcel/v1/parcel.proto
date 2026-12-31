@@ -1,7 +1,7 @@
 // One of each kind of component that a Python project serves, on one stream: a parcel is
 // to be collected by a time. A reactor labels it, a policy sets the alarm for that time and
 // asks for the parcel once it is reached, the parcel is gone, and with that its stream ends.
-// A projector shows all of it.
+// A bell rings for a parcel that comes, and sends nothing. A projector shows all of it.
 syntax = "proto3";
 package parcel.v1;
 
@@ -121,5 +121,15 @@ message ParcelLabel {
   }
   message Sends {
     RecordLabel record_label = 1;
+  }
+}
+
+message ParcelBell {
+  option (io.angzarr.v1.component) = {
+    component_name: "reactor-parcel-bell"
+    reactor: {}
+  };
+  message Follows {
+    ParcelSent parcel_sent = 1;
   }
 }

@@ -35,6 +35,17 @@ pub(super) const MEMBER: &str = "\n\ndef _member(kind, number, field):\n    \
     message, _, name = field.rpartition(\".\")\n        \
     raise _az.any_decode_error(f\"/{message}\", ValueError(f\"{name}: {exc}\")) from exc\n";
 
+/// What writes an enum's member as the wire's number. A member of another enum has one too,
+/// which there says something else. Its answer has no type, for the wire's own is not one
+/// that a member's value has.
+pub(super) const NUMBER: &str = "\n\ndef _number(kind, value, field) -> _Any:\n    \
+    \"\"\"``value``, a member of ``kind``, as the wire has it in ``field``; one of another\n    \
+    enum is refused.\"\"\"\n    \
+    if not isinstance(value, kind):\n        \
+    given = type(value).__name__\n        \
+    raise _az.Bug(\"enum-member-of-another\", field=field, given=given)\n    \
+    return int(value)\n";
+
 /// What converts one value of `field`, wire to plain and plain to wire, each what a call
 /// has before the value and after it; none for one that is the same on both sides.
 struct Conversion {
@@ -57,9 +68,11 @@ impl Conversion {
                 (call(&to), call(&from))
             }
             Kind::Enum(e) => {
-                let opening = format!("_member(_d.{}, ", enum_class(&e));
-                let closing = format!(", \"{}\")", field.full_name());
-                ((opening, closing), call("int"))
+                let of = |function| {
+                    let opening = format!("{function}(_d.{}, ", enum_class(&e));
+                    (opening, format!(", \"{}\")", field.full_name()))
+                };
+                (of("_member"), of("_number"))
             }
             _ => return None,
         };

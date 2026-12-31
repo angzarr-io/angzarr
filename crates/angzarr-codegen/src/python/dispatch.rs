@@ -6,7 +6,7 @@ use prost_reflect::MessageDescriptor;
 use crate::common::snake;
 use crate::model::{ComponentKind, ENDS, Input};
 
-use super::convert::{MEMBER, converter_pair, converters, pb2_class, table, wire_table};
+use super::convert::{MEMBER, NUMBER, converter_pair, converters, pb2_class, table, wire_table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::names::{folder, import_as, imported, method, module_alias, verdict};
@@ -130,7 +130,7 @@ const OUTPUTS: &str = "\n\ndef _outputs(answer) -> list:\n    \
     declares it; an alarm as it is.\n    \
     \"\"\"\n    \
     outputs = []\n    \
-    for output in _given(answer):\n        \
+    for output in {ANSWER}:\n        \
     if isinstance(output, (_az.Alarm, _az.CancelledAlarm)):\n            \
     outputs.append(output)\n            \
     continue\n        \
@@ -199,15 +199,16 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let stem = snake(&component.name);
     let logic = logic_name(unit);
     let (messages, enums) = reached(unit);
-    let mut out = opening(app, unit, &messages);
+    let mut out = opening(app, unit, &messages, !enums.is_empty());
     out.push_str(DECODE);
     if !enums.is_empty() {
         out.push_str(MEMBER);
+        out.push_str(NUMBER);
     }
     if refuses_async(unit.kind()) {
         out.push_str(&plain(&logic));
     }
-    if unit.kind() != ComponentKind::Projector {
+    if answers(unit) {
         out.push_str(GIVEN);
     }
     for m in &messages {
@@ -236,13 +237,23 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     out
 }
 
+/// Whether a function of the logic of `unit` must answer something: not a projector's, nor
+/// one of a handler that sends nothing.
+fn answers(unit: &Unit) -> bool {
+    match unit.kind() {
+        ComponentKind::Aggregate => true,
+        ComponentKind::Projector => false,
+        _ => unit.has_outputs(),
+    }
+}
+
 /// Whether a coroutine function is none for the logic of a component of `kind`.
 fn refuses_async(kind: ComponentKind) -> bool {
     matches!(kind, ComponentKind::Aggregate | ComponentKind::Policy)
 }
 
 /// The dispatch's doc and its imports, the types of `messages` among them.
-fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> String {
+fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor], enums: bool) -> String {
     let logic = logic_name(unit);
     let here = folder(&unit.component.marker);
     let (by_call, by_line): (Vec<String>, Vec<String>) = (imported(unit).iter())
@@ -258,7 +269,7 @@ fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> Stri
         (!by_call.is_empty(), "import importlib\n"),
         (inspects, "import inspect\n"),
         // The client awaits an answer that it types as if it were there.
-        (awaits, "from typing import Any as _Any\n"),
+        (awaits || enums, "from typing import Any as _Any\n"),
     ] {
         if used {
             stdlib.push_str(line);
@@ -328,7 +339,13 @@ fn outputs(unit: &Unit) -> String {
         "_SENT_FACTS",
         &unit.sent_facts,
     ));
-    out.push_str(OUTPUTS);
+    // One that sends nothing ends without an answer, and that is its answer.
+    let answer = if unit.has_outputs() {
+        "_given(answer)"
+    } else {
+        "answer or ()"
+    };
+    out.push_str(&OUTPUTS.replace("{ANSWER}", answer));
     let Some(path) = &unit.refusal else {
         return out;
     };

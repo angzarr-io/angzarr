@@ -3,7 +3,7 @@
 //! give the right method name and first input; a wrong read appends a
 //! method the user already wrote, or misses one they lack.
 
-use super::{def_name, first_param, params, split_top};
+use super::{def_name, first_param, imports, params, split_top};
 
 fn trimmed(def: &str) -> Option<Vec<String>> {
     params(def).map(|parts| parts.iter().map(|p| p.trim().to_string()).collect())
@@ -65,4 +65,56 @@ fn the_first_input_is_named_and_typed_past_the_state() {
     );
     assert_eq!(first_param("def f(this, cmd: Cmd):"), None);
     assert_eq!(first_param("def f(self, cmd=lambda a: a):"), None);
+}
+
+const FRESH: &str = "\
+from uuid import UUID as PythonUUID
+
+from ._gen.domain import (
+    Marked,
+    Renew,
+    UUID,
+)
+from ._gen.logic import Card
+
+
+class DefaultCard(Card):
+";
+
+/// Why: a function that is added and names what the file has not imported has an editor
+/// and a type checker complain of each name. What is there is left, however the author
+/// wrote it, and a name that he gave another is not there.
+#[test]
+fn what_added_functions_name_is_imported_after_the_authors_imports() {
+    let mine = "\
+\"\"\"My card: taken
+from the box import and all.
+\"\"\"
+
+import re
+from ._gen.domain import (  # (all of it)
+    Lent, Marked as M,
+)  # to here
+from ._gen.logic import Card
+
+TOP = 1
+
+
+class DefaultCard(Card):
+    from ._gen.domain import Renew
+";
+    let added = "def renew(self, cmd: Renew, to: PythonUUID) -> list[Marked]:";
+    let after = mine.find("\nTOP").expect("there");
+    assert_eq!(
+        imports(FRESH, mine, added),
+        (
+            after,
+            "from uuid import (\n    UUID as PythonUUID,\n)\n\
+             from ._gen.domain import (\n    Marked,\n    Renew,\n)\n"
+                .to_string()
+        )
+    );
+    let has = "from ._gen.domain import Marked, Renew\n";
+    let added = "def renew(self, cmd: Renew) -> list[Marked]:";
+    assert_eq!(imports(FRESH, has, added), (has.len(), String::new()));
 }
