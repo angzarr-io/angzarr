@@ -121,6 +121,12 @@ a limit that the platform sets; then its sender is told to try later.
 **State** is built from the stream's events, in order. The business logic is given all of them in their current form, so
 it need not know old ones.
 
+**New events are worked into the state before they are saved**, those of a command and of a fact alike. If the logic fails or crashes on
+one, nothing is recorded and the sender is told, with a reason of its own. So a transition that the aggregate cannot take never gets into
+its history, where it would fail again at every loading. It costs little: the state is there already, and only the new events are added.
+It holds for the release that decides; a later one may still fail on an event that this one took. No handler is asked: a projector's
+or a reactor's work would be done by the asking, and a policy may be another program that is away.
+
 **An [upcaster](../../prior-art.md#upcasting)** turns an old event, command or fact into its current form when it is met. What is stored never changes.
 It makes one event of each event, and one new type of each old type; anything else is its error. Splitting an event into several,
 the first at the old sequence and the others at the end of the stream, is *(planned)*.
