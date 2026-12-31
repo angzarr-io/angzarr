@@ -120,6 +120,28 @@ async fn an_open_port_is_warned_of_in_the_log() {
     app.stop().await.expect("closed");
 }
 
+/// Why: whoever starts a program that then says nothing does not know whether it hangs,
+/// nor why no client reaches it.
+#[tokio::test]
+async fn a_start_ends_with_the_word_that_it_runs_and_where() {
+    let folder = TestDir::new("angzarr-app-ports");
+    for (given, open) in [(&[][..], false), (&[("ANGZARR_LISTEN", FREE)], true)] {
+        let logged = Logged::new();
+        let app = logged.during(over(&folder, given)).await;
+        let app = app.expect("it starts");
+        let lines = logged.of(log::RUNNING);
+        let [line] = &lines[..] else {
+            panic!("one line: {lines:?}");
+        };
+        let at = app.listens_on().map(|address| address.to_string());
+        assert_eq!(line.field("listen"), at.as_deref());
+        assert_eq!(line.field("management_listen"), None);
+        let said = line.field("message").expect("a message");
+        assert_eq!(said.contains("no port"), !open, "{said}");
+        app.stop().await.expect("closed");
+    }
+}
+
 /// Why: whoever opens the port may still keep an aggregate to himself: what `expose` says
 /// holds, for reading and writing alike.
 #[tokio::test]

@@ -361,6 +361,7 @@ fn supervisor(
         observer: unobserved(),
         metrics: None,
         origins: Default::default(),
+        children: Default::default(),
     })
 }
 

@@ -27,6 +27,9 @@ pub(crate) fn terminate(child: &mut Child) {
     let _ = child.start_kill();
 }
 
+/// Nothing: no child is started here.
+pub(crate) fn kill_group(_first: u32) {}
+
 /// No connection to a process attached to on a socket: `Unsupported`. The
 /// stream's type is a placeholder, never made.
 pub(crate) async fn dial_unix(_socket: &std::path::Path) -> std::io::Result<tokio::net::TcpStream> {

@@ -9,6 +9,6 @@ use angzarr_app::{App, AppError};
 
 pub async fn drive(app: &App) -> Result<(), AppError> {
     let _ = app;
-    angzarr_app::terminated()?.await;
+    app.terminated()?.await;
     Ok(())
 }

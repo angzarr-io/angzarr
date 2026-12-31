@@ -112,7 +112,7 @@ The application says so in its log each time it starts with a port.
 - **A caller during the start** waits until the application has started.
 - **At the stop** `listen` closes first, and `management_listen` last. Ctrl-C or SIGTERM
   begins it, and whoever waits for an answer has it. A second one ends the program at
-  once.
+  once, and kills its child processes.
 
 A client in Rust is the one that your own program uses, over a connection. It takes
 `angzarr-proto-transport-distributed` and tonic, and the code generated from your protos
@@ -148,6 +148,8 @@ failed to take, a handler that is stopped. Who shows it is your program: the `ma
 `angzarr scaffold app` writes shows it on stderr, one line each, in the form that
 angzarr's own programs have. A line of yours by `tracing` is shown with them.
 
+- **Once the application runs**, one line at `info` says so, with the ports that it
+  answers on, or that none is open.
 - `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`,
   `trace`, or `off`. Any other value ends the start.
 - **To have it otherwise**, change those lines of `main`, or take them out: nothing else

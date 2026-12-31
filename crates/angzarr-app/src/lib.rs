@@ -78,7 +78,7 @@
 //! **Warning:** nothing on them is encrypted, and nobody is asked who he is.
 //!
 //! It starts no runtime, and hears a signal only for a `main` that asks it to
-//! ([`terminated`]). At the start each
+//! ([`App::terminated`]). At the start each
 //! handler is handed what still waited for it when the last program ended; what was
 //! recorded before a handler was there it is handed when that is asked for
 //! (`App::catch_up_all`).
@@ -119,9 +119,8 @@ use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 #[doc = include_str!("../../../docs/embedded/configuration.md")]
 struct Settled;
 
-mod stop;
-pub use stop::terminated;
 mod beside;
+mod stop;
 pub use beside::Work;
 use beside::Working;
 mod ports;

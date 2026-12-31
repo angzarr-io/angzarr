@@ -114,6 +114,15 @@ fn whoever_opens_a_port_reads_the_warning_in_the_terminal() {
     assert!(said.contains("listen=127.0.0.1:"), "{said}");
 }
 
+/// Why: a template leaves a variable empty that nobody filled in, and an empty one is not
+/// set, as any setting's is: it must not silence the warning.
+#[test]
+fn an_empty_level_is_none_that_is_said() {
+    let program = Program::started(("ANGZARR_LOG", ""));
+    let said = program.says();
+    assert!(said.contains("nobody is asked who he is"), "{said}");
+}
+
 /// Why: a level that is misspelt would hide what it was set to show, for as long as nobody
 /// looks: it ends the start, as it ends a pod's.
 #[test]

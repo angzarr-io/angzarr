@@ -27,7 +27,9 @@ pub mod driver;
 /// or `trace`.
 #[tokio::main]
 async fn main() -> Result<(), angzarr_app::AppError> {
-    let least = std::env::var("ANGZARR_LOG").unwrap_or("info".to_string());
+    // The log, on stderr, from the level that ANGZARR_LOG names on.
+    let least = std::env::var("ANGZARR_LOG").unwrap_or_default();
+    let least = if least.is_empty() { "info" } else { &least };
     let least: tracing_subscriber::filter::LevelFilter = least.parse()?;
     let log = tracing_subscriber::fmt().with_max_level(least);
     let log = log.without_time().with_ansi(false);

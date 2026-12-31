@@ -1163,6 +1163,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         observer: crate::host::unobserved(),
         metrics: None,
         origins: Default::default(),
+        children: Default::default(),
     }
 }
 
@@ -1489,6 +1490,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         observer: crate::host::unobserved(),
         metrics: None,
         origins: Default::default(),
+        children: Default::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);

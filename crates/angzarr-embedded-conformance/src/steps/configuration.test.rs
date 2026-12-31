@@ -1,13 +1,18 @@
 //! configuration.feature: what an application's settings are read from (C-2540 to
 //! C-2543), on an application that angzarr-app starts, in a folder of its own.
 
+use std::sync::Arc;
+
 use angzarr_app::App;
 use angzarr_embedded::{log, Registry};
-use angzarr_embedded_host::HostError;
+use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentKindConfig, HostConfig};
+use angzarr_embedded_host::{HostError, Languages, TokioSpawn, TokioTime};
+use file_system::Os;
 use test_dir::TestDir;
 use tokio::runtime::Runtime;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::child::{Child, ORDER};
 use crate::tests::hosted::runtime;
 use crate::tests::world::Coordinator;
 
@@ -193,3 +198,93 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// Set, in the process that the test below starts, to the folder that both work in.
+const STOPPED_TWICE: &str = "ANGZARR_CONFORMANCE_STOPPED_TWICE";
+
+/// What a child does that is not told to end by its input's end: it goes on, whatever the
+/// program in it does, and writes down its process, which its group is named by.
+const GOES_ON: &str = r#"echo $$ >"$0".new; mv "$0".new "$0"; "$@"; while :; do sleep 0.1; done"#;
+
+/// Why: whoever presses Ctrl-C twice wants all of it over. A program that ends at once
+/// closes its children's input, and one that does not heed that would live on, holding its
+/// socket and whatever port it opened, and nobody would know whose it is.
+#[test]
+fn a_program_that_is_told_twice_leaves_no_child_behind() {
+    if let Some(folder) = std::env::var_os(STOPPED_TWICE) {
+        return is_told_twice(folder.as_ref());
+    }
+    let folder = TestDir::new("angzarr-conformance-twice");
+    let ended = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .args([
+            "--exact",
+            "tests::configuration::a_program_that_is_told_twice_leaves_no_child_behind",
+            "--nocapture",
+        ])
+        .env(STOPPED_TWICE, folder.path())
+        // Not read: a child that lives on would keep it open.
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("it runs");
+    let group = std::fs::read_to_string(folder.join("group")).expect("the child was started");
+    let group = format!("-{}", group.trim());
+    // One that the system has not cleared away yet is there for a moment more.
+    let mut left = sent("-0", &group);
+    for _ in 0..1_000 {
+        if !left {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        left = sent("-0", &group);
+    }
+    sent("-KILL", &group);
+    assert_eq!(ended.code(), Some(130));
+    assert!(!left, "the child lives on");
+}
+
+/// Whether `kill` could send `signal` to `whom`.
+fn sent(signal: &str, whom: &str) -> bool {
+    let mut kill = std::process::Command::new("kill");
+    let kill = kill.args([signal, "--", whom]);
+    let kill = kill.stderr(std::process::Stdio::null());
+    kill.status().expect("it runs").success()
+}
+
+/// An application with a child, told to stop, and again while its `main` has not ended.
+fn is_told_twice(folder: &std::path::Path) {
+    let child = Child::new(folder, ComponentKindConfig::Aggregate, ORDER);
+    let mut component = child.component();
+    let group = folder.join("group").to_string_lossy().into_owned();
+    let mut launch: Vec<String> = ["sh", "-c", GOES_ON].map(String::from).to_vec();
+    launch.push(group);
+    launch.extend(component.launch.take().expect("its launch"));
+    component.launch = Some(launch);
+    component.inherit_env = true;
+    let mut config = HostConfig {
+        components: vec![component],
+        ..HostConfig::default()
+    };
+    config.store.in_memory = true;
+    let files = Os::new(os::host(), folder).expect("an absolute folder");
+    runtime(2, None).block_on(async {
+        let (spawn, time) = (Arc::new(TokioSpawn::current()), TokioTime::new());
+        let nothing = |_: &mut Registry| Ok(());
+        let languages = Languages::builtin();
+        let app = angzarr_app::run_with(
+            config,
+            "/tmp",
+            languages,
+            Arc::new(files),
+            spawn,
+            time,
+            nothing,
+        );
+        let app = app.await.expect("it starts");
+        let terminated = app.terminated().expect("it hears them");
+        let own = std::process::id().to_string();
+        assert!(sent("-TERM", &own));
+        terminated.await;
+        assert!(sent("-TERM", &own));
+        std::future::pending::<()>().await;
+    });
+}

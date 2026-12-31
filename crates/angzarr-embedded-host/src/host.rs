@@ -120,6 +120,7 @@ use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
+use crate::children::{Children, Running};
 use crate::config::{
     languages_known, placement, ComponentKindConfig, Expose, HostConfig, Languages, Launch,
     Placement, Supervision,
@@ -136,6 +137,8 @@ use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
 pub use crate::vitals::Verdict;
 use crate::vitals::{asked, checked, not_alive, restart_delay, Answer, Clock, Vitals};
+#[cfg(not(unix))]
+pub(crate) use crate::without_unix::kill_group;
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_calls;
@@ -193,6 +196,7 @@ pub struct Host {
     /// The runtime's conditions that a process attached to is among
     /// ([`Host::attach`]): none for children.
     pub(crate) conditions: Option<RuntimeConditions>,
+    children: Children,
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
@@ -474,6 +478,7 @@ impl Host {
         Host {
             aggregates: Vec::new(),
             conditions: None,
+            children: Children::default(),
         }
     }
 
@@ -505,6 +510,7 @@ impl Host {
         Host {
             aggregates: components,
             conditions: Some(conditions),
+            children: Children::default(),
         }
     }
 
@@ -557,6 +563,7 @@ impl Host {
                 observer: observer.clone(),
                 metrics: metrics.clone(),
                 origins: Arc::clone(&origins),
+                children: host.children.clone(),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -708,6 +715,11 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    /// The processes that it started, for a program that ends at once, in no order.
+    pub fn children(&self) -> Children {
+        self.children.clone()
     }
 
     /// The names of its remote components that are called: all but an ingester.
@@ -948,6 +960,19 @@ fn terminate(child: &mut Child) {
     }
 }
 
+/// Kills the process group that `first` is the first of: a child's, and what it started.
+#[cfg(unix)]
+pub(crate) fn kill_group(first: u32) {
+    let Ok(group) = libc::pid_t::try_from(first) else {
+        return;
+    };
+    // SAFETY: killpg(2) takes no pointers. The group is of a child that this host started
+    // as the first of it ([`spawn`]) and has not seen end (`Children`).
+    unsafe {
+        libc::killpg(group, libc::SIGKILL);
+    }
+}
+
 /// Starts the child `command` runs. A child is reached on a Unix socket
 /// (the child protocol's transport, [`connect_unix`]), so a platform with
 /// none starts no child (`crate::without_unix`'s `spawn`). It is in a process group of its
@@ -1052,6 +1077,8 @@ impl Drop for SocketFile {
 /// described (a sidecar is not).
 pub(crate) struct Up {
     child: Child,
+    /// It as one of its host's, for as long as it runs.
+    _running: Running,
     stdin: Option<ChildStdin>,
     pub(crate) channel: tonic::transport::Channel,
     pub(crate) descriptor: pb::ComponentDescriptor,
@@ -1379,6 +1406,8 @@ pub(crate) struct Supervisor {
     pub(crate) metrics: Option<Arc<dyn Metrics>>,
     /// The variables that the config was read from ([`Launcher::read_from`]).
     pub(crate) origins: Arc<Origins>,
+    /// Its host's processes, its child's among them ([`Host::children`]).
+    pub(crate) children: Children,
 }
 
 impl Supervisor {
@@ -1827,6 +1856,7 @@ impl Supervisor {
             command.current_dir(dir);
         }
         let mut child = spawn(&mut command).map_err(unstarted)?;
+        let running = self.children.one(&child);
         angzarr_embedded::log::child_launched(&self.aggregate);
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
@@ -1878,6 +1908,7 @@ impl Supervisor {
         match reached {
             Ok((channel, descriptor, watch)) => Ok(Up {
                 child,
+                _running: running,
                 stdin,
                 channel,
                 descriptor,

@@ -92,6 +92,7 @@ pub mod app;
 pub mod attach;
 mod builder;
 mod by_age;
+mod children;
 pub mod config;
 mod configured;
 pub mod coordinator;
@@ -128,6 +129,7 @@ pub use angzarr_embedded_host_config;
 pub use answer::coded;
 pub use app::{App, AppBuilder, Shutdown};
 pub use attach::{Attach, Hangs, Place};
+pub use children::Children;
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,

@@ -53,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_scheduler::package angzarr_app::terminated
+// not-at-the-pins: angzarr_scheduler::package
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -1011,7 +1011,7 @@ fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> 
          \n\
          pub async fn drive(app: &App) -> Result<(), AppError> {{\n    \
              let _ = app;\n    \
-             angzarr_app::terminated()?.await;\n    \
+             app.terminated()?.await;\n    \
              Ok(())\n\
          }}\n"
     )
@@ -1096,7 +1096,9 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
          /// or `trace`.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
-             let least = std::env::var(\"ANGZARR_LOG\").unwrap_or(\"info\".to_string());\n    \
+             // The log, on stderr, from the level that ANGZARR_LOG names on.\n    \
+             let least = std::env::var(\"ANGZARR_LOG\").unwrap_or_default();\n    \
+             let least = if least.is_empty() {{ \"info\" }} else {{ &least }};\n    \
              let least: tracing_subscriber::filter::LevelFilter = least.parse()?;\n    \
              let log = tracing_subscriber::fmt().with_max_level(least);\n    \
              let log = log.without_time().with_ansi(false);\n    \
@@ -1126,7 +1128,7 @@ fn work(served: &[&Component]) -> String {
          /// ends it.{commands}\n\
          async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
              let _ = app;\n    \
-             angzarr_app::terminated()?.await;\n    \
+             app.terminated()?.await;\n    \
              Ok(())\n\
          }}\n"
     )

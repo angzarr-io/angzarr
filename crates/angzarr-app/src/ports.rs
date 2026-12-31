@@ -75,6 +75,7 @@ impl Sockets {
         if ports.listen.address.or(ports.management.address).is_some() {
             log::ports_open(ports.listen.address, ports.management.address);
         }
+        log::running(ports.listen.address, ports.management.address);
         Ok(ports)
     }
 }

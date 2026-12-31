@@ -88,7 +88,7 @@ async fn a_call_under_way_has_its_answer_before_the_program_ends() {
         .start()
         .await
         .expect("it starts");
-    let terminated = angzarr_app::terminated().expect("it hears them");
+    let terminated = app.terminated().expect("it hears them");
     let at = app.listens_on().expect("a port is open");
     let service = CommandHandlerCoordinatorServiceClient::new(channel(app.listens_on()).await);
     let outside = OverGrpc::new("offer", service, Arc::new(TokioTime::new()));

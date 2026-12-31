@@ -196,6 +196,9 @@
 //!   `Killed`. At error under [`CHILD`], naming the component
 //!   ([`COMPONENT`]) and the kill's text (`ext_err_txt`).
 //!
+//! - an application that has started, at info under [`RUNNING`], naming each port that it
+//!   answers on (`listen`, `management_listen`), or saying that none is open.
+//!
 //! - environment variables that begin as angzarr's do and that name no setting: at warn
 //!   under [`CONFIG`], in one line that has their names (`variables`), and not what they
 //!   hold.
@@ -249,6 +252,8 @@ pub const BUS: &str = "angzarr_embedded::bus";
 pub const ACTS: &str = "angzarr_embedded::acts";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
+/// The target of an application's word that it runs.
+pub const RUNNING: &str = "angzarr_embedded::running";
 /// The target of what an application's settings were read from.
 pub const CONFIG: &str = "angzarr_embedded::config";
 /// The event handler that tells of it, by name.
@@ -1145,6 +1150,22 @@ pub fn ports_open(listen: Option<SocketAddr>, management_listen: Option<SocketAd
         management_listen = management_listen.map(tracing::field::display),
         "listening: nothing on these ports is encrypted, and nobody is asked who he is; \
          a client sends facts too, which nothing refuses, such as that an alarm went off",
+    );
+}
+
+/// The application has started, under [`RUNNING`], and answers on the ports of
+/// [`ports_open`], or on none.
+pub fn running(listen: Option<SocketAddr>, management_listen: Option<SocketAddr>) {
+    let said = match listen.or(management_listen) {
+        Some(_) => "running, and answering on its ports",
+        None => "running, with no port open: neither `listen` nor `management_listen` is set",
+    };
+    tracing::info!(
+        target: RUNNING,
+        parent: None,
+        listen = listen.map(tracing::field::display),
+        management_listen = management_listen.map(tracing::field::display),
+        "{said}",
     );
 }
 
