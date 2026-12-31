@@ -34,6 +34,7 @@
 //! descriptors and the config's text in, files out.
 
 use std::fmt;
+use std::path::Path;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
 use angzarr_embedded_host_config::{
@@ -127,6 +128,10 @@ pub struct AppSeed {
     /// into the manifest (`[package.metadata.angzarr.domain]`); `None`, the
     /// application generates its own.
     pub domain: Option<DomainCrate>,
+    /// The application lies in a Cargo workspace, whose root alone has profiles: its
+    /// manifest gets none, which Cargo would not read ([`workspace_member`]).
+    /// angzarr-build finds it out.
+    pub in_workspace: bool,
 }
 
 impl AppSeed {
@@ -291,6 +296,23 @@ pub fn manifest_domain_crate(manifest: &str) -> Result<Option<DomainCrate>, Code
 /// The manifest's `[package.metadata.angzarr.domain]`, if it has one.
 fn manifest_domain(text: &str) -> Result<Option<DomainCrate>, AppError> {
     Ok(manifest_angzarr(text)?.and_then(|a| a.domain))
+}
+
+/// Whether a package at `path`, from the folder of `manifest`, is in that manifest's
+/// workspace: one that it does not leave out by its `exclude`. `None`, it is the
+/// manifest of no workspace, or does not read, and one further up may have it.
+pub fn workspace_member(manifest: &str, path: &Path) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        workspace: Option<Workspace>,
+    }
+    #[derive(Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        exclude: Vec<String>,
+    }
+    let workspace = manifest_as::<Manifest>(manifest).ok()?.workspace?;
+    Some(!workspace.exclude.iter().any(|left| path.starts_with(left)))
 }
 
 /// The name of the library in the manifest `text`: its own, or else its package's.
@@ -873,7 +895,7 @@ fn imports_googles(descriptor_set: &[u8], files: &[&str]) -> Result<bool, Codege
 /// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
 /// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
-/// script, and [`PROFILES`]; and what else the application `uses`.
+/// script, and, outside a workspace, [`PROFILES`]; and what else the application `uses`.
 fn manifest(seed: &AppSeed, uses: &Uses) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
@@ -927,10 +949,11 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          \n\
          [build-dependencies]\n\
          angzarr-build = {build}\n\
-         {PROFILES}",
+         {profiles}",
         name = seed.name,
         package = package_name(&seed.name),
         domain = seed.domain.as_ref().map(domain_table).unwrap_or_default(),
+        profiles = if seed.in_workspace { "" } else { PROFILES },
     )
 }
 

@@ -329,6 +329,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
         in_memory: true,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     };
     let includes = Includes::vendored(&[], &spec);
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));

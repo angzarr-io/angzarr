@@ -30,6 +30,7 @@ fn seed() -> AppSeed {
         in_memory: false,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     }
 }
 

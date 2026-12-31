@@ -65,6 +65,7 @@ fn seed() -> AppSeed {
         in_memory: true,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     }
 }
 
@@ -712,6 +713,25 @@ fn an_application_in_rust_alone_is_written_without_a_config() {
     let again = actions(&root, &scaffold(&root, SHOP, &seed()));
     let kept = ["Cargo.toml", "build.rs", "src/lib.rs", "src/main.rs"];
     assert_eq!(again, kept.map(|path| (path.to_string(), "kept")));
+}
+
+/// Why: Cargo reads the profiles of a workspace's root alone, and warns at every build of
+/// those that a member has. So a new application inside a workspace gets none, however
+/// deep it lies; one that the workspace leaves out, or that lies below a package that is
+/// no workspace, is a root of its own and gets them.
+#[test]
+fn an_application_inside_a_workspace_gets_no_profiles() {
+    let profiled = |above: &str, at: &str| {
+        let root = empty_dir();
+        crate::disk::write(root.join("Cargo.toml"), above).unwrap();
+        scaffold(&root.join(at), SHOP, &seed());
+        read(&root, &format!("{at}/Cargo.toml")).contains("[profile.")
+    };
+    let workspace = "[workspace]\nmembers = [\"games/*\"]\nexclude = [\"apart\"]\n";
+    assert!(!profiled(workspace, "shop"));
+    assert!(!profiled(workspace, "games/rust/shop"));
+    assert!(profiled(workspace, "apart/shop"));
+    assert!(profiled("[package]\nname = \"above\"\n", "shop"));
 }
 
 /// Why: whose domain layer an application uses is said in its manifest, whether it has

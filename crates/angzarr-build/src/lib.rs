@@ -245,7 +245,8 @@ fn wire_only() -> coded_diagnostic::Report {
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
 /// one that its author deleted cannot be told from a new one; nor a library, where he keeps
-/// it all in his main. Where `protos` are all
+/// it all in his main. In a Cargo workspace a new `Cargo.toml` has no profiles, which only
+/// the workspace's root gives. Where `protos` are all
 /// that the project's own `proto/` holds, the build script names none. A config with
 /// lints is refused and nothing is written.
 pub fn app_scaffold_into(
@@ -269,6 +270,7 @@ pub fn app_scaffold_into(
     if seed.includes == [angzarr_codegen::PROTO_DIR] && generation::are_all(fs, root, protos) {
         seed.includes.clear();
     }
+    seed.in_workspace |= in_workspace(fs, root);
     let files = angzarr_codegen::app(
         &bytes,
         protos,
@@ -287,6 +289,25 @@ pub fn app_scaffold_into(
     // that the next run finishes, implementations included.
     files.sort_by_key(|file| file.path == MAIN);
     write_scaffold(fs, root, files, Existing::Keep)
+}
+
+/// Whether the package at `root`, which need not be there yet, is in a Cargo workspace:
+/// that of the first folder above it whose manifest has one.
+fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
+    let there = root.ancestors().find_map(|dir| {
+        let named = match dir.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => dir,
+        };
+        let real = fs.canonicalize(named).ok()?;
+        Some(real.join(root.strip_prefix(dir).ok()?))
+    });
+    let Some(root) = there else { return false };
+    let member = |dir: &Path| {
+        let manifest = fs.read_to_string(&dir.join("Cargo.toml")).ok()?;
+        angzarr_codegen::workspace_member(&manifest, root.strip_prefix(dir).ok()?)
+    };
+    root.ancestors().skip(1).find_map(member).unwrap_or(false)
 }
 
 /// An application's main, from its root.
