@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, complete,
-    refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
+    UseError, complete, refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -202,12 +202,12 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
         dispatch,
         &[
             "def new_ledger_view_dispatch(logic: LedgerView, name: str = \"projector-ledger-view\") -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(name, _kinds.LedgerView)",
+            "dispatch = _az.ProjectorDispatch(name, _kinds_v1_kinds_pb2.LedgerView)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
             "_run(logic.project_posted(event, ctx))",
             "dispatch.on_event(\"kinds.v1.Posted\", _project_posted)",
             "dispatch.on_event(\"kinds.v1.Audited\", _project_audited)",
-            "return asyncio.run_coroutine_threadsafe(coroutine, _LOOP).result()",
+            "return asyncio.run_coroutine_threadsafe(_kept_in(coroutine), _LOOP).result()",
         ],
     );
     let main = source(&files, "/main.py");
@@ -911,6 +911,119 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
 }
 
+/// What a handler that leaves its coroutine by a way that is no `Exception` does to a
+/// generated projector, run as it is written, each way twice and a sound event after it.
+const LEAVING: &str = "\
+import asyncio, faulthandler, sys
+
+faulthandler.dump_traceback_later(20, exit=True)
+sys.path.insert(0, sys.argv[1])
+from angzarr_projector_duo_view._gen.duo.v1.duo_view_angzarr import new_duo_view_dispatch
+
+
+async def leave(how):
+    raise how
+
+
+async def gathered(how):
+    await asyncio.gather(leave(how))
+
+
+class View:
+    how = None
+
+    async def project_left_moved(self, event, ctx):
+        way, how = self.how
+        await way(how)
+
+    async def project_right_moved(self, event, ctx):
+        print('projected', flush=True)
+
+
+class Payload:
+    type_url, value = '', b''
+
+
+view = View()
+handlers = new_duo_view_dispatch(view).handlers
+for way in (leave, gathered):
+    for how in (SystemExit(3), KeyboardInterrupt(), asyncio.CancelledError(), ValueError('its own')):
+        view.how = way, how
+        try:
+            handlers['duo.v1.LeftMoved'](None, Payload, None)
+        except Exception as crash:
+            print(type(crash).__name__, crash, flush=True)
+        handlers['duo.v1.RightMoved'](None, Payload, None)
+";
+
+/// Why: a `sys.exit()` or an interrupt in a projector's handler, or in a task that it
+/// started, ended the event loop that every handler shares: this event and each later one
+/// hung, while the health check said that it serves. Each is a crash of that one event, as
+/// is a cancellation that the handler raises itself; an ordinary exception stays itself;
+/// and the next event is projected.
+#[test]
+fn test_a_projectors_handler_that_exits_crashes_its_event_and_the_next_is_projected() {
+    const DUO: &[&str] = &[
+        "duo/v1/left.proto",
+        "duo/v1/right.proto",
+        "duo/v1/view.proto",
+    ];
+    let files = scaffold_python(&descriptors(DUO), DUO, &app("projector-duo-view")).unwrap();
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-leaving"));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        crate::common::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::write(path, text).unwrap();
+    };
+    let written = |f: &&ScaffoldFile| matches!(f.owner, Owner::User | Owner::Generated);
+    for file in files.iter().filter(written) {
+        write(&file.path, &file.source);
+    }
+    write("src/angzarr_client/__init__.py", "");
+    write(
+        "src/angzarr_client/router.py",
+        "class Bug(Exception): ...\n\
+         class PageContext: ...\n\
+         class ProjectorDispatch:\n\
+         \x20   def __init__(self, name, view): self.handlers = {}\n\
+         \x20   def for_aggregates(self, *names): ...\n\
+         \x20   def on_event(self, name, handler): self.handlers[name] = handler\n",
+    );
+    for (module, message) in [
+        ("left", "LeftMoved"),
+        ("right", "RightMoved"),
+        ("view", "DuoView"),
+    ] {
+        write(
+            &format!("src/angzarr_projector_duo_view/_gen/duo/v1/{module}_pb2.py"),
+            &format!("class {message}:\n    def ParseFromString(self, value): ...\n"),
+        );
+    }
+    write("src/check.py", LEAVING);
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(dir.join("src/check.py"))
+        .arg(dir.join("src"))
+        .output()
+        .expect("python3 on PATH");
+    let crashes = [
+        "RuntimeError the logic left its event loop: SystemExit(3)",
+        "RuntimeError the logic left its event loop: KeyboardInterrupt()",
+        "RuntimeError the logic left its event loop: CancelledError()",
+        "ValueError its own",
+    ];
+    let once: String = (crashes.iter())
+        .map(|crash| format!("{crash}\nprojected\n"))
+        .collect();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        once.repeat(2),
+        "{said}"
+    );
+    assert!(out.status.success(), "{said}");
+}
+
 /// buf generates every proto the reached ones import, used or not: a
 /// pb2 module imports each of its file's imports (lone.proto imports
 /// unused.proto, none of whose messages the aggregate reaches).
@@ -953,7 +1066,7 @@ fn test_a_projectors_input_aggregate_is_its_one_source() {
 }
 
 /// A map of an enum converts each value through the enum, a map of a
-/// scalar as it is; a well-known type is never a plain type of the aggregate.
+/// scalar as it is.
 #[test]
 fn test_a_map_converts_each_value_by_its_kind() {
     let files = till();
@@ -972,7 +1085,79 @@ fn test_a_map_converts_each_value_by_its_kind() {
         domain.contains("    drawers: dict[str, Drawer] = field(default_factory=dict)\n"),
         "{domain}"
     );
-    assert!(!domain.contains("class Timestamp"), "{domain}");
+}
+
+/// Why: a field whose type has no form in Python yet, a time first of all, was written as
+/// a name that nothing defines, and the scaffold said that it was done. It is refused,
+/// whatever holds it, and the author is told which field it is; and so are two types
+/// that would be one class, of which the second replaced the first in silence.
+#[test]
+fn test_a_type_that_has_no_form_in_python_is_refused_by_its_field() {
+    const FILE: &str = "pytypes/v1/unwritten.proto";
+    let set = descriptors(&[FILE]);
+    let refused = |name: &str| scaffold_python(&set, &[FILE], &app(name)).unwrap_err();
+    let unwritten = |message: &str, field: &str, type_name: &str| {
+        CodegenError::Use(UseError::PythonTypeUnwritten {
+            message: format!("pytypes.v1.{message}"),
+            field: field.to_string(),
+            type_name: format!("google.protobuf.{type_name}"),
+        })
+    };
+    let time = unwritten("Reading", "taken_at", "Timestamp");
+    assert_eq!(refused("kettle"), time);
+    let map = unwritten("Bake", "steps", "Duration");
+    assert_eq!(refused("oven"), map);
+    let choice = unwritten("Seared", "nothing", "NullValue");
+    assert_eq!(refused("grill"), choice);
+    let taken = CodegenError::Proto(ProtoError::NameTaken {
+        name: "StackRow".to_string(),
+        first: "pytypes.v1.Stack.Row".to_string(),
+        second: "pytypes.v1.StackRow".to_string(),
+    });
+    assert_eq!(refused("rack"), taken);
+    let protos = angzarr_codegen::python_protos(&set, &[FILE], &app("oven"));
+    assert_eq!(protos, Err(map));
+}
+
+/// Why: a field named as a word of Python's, `from` or `in`, can stand neither behind a
+/// dot nor before an equals sign: its converters were no Python, and the project did not
+/// start. The wire's field is read and set by its name.
+#[test]
+fn test_a_field_named_as_a_python_word_is_read_and_set_by_its_name() {
+    const FILE: &str = "pywords/v1/words.proto";
+    let set = descriptors(&[FILE]);
+    let files = scaffold_python(&set, &[FILE], &app("transfer")).unwrap();
+    let dispatch = source(&files, "transfer_angzarr.py");
+    for line in [
+        "from_=getattr(pb, \"from\"),",
+        "class_=getattr(pb, \"class\") if pb.HasField(\"class\") else None,",
+        "in_=tuple(getattr(pb, \"in\")),",
+        "is_=dict(getattr(pb, \"is\")),",
+        "**{\"from\": value.from_},",
+        "**{\"with\": None if value.with_ is None else _from_move(value.with_)},",
+    ] {
+        assert!(dispatch.contains(line), "{line}: {dispatch}");
+    }
+}
+
+/// Why: the class of a projector's marker, and of an aggregate that declares no state, is
+/// used by its dispatch from the file that declares it, which its events need not reach:
+/// that file's message types are generated and imported too.
+#[test]
+fn test_a_projector_declared_in_a_file_of_its_own_finds_its_marker() {
+    const DUO: &[&str] = &[
+        "duo/v1/left.proto",
+        "duo/v1/right.proto",
+        "duo/v1/view.proto",
+    ];
+    let set = descriptors(DUO);
+    let view = app("projector-duo-view");
+    let files = scaffold_python(&set, DUO, &view).unwrap();
+    let dispatch = source(&files, "duo_view_angzarr.py");
+    let import = "from . import view_pb2 as _duo_v1_view_pb2\n";
+    assert!(dispatch.contains(import), "{dispatch}");
+    let protos = angzarr_codegen::python_protos(&set, DUO, &view).unwrap();
+    assert!(protos.contains(&DUO[2].to_string()), "{protos:?}");
 }
 
 /// A policy whose target takes facts only sends those facts, each as a
@@ -1127,8 +1312,8 @@ fn test_a_policy_must_answer_each_refused_command() {
     assert_has(
         dispatch,
         &[
-            "_SENT_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buy_in.SeatPlayer, _to_seat_player),}",
-            "_TYPED_REFUSALS = {\"buyin.v1.TableFull\": (_buy_in.TableFull, _to_table_full),}",
+            "_SENT_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buyin_v1_buy_in_pb2.SeatPlayer, _to_seat_player),}",
+            "_TYPED_REFUSALS = {\"buyin.v1.TableFull\": (_buyin_v1_buy_in_pb2.TableFull, _to_table_full),}",
             "def _refused(command, refusal, ctx):",
             "command = _sent_command(command)",
             "typed = _typed_refusal(refusal)",

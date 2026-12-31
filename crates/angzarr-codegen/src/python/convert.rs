@@ -52,7 +52,12 @@ pub(super) fn converter_pair(m: &MessageDescriptor) -> String {
     let mut from_args = Vec::new();
     for f in m.fields() {
         let name = py_name(f.name());
-        let wire = format!("pb.{}", f.name());
+        // A field named as a keyword is one that no dot and no argument can name.
+        let keyword = name != f.name();
+        let wire = match keyword {
+            true => format!("getattr(pb, {:?})", f.name()),
+            false => format!("pb.{}", f.name()),
+        };
         let value = format!("value.{name}");
         let (into, out) = match f.kind() {
             Kind::Message(entry) if entry.is_map_entry() => {
@@ -99,7 +104,10 @@ pub(super) fn converter_pair(m: &MessageDescriptor) -> String {
             _ => (wire.clone(), value.clone()),
         };
         to_args.push(format!("        {name}={into},\n"));
-        from_args.push(format!("        {}={out},\n", f.name()));
+        from_args.push(match keyword {
+            true => format!("        **{{{:?}: {out}}},\n", f.name()),
+            false => format!("        {name}={out},\n"),
+        });
     }
     format!(
         "\n\ndef {to}(pb) -> {plain}:\n    return {plain}(\n{}    )\n\n\n\

@@ -52,6 +52,7 @@ use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
 use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
+use crate::warnings::Warning;
 use dispatch::dispatch;
 use domain::domain_py;
 use logic::{implementation, interface};
@@ -226,6 +227,26 @@ pub fn python_protos(
     Ok(proto_paths(&units).into_iter().collect())
 }
 
+/// What an author is told of `app`'s project ([`scaffold_python`]), which is written all
+/// the same: each aggregate that records events and declares no state
+/// ([`Warning::PythonStateless`]).
+pub fn python_warnings(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<Vec<Warning>, CodegenError> {
+    let units = served_units(descriptor_set, files, app)?;
+    let stateless = |c: &&Component| {
+        c.kind == ComponentKind::Aggregate && c.state.is_none() && !c.events.is_empty()
+    };
+    Ok((units.iter().map(|unit| &unit.component))
+        .filter(stateless)
+        .map(|component| Warning::PythonStateless {
+            component: component.marker.full_name().to_string(),
+        })
+        .collect())
+}
+
 /// What `app`'s project serves, of the components declared in `files`.
 fn served_units(
     descriptor_set: &[u8],
@@ -249,11 +270,41 @@ fn served_units(
         .map(|c| unit(c, &pool))
         .collect::<Result<Vec<_>, _>>()?;
     refuse_python_names(&units)?;
+    refuse_unwritten_types(&units)?;
     Ok(units)
 }
 
+/// Refuses what [`scaffold_python`] refuses of `app`, and writes nothing.
+pub(crate) fn servable(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<(), CodegenError> {
+    served_units(descriptor_set, files, app).map(drop)
+}
+
+/// Refuses a field of the units' plain types whose own type is none of them
+/// ([`reached`]): one of google's, a time first of all, or of angzarr's.
+fn refuse_unwritten_types(units: &[Unit]) -> Result<(), UseError> {
+    for message in units.iter().flat_map(|unit| reached(unit).0) {
+        for field in message.fields() {
+            let type_name = match element_kind(&field) {
+                Kind::Message(m) if !is_plain(&m) => m.full_name().to_string(),
+                Kind::Enum(e) if is_foreign(e.package_name()) => e.full_name().to_string(),
+                _ => continue,
+            };
+            return Err(UseError::PythonTypeUnwritten {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+                type_name,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a type the units reach whose local name the generated domain
-/// layer, or Python, reserves.
+/// layer, or Python, reserves, or another has too: one module declares them all.
 fn refuse_python_names(units: &[Unit]) -> Result<(), ProtoError> {
     for unit in units {
         let (messages, enums) = reached(unit);
@@ -268,12 +319,27 @@ fn refuse_python_names(units: &[Unit]) -> Result<(), ProtoError> {
             .collect();
         model::refuse_reserved(names.iter().cloned())?;
         if let Some((full, local)) = names
-            .into_iter()
+            .iter()
             .find(|(_, local)| PYTHON_RESERVED.contains(&local.as_str()))
         {
             return Err(ProtoError::ReservedName {
                 message: full.to_string(),
-                name: local,
+                name: local.clone(),
+            });
+        }
+        refuse_taken(&names)?;
+    }
+    Ok(())
+}
+
+/// Refuses two of `names`, each a type's full name and its local one, of one local name.
+fn refuse_taken(names: &[(&str, String)]) -> Result<(), ProtoError> {
+    for (at, (second, name)) in names.iter().enumerate() {
+        if let Some((first, _)) = names[..at].iter().find(|(_, local)| local == name) {
+            return Err(ProtoError::NameTaken {
+                name: name.clone(),
+                first: first.to_string(),
+                second: second.to_string(),
             });
         }
     }
@@ -594,19 +660,24 @@ fn is_the_clients(message: &MessageDescriptor) -> bool {
     FRAMEWORK_PACKAGES.contains(&message.package_name())
 }
 
-/// The pb2 alias the dispatch imports a message's module as: `_<stem>`, and `_t`
-/// for the client's own types.
+/// The pb2 alias the dispatch imports a message's module as, and `_t` for the client's
+/// own types: its whole path, as two packages may each have a file of one name.
 fn alias(message: &MessageDescriptor) -> String {
     if is_the_clients(message) {
         return "_t".to_string();
     }
-    let name = message.parent_file().name().to_string();
-    let stem = name
-        .rsplit('/')
-        .next()
-        .unwrap_or(&name)
-        .trim_end_matches(".proto");
-    format!("_{stem}")
+    format!("_{}", pb2_module(message).join("_"))
+}
+
+/// The component's own message where its dispatch hands the client that one's class: a
+/// projector's, and an aggregate's that declares no state.
+fn own_class(component: &Component) -> Option<&MessageDescriptor> {
+    let used = match component.kind {
+        ComponentKind::Projector => true,
+        ComponentKind::Aggregate => component.state.is_none(),
+        _ => false,
+    };
+    used.then_some(&component.marker)
 }
 
 /// The messages the plain types start from: an aggregate's state, inputs,
@@ -638,16 +709,24 @@ fn element_kind(field: &prost_reflect::FieldDescriptor) -> Kind {
     }
 }
 
+/// Whether `package` is angzarr's own or one of google's.
+fn is_foreign(package: &str) -> bool {
+    FRAMEWORK_PACKAGES.contains(&package) || package.starts_with("google.")
+}
+
+/// Whether `message` may be a plain type: any but a foreign one, and those of angzarr's
+/// that a field may hold ([`HELD`]).
+fn is_plain(message: &MessageDescriptor) -> bool {
+    !is_foreign(message.package_name()) || HELD.contains(&message.full_name())
+}
+
 /// Every message and enum of the unit's plain types, every one its
 /// [`roots`] reach, in the order they are reached, each once by its full
-/// name (a policy's target commands are read from a pool of their own);
-/// angzarr's own and google's excepted, but for those of angzarr's that a field
-/// may hold ([`HELD`]).
+/// name (a policy's target commands are read from a pool of their own); each
+/// message one that may be ([`is_plain`]).
 fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
     let mut messages: Vec<MessageDescriptor> = Vec::new();
     let mut enums: Vec<EnumDescriptor> = Vec::new();
-    let foreign =
-        |package: &str| FRAMEWORK_PACKAGES.contains(&package) || package.starts_with("google.");
     let mut queue = roots(unit);
     let mut i = 0;
     while i < queue.len() {
@@ -656,7 +735,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
         if messages
             .iter()
             .any(|m| m.full_name() == message.full_name())
-            || (foreign(message.package_name()) && !HELD.contains(&message.full_name()))
+            || !is_plain(&message)
         {
             continue;
         }
@@ -664,7 +743,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
             match element_kind(&field) {
                 Kind::Message(m) => queue.push(m),
                 Kind::Enum(e)
-                    if !foreign(e.package_name())
+                    if !is_foreign(e.package_name())
                         && !enums.iter().any(|known| known.full_name() == e.full_name()) =>
                 {
                     enums.push(e)

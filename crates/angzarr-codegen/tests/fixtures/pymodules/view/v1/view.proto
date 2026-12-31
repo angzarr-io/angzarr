@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+// The projector over both, in a file that neither's events reach.
+package pymodules.view.v1;
+
+import "io/angzarr/v1/options.proto";
+import "pymodules/east/v1/wire.proto";
+import "pymodules/west/v1/wire.proto";
+
+message GateView {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-gate-view"
+    projector: {}
+  };
+  message Follows {
+    pymodules.east.v1.EastOpened east_opened = 1;
+    pymodules.west.v1.WestOpened west_opened = 2;
+  }
+}

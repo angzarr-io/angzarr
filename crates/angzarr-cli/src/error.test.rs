@@ -79,6 +79,7 @@ fn every_failure_has_a_message_that_uses_exactly_its_args() {
         .chain([
             Box::new(without_effect(&["options"], "path")) as Box<dyn Diagnostic>,
             Box::new(kept_lacks("path", "main", "lines")),
+            Box::new(profiles_left_out("path")),
         ])
         .collect();
     assert_eq!(check(EN_US.0, EN_US.1, &samples), Vec::new());

@@ -274,7 +274,7 @@ settings are environment variables, then those of `angzarr.yaml`, then the defau
 ([Settings of an application](docs/embedded/configuration.md)). An application in Rust
 alone needs no `angzarr.yaml`. It runs until Ctrl-C or SIGTERM, and answers a client of another
 program on the port that `ANGZARR_LISTEN` names, and whoever runs it on that of
-`ANGZARR_MANAGEMENT_LISTEN`: nothing there is encrypted, and nobody is asked who he is
+`ANGZARR_MANAGEMENT_LISTEN`: nothing there is encrypted, and nobody is asked who they are
 ([Ports](docs/embedded/configuration.md#ports)). Where a policy sets alarms, `scaffold app`
 starts the scheduler with it. Its log is on stderr ([The
 log](docs/embedded/configuration.md#the-log)). A component in another language needs one, and `scaffold

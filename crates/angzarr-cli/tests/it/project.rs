@@ -425,6 +425,86 @@ fn an_application_with_a_part_in_python_is_written_with_its_project() {
     assert_eq!(disk::read(&logic), mine);
 }
 
+/// Why: a time has no form in Python yet. The author is told so, by the field, and finds
+/// no half of a project, whichever command he wrote it by.
+#[test]
+fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
+    let dir = TestDir::new("angzarr-cli-python-types");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    let include = fixtures.display().to_string();
+    for command in [
+        "scaffold python --component kettle",
+        "scaffold app --lang rust --lang kettle=python",
+    ] {
+        let line = command
+            .split(' ')
+            .chain(["--format", "text", "--dir", "made", "-I"]);
+        let line: Vec<&str> = line
+            .chain([&*include, "pytypes/v1/unwritten.proto"])
+            .collect();
+        let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+        assert_eq!(exit, Some(48), "{err}");
+        let told = "the field taken_at of pytypes.v1.Reading is a google.protobuf.Timestamp";
+        assert!(err.contains(told), "{err}");
+        assert!(!dir.path().join("made").exists(), "{command}");
+    }
+}
+
+/// Why: in Rust an aggregate's state is its author's own. In Python the one he declares
+/// is all there is, and without it his commands are decided on nothing: he was not told,
+/// and looked for the functions that bring a state up to date. Whichever command he wrote
+/// the project by, he is.
+#[test]
+fn an_aggregate_in_python_that_declares_no_state_is_warned_of() {
+    let dir = TestDir::new("angzarr-cli-python-stateless");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    let include = fixtures.display().to_string();
+    let told = "lone.v1.Slot declares no state, so in Python it has none";
+    for command in [
+        "scaffold python --component slots --no-lock",
+        "scaffold app --lang rust --lang slots=python",
+    ] {
+        let line = command
+            .split(' ')
+            .chain(["--format", "text", "--dir", "made", "-I"]);
+        let line: Vec<&str> = line.chain([&*include, "lone/v1/lone.proto"]).collect();
+        let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
+        assert_eq!(exit, Some(0), "{err}");
+        assert_eq!(err.matches(told).count(), 1, "{err}");
+    }
+}
+
+/// Why: Cargo reads a workspace's profiles at its root alone, so an application there gets
+/// none, and builds slowly for a reason that nothing says. The answer that writes its
+/// manifest does, once, with what to put where; one on its own has them, and is told
+/// nothing.
+#[test]
+fn an_application_in_a_workspace_is_told_of_the_profiles_that_it_did_not_get() {
+    let dir = workspace();
+    let run = || {
+        let mut command = over_protos(
+            dir.path(),
+            "scaffold app --lang rust --format text -I protos --dir shop",
+        );
+        let (exit, _, err) = ended(&mut command);
+        assert_eq!(exit, Some(0), "{err}");
+        err
+    };
+    let told = "the workspace's Cargo.toml: [profile.dev] with debug = 0 and strip = true, and \
+                [profile.dev.package.\"*\"] with opt-level = 2";
+    let alone = run();
+    assert!(!alone.contains("[profile"), "{alone}");
+    disk::real()
+        .remove_dir_all(&dir.path().join("shop"))
+        .unwrap();
+    let root = "[workspace]\nmembers = [\"shop\"]\n";
+    disk::write(&dir.path().join("Cargo.toml"), root);
+    let within = run();
+    assert_eq!(within.matches(told).count(), 1, "{within}");
+    let again = run();
+    assert!(!again.contains("[profile"), "{again}");
+}
+
 /// Why: the config is the author's, who moves a project where he wants it: a second one
 /// at the first place would be launched by nothing, and edited by somebody for nothing.
 #[test]

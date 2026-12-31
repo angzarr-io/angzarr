@@ -22,6 +22,7 @@ options-without-effect = { $path } is kept as it is, so { $options } had no effe
 options-without-effect-fix = the file is yours: make the change in it
 kept-lacks = { $path } is kept as it is, and { $main } does not compile until it has:{ $lines }
 kept-lacks-fix = add these lines: in Cargo.toml each below its table's heading, in lib.rs at the top level
+profiles-left-out = { $path } has no build profiles, as Cargo reads those of a workspace at its root alone; for the fast dev and test builds of an application by itself, put into the workspace's Cargo.toml: [profile.dev] with debug = 0 and strip = true, and [profile.dev.package."*"] with opt-level = 2
 probe-not-listed = { $config } lists no component "{ $component }"
 probe-no-input = component "{ $component }" is of kind { $kind }, which the probe hands an input: name one
 probe-no-input-fix = name the message by its type URL: --command for an aggregate, --event for a policy or a projector

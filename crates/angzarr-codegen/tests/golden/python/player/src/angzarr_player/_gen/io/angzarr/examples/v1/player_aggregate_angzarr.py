@@ -15,8 +15,8 @@ from __future__ import annotations
 import angzarr_client.router as _az
 
 from ..... import domain as _d
-from . import cards_pb2 as _cards
-from . import player_pb2 as _player
+from . import cards_pb2 as _io_angzarr_examples_v1_cards_pb2
+from . import player_pb2 as _io_angzarr_examples_v1_player_pb2
 from .....logic import PlayerAggregate
 
 
@@ -36,7 +36,7 @@ def _to_player_state(pb) -> _d.PlayerState:
 
 
 def _from_player_state(value: _d.PlayerState):
-    return _player.PlayerState(
+    return _io_angzarr_examples_v1_player_pb2.PlayerState(
         decisions=value.decisions,
         hands_seen=value.hands_seen,
     )
@@ -58,7 +58,7 @@ def _to_decide_move(pb) -> _d.DecideMove:
 
 
 def _from_decide_move(value: _d.DecideMove):
-    return _player.DecideMove(
+    return _io_angzarr_examples_v1_player_pb2.DecideMove(
         table_root=value.table_root,
         round=value.round,
         seat=value.seat,
@@ -86,7 +86,7 @@ def _to_move_decided(pb) -> _d.MoveDecided:
 
 
 def _from_move_decided(value: _d.MoveDecided):
-    return _player.MoveDecided(
+    return _io_angzarr_examples_v1_player_pb2.MoveDecided(
         table_root=value.table_root,
         round=value.round,
         seat=value.seat,
@@ -107,7 +107,7 @@ def _to_record_move_refused(pb) -> _d.RecordMoveRefused:
 
 
 def _from_record_move_refused(value: _d.RecordMoveRefused):
-    return _player.RecordMoveRefused(
+    return _io_angzarr_examples_v1_player_pb2.RecordMoveRefused(
         seat=value.seat,
         action=int(value.action),
         reason=value.reason,
@@ -123,7 +123,7 @@ def _to_move_refused(pb) -> _d.MoveRefused:
 
 
 def _from_move_refused(value: _d.MoveRefused):
-    return _player.MoveRefused(
+    return _io_angzarr_examples_v1_player_pb2.MoveRefused(
         seat=value.seat,
         action=int(value.action),
         reason=value.reason,
@@ -138,7 +138,7 @@ def _to_card(pb) -> _d.Card:
 
 
 def _from_card(value: _d.Card):
-    return _cards.Card(
+    return _io_angzarr_examples_v1_cards_pb2.Card(
         rank=value.rank,
         suit=int(value.suit),
     )
@@ -156,10 +156,10 @@ def _wire(result) -> list:
 
 
 def new_player_aggregate_dispatch(logic: PlayerAggregate) -> _az.AggregateDispatch:
-    rebuilder = _az.Rebuilder(_player.PlayerState)
+    rebuilder = _az.Rebuilder(_io_angzarr_examples_v1_player_pb2.PlayerState)
 
     def _apply_move_decided(state, payload, ctx):
-        event = _to_move_decided(_decode(_player.MoveDecided(), payload))
+        event = _to_move_decided(_decode(_io_angzarr_examples_v1_player_pb2.MoveDecided(), payload))
         folded = logic.apply_move_decided(_to_player_state(state), event)
         state.CopyFrom(_from_player_state(folded))
 
@@ -168,7 +168,7 @@ def new_player_aggregate_dispatch(logic: PlayerAggregate) -> _az.AggregateDispat
     )
 
     def _apply_move_refused(state, payload, ctx):
-        event = _to_move_refused(_decode(_player.MoveRefused(), payload))
+        event = _to_move_refused(_decode(_io_angzarr_examples_v1_player_pb2.MoveRefused(), payload))
         folded = logic.apply_move_refused(_to_player_state(state), event)
         state.CopyFrom(_from_player_state(folded))
 
@@ -179,13 +179,13 @@ def new_player_aggregate_dispatch(logic: PlayerAggregate) -> _az.AggregateDispat
     dispatch = _az.AggregateDispatch("player", "player", rebuilder)
 
     def _on_decide_move(payload, state, cctx):
-        cmd = _to_decide_move(_decode(_player.DecideMove(), payload))
+        cmd = _to_decide_move(_decode(_io_angzarr_examples_v1_player_pb2.DecideMove(), payload))
         return _wire(logic.decide_move(cmd, _to_player_state(state), cctx))
 
     dispatch.on_command("io.angzarr.examples.v1.DecideMove", _on_decide_move)
 
     def _on_record_move_refused(payload, state, cctx):
-        fact = _to_record_move_refused(_decode(_player.RecordMoveRefused(), payload))
+        fact = _to_record_move_refused(_decode(_io_angzarr_examples_v1_player_pb2.RecordMoveRefused(), payload))
         return _wire(logic.record_move_refused(fact, _to_player_state(state), cctx))
 
     dispatch.on_fact(

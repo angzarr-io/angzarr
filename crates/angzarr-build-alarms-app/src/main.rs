@@ -12,7 +12,7 @@ use angzarr_build_alarms_app::{Components, default_offer, default_offer_deadline
 ///
 /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another
 /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.
-/// **Warning:** nothing there is encrypted, and nobody is asked who he is: whoever
+/// **Warning:** nothing there is encrypted, and nobody is asked who they are: whoever
 /// reaches it sends commands, and facts too, which nothing refuses, such as that an
 /// alarm went off.
 ///
