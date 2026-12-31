@@ -184,7 +184,7 @@ impl Diagnostic for Misconfigured {
                 upcaster,
             } => {
                 vec![
-                    text(args::COMPONENT, aggregate),
+                    text(args::AGGREGATE, aggregate),
                     text(args::UPCASTER, upcaster),
                 ]
             }

@@ -66,7 +66,9 @@ pub fn refusal<D: Declarations + ?Sized>(
 /// Of angzarr's own two no declaration says anything (decision 14.177): the end of
 /// the stream (`StreamEnded`) comes last, an event after it being the handler's
 /// bug, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; and a delete's mark
-/// (`StreamDeleted`) is undeclared, for only a delete writes it.
+/// (`StreamDeleted`) is undeclared, for only a delete writes it. Either is answered
+/// under the component's name, which the declarations know; of an aggregate that they
+/// do not list, `ANGZARR_REASON_AGGREGATE_NOT_REGISTERED` naming it.
 pub fn events<'e, D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,
@@ -85,7 +87,10 @@ pub fn events<'e, D: Declarations + ?Sized>(
         // Asked of an input that nobody lists, the declarations name the component.
         Some((reason, own)) => {
             let named = declarations.undeclared_event(aggregate, "", fact, [own]);
-            let named = named.unwrap_or_else(|| (aggregate.to_string(), own.to_string()));
+            let named = named.ok_or_else(|| {
+                let unlisted = [(args::AGGREGATE, aggregate.to_string())];
+                Verdict::of(AngzarrReason::AggregateNotRegistered, unlisted)
+            })?;
             Some((reason, named))
         }
         None => declarations

@@ -43,7 +43,8 @@ use angzarr_ports::{
     Backoff, BoxFuture, DeadLetterStore, Delete, EventRead, MaybeSend, MaybeSync, Spawn, Store,
     Time, TimeLimit, Touched,
 };
-use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto::v1::AngzarrReason;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Report as Cause;
@@ -163,8 +164,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Running<S> {
 
     /// What whoever waits for it is told once it is cut.
     fn stopped(&self) -> CodedError {
-        let component = (reason_args::COMPONENT.to_string(), self.name.clone());
-        CodedError::spec(AngzarrReason::ComponentStopped, [component])
+        let whose = Logic::Component(&self.name).args();
+        CodedError::spec(AngzarrReason::ComponentStopped, whose)
     }
 }
 

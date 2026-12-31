@@ -23,8 +23,9 @@ use angzarr_ports::{
     BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, SignedDuration, Time, TimeLimit,
     Touched,
 };
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, EventBook, EventPage, Sequence};
+use angzarr_proto::v1::{AngzarrReason, Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
@@ -279,8 +280,8 @@ async fn stopped(stop: Option<watch::Receiver<bool>>, aggregate: &str) -> Ending
     };
     // A server that is gone, its sender with it, has stopped too.
     let _ = stop.wait_for(|stopped| *stopped).await;
-    let component = (reason_args::COMPONENT.to_string(), aggregate.to_string());
-    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [component]);
+    let whose = Logic::Aggregate(aggregate).args();
+    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, whose);
     Ending::told(&stopped)
 }
 

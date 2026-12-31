@@ -1204,17 +1204,21 @@ fn upcasting(
 
 /// The first event of the bank `n`, of type `name`, put on `broker`.
 async fn waits(broker: &Broker, n: u128, name: &str) {
+    let published = broker.publish(&cover("bank", n), &[event_of(name)]).await;
+    published.expect("published");
+}
+
+/// The first event of a bank, of type `name`.
+fn event_of(name: &str) -> EventPage {
     let event = crate::Any {
         type_url: format!("/{name}"),
         value: 10u64.to_be_bytes().to_vec().into(),
     };
-    let page = EventPage {
+    EventPage {
         sequence: Some(crate::v1::Sequence::at(0)),
         body: Some(crate::v1::event_page::Body::Event(event)),
         ..Default::default()
-    };
-    let published = broker.publish(&cover("bank", n), &[page]).await;
-    published.expect("published");
+    }
 }
 
 /// C-2522. Why (434): an event was of today as it was published, and waited in the broker
@@ -1237,6 +1241,43 @@ async fn an_event_that_waited_over_a_release_is_given_in_its_present_form() {
         assert_eq!(given.of(4), [NEW], "{name}");
         assert_eq!(here.letters().len(), 0, "{name}");
     }
+}
+
+/// Why: two upcasters may stand before one handler, the aggregate's and its own. Whoever
+/// is told that one is away looks for it by the name, so an answer never gives the
+/// handler's name for an aggregate's, nor the other way round.
+#[test]
+fn an_upcaster_that_is_away_is_named_as_the_aggregates_or_as_the_handlers_own() {
+    let mut registry = Registry::new();
+    let bank = ComponentDescriptor {
+        name: "bank-books".to_string(),
+        ..aggregate("bank", None)
+    };
+    let desk = OfDesk(Arc::new(Desk::default()));
+    let bank = registry.command_handler("bank", desk, bank);
+    bank.expect("registered");
+    let view = crate::toys::projector_descriptor("view", &["bank"]);
+    let view = registry.described_projector(view, Given::default());
+    view.expect("registered");
+    let mut away = |of| (registry.upcast_sidecar(of, "beside", Upcasts)).expect("one");
+    let (of_the_bank, _of_the_view) = (away("bank"), away("view"));
+    let catalog = registry.catalog();
+    let stream = cover("bank", 1);
+    let step = catalog.open_calls().step(("view", &stream), false);
+    let told = || {
+        let page = event_of("test.bank.v0.Done");
+        let error = crate::testing::Ready::ready(catalog.upcast_event("bank", page, &step));
+        let coded = error.expect_err("away").coded("bank");
+        assert_eq!(coded.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
+        ["aggregate", "component"].map(|name| coded.args.get(name).cloned())
+    };
+    assert_eq!(told(), [Some("bank".to_string()), None]);
+    let mut nothing = upcasts("bank-books");
+    if let Some(component_descriptor::Kind::Upcaster(upcaster)) = &mut nothing.kind {
+        upcaster.rules.clear();
+    }
+    of_the_bank.replace(nothing).expect("sound");
+    assert_eq!(told(), [None, Some("view".to_string())]);
 }
 
 /// C-2523. Why (436, 453): nothing that is away makes an event fail, and a handler that

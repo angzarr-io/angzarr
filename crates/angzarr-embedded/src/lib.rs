@@ -381,7 +381,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(store_samples().into_iter().map(KernelError::Store)));
     samples.extend(boxed(payload_samples()));
     samples.extend(boxed(vec![UpcasterUndescribed {
-        component: sample_aggregate(),
+        name: sample_aggregate(),
     }]));
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
@@ -416,6 +416,13 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         "view",
         &sample_stream(),
     ))));
+    // As the coordinator of an aggregate elsewhere answers, where `CatchUpError::Away`
+    // names an event handler.
+    let elsewhere = sample_aggregate();
+    let elsewhere = angzarr_proto::unreachable::Logic::Aggregate(&elsewhere).args();
+    let stopped =
+        angzarr_router::error::CodedError::spec(v1::AngzarrReason::ComponentStopped, elsewhere);
+    samples.push(Box::new(KernelError::Router(stopped)));
     samples.push(Box::new(policy::OutputNoBody));
     samples.push(Box::new(policy::CompensationNoFactOf {
         aggregate: "account".to_string(),
@@ -756,6 +763,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
 fn upcast_samples() -> Vec<UpcastError> {
     vec![
         UpcastError::Unavailable {
+            handler: None,
             cause: coded_diagnostic::Report::of(&KernelError::HandlerUnavailable {
                 stream: Box::new(sample_stream()),
                 cause: "not-running".to_string(),

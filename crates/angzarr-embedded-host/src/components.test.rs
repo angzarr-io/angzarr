@@ -903,7 +903,7 @@ fn a_remote_upcaster_that_is_down_is_retryable() {
     );
     assert_eq!(failure.recovery(), angzarr_embedded::Recovery::Retry);
     let Failure::Kernel(angzarr_embedded::KernelError::Upcast {
-        error: angzarr_embedded::UpcastError::Unavailable { cause },
+        error: angzarr_embedded::UpcastError::Unavailable { cause, .. },
         ..
     }) = &failure
     else {

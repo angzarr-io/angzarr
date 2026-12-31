@@ -10,6 +10,7 @@ use angzarr_embedded::v1::{Cover, Uuid};
 use angzarr_embedded::{
     decode_events, Aggregate, Answer, Envelope, Failure, Folded, KernelError, Payload, Stream,
 };
+use angzarr_proto::unreachable::Logic;
 
 use crate::app::{unopened, App};
 use crate::spawn::off_worker;
@@ -26,7 +27,7 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         stream: &Cover,
     ) -> Result<(Stream<D>, u64), KernelError> {
-        let open = self.open_in(key).await?;
+        let open = self.open_in(key, Some(Logic::Aggregate(D::NAME))).await?;
         let call = open.kernel.load(&*open.store, stream);
         off_worker(self.may_block, call).await
     }
@@ -61,7 +62,10 @@ impl<R: Stores> App<R> {
         command_id: Uuid,
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
+        let open = self
+            .open_in(key, Some(Logic::Aggregate(D::NAME)))
+            .await
+            .map_err(unopened)?;
         let (store, now) = (&*open.store, self.now());
         let call = (open.kernel).handle_shaped::<D, _, P, T>(store, stream, command_id, now, shape);
         off_worker(self.may_block, call).await
@@ -74,7 +78,7 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
     ) -> Result<Vec<Folded>, KernelError> {
-        let open = self.open_in(key).await?;
+        let open = self.open_in(key, Some(Logic::Aggregate(D::NAME))).await?;
         let call = open.kernel.fold_digest::<D, _>(&*open.store);
         off_worker(self.may_block, call).await
     }

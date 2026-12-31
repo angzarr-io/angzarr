@@ -292,6 +292,7 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
             let error = KernelError::Upcast {
                 stream: Box::new(crate::toys::cover(name, 1)),
                 error: crate::UpcastError::Unavailable {
+                    handler: None,
                     cause: coded_diagnostic::Report::new(key.as_str_name())
                         .arg(reason_args::CAUSE, cause),
                 },
@@ -321,6 +322,7 @@ fn only_a_target_or_an_upcaster_is_what_one_event_alone_needs() {
     let upcaster = || KernelError::Upcast {
         stream: Box::new(crate::toys::cover("stock", 1)),
         error: crate::UpcastError::Unavailable {
+            handler: None,
             cause: coded_diagnostic::Report::new("test-away"),
         },
     };

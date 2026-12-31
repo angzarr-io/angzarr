@@ -6,9 +6,13 @@ use std::sync::Arc;
 use angzarr_embedded::markup::{pack_message, AggregateRoot};
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::Uuid;
-use angzarr_embedded::{Answer, Kernel, KernelError, Settings, State as _};
+use angzarr_embedded::{
+    Aggregate as _, Answer, Failure, Kernel, KernelError, Settings, State as _,
+};
 use angzarr_ports::memory::MemoryStore;
 
+use crate::app::door_tests::{of_the_store, stopped_for};
+use crate::stores::tests::Opening;
 use crate::tally::{add, adding, registry, stream, Added, Tally, TallyCommand, TallyEvent, NOW};
 use crate::App;
 
@@ -173,4 +177,28 @@ async fn every_stream_is_folded_with_its_head_and_state() {
             .map(|count| angzarr_embedded::pack(&count))
     };
     assert_eq!(folded, [(stream(1), 2, count(2)), (stream(2), 1, count(1))]);
+}
+
+/// WHY: a state read once the application has stopped is about its aggregate, and
+/// says so: never about the store that is not opened for it.
+#[tokio::test]
+async fn a_state_not_read_for_a_stop_names_its_aggregate() {
+    let app = App::builder(Opening::default(), registry(), crate::TokioTime::new())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("it starts");
+    app.shutdown(std::time::Duration::ZERO).await;
+    let (key, asked) = (&"b".to_string(), stream(1));
+    let tally = [("name", Tally::NAME), ("aggregate", Tally::NAME)];
+    let loaded = app.load_in::<Tally>(key, &asked).await;
+    stopped_for(of_the_store(loaded), &tally);
+    let none = |state: &Tally| (None::<TallyCommand>, state.n);
+    let shaped = app.handle_shaped_in::<Tally, _, _>(key, &asked, id(8), none);
+    match shaped.await.map(drop) {
+        Err(Failure::Kernel(failure)) => stopped_for(of_the_store::<()>(Err(failure)), &tally),
+        other => panic!("{other:?}"),
+    }
+    let folded = app.fold_digest_in::<Tally>(key).await;
+    stopped_for(of_the_store(folded), &tally);
 }

@@ -33,7 +33,7 @@ use angzarr_proto::v1::{
     EventDescriptor, FactDescriptor, Snapshot, StateDescriptor,
 };
 
-use super::error::{upcaster_ended, UpcastError};
+use super::error::{upcaster_ended, UpcastError, UpcasterUndescribed};
 use super::misconfigured::{validate_descriptor, Misconfigured};
 use super::open_calls::{OpenCalls, Program, Step};
 use super::payload::type_name;
@@ -115,10 +115,10 @@ impl Listed {
         })
     }
 
-    /// The upcaster and the rules that the payloads of `of`, which this lists, are
-    /// routed by; `None` when nothing upcasts them.
-    fn routed(&self, of: &str) -> Result<Option<Routed<'_>>, UpcastError> {
-        let (Some(port), Some(routes)) = (&self.upcast, self.shared.routes(of)?) else {
+    /// The upcaster and the rules that the payloads of what this lists are routed by;
+    /// `None` when nothing upcasts them.
+    fn routed(&self) -> Result<Option<Routed<'_>>, UpcastError> {
+        let (Some(port), Some(routes)) = (&self.upcast, self.shared.routes()?) else {
             return Ok(None);
         };
         Ok(Some((&**port, routes)))
@@ -128,10 +128,9 @@ impl Listed {
     /// be asked and none of them is old, which goes on.
     fn routed_for<'t, T: Iterator<Item = &'t str>>(
         &self,
-        of: &str,
         types: impl Fn() -> T,
     ) -> Result<Option<Routed<'_>>, UpcastError> {
-        match self.routed(of) {
+        match self.routed() {
             Err(_) if self.needs_none(types()) => Ok(None),
             routed => routed,
         }
@@ -206,11 +205,11 @@ impl ListedShared {
         (upcast_rules::read(&self.held).as_ref()).map_or(UpcasterReadiness::Ready, Held::readiness)
     }
 
-    /// The rules `aggregate`'s payloads are routed by; `None` with no
+    /// The rules its payloads are routed by; `None` with no
     /// upcaster.
-    fn routes(&self, aggregate: &str) -> Result<Option<Arc<Routes>>, UpcastError> {
+    fn routes(&self) -> Result<Option<Arc<Routes>>, UpcastError> {
         (upcast_rules::read(&self.held).as_ref())
-            .map(|held| held.routes(aggregate))
+            .map(|held| held.routes())
             .transpose()
     }
 }
@@ -503,11 +502,11 @@ impl Catalog {
             false => self.listed_mut(of)?,
         };
         listed.upcast = Some(port);
-        *upcast_rules::write(&listed.shared.held) =
-            Some(Held::Sidecar(Box::new(upcast_rules::Sidecar {
-                name: name.to_string(),
-                ..upcast_rules::Sidecar::default()
-            })));
+        let undescribed = UpcasterUndescribed {
+            name: of.to_string(),
+        };
+        let sidecar = upcast_rules::Sidecar::new(name, undescribed);
+        *upcast_rules::write(&listed.shared.held) = Some(Held::Sidecar(Box::new(sidecar)));
         Ok(UpcasterDescription {
             of: of.to_string(),
             listed: listed.shared.clone(),
@@ -752,7 +751,7 @@ impl Catalog {
             let described = listed.described();
             described.commands.contains_key(input) || described.facts.contains_key(input)
         });
-        let routed = || self.aggregates.get(aggregate)?.routed(aggregate).ok()?;
+        let routed = || self.aggregates.get(aggregate)?.routed().ok()?;
         let upcast = || routed().is_some_and(|(_, routes)| routes.takes(input));
         declares || upcast()
     }
@@ -805,12 +804,14 @@ impl Catalog {
         step: &Step,
     ) -> Result<Vec<EventPage>, UpcastError> {
         let handler = step.handler();
-        let its_aggregates = (self.aggregates.get(aggregate), aggregate);
-        let its_own = (self.upcast_readers.get(handler), handler);
-        let mut pages = Cow::Owned(vec![page]);
-        for (listed, of) in [its_aggregates, its_own] {
-            pages = self.upcast_of(listed, (of, Some(step)), pages).await?;
-        }
+        let (its_aggregates, its_own) = (
+            self.aggregates.get(aggregate),
+            self.upcast_readers.get(handler),
+        );
+        let pages = Cow::Owned(vec![page]);
+        let pages = self.upcast_of(its_aggregates, (aggregate, Some(step)), pages);
+        let pages = self.upcast_of(its_own, (handler, Some(step)), pages.await?);
+        let pages = pages.await.map_err(|error| error.of_handler(handler))?;
         Ok(pages.into_owned())
     }
 
@@ -829,7 +830,7 @@ impl Catalog {
         let Some(listed) = listed else {
             return Ok(pages);
         };
-        match listed.routed_for(of, types)? {
+        match listed.routed_for(types)? {
             Some((port, routes)) if routes.takes_any(&pages) => {
                 let call = angzarr_coordinator_base::upcast_pages(port, &routes, pages);
                 let program = Program::Upcaster(of.to_string());
@@ -857,7 +858,7 @@ impl Catalog {
         let Some(listed) = self.aggregates.get(aggregate) else {
             return Ok(input);
         };
-        match listed.routed_for(aggregate, types)? {
+        match listed.routed_for(types)? {
             Some((port, routes)) if routes.takes(type_name(&input.payload.type_url)) => {
                 let call = angzarr_coordinator_base::upcast_input(port, &routes, input);
                 let program = Program::Upcaster(aggregate.to_string());

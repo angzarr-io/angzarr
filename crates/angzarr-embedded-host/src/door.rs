@@ -39,7 +39,8 @@ use angzarr_embedded::angzarr_ports::{
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_embedded::{Observed, SignedDuration, Spawn, StoreError};
-use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto::v1::AngzarrReason;
 use tokio::sync::Notify;
 
 /// How many calls of one aggregate are under way at most, until the application
@@ -59,11 +60,14 @@ pub(crate) struct Door {
     cut: Stop,
 }
 
+/// Whom a call is to: the arguments of a reason that is about it ([`Logic::args`]).
+type Whose = [(&'static str, String); 2];
+
 /// What is under way.
 #[derive(Default)]
 pub(crate) struct Inside {
-    /// How many calls of each component; none is zero.
-    pub(crate) calls: BTreeMap<String, usize>,
+    /// How many calls to each; none is zero.
+    pub(crate) calls: BTreeMap<Whose, usize>,
     /// No call enters any more.
     closed: bool,
     /// No write begins any more.
@@ -71,12 +75,12 @@ pub(crate) struct Inside {
 }
 
 impl Inside {
-    /// One call of `component` fewer.
-    fn has_left(&mut self, component: &str) {
-        if let Some(calls) = self.calls.get_mut(component) {
+    /// One call to `whose` fewer.
+    fn has_left(&mut self, whose: &Whose) {
+        if let Some(calls) = self.calls.get_mut(whose) {
             *calls -= 1;
             if *calls == 0 {
-                self.calls.remove(component);
+                self.calls.remove(whose);
             }
         }
     }
@@ -87,10 +91,17 @@ impl Inside {
     }
 }
 
-/// `component` turned a call away, or cut it off, for `reason`.
-fn refusal(component: &str, reason: AngzarrReason) -> CodedError {
-    let component = (reason_args::COMPONENT.to_string(), component.to_string());
-    CodedError::spec(reason, [component])
+/// `whose` call was turned away, or cut off, for `reason`.
+fn refusal(whose: &Whose, reason: AngzarrReason) -> CodedError {
+    let named = (whose.clone()).map(|(arg, value)| (arg.to_string(), value));
+    CodedError::spec(reason, named)
+}
+
+/// What a store that a stop kept from answering `whose` call is told to have failed for.
+pub(crate) fn unanswered(whose: Whose) -> StoreError {
+    let named = whose.map(|(arg, value)| (arg, CauseArg::Str(value)));
+    let stopped = AngzarrReason::ComponentStopped.as_str_name();
+    StoreError::transient(Cause::new(stopped, named))
 }
 
 impl Door {
@@ -110,26 +121,27 @@ impl Door {
         self.inside.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A call to `component` enters, and is under way until its place is
+    /// A call to `whose` logic enters, and is under way until its place is
     /// dropped.
     ///
     /// # Errors
     ///
     /// It has no room, or the application stops.
-    pub(crate) fn enter(self: &Arc<Self>, component: String) -> Result<Arc<Place>, CodedError> {
+    pub(crate) fn enter(self: &Arc<Self>, whose: Logic<'_>) -> Result<Arc<Place>, CodedError> {
+        let whose = whose.args();
         let mut inside = self.inside();
         if inside.closed {
-            return Err(refusal(&component, AngzarrReason::ComponentStopped));
+            return Err(refusal(&whose, AngzarrReason::ComponentStopped));
         }
-        let calls = inside.calls.entry(component.clone()).or_default();
+        let calls = inside.calls.entry(whose.clone()).or_default();
         if *calls >= self.room.get() {
-            return Err(refusal(&component, AngzarrReason::ComponentBusy));
+            return Err(refusal(&whose, AngzarrReason::ComponentBusy));
         }
         *calls += 1;
         drop(inside);
         Ok(Arc::new(Place {
             door: Arc::clone(self),
-            component,
+            whose,
             at: Mutex::default(),
         }))
     }
@@ -210,7 +222,7 @@ pub(crate) enum CutOff {
 /// One call's place inside, until it is dropped.
 pub(crate) struct Place {
     door: Arc<Door>,
-    component: String,
+    whose: Whose,
     at: Mutex<At>,
 }
 
@@ -266,10 +278,7 @@ impl Place {
         match self.step() {
             Step::Deciding => true,
             Step::Writing => {
-                let component = CauseArg::Str(self.component.clone());
-                let reason = AngzarrReason::ComponentStopped.as_str_name();
-                let cause = Cause::new(reason, [(reason_args::COMPONENT, component)]);
-                self.at().unsure = Some(StoreError::transient(cause));
+                self.at().unsure = Some(unanswered(self.whose.clone()));
                 true
             }
             Step::Recorded => false,
@@ -286,14 +295,14 @@ impl Place {
 
     /// The application stopped, and nothing of the call is recorded.
     pub(crate) fn stopped(&self) -> CodedError {
-        refusal(&self.component, AngzarrReason::ComponentStopped)
+        refusal(&self.whose, AngzarrReason::ComponentStopped)
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
         let mut inside = self.door.inside();
-        inside.has_left(&self.component);
+        inside.has_left(&self.whose);
         drop(inside);
         self.door.fewer.notify_waiters();
     }

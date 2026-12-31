@@ -53,6 +53,12 @@ const STORES: [(&str, &str); 3] = [
     ("backup", "store.path"),
 ];
 
+/// What an upcaster's refusal tells it by: the aggregate, or the name that nobody has.
+const UPCASTS_FOR: [(&str, &str); 2] = [
+    (core_args::AGGREGATE, "upcasts"),
+    (core_args::COMPONENT, "upcasts"),
+];
+
 /// What an error's kind, and its language, are made of.
 const KIND: [(&str, &str); 1] = [(core_args::COMPONENT_KIND, "kind")];
 const LANGUAGE: [(&str, &str); 1] = [(reason_args::LANGUAGE, "language")];
@@ -140,8 +146,8 @@ impl Origins {
         }
     }
 
-    /// The upcaster that the registry refused by `cause`, which tells it by the aggregate
-    /// that it is for and not by its entry.
+    /// The upcaster that the registry refused by `cause`, which tells it by the name
+    /// that it upcasts for and not by its entry.
     fn upcaster(&self, cause: &Report) -> About<'_> {
         let about_one = [
             AngzarrReason::UpcasterUnknownAggregate,
@@ -151,14 +157,15 @@ impl Origins {
             .iter()
             .any(|one| one.as_str_name() == cause.code());
         let args = cause.args();
-        let its = args.iter().find(|(name, _)| *name == core_args::COMPONENT);
+        let names = |name: &str| UPCASTS_FOR.iter().any(|(arg, _)| *arg == name);
+        let its = args.iter().find(|(name, _)| names(name));
         let of = |aggregate: &String| matches!(its, Some((_, Arg::Str(its))) if its == aggregate);
         let mut entries = self.upcasts.iter().filter(|(_, of_it)| of(of_it));
         match entries.next() {
             Some((component, _)) if is_one => About {
                 component,
                 of_it: &["upcasts"],
-                made_of: &[(core_args::COMPONENT, "upcasts")],
+                made_of: &UPCASTS_FOR,
                 ..About::default()
             },
             _ => About::default(),

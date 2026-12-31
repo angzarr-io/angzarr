@@ -80,7 +80,7 @@ upcast-rule = the upcast rule from { $source } failed: { $error }
 answer-unwritten = the command's handler is not written yet: { $at } has the line to replace
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
-upcaster-undescribed = the upcaster of { $component } is not described yet: it upcasts nothing until it is
+upcaster-undescribed = the upcaster of "{ $name }" is not described yet: it upcasts nothing until it is
 handler-stopped = { $handler } is handed nothing of { $stream }: it is stopped there
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 

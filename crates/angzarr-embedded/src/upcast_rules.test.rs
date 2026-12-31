@@ -536,9 +536,7 @@ fn an_outage_is_alerted_once_and_the_next_one_again() {
     let (_registry, _, upcaster) = registered(Recording::default());
     let logged = crate::testing::Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
-    let why = crate::UpcasterUndescribed {
-        component: "order".to_string(),
-    };
+    let why = upcaster.undescribed();
     let alerts = || logged.of(crate::log::UPCASTER).len();
     upcaster.stays_away(&why);
     upcaster.stays_away(&why);
@@ -822,6 +820,11 @@ fn a_handlers_upcaster_that_is_away_is_reported_by_the_handlers_name() {
     let failures = conditions.readiness().failures;
     let cause = failures[0].cause.clone().expect("why");
     assert!(format!("{cause:?}").contains("summary"), "{cause:?}");
+    let undescribed = crate::UpcasterUndescribed {
+        name: "summary".to_string(),
+    };
+    let undescribed = angzarr_coordinator_base::DiagnosticToWire::to_wire(&undescribed);
+    assert_eq!(cause, undescribed);
     let known = upcaster.replace(described_for_a_projector("summary", vec![]));
     known.expect("sound");
     assert!(!conditions.holds(UpcasterUnavailable));
