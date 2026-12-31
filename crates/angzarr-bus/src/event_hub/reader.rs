@@ -368,6 +368,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let first = pages.first().map_or(position, EventPage::plain_sequence);
         let handed = locked(&self.mail).handing(stream, position, first..whole);
         let brokered = locked(&self.mail).is_brokered();
+        locked(&self.mail).has_in_hand(stream, pages.first());
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
         let end = task.told.max(seen);

@@ -418,7 +418,10 @@ impl Run<'_> {
         for deletes in [first, last] {
             let mut failed = None;
             for delete in &deletes {
-                if let Err(met) = self.delete_sent(port, turn, delete).await {
+                let sent = self.delete_sent(port, turn, delete).await;
+                let how = sent.as_ref().err().map_or(Some(Met::Taken), Met::of);
+                turn.tries.at.met(delete.aggregate(), how);
+                if let Err(met) = sent {
                     failed = Some(Ended::with(failed, met));
                 }
             }

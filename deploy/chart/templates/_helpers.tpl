@@ -77,6 +77,13 @@ entry says of env and resources is said of it. */}}
     {{- if .is.handleFrom }}{{ $_ := set $names "ANGZARR_HANDLE_FROM" true }}{{ end }}
     {{- if .is.streamsAtOnce }}{{ $_ := set $names "ANGZARR_STREAMS_AT_ONCE" true }}{{ end }}
     {{- range $own }}{{ $_ := set $names .name true }}{{ end }}
+    {{- $said := dict }}
+    {{- range concat $own $values.coordinator.env }}{{ $_ := set $said .name true }}{{ end }}
+    {{- if not (hasKey $said "OTEL_RESOURCE_ATTRIBUTES") }}
+    # Whose measures and traces they are: others have components of the same names.
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: service.namespace={{ include "angzarr.applicationName" .root }}
+    {{- end }}
     {{- range $values.coordinator.env }}
     {{- if not (hasKey $names .name) }}
     {{- toYaml (list .) | nindent 4 }}
@@ -215,9 +222,14 @@ livenessProbe:
 {{- end }}
 {{- end }}
 
-{{- /* The application's name on its broker, another for each installation, unless
-`coordinator.env` has one. No namespace's and no release's name has a `_`, so no two
-installations are given one name. A release's may have a dot, which a stream's may not. */}}
+{{- /* The application's name, another for each installation. No namespace's and no release's
+name has a `_`, so no two installations are given one name. A release's may have a dot, which
+the name of a stream on a broker may not. */}}
+{{- define "angzarr.applicationName" -}}
+{{ .Release.Namespace }}_{{ .Release.Name | replace "." "_" }}
+{{- end }}
+
+{{- /* Its name on its broker, unless `coordinator.env` has one. */}}
 {{- define "angzarr.eventBusName" -}}
 {{- $chosen := false }}
 {{- range .Values.coordinator.env }}
@@ -225,6 +237,6 @@ installations are given one name. A release's may have a dot, which a stream's m
 {{- end }}
 {{- if not $chosen -}}
 - name: ANGZARR_EVENT_BUS_NAME
-  value: {{ printf "%s_%s" .Release.Namespace (.Release.Name | replace "." "_") | quote }}
+  value: {{ include "angzarr.applicationName" . | quote }}
 {{- end }}
 {{- end }}

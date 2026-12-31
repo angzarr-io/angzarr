@@ -1,0 +1,142 @@
+---
+# Source: angzarr-alerts-prometheus/templates/rules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: angzarr-alerts
+  labels:
+    app.kubernetes.io/name: angzarr-alerts-prometheus
+    app.kubernetes.io/instance: angzarr-alerts
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: angzarr
+      rules:
+        # Each copy of an application reports all that waits: the highest is right.
+        - alert: AngzarrHandlerFallsBehind
+          expr: |-
+            max by (job, handler) (angzarr_outbox_oldest_age_seconds) > 300
+          labels: {severity: warning}
+          annotations:
+            summary: '{{ $labels.handler }} of {{ $labels.job | reReplaceAll "/.*" "" }} is {{ $value | humanizeDuration }} behind'
+            description: >-
+              An event was recorded that long ago, and this component has not handled it yet, so
+              what the component does or shows is out of date by as much. Where to look: the
+              alerts beside this one first, since a handler that is suspended, that crashes or
+              whose target is away also falls behind. With none of them, the component has more
+              events than it can handle, or one of them takes very long: see the log of its pod.
+              What to do: mend what the other alert names. Is there none, run more copies of the
+              component (`replicas`), or have each work on more streams at once (`streamsAtOnce`).
+        - alert: AngzarrTargetKeepsFailing
+          expr: |-
+            (
+              sum by (job, handler, target) (
+                increase(angzarr_event_duration_seconds_count{outcome=~"failed|away", target!=""}[15m]) > 0
+                or
+                (last_over_time(angzarr_event_duration_seconds_count{outcome=~"failed|away", target!=""}[15m]) unless last_over_time(angzarr_event_duration_seconds_count{outcome=~"failed|away", target!=""}[1d] offset 15m))
+              )
+              unless
+              sum by (job, handler, target) (
+                increase(angzarr_event_duration_seconds_count{outcome="handled"}[15m]) > 0
+                or
+                (last_over_time(angzarr_event_duration_seconds_count{outcome="handled"}[15m]) unless last_over_time(angzarr_event_duration_seconds_count{outcome="handled"}[1d] offset 15m))
+              )
+            )
+            or
+            (
+              sum by (job, handler) (
+                increase(angzarr_event_duration_seconds_count{outcome=~"failed|away", target=""}[15m]) > 0
+                or
+                (last_over_time(angzarr_event_duration_seconds_count{outcome=~"failed|away", target=""}[15m]) unless last_over_time(angzarr_event_duration_seconds_count{outcome=~"failed|away", target=""}[1d] offset 15m))
+              )
+              unless
+              sum by (job, handler) (
+                increase(angzarr_event_duration_seconds_count{outcome="handled"}[15m]) > 0
+                or
+                (last_over_time(angzarr_event_duration_seconds_count{outcome="handled"}[15m]) unless last_over_time(angzarr_event_duration_seconds_count{outcome="handled"}[1d] offset 15m))
+              )
+            )
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: '{{ $labels.handler }} of {{ $labels.job | reReplaceAll "/.*" "" }} gets nothing through to {{ or $labels.target "its own logic" }}'
+            description: >-
+              This component tries to do its work for new events, and for the last 15 minutes
+              nothing got through to the place that is named: another component, or `its own
+              logic`, which is the component's own program. The events wait and are tried again by
+              themselves, so nothing is lost. Where to look: whether the named component's pods
+              run and are ready, then the log of the coordinator in the pod of this component,
+              where each failed try is a line, `an event failed at its handler`, with its reason.
+              What to do: bring back or mend what is named. The work then goes on by itself,
+              within 10 minutes or so.
+        - alert: AngzarrDeadLetters
+          expr: max by (job, handler) (angzarr_dead_letters_entries) > 0
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.handler }} of {{ $labels.job | reReplaceAll "/.*" "" }} has {{ $value }} dead letters'
+            description: >-
+              This component could not handle an event, was tried again in vain, and has put the
+              event aside as a dead letter, which nobody handles now. Later events of the same
+              order, account or the like may wait behind it. Where to look: ListDeadLetters lists
+              them, each with its reason, and so does the log of the coordinator in the
+              component's pod. What to do: mend the cause, mostly a mistake in the component's
+              program or in the data, and release it. Then have the events handled again with
+              ReplayDeadLetters. The coordinator serves these calls on port 50052; how to make
+              them:
+              https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
+        - alert: AngzarrHandlerSuspended
+          expr: max by (job, handler) (angzarr_handler_suspended) == 1
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.handler }} of {{ $labels.job | reReplaceAll "/.*" "" }} is suspended'
+            description: >-
+              So many of this component's events failed that angzarr gives it no more. They wait,
+              and none is lost, but it does not start again by itself. Where to look: the log of
+              the coordinator in the component's pod says why each event failed, and
+              GetComponentReadiness since when it is suspended. What to do: mend the cause and
+              release it, then call ResumeSuspension, and after it ReplayDeadLetters for the
+              events that failed. The coordinator serves these calls on port 50052; how to make
+              them:
+              https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
+        - alert: AngzarrBrokerDisconnected
+          expr: min by (job, messaging_system_name) (angzarr_bus_connected) == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.job }} has no connection to {{ $labels.messaging_system_name }}'
+            description: >-
+              The components of an application send each other events through a message broker,
+              NATS or RabbitMQ. This one has no connection to it, so its new events reach nobody
+              and it hears of none. They are kept in its database and sent later, so nothing is
+              lost. Where to look: whether the broker runs. If other components are named too, it
+              is the broker or the network; if this one is alone, see the log of the coordinator
+              in its pod, which says why it cannot connect. What to do: bring the broker back, or
+              mend the address or the login in the application's Secret. The connection comes back
+              by itself.
+        # The logic of a handler or an aggregate panicked, or its process ended with a call
+        # open (`broken-off`). One at a target of a handler's message is the target's own.
+        - alert: AngzarrLogicCrashes
+          expr: |-
+            sum by (job, handler) (
+              increase(angzarr_event_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off", target=""}[15m]) > 0
+              or
+              (last_over_time(angzarr_event_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off", target=""}[15m]) unless last_over_time(angzarr_event_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off", target=""}[1d] offset 15m))
+            )
+            or
+            sum by (job, aggregate) (
+              increase(angzarr_message_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off"}[15m]) > 0
+              or
+              (last_over_time(angzarr_message_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off"}[15m]) unless last_over_time(angzarr_message_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off"}[1d] offset 15m))
+            )
+          labels: {severity: critical}
+          annotations:
+            summary: 'the logic of {{ or $labels.handler $labels.aggregate }} of {{ $labels.job | reReplaceAll "/.*" "" }} crashes'
+            description: >-
+              The program of this component broke down in the middle of its work, or its process
+              ended: a mistake in the program, or too little memory for it. What it was at is
+              tried again; what crashes it every time stands still, and with it that order,
+              account or the like. Where to look: the log of the program's own container in the
+              component's pod, of its last run too (`kubectl logs --previous`), and whether
+              Kubernetes ended it for its memory (`OOMKilled`). What to do: mend the program and
+              release it, or go back to the last release that was well. The alert goes 15 minutes
+              after the last crash.
