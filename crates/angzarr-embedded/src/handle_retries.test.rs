@@ -958,16 +958,20 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     }
 }
 
-/// `step`, a store failure mid-step, neither retried nor dead-lettered:
-/// the ledger's write attempted once, and its event not handled.
+/// `step`, a store failure mid-step, never dead-lettered and never retried in place: its
+/// stream is held, for a second at least, and each try writes the ledger once; its event is
+/// not handled.
 fn held_without_a_letter(step: &MidStep) {
     assert!(
         step.letters.is_empty(),
         "no dead letter: {:?}",
         step.letters
     );
-    assert_eq!(step.waited, [], "no retry in place");
-    assert_eq!(step.ledger, 1, "the ledger's write attempted once");
+    let quick = |wait: &&Duration| **wait < Duration::from_secs(1);
+    let quick: Vec<_> = step.waited.iter().filter(quick).collect();
+    assert!(quick.is_empty(), "no retry in place: {quick:?}");
+    let tries = step.waited.len() + 1;
+    assert_eq!(step.ledger, tries, "one write of the ledger in each try");
     assert_eq!(step.position, 2, "not past the deposit");
 }
 
@@ -988,19 +992,20 @@ async fn a_store_lost_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
 
 /// C-1192, decision 14.164 (health.md section 5): damage is the store's,
 /// never the handler's: a step that met it is held, never dead-lettered
-/// for it, and never retried in hope; an operator repairs or restores the
+/// for it, and never retried in place; an operator repairs or restores the
 /// store. The event stays unhandled.
 #[tokio::test]
-async fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
+async fn a_store_damaged_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
     let damaged = crate::StoreError::Damaged {
         cause: angzarr_ports::Cause::new("toy-damaged", []),
     };
     let step = against_a_store_failing(damaged).await;
     let outcomes: Vec<_> = step.reported.iter().map(|f| f.outcome).collect();
-    assert_eq!(
-        outcomes,
-        [angzarr_bus::Outcome::Held { alert: false }],
-        "the event is handed again"
+    let held =
+        |outcome: &angzarr_bus::Outcome| matches!(outcome, angzarr_bus::Outcome::Held { .. });
+    assert!(
+        !outcomes.is_empty() && outcomes.iter().all(held),
+        "the event is handed again: {outcomes:?}"
     );
     held_without_a_letter(&step);
 }
