@@ -33,7 +33,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 pub use error::ToldWith;
 use error::{AppError, Wrong};
-pub use inside::{Beside, Inside, Tables};
+pub use inside::{Inside, Tables, Work};
 use settings::Settings;
 
 /// A program that is a coordinator.

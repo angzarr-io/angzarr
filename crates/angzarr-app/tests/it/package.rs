@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_app::{Beside, SqliteTables, in_memory, on_file};
+use angzarr_app::{SqliteTables, Work, in_memory, on_file};
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_wallet::DefaultWallet;
 use angzarr_build_buyin_app::domain::WalletClient;
@@ -39,12 +39,12 @@ impl Drop for Guard {
 fn depositor(
     did: StopHandle,
     guard: Guard,
-) -> impl for<'a> FnOnce(&'a mut Registry, SqliteTables) -> BoxFuture<'a, Result<Beside, Report>>
+) -> impl for<'a> FnOnce(&'a mut Registry, SqliteTables) -> BoxFuture<'a, Result<Work, Report>>
 + Send
 + 'static {
     move |_: &mut Registry, _: SqliteTables| {
         Box::pin(async move {
-            let beside: Beside = Box::new(move |client: Client, _: Arc<dyn Time>| {
+            let beside: Work = Box::new(move |client: Client, _: Arc<dyn Time>| {
                 Box::pin(async move {
                     let _guard = guard;
                     let deposit = WalletClient::new(client).deposit(alice()).cents(500);
@@ -113,10 +113,10 @@ async fn work_ends_with_an_application_that_is_dropped() {
 }
 
 /// A package of one aggregate, the wallet.
-fn wallets(registry: &mut Registry, _: SqliteTables) -> BoxFuture<'_, Result<Beside, Report>> {
+fn wallets(registry: &mut Registry, _: SqliteTables) -> BoxFuture<'_, Result<Work, Report>> {
     let wallet = adapters::Wallet(DefaultWallet::default());
     let taken = wallet.register(registry).map_err(|why| Report::of(&why));
-    let beside: Beside = Box::new(|_, _| Box::pin(std::future::ready(())));
+    let beside: Work = Box::new(|_, _| Box::pin(std::future::ready(())));
     Box::pin(std::future::ready(taken.map(|()| beside)))
 }
 

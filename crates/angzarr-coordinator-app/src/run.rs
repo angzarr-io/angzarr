@@ -27,7 +27,7 @@ use crate::deletes::Deletes;
 use crate::drained;
 use crate::error::{AppError, Asked, Wrong};
 use crate::hangs;
-use crate::inside::{Beside, Inside};
+use crate::inside::{Inside, Work};
 use crate::intake::Intake;
 use crate::not_yet::NotYet;
 use crate::settings::{Of, Process, Settings, name};
@@ -67,7 +67,7 @@ enum Has<'a> {
 struct Started {
     app: Coordinator,
     is_called: bool,
-    beside: Beside,
+    beside: Work,
 }
 
 /// An ingester's coordinator was given no socket for its program.
@@ -126,7 +126,7 @@ impl Component {
         self,
         registry: &mut Registry,
         tables: PostgresTables,
-    ) -> Result<(Host, Beside), Report> {
+    ) -> Result<(Host, Work), Report> {
         match self {
             Component::Process(attach) => {
                 let host = attach.start().await.map_err(report)?;

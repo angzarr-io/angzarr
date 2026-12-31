@@ -117,7 +117,7 @@ use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 mod stop;
 pub use stop::terminated;
 mod beside;
-pub use beside::Beside;
+pub use beside::Work;
 use beside::Working;
 mod ports;
 use ports::{Ports, Sockets};
@@ -153,7 +153,7 @@ type Components = Box<dyn FnOnce(&mut Registry) -> Result<(), Misconfigured> + S
 
 /// What [`Starting::with_package`] was given, still to be registered.
 type Package = Box<
-    dyn for<'a> FnOnce(&'a mut Registry, SqliteTables) -> BoxFuture<'a, Result<Beside, Report>>
+    dyn for<'a> FnOnce(&'a mut Registry, SqliteTables) -> BoxFuture<'a, Result<Work, Report>>
         + Send,
 >;
 
@@ -206,7 +206,7 @@ impl Starting {
 
     /// With `package`, components of another crate's that need more than to be registered:
     /// tables of their own, which are in the application's database, and something to do
-    /// for as long as it runs ([`Beside`]). `angzarr_scheduler::package` is one: with it,
+    /// for as long as it runs ([`Work`]). `angzarr_scheduler::package` is one: with it,
     /// the alarms that a policy sets go off. Called again, it adds more.
     ///
     /// Its components need not be listed in `angzarr.yaml`, and no caller from outside
@@ -217,7 +217,7 @@ impl Starting {
         package: impl for<'a> FnOnce(
             &'a mut Registry,
             SqliteTables,
-        ) -> BoxFuture<'a, Result<Beside, Report>>
+        ) -> BoxFuture<'a, Result<Work, Report>>
         + Send
         + 'static,
     ) -> Starting {
@@ -371,7 +371,7 @@ async fn packaged(
     packages: Vec<Package>,
     configured: &mut Configured,
     store: &SqliteConnections,
-) -> Result<Vec<Beside>, HostError> {
+) -> Result<Vec<Work>, HostError> {
     let mut besides = Vec::new();
     for package in packages {
         let beside = package(configured.registry(), store.tables()).await;
@@ -485,7 +485,7 @@ impl App {
     }
 
     /// It, with `besides` at work, on tasks of `spawn`'s and on `time`.
-    fn beside(self, besides: Vec<Beside>, spawn: &dyn Spawn, time: &Arc<dyn Time>) -> App {
+    fn beside(self, besides: Vec<Work>, spawn: &dyn Spawn, time: &Arc<dyn Time>) -> App {
         let works = besides
             .into_iter()
             .map(|beside| beside(Client::from(&self), Arc::clone(time)));

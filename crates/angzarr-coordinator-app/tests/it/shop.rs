@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
-use angzarr_coordinator_app::{Beside, Inside, Program as Coordinating, Tables};
+use angzarr_coordinator_app::{Inside, Program as Coordinating, Tables, Work};
 use angzarr_embedded::{BoxFuture, Registry};
 use angzarr_embedded_host::TokioTime;
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
@@ -260,8 +260,8 @@ impl Inside for Nothing {
         &'a self,
         _: &'a mut Registry,
         _: Tables,
-    ) -> BoxFuture<'a, Result<Beside, Report>> {
-        let beside: Beside = Box::new(|_, _| Box::pin(std::future::pending()));
+    ) -> BoxFuture<'a, Result<Work, Report>> {
+        let beside: Work = Box::new(|_, _| Box::pin(std::future::pending()));
         Box::pin(std::future::ready(Ok(beside)))
     }
 }

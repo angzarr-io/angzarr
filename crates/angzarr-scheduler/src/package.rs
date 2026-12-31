@@ -13,7 +13,7 @@ use crate::{SchedulerError, register};
 
 /// The clock at work, given the way to reach the scheduler and the application's time:
 /// polled for as long as the application runs, and dropped before that stops.
-pub type Beside = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
+pub type Work = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
 
 /// The target of what [`package`]'s clock tells the log.
 pub const CLOCK: &str = "angzarr_scheduler::clock";
@@ -37,11 +37,11 @@ pub const CLOCK: &str = "angzarr_scheduler::clock";
 pub fn package<'a>(
     registry: &'a mut Registry,
     tables: impl SqlTables + 'static,
-) -> BoxFuture<'a, Result<Beside, Report>> {
+) -> BoxFuture<'a, Result<Work, Report>> {
     Box::pin(async move {
         let alarms = register(registry, tables).await;
         let alarms = alarms.map_err(|error| Report::of(&error))?;
-        let beside: Beside = Box::new(move |calls, time| {
+        let beside: Work = Box::new(move |calls, time| {
             let clock = alarms.clock(SchedulerAggregateClient::new(calls), time);
             Box::pin(async move {
                 // Never fired: whoever drops this ends the clock at once, as a stop does.

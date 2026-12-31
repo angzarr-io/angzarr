@@ -12,7 +12,7 @@ use angzarr_embedded::{BoxFuture, Spawn, Time};
 /// What a package does for as long as the application runs, given the way to send it a
 /// message, and its time ([`Starting::with_package`](crate::Starting::with_package)). It is
 /// polled until it ends, and dropped before the application is told to stop.
-pub type Beside = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
+pub type Work = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
 
 /// The work that runs beside an application. Dropped, it ends all of it, waiting for none.
 #[derive(Default)]
@@ -27,7 +27,7 @@ impl Working {
         let (handle, stopped) = stop();
         let started = works.into_iter().map(|doing| {
             let (over, ended) = stop();
-            spawn.spawn(Box::pin(Work {
+            spawn.spawn(Box::pin(Doing {
                 stopped: stopped.fired(),
                 doing,
                 _over: Over(over),
@@ -63,13 +63,13 @@ impl Drop for Working {
 
 /// One of them, until it ends or is told to. The order of the fields is that of the drop:
 /// it is over once what it was doing is gone.
-struct Work {
+struct Doing {
     stopped: Fired,
     doing: BoxFuture<'static, ()>,
     _over: Over,
 }
 
-impl Future for Work {
+impl Future for Doing {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {

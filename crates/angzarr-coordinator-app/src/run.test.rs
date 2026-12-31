@@ -50,7 +50,7 @@ impl Inside for Player {
         &'a self,
         registry: &'a mut Registry,
         _: PostgresTables,
-    ) -> BoxFuture<'a, Result<Beside, Report>> {
+    ) -> BoxFuture<'a, Result<Work, Report>> {
         Box::pin(async move {
             let mut stock = Registry::of_a_served_one();
             let stock = stock.with(adapters::Stock(DefaultStock::default()));
@@ -63,7 +63,7 @@ impl Inside for Player {
             owns.aggregate = STREAMS.to_string();
             let player = registry.command_handler(STREAMS, NotAsked, descriptor);
             player.map_err(report)?;
-            let beside: Beside = Box::new(|_, _| Box::pin(std::future::pending()));
+            let beside: Work = Box::new(|_, _| Box::pin(std::future::pending()));
             Ok(beside)
         })
     }

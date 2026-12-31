@@ -106,7 +106,7 @@ mod server;
 pub use clock::Clock;
 pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
-pub use package::{Beside, CLOCK, package};
+pub use package::{CLOCK, Work, package};
 pub use register::{Alarms, register};
 pub use scheduler::scheduler_of;
 

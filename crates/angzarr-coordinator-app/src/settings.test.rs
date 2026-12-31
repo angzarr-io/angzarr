@@ -73,7 +73,7 @@ impl Inside for Nothing {
         &'a self,
         _: &'a mut angzarr_embedded::Registry,
         _: angzarr_store_postgres::PostgresTables,
-    ) -> angzarr_embedded::BoxFuture<'a, Result<crate::Beside, coded_diagnostic::Report>> {
+    ) -> angzarr_embedded::BoxFuture<'a, Result<crate::Work, coded_diagnostic::Report>> {
         panic!("only the settings are read")
     }
 }

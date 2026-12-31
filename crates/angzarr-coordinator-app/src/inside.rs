@@ -15,7 +15,7 @@ pub type Tables = PostgresTables;
 /// What runs beside the application once it is started, on its time, with the way to send
 /// it a message: polled for as long as the program runs, and dropped before the
 /// application is told to stop.
-pub type Beside = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
+pub type Work = Box<dyn FnOnce(Client, Arc<dyn Time>) -> BoxFuture<'static, ()> + Send>;
 
 /// One aggregate, and the event handlers of its own events that belong to it. The
 /// aggregate is exposed and its events are published, as those of one in a business
@@ -35,5 +35,5 @@ pub trait Inside: Debug + Send + Sync {
         &'a self,
         registry: &'a mut Registry,
         tables: Tables,
-    ) -> BoxFuture<'a, Result<Beside, Report>>;
+    ) -> BoxFuture<'a, Result<Work, Report>>;
 }
