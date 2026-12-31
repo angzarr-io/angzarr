@@ -128,10 +128,6 @@ pub struct AppSeed {
     /// into the manifest (`[package.metadata.angzarr.domain]`); `None`, the
     /// application generates its own.
     pub domain: Option<DomainCrate>,
-    /// The application lies in a Cargo workspace, whose root alone has profiles: its
-    /// manifest gets none, which Cargo would not read ([`workspace_member`]).
-    /// angzarr-build finds it out.
-    pub in_workspace: bool,
 }
 
 impl AppSeed {
@@ -176,13 +172,16 @@ pub struct DomainCrate {
 /// user's, has lints ([`lint_app`]); a manifest that does not read, or
 /// whose domain crate is malformed, is [`AppError::Manifest`], and a
 /// domain crate's path that is no Rust path
-/// [`AppError::DomainPath`].
+/// [`AppError::DomainPath`]. `in_workspace`, the application lies in a Cargo workspace
+/// ([`workspace_member`]), whose root alone has profiles: its manifest gets none, which
+/// Cargo would not read.
 pub fn app(
     descriptor_set: &[u8],
     files: &[&str],
     seed: &AppSeed,
     config: Option<&str>,
     manifest: Option<&str>,
+    in_workspace: bool,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     are_there(&components, seed)?;
@@ -199,6 +198,7 @@ pub fn app(
     let uses = Uses {
         alarms: sets_alarms(&served),
         googles: imports_googles(descriptor_set, files)?,
+        profiles: !in_workspace,
     };
     let manifest_text = self::manifest(seed, &uses);
     let manifest_text = crate::headed("Cargo.toml", manifest_text);
@@ -312,7 +312,12 @@ pub fn workspace_member(manifest: &str, path: &Path) -> Option<bool> {
         exclude: Vec<String>,
     }
     let workspace = manifest_as::<Manifest>(manifest).ok()?.workspace?;
-    Some(!workspace.exclude.iter().any(|left| path.starts_with(left)))
+    Some(
+        !workspace
+            .exclude
+            .iter()
+            .any(|left| path.starts_with(left.trim_start_matches("./"))),
+    )
 }
 
 /// The name of the library in the manifest `text`: its own, or else its package's.
@@ -875,12 +880,14 @@ fn package_name(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// What only some applications depend on.
+/// What only some applications have in their manifest.
 struct Uses {
     /// The scheduler, where a component sets alarms.
     alarms: bool,
     /// prost's own types, where a message holds one of Google's, such as a time.
     googles: bool,
+    /// Its own profiles, where it is in no workspace.
+    profiles: bool,
 }
 
 /// Whether one of `files` imports Google's types.
@@ -953,7 +960,7 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
         name = seed.name,
         package = package_name(&seed.name),
         domain = seed.domain.as_ref().map(domain_table).unwrap_or_default(),
-        profiles = if seed.in_workspace { "" } else { PROFILES },
+        profiles = if uses.profiles { PROFILES } else { "" },
     )
 }
 
@@ -1090,7 +1097,8 @@ fn lib_rs(name: &str, served: &[&Component]) -> String {
     format!(
         "//! {name} on angzarr-embedded: its parts, which its program (main.rs) starts. A\n\
          //! second program of yours and a test in `tests` use them from here too. Written\n\
-         //! once by `angzarr scaffold app` and yours from then on: add your modules here.\n\
+         //! once by `angzarr scaffold app` and yours from then on: add your modules here, and\n\
+         //! give a new component to `Components` in main.rs too.\n\
          //! The generated layer (the wire types, the domain layer, the adapters and\n\
          //! `Components`, a value for each component) is one file that build.rs writes every\n\
          //! build.\n\
@@ -1178,6 +1186,10 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
         ),
         false => ("[`work`]", "work(&app)", "", work(served)),
     };
+    let facts = match sets_alarms(served) {
+        true => "nothing refuses, such as that an\n/// alarm went off.",
+        false => "nothing refuses.",
+    };
     format!(
         "//! {name} on angzarr-embedded, {what}. Written once by `angzarr\n\
          //! scaffold app` and yours from then on. Its parts are the library's (lib.rs).\n\
@@ -1193,8 +1205,7 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
          /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another\n\
          /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.\n\
          /// **Warning:** nothing there is encrypted, and nobody is asked who he is: whoever\n\
-         /// reaches it sends commands, and facts too, which nothing refuses, such as that an\n\
-         /// alarm went off.\n\
+         /// reaches it sends commands, and facts too, which {facts}\n\
          ///\n\
          /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
          /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`\n\

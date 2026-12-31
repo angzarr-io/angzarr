@@ -34,7 +34,8 @@ struct File {
     /// generator no longer writes, its author's to delete) or `deleted` (a
     /// generated file of a component that is gone).
     action: &'static str,
-    /// The functions that its author has yet to write.
+    /// The functions that its author has yet to write; of a library, the lines that he
+    /// has yet to add.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lacks: Vec<String>,
     /// The functions for messages that the protos no longer declare.
@@ -140,7 +141,6 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             path,
             wire: args.domain_wire.clone(),
         }),
-        in_workspace: false,
     };
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();
@@ -152,7 +152,8 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
         &seed,
     );
     let mut done = done.map_err(CliError::Build)?;
-    let notes = without_effect(args, &done);
+    let mut notes = without_effect(args, &done);
+    notes.extend(library_lacks(&done));
     for project in python_parts(args, &languages, world)? {
         done.extend(python_project(&project, world)?);
     }
@@ -200,6 +201,21 @@ fn python_parts(
         })
     };
     Ok(in_python.filter_map(of).collect())
+}
+
+/// A warning of the lines that the author's library lacks, and its new main needs.
+fn library_lacks(done: &[Scaffolded]) -> Option<Box<dyn Diagnostic>> {
+    done.iter().find_map(|file| match file {
+        Scaffolded::Kept { path, notes }
+            if path.ends_with("src/lib.rs") && !notes.lacks.is_empty() =>
+        {
+            let main = shown(&path.with_file_name("main.rs"));
+            let lines = notes.lacks.join(" ");
+            let warning = crate::error::library_lacks(&shown(path), &main, &lines);
+            Some(Box::new(warning) as Box<dyn Diagnostic>)
+        }
+        _ => None,
+    })
 }
 
 /// The options of `args` that are only ever written into a file that `done`

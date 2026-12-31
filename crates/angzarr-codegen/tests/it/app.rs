@@ -45,7 +45,6 @@ fn seed(name: &str) -> AppSeed {
         in_memory: false,
         angzarr_build: None,
         domain: None,
-        in_workspace: false,
     }
 }
 
@@ -126,13 +125,13 @@ fn assert_golden(app: &str, files: &[ScaffoldFile], expected: &[&str]) {
 /// angzarr.yaml.
 #[test]
 fn an_application_in_rust_alone_is_started_by_its_main_and_has_no_config() {
-    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None, false).unwrap();
     assert_golden("shop", &files, ON_FILE);
     let memory = AppSeed {
         in_memory: true,
         ..seed("shop")
     };
-    let files = app(&descriptors(SHOP), SHOP, &memory, None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &memory, None, None, false).unwrap();
     let main = &file(&files, "src/main.rs").source;
     assert!(main.contains("angzarr_app::in_memory()\n"), "{main}");
     assert!(!main.contains("on_file"), "{main}");
@@ -149,7 +148,7 @@ fn a_driver_and_a_main_name_the_client_that_a_command_is_sent_by() {
         (configured("shop"), "src/driver.rs", "//!"),
     ];
     for (seed, path, doc) in sources {
-        let files = app(&descriptors(SHOP), SHOP, &seed, None, None).unwrap();
+        let files = app(&descriptors(SHOP), SHOP, &seed, None, None, false).unwrap();
         let source = &file(&files, path).source;
         assert!(source.contains(&to.replace("{doc}", doc)), "{source}");
         assert!(!source.contains("handle(book)"), "{source}");
@@ -174,17 +173,32 @@ fn an_application_that_needs_a_config_or_has_one_gets_the_form_with_it() {
     ];
     let mut config = String::new();
     for seeded in seeds {
-        let files = app(&descriptors(SHOP), SHOP, &seeded, None, None).unwrap();
+        let files = app(&descriptors(SHOP), SHOP, &seeded, None, None, false).unwrap();
         assert_eq!(paths(&files), CONFIGURED, "{seeded:?}");
         config = file(&files, "angzarr.yaml").source.clone();
     }
-    let there = app(&descriptors(SHOP), SHOP, &seed("shop"), Some(&config), None);
+    let there = app(
+        &descriptors(SHOP),
+        SHOP,
+        &seed("shop"),
+        Some(&config),
+        None,
+        false,
+    );
     assert_eq!(paths(&there.unwrap()), CONFIGURED);
 }
 
 #[test]
 fn the_mixed_blackjack_app_is_its_golden_rust_table_python_player_and_policies() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     assert_golden("blackjack", &files, CONFIGURED);
 }
 
@@ -203,7 +217,15 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
         domain: Some(examples_proto()),
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     assert_golden("blackjack-domain-crate", &files, CONFIGURED);
     let lib = &file(&files, "src/lib.rs").source;
     assert!(
@@ -226,7 +248,7 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
 /// angzarr-embedded crates it already takes, so it is never a second copy.
 #[test]
 fn a_generated_manifest_depends_on_angzarr_proto_at_the_embedded_rev() {
-    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None, false).unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     let line = format!(
         "\nangzarr-proto = {{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}\n"
@@ -242,7 +264,7 @@ fn a_generated_manifest_depends_on_angzarr_proto_at_the_embedded_rev() {
 /// generated manifest that drifts from the root's profiles or sets release.
 #[test]
 fn a_generated_manifest_carries_the_roots_dev_and_test_profiles_and_no_release() {
-    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None, false).unwrap();
     let manifest: toml::Table = file(&files, "Cargo.toml").source.parse().unwrap();
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
     let root: toml::Table = crate::common::read_to_string(root)
@@ -275,7 +297,15 @@ fn a_domain_crate_with_no_wire_path_is_named_without_one() {
         }),
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
         manifest.contains("\n[package.metadata.angzarr.domain]\ncrate = \"examples_proto\"\n\n"),
@@ -294,7 +324,7 @@ fn a_build_script_names_protos_only_where_they_are_not_all_that_proto_holds() {
             includes: includes.iter().map(|i| i.to_string()).collect(),
             ..seed("shop")
         };
-        let files = app(&set, SHOP, &seeded, None, None).unwrap();
+        let files = app(&set, SHOP, &seeded, None, None, false).unwrap();
         file(&files, "build.rs").source.clone()
     };
     let body = "{\n    angzarr_build::generate()\n}\n";
@@ -312,16 +342,16 @@ fn the_manifest_on_disk_names_the_domain_crate_not_the_seed() {
         domain: Some(examples_proto()),
         ..blackjack()
     };
-    let over = app(&set, BLACKJACK, &seeded, None, None).unwrap();
+    let over = app(&set, BLACKJACK, &seeded, None, None, false).unwrap();
     let manifest = file(&over, "Cargo.toml").source.clone();
     // The user's manifest names the crate: the seed (none) is unused.
-    let files = app(&set, BLACKJACK, &blackjack(), None, Some(&manifest)).unwrap();
+    let files = app(&set, BLACKJACK, &blackjack(), None, Some(&manifest), false).unwrap();
     // The manifest as this CLI would write it from the seed, which an
     // existing one's pins are judged against; the one on disk is kept.
     assert_eq!(
         file(&files, "Cargo.toml").source,
         file(
-            &app(&set, BLACKJACK, &blackjack(), None, None).unwrap(),
+            &app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap(),
             "Cargo.toml"
         )
         .source
@@ -331,9 +361,9 @@ fn the_manifest_on_disk_names_the_domain_crate_not_the_seed() {
         file(&over, "build.rs").source
     );
     // And a manifest naming none generates the layer, whatever the seed.
-    let plain = app(&set, BLACKJACK, &blackjack(), None, None).unwrap();
+    let plain = app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap();
     let mine = file(&plain, "Cargo.toml").source.clone();
-    let files = app(&set, BLACKJACK, &seeded, None, Some(&mine)).unwrap();
+    let files = app(&set, BLACKJACK, &seeded, None, Some(&mine), false).unwrap();
     assert_eq!(
         file(&files, "build.rs").source,
         file(&plain, "build.rs").source
@@ -353,7 +383,7 @@ fn a_domain_crate_that_is_no_rust_path_or_a_manifest_that_does_not_read_is_refus
         };
         let bad = wire.unwrap_or(path).to_string();
         assert_eq!(
-            app(&set, BLACKJACK, &seeded, None, None),
+            app(&set, BLACKJACK, &seeded, None, None, false),
             Err(CodegenError::App(AppError::DomainPath { path: bad }))
         );
     }
@@ -362,7 +392,7 @@ fn a_domain_crate_that_is_no_rust_path_or_a_manifest_that_does_not_read_is_refus
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\nwire = \"x\"\n",
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\ncrate = \"x\"\nwires = \"x\"\n",
     ] {
-        let error = app(&set, BLACKJACK, &blackjack(), None, Some(manifest)).unwrap_err();
+        let error = app(&set, BLACKJACK, &blackjack(), None, Some(manifest), false).unwrap_err();
         assert!(
             matches!(error, CodegenError::App(AppError::Manifest { .. })),
             "{manifest}"
@@ -383,7 +413,15 @@ fn settings(toml: &str) -> Vec<&str> {
 
 #[test]
 fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     // What the e2e hand-wrote, with every component listed, each with its
     // kind (the owner's config rulings): the player a Python child, the
     // rest in process.
@@ -456,7 +494,15 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
 /// startup; main.rs says how.
 #[test]
 fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_replace_it() {
-    let files = app(&descriptors(SHOP), SHOP, &configured("shop"), None, None).unwrap();
+    let files = app(
+        &descriptors(SHOP),
+        SHOP,
+        &configured("shop"),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     let header: String = config
         .lines()
@@ -482,7 +528,7 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
         .collect();
     let header = header.join(" ");
     assert!(
-        header.contains("`Components`, a value for each component"),
+        header.contains("give a new component to `Components` in main.rs too"),
         "{header}"
     );
 }
@@ -502,7 +548,7 @@ fn every_generated_main_hands_the_environment_over() {
         (SHOP, rust(), "on_file(\"angzarr.yaml\")"),
         (SHOP, memory(), "in_memory()"),
     ] {
-        let files = app(&descriptors(protos), protos, &seed, None, None).unwrap();
+        let files = app(&descriptors(protos), protos, &seed, None, None, false).unwrap();
         let main = &file(&files, "src/main.rs").source;
         let given = format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n");
         assert!(main.contains(&given), "{main}");
@@ -516,7 +562,15 @@ fn every_generated_main_hands_the_environment_over() {
 /// leaves the WAL unmerged and the store's close unawaited.
 #[test]
 fn the_generated_main_shuts_the_application_down_after_its_driver() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let main = &file(&files, "src/main.rs").source;
     let driven = main.find("let done = driver::drive(&app).await;");
     let stopped = main.find("app.stop().await?;");
@@ -543,7 +597,15 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
         let kept: Vec<&str> = main.filter(|line| !component(line)).collect();
         kept.join("\n")
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let generated = of(&file(&files, "src/main.rs").source);
     let compiled = of(include_str!("../../../angzarr-build-buyin-app/src/main.rs"));
     assert_eq!(generated, compiled);
@@ -568,7 +630,7 @@ fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs(
         kept.collect::<Vec<_>>().join("\n")
     };
     let seed = seed("angzarr-build-buyin-app");
-    let files = app(&descriptors(BUYIN), BUYIN, &seed, None, None).unwrap();
+    let files = app(&descriptors(BUYIN), BUYIN, &seed, None, None, false).unwrap();
     let generated = of(&file(&files, "src/main.rs").source);
     let compiled = include_str!("../../../angzarr-build-buyin-app/src/on_file.rs");
     assert_eq!(generated, of(compiled));
@@ -581,7 +643,7 @@ fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs(
 #[test]
 fn the_types_and_the_components_are_a_librarys_which_the_main_uses() {
     let used = |seed: &AppSeed, manifest: Option<&str>| {
-        let files = app(&descriptors(SHOP), SHOP, seed, None, manifest).unwrap();
+        let files = app(&descriptors(SHOP), SHOP, seed, None, manifest, false).unwrap();
         let lib = &file(&files, "src/lib.rs").source;
         let has = "angzarr_embedded::include_generated!();\n\npub mod default_cart;\n";
         assert!(lib.contains(has), "{lib}");
@@ -606,7 +668,7 @@ fn a_main_without_a_component_of_its_own_takes_only_components() {
         languages: vec![("carts".to_string(), "python".to_string())],
         ..seed("shop")
     };
-    let files = app(&descriptors(SHOP), SHOP, &seeded, None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &seeded, None, None, false).unwrap();
     let main = &file(&files, "src/main.rs").source;
     assert!(
         main.contains("\nuse shop::Components;\n\nmod driver;\n"),
@@ -614,9 +676,39 @@ fn a_main_without_a_component_of_its_own_takes_only_components() {
     );
 }
 
+/// Why: Cargo reads the profiles of a workspace's root alone, and warns of a member's.
+/// What is in the workspace is all below it but what it leaves out, in the forms that
+/// Cargo takes; a manifest without one leaves the question to those further up.
+#[test]
+fn a_member_of_a_workspace_has_no_profiles() {
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None, true).unwrap();
+    let manifest = &file(&files, "Cargo.toml").source;
+    assert!(!manifest.contains("profile"), "{manifest}");
+    let workspace = "[workspace]\nexclude = [\"apart\", \"./aside\"]\n";
+    for (manifest, path, member) in [
+        (workspace, "shop", Some(true)),
+        (workspace, "apart/shop", Some(false)),
+        (workspace, "aside", Some(false)),
+        ("[workspace]\n", "shop", Some(true)),
+        ("[package]\nname = \"above\"\n", "shop", None),
+        ("no manifest", "shop", None),
+    ] {
+        let found = angzarr_codegen::workspace_member(manifest, std::path::Path::new(path));
+        assert_eq!(found, member, "{path} below {manifest}");
+    }
+}
+
 #[test]
 fn the_library_declares_only_the_in_process_components_implementations() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let lib = &file(&files, "src/lib.rs").source;
     for module in [
         "pub mod default_table_aggregate;",
@@ -640,7 +732,15 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         },
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert!(
         config.contains(
@@ -656,7 +756,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         expose: vec![("table".to_string(), Exposure::Ip)],
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &ip, None, None).unwrap();
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &ip, None, None, false).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert!(config.contains("    expose: ip\n"), "{config}");
     assert!(
@@ -664,7 +764,15 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         "no retry key seeded, no table: the host's defaults: {config}"
     );
 
-    let plain = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let plain = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &blackjack(),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let config = &file(&plain, "angzarr.yaml").source;
     assert!(
         !config.contains("expose") && !config.contains("retry:"),
@@ -698,6 +806,7 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
         &blackjack(),
         Some(mine),
         None,
+        false,
     )
     .unwrap();
     let config = file(&files, "angzarr.yaml");
@@ -711,9 +820,9 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
 #[test]
 fn generating_twice_from_the_same_inputs_is_byte_identical() {
     let set = descriptors(BLACKJACK);
-    let first = app(&set, BLACKJACK, &blackjack(), None, None).unwrap();
+    let first = app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap();
     let config = file(&first, "angzarr.yaml").source.clone();
-    let second = app(&set, BLACKJACK, &blackjack(), Some(&config), None).unwrap();
+    let second = app(&set, BLACKJACK, &blackjack(), Some(&config), None, false).unwrap();
     assert!(!first.is_empty());
     assert_eq!(first, second);
 }
@@ -725,7 +834,14 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
         ..blackjack()
     };
     assert_eq!(
-        app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None),
+        app(
+            &descriptors(BLACKJACK),
+            BLACKJACK,
+            &seeded,
+            None,
+            None,
+            false
+        ),
         Err(CodegenError::App(AppError::NoSuchComponent {
             name: "dealer".to_string(),
             known: "table, player, wallet, buy-in, policy-table-wallet, policy-table-player, \
@@ -750,6 +866,7 @@ fn an_existing_config_with_lints_is_refused() {
         &blackjack(),
         Some(mine),
         None,
+        false,
     );
     assert!(
         matches!(&refused, Err(CodegenError::App(AppError::Refused { .. }))),
@@ -766,7 +883,7 @@ fn lints(config: &str, files: &[&str]) -> Vec<AppLint> {
 #[test]
 fn the_generated_configs_have_no_lints() {
     let set = descriptors(SHOP);
-    let shop = app(&set, SHOP, &configured("shop"), None, None).unwrap();
+    let shop = app(&set, SHOP, &configured("shop"), None, None, false).unwrap();
     let shop = &file(&shop, "angzarr.yaml").source;
     let linted = lint_app("angzarr.yaml", shop, &set, SHOP).unwrap();
     assert_eq!(linted.lints, []);
@@ -1231,7 +1348,7 @@ fn a_projector_of_a_child_processs_aggregate_is_listed() {
     ];
     let set = descriptors(WITH_LEDGER);
     let listed = |name: &str, files: &[&str], seed: &AppSeed| {
-        let generated = app(&set, files, seed, None, None).unwrap();
+        let generated = app(&set, files, seed, None, None, false).unwrap();
         file(&generated, "angzarr.yaml")
             .source
             .contains(&format!("- name: {name}\n    kind: projector\n"))
@@ -1255,7 +1372,15 @@ fn a_projector_of_a_child_processs_aggregate_is_listed() {
     assert!(listed("projector-wallet-ledger", WITH_LEDGER, &python));
     // A projector of one source, in an application of its one aggregate.
     const LONE: &[&str] = &["lone/v1/lone.proto"];
-    let files = app(&descriptors(LONE), LONE, &configured("lone"), None, None).unwrap();
+    let files = app(
+        &descriptors(LONE),
+        LONE,
+        &configured("lone"),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     assert!(
         file(&files, "angzarr.yaml")
             .source
@@ -1276,7 +1401,7 @@ fn a_projector_is_listed_wherever_its_aggregates_are() {
     ];
     let set = descriptors(DUO);
     let listed = |name: &str, files: &[&str]| {
-        let generated = app(&set, files, &configured("duo"), None, None).unwrap();
+        let generated = app(&set, files, &configured("duo"), None, None, false).unwrap();
         file(&generated, "angzarr.yaml")
             .source
             .contains(&format!("- name: {name}\n    kind: projector\n"))
@@ -1291,7 +1416,15 @@ fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
         expose: vec![("table".to_string(), Exposure::Ip)],
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     // An entry that says nothing is reached as far as the port is, so whoever names one
     // component means the others to be kept back, and only that says so.
@@ -1304,7 +1437,14 @@ fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
         ..blackjack()
     };
     assert_eq!(
-        app(&descriptors(BLACKJACK), BLACKJACK, &nowhere, None, None),
+        app(
+            &descriptors(BLACKJACK),
+            BLACKJACK,
+            &nowhere,
+            None,
+            None,
+            false
+        ),
         Err(CodegenError::App(AppError::Refused {
             first: AppLint::UnknownComponent {
                 name: "nowhere".to_string(),
@@ -1322,7 +1462,7 @@ fn the_manifests_package_is_the_apps_name_as_a_crate_name() {
         ("  My Shop!!  App ", "my-shop-app"),
         ("-x", "x"),
     ] {
-        let files = app(&descriptors(SHOP), SHOP, &seed(name), None, None).unwrap();
+        let files = app(&descriptors(SHOP), SHOP, &seed(name), None, None, false).unwrap();
         let manifest = &file(&files, "Cargo.toml").source;
         assert!(
             manifest.contains(&format!("\nname = \"{package}\"\n")),
@@ -1363,7 +1503,15 @@ fn a_seed_puts_each_component_it_names_in_its_language() {
         ],
         ..blackjack()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(BLACKJACK),
+        BLACKJACK,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert_eq!(
         entry(config, "policy-table-player"),
@@ -1394,7 +1542,15 @@ fn a_seed_puts_a_projector_in_its_language() {
         languages: vec![language("projector-wallet-ledger", "python")],
         ..configured("ledger")
     };
-    let files = app(&descriptors(WITH_LEDGER), WITH_LEDGER, &seeded, None, None).unwrap();
+    let files = app(
+        &descriptors(WITH_LEDGER),
+        WITH_LEDGER,
+        &seeded,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
     assert_eq!(
         entry(
             &file(&files, "angzarr.yaml").source,
@@ -1415,7 +1571,7 @@ fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
             languages: vec![language(name, "python")],
             ..seed("things")
         };
-        let files = app(&descriptors(THING), THING, &seeded, None, None).unwrap();
+        let files = app(&descriptors(THING), THING, &seeded, None, None, false).unwrap();
         assert_eq!(
             entry(&file(&files, "angzarr.yaml").source, "a1-b"),
             "  - name: a1-b
@@ -1438,7 +1594,14 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
         ..blackjack()
     };
     assert_eq!(
-        app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None),
+        app(
+            &descriptors(BLACKJACK),
+            BLACKJACK,
+            &seeded,
+            None,
+            None,
+            false
+        ),
         Err(CodegenError::App(AppError::Refused {
             first: AppLint::UnknownLanguage {
                 name: "policy-table-player".to_string(),
@@ -1480,7 +1643,7 @@ fn the_host_config_is_angzarr_yaml() {
 #[test]
 fn the_default_manifest_pins_angzarr_build_in_its_own_repository() {
     assert_eq!(ANGZARR_BUILD_GIT, "https://github.com/angzarr-io/angzarr");
-    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None, false).unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     let expected = format!(
         "\n[build-dependencies]\nangzarr-build = {{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}\n"

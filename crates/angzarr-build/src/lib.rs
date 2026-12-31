@@ -245,7 +245,8 @@ fn wire_only() -> coded_diagnostic::Report {
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
 /// one that its author deleted cannot be told from a new one; nor a library, where he keeps
-/// it all in his main. In a Cargo workspace a new `Cargo.toml` has no profiles, which only
+/// it all in his main. A library that is there before its main is kept, and the lines that
+/// the new main needs of it are its [`Notes::lacks`]. In a Cargo workspace a new `Cargo.toml` has no profiles, which only
 /// the workspace's root gives. Where `protos` are all
 /// that the project's own `proto/` holds, the build script names none. A config with
 /// lints is refused and nothing is written.
@@ -270,25 +271,47 @@ pub fn app_scaffold_into(
     if seed.includes == [angzarr_codegen::PROTO_DIR] && generation::are_all(fs, root, protos) {
         seed.includes.clear();
     }
-    seed.in_workspace |= in_workspace(fs, root);
     let files = angzarr_codegen::app(
         &bytes,
         protos,
         &seed,
         config.as_deref(),
         manifest.as_deref(),
+        in_workspace(fs, root),
     );
     let mut files = files.map_err(BuildError::Codegen)?;
-    if !exists(fs, &root.join(MAIN))? {
-        let first = implementations(&bytes, protos, &files)?;
-        files.extend(first);
-    } else if !exists(fs, &root.join(LIB))? {
-        files.retain(|file| file.path != LIB);
+    let mut lacks = Vec::new();
+    match (exists(fs, &root.join(MAIN))?, on_disk(LIB)?) {
+        (false, mine) => {
+            files.extend(implementations(&bytes, protos, &files)?);
+            let fresh = files.iter().find(|file| file.path == LIB);
+            if let (Some(mine), Some(fresh)) = (mine, fresh) {
+                lacks = lines_lacked(&fresh.source, &mine);
+            }
+        }
+        (true, None) => files.retain(|file| file.path != LIB),
+        (true, Some(_)) => {}
     }
     // The last written: until it is there, a run that was cut short is one
     // that the next run finishes, implementations included.
     files.sort_by_key(|file| file.path == MAIN);
-    write_scaffold(fs, root, files, Existing::Keep)
+    let mut done = write_scaffold(fs, root, files, Existing::Keep)?;
+    for file in &mut done {
+        if let Scaffolded::Kept { path, notes } = file
+            && *path == root.join(LIB)
+        {
+            notes.lacks = std::mem::take(&mut lacks);
+        }
+    }
+    Ok(done)
+}
+
+/// The lines of code of `fresh`, a scaffolded library, that the author's, `mine`, has not.
+fn lines_lacked(fresh: &str, mine: &str) -> Vec<String> {
+    let code = |line: &&str| !line.is_empty() && !line.starts_with("//");
+    let has = |line: &str| mine.lines().any(|its| its.trim() == line);
+    let lacked = fresh.lines().filter(code).filter(|line| !has(line));
+    lacked.map(str::to_string).collect()
 }
 
 /// Whether the package at `root`, which need not be there yet, is in a Cargo workspace:

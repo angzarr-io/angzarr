@@ -93,7 +93,8 @@ pub struct Completion {
 /// scaffold, each method by name: reported, never acted on.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Notes {
-    /// Required methods it lacks and that are not added.
+    /// Required methods it lacks and that are not added; of an application's library, the
+    /// lines that its new main needs.
     pub lacks: Vec<String>,
     /// Methods for a message the protos no longer declare there.
     pub obsolete: Vec<String>,

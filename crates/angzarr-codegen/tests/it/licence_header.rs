@@ -68,10 +68,9 @@ fn every_app_file_is_headed() {
         in_memory: false,
         angzarr_build: None,
         domain: None,
-        in_workspace: false,
     };
     let shop = &["shop/v1/shop.proto"];
-    assert_headed(&app(&descriptors(shop), shop, &seed, None, None).unwrap());
+    assert_headed(&app(&descriptors(shop), shop, &seed, None, None, false).unwrap());
 }
 
 #[test]
@@ -89,11 +88,10 @@ fn a_users_existing_file_is_headed_once() {
         in_memory: false,
         angzarr_build: None,
         domain: None,
-        in_workspace: false,
     };
     let shop = &["shop/v1/shop.proto"];
     let set = descriptors(shop);
-    let first = app(&set, shop, &seed, None, None).unwrap();
+    let first = app(&set, shop, &seed, None, None, false).unwrap();
     let config = first.iter().find(|f| f.path == "angzarr.yaml").unwrap();
     let manifest = first.iter().find(|f| f.path == "Cargo.toml").unwrap();
     let again = app(
@@ -102,6 +100,7 @@ fn a_users_existing_file_is_headed_once() {
         &seed,
         Some(&config.source),
         Some(&manifest.source),
+        false,
     )
     .unwrap();
     for f in &again {

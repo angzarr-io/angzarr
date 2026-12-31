@@ -246,9 +246,9 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 ```bash
 # An application that builds: manifest, build script, library, main and components.
 angzarr scaffold app --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# A component that the protos gained later: its file, which you then declare in lib.rs,
-# give to `Components` in main.rs, and list in angzarr.yaml if there is one. --missing adds
-# the functions that a file lacks.
+# A component that the protos gained later: its file, which you then declare in lib.rs
+# (in main.rs, where the application has no library), give to `Components` in main.rs,
+# and list in angzarr.yaml if there is one. --missing adds the functions that a file lacks.
 angzarr scaffold components --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A handler in a crate of its own, of another crate's events: say which crate has them.
 angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package shop.v1=::shop --dir tell tell/v1/board.proto
