@@ -2067,6 +2067,35 @@ fn a_living_child_whose_connection_closed_is_connected_to_again() {
     assert_eq!(seen.losses(), [""; 0], "it was there throughout");
 }
 
+/// child-protocol.md section 8: a server may let no connection grow older than so much, as
+/// [`Listener`](angzarr_coordinator_grpc::Listener) does by default. The child is
+/// connected to again each time, the same process.
+///
+/// Why: it waits for what is open to end, and the host's health watches never do. A host
+/// that waited for the closing would send every call in vain, and end a healthy child.
+#[test]
+fn a_child_that_lets_no_connection_grow_old_is_connected_to_again() {
+    let child = with(player(mode::SERVE), &[(fake_child::AGE_ENV, "100")]);
+    let host = started(vec![child]);
+    let handler = host.handler("player").unwrap();
+    let first = pid_of(&handler);
+    let generations = handler.generations();
+    let sit = command("player", "/examples.blackjack.SitDown");
+    for connection in 2..=4 {
+        let connected = fake_child::eventually(Duration::from_secs(20), || {
+            let _ = handler.handle(&sit, Deadline::NONE).awaited();
+            *generations.borrow() >= connection
+        });
+        assert!(connected, "connection {connection}");
+    }
+    let answered = fake_child::eventually(Duration::from_secs(20), || {
+        let answered = handler.handle(&sit, Deadline::NONE).awaited();
+        answered.is_ok_and(|answered| answered.program_version == first)
+    });
+    assert!(answered, "the same child goes on");
+    host.shutdown_blocking();
+}
+
 /// A child whose health reports NOT_SERVING past its grace is restarted,
 /// its grace from when its watch first said so (C-0765).
 #[test]

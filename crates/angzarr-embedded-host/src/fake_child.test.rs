@@ -140,6 +140,9 @@ pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
 /// Set: its health answers `Check` and refuses `Watch` (UNIMPLEMENTED), as
 /// a health server that serves only what child-protocol.md §2 requires.
 pub(crate) const NO_WATCH_ENV: &str = "ANGZARR_FAKE_NO_WATCH";
+/// Milliseconds: how old a connection to it gets, as with a server that sets a maximum
+/// connection age. It then lets what is open finish and takes nothing new. None when unset.
+pub(crate) const AGE_ENV: &str = "ANGZARR_FAKE_AGE_MS";
 /// A reason: its `Describe` fails FAILED_PRECONDITION under that key, its
 /// metadata `seats=6`.
 pub(crate) const DESCRIBE_FAILS_ENV: &str = "ANGZARR_FAKE_DESCRIBE_FAILS";
@@ -669,9 +672,13 @@ fn close_connections() {
     }
 }
 
-/// `connection`, held to be closed too ([`close_connections`]).
+/// `connection`, held to be closed too ([`close_connections`]) where a test can say so:
+/// held, it would outlive its own server's closing of it.
 fn closable(connection: tokio::net::UnixStream) -> std::io::Result<tokio::net::UnixStream> {
     use std::os::fd::AsFd;
+    if std::env::var_os(CONTROL_ENV).is_none() {
+        return Ok(connection);
+    }
     let held = connection.as_fd().try_clone_to_owned()?;
     CONNECTIONS.lock().unwrap().push(held.into());
     Ok(connection)
@@ -703,7 +710,12 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
                 status: health_status(&started).await,
             })),
         };
-        let server = tonic::transport::Server::builder().add_optional_service(health);
+        let mut server = tonic::transport::Server::builder();
+        if let Ok(age) = std::env::var(AGE_ENV) {
+            let age = std::time::Duration::from_millis(age.parse().unwrap());
+            server = server.max_connection_age(age);
+        }
+        let server = server.add_optional_service(health);
         let server = match kind.as_str() {
             kind::UPCASTER => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
