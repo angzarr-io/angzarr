@@ -106,8 +106,7 @@ pub enum Answered {
 }
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
-/// each event that failed, that one which waited waits no more, and that it is
-/// suspended.
+/// each event that failed, and that it is suspended.
 pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
 
 /// See the module.
@@ -911,8 +910,6 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 if let Some(watch) = self.kernel.watch(self.name()) {
                     watch.letter_kept(attempts.stream, attempts.sequence);
                 }
-                let memory = self.kernel.memory();
-                memory.alerts().forget(self.name(), attempts.stream);
                 attempts.tell(&tried.error, Outcome::DeadLettered { behind: false });
                 if written.suspended {
                     self.kernel.measured_by().suspended(self.name(), true);
@@ -1192,31 +1189,12 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
         }
         // The few quick tries first.
         let alert = failures > self.kernel.retryable().max_retries;
-        if alert {
-            let alerts = self.kernel.memory().alerts();
-            alerts.raised(self.name(), stream.cover(), next);
-        }
         let failed = held(self.name(), (stream, next), error, alert);
         told(&Report::Failed(&failed));
     }
 
-    // @spec BUS-AWAY-002
-    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
-        if !waits {
-            self.deliveries.over(stream.cover());
-        }
-        let (Some(told), stream) = (&self.told, stream.cover()) else {
-            return;
-        };
-        let subscription = self.name();
-        let alerts = self.kernel.memory().alerts();
-        if let Some(sequence) = alerts.released(subscription, stream, (next, waits)) {
-            told(&Report::Released {
-                subscription,
-                stream,
-                sequence,
-            });
-        }
+    fn nothing_waits(&self, stream: &StreamKey) {
+        self.deliveries.over(stream.cover());
     }
 
     /// Its events are told to the copy that saved them, and by no broker: another may have

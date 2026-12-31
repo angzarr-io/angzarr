@@ -205,48 +205,35 @@ async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
     assert!(!measures.iter().any(of_an_event), "{measures:?}");
 }
 
-/// Why (BUS-AWAY-002): whoever was alerted that a stream waits for the broker has to hear that
-/// it waits no more, or he goes on looking for what is over. Once, however often he was alerted,
-/// and not where he never was: an outage of a moment.
-// @spec BUS-AWAY-002
+/// Why (C-2288): an outage of a moment is nobody's to look at, also on a stream that waited
+/// for long before. The tries of the outage before, counted on, would alert at once.
 #[tokio::test(start_paused = true)]
-async fn an_alert_is_taken_back_once_the_broker_has_what_waited() {
+async fn an_outage_of_a_moment_raises_no_alert_though_one_before_it_did() {
     let quick = OnRetryable::default().max_retries as usize;
     let broker = Broker::refusing(quick + 2);
     let world = publishing(&broker, |settings| {
         settings.on_retryable(OnRetryable::default())
     });
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let told = Arc::clone(&heard);
+    let alerts = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&alerts);
     let handlers = (world.telling(Arc::new(move |report: &Report<'_>| {
-        let what = match report {
-            Report::Failed(failed) => match failed.outcome {
-                Outcome::Held { alert: true } => ("alert", failed.sequence.unwrap()),
-                _ => return,
-            },
-            Report::Released {
-                subscription,
-                stream,
-                sequence,
-            } => {
-                assert_eq!((*subscription, *stream), (PUBLISHER, &account()));
-                ("over", *sequence)
-            }
-            _ => panic!("it is never suspended"),
+        let Report::Failed(failed) = report else {
+            panic!("it is never suspended");
         };
-        told.lock().unwrap().push(what);
+        if failed.outcome == (Outcome::Held { alert: true }) {
+            told.lock().unwrap().push(failed.sequence);
+        }
     })))
     .await;
     world.commit(1).await;
     handlers.quiet().await;
-    let once = [("alert", 0), ("alert", 0), ("over", 0)];
-    assert_eq!(*heard.lock().unwrap(), once);
+    assert_eq!(*alerts.lock().unwrap(), [Some(0); 2]);
 
     broker.0.lock().unwrap().refuses = quick;
     world.commit(2).await;
     handlers.quiet().await;
     assert_eq!(broker.sequences_of(&account()), [0, 1]);
-    assert_eq!(*heard.lock().unwrap(), once, "no alert, and no end of one");
+    assert_eq!(alerts.lock().unwrap().len(), 2, "no alert more");
 }
 
 /// Why: other programs miss what waits for the broker, and nothing in this one shows it. The

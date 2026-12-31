@@ -544,7 +544,7 @@ pub(crate) struct Ledger {
     waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     skipped: Mutex<Vec<(Cover, u64)>>,
-    stands: Mutex<Vec<(Cover, u64, bool)>>,
+    nothing_waits: Mutex<Vec<Cover>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
@@ -595,7 +595,7 @@ impl Ledger {
             waited: Mutex::default(),
             held: Mutex::default(),
             skipped: Mutex::default(),
-            stands: Mutex::default(),
+            nothing_waits: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
@@ -706,12 +706,10 @@ impl Ledger {
         of.map(|(_, sequence)| *sequence).collect()
     }
 
-    /// The last that it was told of where it stands on the ledger of `root`, and whether
-    /// an event waits there.
-    pub(crate) fn stands(&self, root: u8) -> Option<(u64, bool)> {
-        let stands = locked(&self.stands);
-        let mut of = stands.iter().filter(|(of, ..)| *of == ledger(root));
-        of.next_back().map(|(_, next, waits)| (*next, *waits))
+    /// How often it was told that nothing waits on the ledger of `root`.
+    pub(crate) fn nothing_waited(&self, root: u8) -> usize {
+        let streams = locked(&self.nothing_waits);
+        streams.iter().filter(|of| **of == ledger(root)).count()
     }
 
     /// This happened to `stream` now.
@@ -966,8 +964,8 @@ impl Handler for Ledger {
         locked(&self.held).push((next, error.key.clone(), failures));
     }
 
-    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
-        locked(&self.stands).push((stream.cover().clone(), next, waits));
+    fn nothing_waits(&self, stream: &StreamKey) {
+        locked(&self.nothing_waits).push(stream.cover().clone());
     }
 
     fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {

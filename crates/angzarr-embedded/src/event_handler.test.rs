@@ -604,6 +604,19 @@ async fn a_caller_is_given_the_projectors_answer() {
     assert_eq!(late.code, Code::DeadlineExceeded);
 }
 
+/// Why: another copy may handle what was left of a delivery, or a delete take it. Kept on, the
+/// delivery would stay in memory, and the next event would join a stream that nobody ends.
+#[tokio::test(start_paused = true)]
+async fn a_stream_on_which_nothing_waits_has_no_delivery_under_way() {
+    let world = World::reacting(&Scripted::default());
+    let handler = EventHandler::all(&world.kernel, &world.store).remove(0);
+    handler.deliveries.of(&account(), (0, 3)).keep(7u8);
+    handler.deliveries.handled(&account(), 1);
+    handler.nothing_waits(&key());
+    let next = handler.deliveries.of(&account(), (1, 3));
+    assert_eq!(next.take::<u8>(), None);
+}
+
 // -------------------------------------------- what the host is told
 
 /// Why (C-1485): the host is told of each failed try, which is logged, and once
