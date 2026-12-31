@@ -785,8 +785,8 @@ fn said(call: Call<'_>, status: &Status) -> CodedError {
 
 /// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the logic of `of`, for `cause`.
 pub fn unavailable(of: Logic<'_>, cause: &str) -> CodedError {
-    let args = [of.arg(), (reason_args::CAUSE, cause)];
-    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+    let cause = (reason_args::CAUSE.to_string(), cause.to_string());
+    let args = of.args().into_iter().chain([cause]);
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }
 

@@ -354,7 +354,7 @@ impl UpcastError {
                     (handler.as_deref()).map_or(Logic::Aggregate(aggregate), Logic::Component);
                 super::route::spec_coded(
                     AngzarrReason::UpcasterUnavailable,
-                    std::iter::once(named(whose)).chain(flat_args(self)),
+                    whose.args().into_iter().chain(flat_args(self)),
                 )
             }
             bug => angzarr_router::error::CodedError::from_diagnostic(
@@ -648,6 +648,7 @@ impl KernelError {
                 ext_err_txt,
             } => {
                 let mut args = vec![
+                    (args::NAME, s.aggregate.as_str().into()),
                     (args::AGGREGATE, s.aggregate.as_str().into()),
                     (args::CAUSE, cause.as_str().into()),
                 ];
@@ -1032,12 +1033,6 @@ pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
     angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
 }
 
-/// `whose` name, under the argument that a reason has for it.
-fn named(whose: Logic<'_>) -> (String, String) {
-    let (arg, name) = whose.arg();
-    (arg.to_string(), name.to_string())
-}
-
 /// `error`, a write to `stream` of what `whose` logic gave, refused with it: a write
 /// larger than the store takes is that logic's bug, INTERNAL
 /// `ANGZARR_REASON_WRITE_TOO_LARGE`, never the store's (decision 14.189).
@@ -1046,10 +1041,11 @@ pub(crate) fn on_write(whose: Logic<'_>, stream: &Cover, error: StoreError) -> K
     if !matches!(error.first(), StoreError::TooLarge { .. }) {
         return KernelError::Store(error);
     }
-    let named = [named(whose), (args::STREAM.to_string(), cover_text(stream))];
+    let stream = (args::STREAM.to_string(), cover_text(stream));
+    let named = whose.args().into_iter().chain([stream]);
     KernelError::Router(super::route::spec_coded(
         AngzarrReason::WriteTooLarge,
-        named.into_iter().chain(flat_args(error.first())),
+        named.chain(flat_args(error.first())),
     ))
 }
 

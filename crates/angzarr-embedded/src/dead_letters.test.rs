@@ -474,9 +474,9 @@ async fn a_put_back_after_the_handlers_stopped_ends_and_blames_no_letter() {
     let mut asked = asked.expect("answered");
     handlers.shutdown(Duration::ZERO).await;
     let ended = asked.next().await.expect("why").expect_err("stopped");
-    let component = ("component".to_string(), PROJECTOR.to_string());
+    let whose = angzarr_proto::unreachable::Logic::Component(PROJECTOR).args();
     let reason = angzarr_proto::v1::AngzarrReason::ComponentStopped;
-    assert_eq!(ended, CodedError::spec(reason, [component]));
+    assert_eq!(ended, CodedError::spec(reason, whose));
     assert!(asked.next().await.is_none(), "it has ended");
     assert_eq!(world.letters(), [letter]);
 }

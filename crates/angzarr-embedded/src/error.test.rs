@@ -66,6 +66,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             AngzarrReason::HandlerUnavailable.as_str_name().to_string(),
             extras(&[
                 ("stream", "shelf/"),
+                ("name", "shelf"),
                 ("aggregate", "shelf"),
                 ("cause", "timeout")
             ]),
@@ -149,7 +150,12 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
             }),
             (
                 AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
-                extras(&[named, ("cause", "x-sidecar-down"), ("cause.port", "50051")]),
+                extras(&[
+                    ("name", named.1),
+                    named,
+                    ("cause", "x-sidecar-down"),
+                    ("cause.port", "50051")
+                ]),
                 Code::Unavailable
             )
         );

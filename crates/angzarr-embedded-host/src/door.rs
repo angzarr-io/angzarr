@@ -40,7 +40,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_embedded::{Observed, SignedDuration, Spawn, StoreError};
 use angzarr_proto::unreachable::Logic;
-use angzarr_proto::v1::AngzarrReason;
+use angzarr_proto::v1::{reason_args, AngzarrReason};
 use tokio::sync::Notify;
 
 /// How many calls of one aggregate are under way at most, until the application
@@ -92,9 +92,15 @@ impl Inside {
     }
 }
 
+/// The arguments of a reason that says so of `whose` call ([`Logic::args`]).
+fn args((arg, name): &Whose) -> [(&'static str, String); 2] {
+    [(reason_args::NAME, name.clone()), (arg, name.clone())]
+}
+
 /// `whose` call was turned away, or cut off, for `reason`.
-fn refusal((arg, name): &Whose, reason: AngzarrReason) -> CodedError {
-    CodedError::spec(reason, [(arg.to_string(), name.clone())])
+fn refusal(whose: &Whose, reason: AngzarrReason) -> CodedError {
+    let named = args(whose).map(|(arg, value)| (arg.to_string(), value));
+    CodedError::spec(reason, named)
 }
 
 impl Door {
@@ -272,9 +278,9 @@ impl Place {
         match self.step() {
             Step::Deciding => true,
             Step::Writing => {
-                let (arg, name) = &self.whose;
+                let named = args(&self.whose).map(|(arg, value)| (arg, CauseArg::Str(value)));
                 let reason = AngzarrReason::ComponentStopped.as_str_name();
-                let cause = Cause::new(reason, [(*arg, CauseArg::Str(name.clone()))]);
+                let cause = Cause::new(reason, named);
                 self.at().unsure = Some(StoreError::transient(cause));
                 true
             }

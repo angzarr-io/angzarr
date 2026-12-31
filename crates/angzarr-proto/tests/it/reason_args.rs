@@ -71,11 +71,19 @@ fn a_keys_args_are_its_options() {
     // runtime answers.
     assert_eq!(
         AngzarrReason::ComponentBusy.args(),
-        &[reason_args::AGGREGATE, reason_args::COMPONENT]
+        &[
+            reason_args::NAME,
+            reason_args::AGGREGATE,
+            reason_args::COMPONENT
+        ]
     );
     assert_eq!(
         AngzarrReason::ComponentStopped.args(),
-        &[reason_args::AGGREGATE, reason_args::COMPONENT]
+        &[
+            reason_args::NAME,
+            reason_args::AGGREGATE,
+            reason_args::COMPONENT
+        ]
     );
     assert_eq!(
         AngzarrReason::DeadlinePassed.args(),

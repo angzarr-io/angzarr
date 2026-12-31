@@ -826,9 +826,13 @@ fn turned_away(refused: CodedError) -> Failure<Infallible> {
 
 /// The store named `name` is not opened, as the application has stopped.
 fn gone(name: &str) -> StoreError {
-    let named = Arg::Str(name.to_string());
+    let named = || Arg::Str(name.to_string());
     let stopped = AngzarrReason::ComponentStopped.as_str_name();
-    StoreError::transient(Cause::new(stopped, [(reason_args::COMPONENT, named)]))
+    let args = [
+        (reason_args::NAME, named()),
+        (reason_args::COMPONENT, named()),
+    ];
+    StoreError::transient(Cause::new(stopped, args))
 }
 
 /// A store that could not be opened, as a call answers it.

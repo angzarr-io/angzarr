@@ -24,6 +24,26 @@ fn a_main_that_returns_the_error_prints_its_english() {
     assert_eq!(told, "the store shop.db could not be opened: why");
 }
 
+/// Why: whoever looks after an application reads who gave no answer, and goes to it.
+/// The sentence has the name whichever of the two it is of.
+#[test]
+fn the_english_of_an_answer_names_the_aggregate_or_the_component_it_is_about() {
+    use angzarr_proto::unreachable::{Logic, NOT_RUNNING};
+    for (whose, name) in [
+        (Logic::Aggregate("inventory"), "inventory"),
+        (Logic::Component("ShippingToOrder"), "ShippingToOrder"),
+    ] {
+        let failed = angzarr_proto_status::call::unavailable(whose, NOT_RUNNING);
+        let store = HostError::Store {
+            store: "shop.db".to_string(),
+            cause: Report::of(&angzarr_embedded::KernelError::Router(failed)),
+        };
+        let why = format!("the business logic of \"{name}\" gave no answer: run it again");
+        let told = format!("the store shop.db could not be opened: {why}");
+        assert_eq!(format!("{store:?}"), told);
+    }
+}
+
 /// `error`'s args, each value as text, a wrapped cause by its code.
 fn texts(error: &HostError) -> Vec<(&str, String)> {
     (error.args().into_iter())

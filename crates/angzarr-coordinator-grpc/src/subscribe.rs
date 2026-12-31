@@ -280,9 +280,8 @@ async fn stopped(stop: Option<watch::Receiver<bool>>, aggregate: &str) -> Ending
     };
     // A server that is gone, its sender with it, has stopped too.
     let _ = stop.wait_for(|stopped| *stopped).await;
-    let (arg, name) = Logic::Aggregate(aggregate).arg();
-    let whose = (arg.to_string(), name.to_string());
-    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [whose]);
+    let whose = Logic::Aggregate(aggregate).args();
+    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, whose);
     Ending::told(&stopped)
 }
 

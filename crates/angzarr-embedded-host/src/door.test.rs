@@ -459,7 +459,8 @@ async fn a_stop_cuts_off_a_write_that_does_not_end() {
     assert_eq!(soon(stop).await.stores, Ok(()));
     match soon(call).await.expect("answered") {
         Err(Failure::Kernel(KernelError::Store(unsure))) => {
-            let named = [("aggregate", Arg::Str("order".to_string()))];
+            let named = [("name", "order"), ("aggregate", "order")];
+            let named = named.map(|(name, value)| (name, Arg::Str(value.to_string())));
             let stopped = StoreError::transient(Cause::new(STOPPED, named));
             assert_eq!(unsure, stopped);
         }

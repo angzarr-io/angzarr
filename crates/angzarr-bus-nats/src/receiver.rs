@@ -322,9 +322,8 @@ impl CommandReceiver {
         let stream = message.subject.rsplit_once('.');
         let stream = stream.and_then(|(stream, _)| subject::stream(&self.prefix, stream));
         let aggregate = stream.unwrap_or_default().aggregate;
-        let (arg, name) = Logic::Aggregate(&aggregate).arg();
-        let whose = (arg.to_string(), name.to_string());
-        let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [whose]);
+        let whose = Logic::Aggregate(&aggregate).args();
+        let stopped = CodedError::spec(AngzarrReason::ComponentStopped, whose);
         self.fail(&message, &to_status(&stopped)).await;
     }
 }

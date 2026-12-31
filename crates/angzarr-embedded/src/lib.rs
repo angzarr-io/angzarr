@@ -419,9 +419,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     ))));
     // As the coordinator of an aggregate elsewhere answers, where `CatchUpError::Away`
     // names an event handler.
-    let elsewhere = (v1::reason_args::AGGREGATE.to_string(), sample_aggregate());
+    let elsewhere = sample_aggregate();
+    let elsewhere = angzarr_proto::unreachable::Logic::Aggregate(&elsewhere).args();
     let stopped =
-        angzarr_router::error::CodedError::spec(v1::AngzarrReason::ComponentStopped, [elsewhere]);
+        angzarr_router::error::CodedError::spec(v1::AngzarrReason::ComponentStopped, elsewhere);
     samples.push(Box::new(KernelError::Router(stopped)));
     samples.push(Box::new(policy::OutputNoBody));
     samples.push(Box::new(policy::CompensationNoFactOf {

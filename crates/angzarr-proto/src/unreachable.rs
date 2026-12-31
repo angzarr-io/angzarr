@@ -52,6 +52,13 @@ impl<'a> Logic<'a> {
             Logic::Component(name) => (reason_args::COMPONENT, name),
         }
     }
+
+    /// The arguments of a reason that may be about either: [`Logic::arg`], and the same
+    /// name as `name`, which every answer has, for the reason's English [proposed].
+    pub fn args(self) -> [(String, String); 2] {
+        let (arg, name) = self.arg();
+        [reason_args::NAME, arg].map(|arg| (arg.to_string(), name.to_string()))
+    }
 }
 
 /// Whether `cause` says that the logic was given nothing.

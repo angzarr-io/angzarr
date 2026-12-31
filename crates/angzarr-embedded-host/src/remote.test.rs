@@ -110,6 +110,7 @@ fn an_unavailable_status_is_retryable() {
     assert_eq!(
         coded.args,
         BTreeMap::from([
+            (args::NAME.to_string(), "player".to_string()),
             (args::COMPONENT.to_string(), "player".to_string()),
             (
                 angzarr_proto::v1::reason_args::CAUSE.to_string(),
@@ -136,6 +137,7 @@ fn a_child_not_running_is_retryable() {
                 .as_str_name()
                 .to_string(),
             args: BTreeMap::from([
+                (args::NAME.to_string(), "player".to_string()),
                 (args::COMPONENT.to_string(), "player".to_string()),
                 (
                     angzarr_proto::v1::reason_args::CAUSE.to_string(),
