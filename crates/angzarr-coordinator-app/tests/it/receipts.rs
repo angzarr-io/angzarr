@@ -248,33 +248,41 @@ async fn a_start_time_for_a_projector_or_an_aggregate_is_refused_in_words() {
 
 /// Why (BUS-FEED-008): the reactor waits for its printer nearly all the time, so receipts
 /// come out sooner only if it has more of them printed at once. No receipt of these is
-/// ever done, so twenty are in print only where it works on twenty streams at once.
-async fn twenty_are_printed_at_once(name: &str, broker: Broker) {
+/// ever done, so twenty are in print only where it works on twenty streams at once. The
+/// printer is told how many calls it will get: each copy keeps to its number, however many
+/// orders wait and however long.
+async fn twenty_are_printed_at_once(name: &str, broker: Broker, copies: &[&'static str]) {
     let mut world = World::open(name, broker).await;
     let printer = Print::taking(u32::MAX);
     world.settings = vec![
         ("ANGZARR_STREAMS_AT_ONCE", "20".to_string()),
         ("ANGZARR_LOGIC_WITHIN", "24h".to_string()),
     ];
-    world.adds(RECEIPTS, RECEIPTS, printer.told()).await;
-    world.callers.receives("lamp", 100_000).await;
-    for n in 1..=30 {
-        world.callers.orders(n, "lamp", n).await;
+    for copy in copies {
+        world.adds(copy, RECEIPTS, printer.told()).await;
     }
-    let busy = async || (printer.in_print().len() == 20).then_some(());
-    until("twenty are in print", busy).await;
+    world.callers.receives("lamp", 100_000).await;
+    let all = copies.len() * 20;
+    // Each copy is brought more than its twenty.
+    for n in 1..=100 {
+        world.callers.orders(n, "lamp", 1).await;
+    }
+    let busy = async || (printer.in_print().len() >= all).then_some(());
+    until("each copy has twenty in print", busy).await;
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(printer.in_print().len(), all, "and no more");
 }
 
 // @spec C-2604
 #[tokio::test(flavor = "multi_thread")]
 async fn twenty_are_printed_at_once_over_nats() {
-    twenty_are_printed_at_once("streams_nats", Broker::nats()).await;
+    twenty_are_printed_at_once("streams_nats", Broker::nats(), &["one-copy", "other-copy"]).await;
 }
 
 // @spec C-2604
 #[tokio::test(flavor = "multi_thread")]
 async fn twenty_are_printed_at_once_over_rabbitmq() {
-    twenty_are_printed_at_once("streams_rabbitmq", Broker::RabbitMq).await;
+    twenty_are_printed_at_once("streams_rabbitmq", Broker::RabbitMq, &[RECEIPTS]).await;
 }
 
 /// Why (BUS-FEED-008): an operator who gives an aggregate a number of streams at once
