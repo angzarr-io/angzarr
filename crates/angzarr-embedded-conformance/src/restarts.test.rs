@@ -2,8 +2,8 @@
 //! (docs/intent/bus/bus-design.md, *How long it waits*): nothing is left for a
 //! person, and with more tries nobody is alerted either.
 //!
-//! Two programs, each an App on a file of its own, over the command bus of a real
-//! nats-server ([`crate::tests::buses`]): the policy of one sends the inventory of
+//! Two programs, each an App on a file of its own, the one reached over gRPC
+//! ([`crate::tests::processes`]): the policy of one sends the inventory of
 //! the other a command for each order's event. The time is the sender's clock,
 //! which the test moves; what happens to the target waits for what the sender
 //! has met, never for time.
@@ -19,11 +19,9 @@ use angzarr_embedded::OnRetryable;
 use crate::tests::application::sends_elsewhere;
 use crate::tests::apps::{records_each, sends};
 use crate::tests::block_on;
-use crate::tests::buses::{Other, To};
-use crate::tests::command_buses::takes_from_a_bus;
 use crate::tests::hosted::{until, until_passing, TEN_SECONDS};
+use crate::tests::other_processes::{answers, reached_elsewhere};
 use crate::tests::policy::Arm;
-use crate::tests::server::NatsServer;
 use crate::tests::world::Coordinator;
 
 const POLICY: &str = "OrderToInventory";
@@ -35,7 +33,7 @@ const ORDERS: usize = 12;
 
 /// The two programs.
 struct Programs {
-    /// The sender's, the target's beside it on the bus.
+    /// The sender's, the target's beside it.
     w: Coordinator,
     inventory: Cover,
     orders: Vec<String>,
@@ -63,7 +61,7 @@ impl Programs {
         hosted.elsewhere_within = Some(NEVER);
         hosted.logic_within = Some(NEVER);
         let inventory = w.cover("inventory", "inv-7");
-        takes_from_a_bus(&mut w, NatsServer::start(), &inventory);
+        reached_elsewhere(&mut w, std::slice::from_ref(&inventory));
         let orders = (0..ORDERS).map(|n| format!("order-{n}")).collect();
         Programs {
             w,
@@ -101,32 +99,28 @@ impl Programs {
     fn target_stops(&mut self, again: Range<usize>) {
         self.record(0..1);
         until("the first command is recorded", || {
-            self.w.other(0).joined.taken().answers().len() == 1
+            answers(&self.w).len() == 1
         });
         let root = self.inventory.root.clone().expect("a root");
         let target = self.w.elsewhere(0).business("inventory");
         let hold = target.hangs_on(vec![root]);
         self.record(1..2);
         hold.blocks(1);
-        let stopped = self.w.other(0).joined.stops();
+        let stopping = self.w.apps.processes[0].stopping(TEN_SECONDS);
         self.record(2..ORDERS);
         until("the sender is refused", || {
             self.waited(Duration::from_millis(100)) > 0
         });
         hold.let_go();
-        let ended = async { tokio::time::timeout(TEN_SECONDS, stopped).await };
-        let ended = self.w.elsewhere(0).hosted().block_outside(ended);
-        ended.expect("it ends").expect("it does not panic");
-        assert_eq!(self.w.other(0).joined.taken().given(), 2);
-        self.w.elsewhere(0).hosted().stops();
+        self.w.apps.processes[0].stops(stopping);
+        let given = self.w.elsewhere(0).business("inventory").delivered();
+        assert_eq!(given.len(), 2);
         self.record(again);
     }
 
     /// The target starts again, on what it kept.
     fn target_starts(&mut self) {
-        let Other { world, joined } = self.w.other(0);
-        joined.taken = None;
-        joined.listens(world, To::Stream(&self.inventory));
+        self.w.apps.processes[0].starts();
     }
 
     /// How many events of the orders the policy is past.

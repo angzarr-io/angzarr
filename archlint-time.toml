@@ -45,10 +45,7 @@
 #   - SQLite: how long a write waits for another process's lock
 #     (`busy_timeout`, the same setting);
 #   - OpenTelemetry's SDK and exporter: how often measures and steps are sent, and how
-#     long one sending may take (angzarr-otel's `Telemetry::begin`);
-#   - async-nats: how long a stop of the command bus's receiver waits for its own
-#     message to come back (a `Request`'s timeout, angzarr-bus-nats's
-#     `Commands::serve`).
+#     long one sending may take (angzarr-otel's `Telemetry::begin`).
 
 [[rule]]
 name = "the-time-is-the-hosts"

@@ -279,19 +279,15 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
- "angzarr-coordinator-base",
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",
- "angzarr-proto-status",
- "angzarr-proto-transport-distributed",
  "async-nats",
  "coded-diagnostic",
  "futures-util",
  "prost",
  "test-dir",
  "tokio",
- "tonic",
  "tracing",
 ]
 
@@ -697,7 +693,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=d89d1e6a70df4b8980349acd4bfed4376907c59d#d89d1e6a70df4b8980349acd4bfed4376907c59d"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=95af517ddb14db18e60e00826af07ddeb1e7227d#95af517ddb14db18e60e00826af07ddeb1e7227d"
 
 [[package]]
 name = "angzarr-proto"

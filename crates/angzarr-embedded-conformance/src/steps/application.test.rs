@@ -1,8 +1,7 @@
 //! application.feature: a target in another process, reached over the
-//! connection or the command bus that the platform supplies (C-2101, C-2102), the same business logic wherever it runs (C-2103)
+//! connection that the platform supplies (C-2101, C-2102), the same business logic wherever it runs (C-2103)
 //! and a component in trouble beside others (C-2104), on an App. The
-//! other processes are Apps beside it ([`crate::tests::processes`],
-//! [`crate::tests::buses`]).
+//! other processes are Apps beside it ([`crate::tests::processes`]).
 
 use std::time::Duration;
 
@@ -17,20 +16,18 @@ use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{of_order, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Business, Delivered, Rule};
-use crate::tests::command_buses::takes_from_a_bus;
 use crate::tests::hosted::{until, until_passing, UnderWay};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
 use crate::tests::processes::{OpenedBy, Process, Reached};
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::refusals::events_of;
-use crate::tests::server::NatsServer;
 use crate::tests::world::{package, Coordinator, Waits};
 use angzarr_embedded_host::angzarr_embedded_host_config::{stamped, HostConfig};
 
 /// A call under way: its stream's name in the scenario, and its answer.
 pub(crate) struct Call {
-    to: &'static str,
-    call: UnderWay,
+    pub(crate) to: &'static str,
+    pub(crate) call: UnderWay,
 }
 
 /// This module's steps, bound.
@@ -142,14 +139,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^another process holds "([\w-]+)" "([\w-]+)", and messages reach it over <command path>, by a way that the platform supplies and that both joined: the "[\w-]+" command bus, neither listening on an address$"#,
-        |w, c| {
-            w.holds_for("command path", "NATS");
-            takes_from_a_bus(w, NatsServer::start(), &w.cover(c.text(0), c.text(1)));
-            done()
-        },
-    ),
     then(
         r#"^"([\w-]+)" "([\w-]+)" records what it decided on that message, once$"#,
         |w, c| {
@@ -167,10 +156,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^neither process opened another connection for it$",
         |w, _| {
-            match &w.apps.bus {
-                Some(bus) => assert_eq!(bus.connected(), [1, 1]),
-                None => w.apps.processes[0].has_one_connection(),
-            }
+            w.apps.processes[0].has_one_connection();
             done()
         },
     ),
@@ -465,15 +451,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let output = sends(c.text(1), c.text(3), (Arm::Command, c.text(2)), "inv-7");
             sends_elsewhere(w, c.text(0), c.text(3), vec![output]);
-            match &*w.row["command path"] {
-                "NATS" => {
-                    takes_from_a_bus(w, NatsServer::start(), &w.cover(c.text(3), "inv-7"));
-                }
-                _ => {
-                    w.holds_for("command path", "gRPC");
-                    held_elsewhere(w, c.text(3), &["inv-7"], OpenedBy::This);
-                }
-            }
+            w.holds_for("command path", "gRPC");
+            held_elsewhere(w, c.text(3), &["inv-7"], OpenedBy::This);
             done()
         },
     ),
