@@ -80,7 +80,8 @@ A message nested more than about 100 deep, which only one of a type that contain
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
 a list whose entries name their parent.
 
-A projector may answer messages to publish, and nobody has to declare what it publishes. They go nowhere today: publishing is *(planned)*
+A projector may answer messages to publish, and nobody has to declare what it publishes. Publishing is *(planned)*: today a projector
+that answers such a message fails on that event, permanently, and the event goes on the DLQ
 ([Handlers, *Reading a projector*](../handlers/handlers-design.md#reading-a-projector)).
 
 An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author

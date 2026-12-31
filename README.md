@@ -7,7 +7,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
 
 - **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
-- **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
+- **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
 - **Planned**: other languages.
 
 Start with the [high-level design](docs/high-level-design.md). [What we give up](docs/what-we-give-up.md) says early whether angzarr fits, and [Prior art](docs/prior-art.md) which known patterns it uses.
@@ -311,12 +311,12 @@ not work with this one.
 
 ## Documentation
 
-- **[Introduction](https://angzarr.io/)** — Problem statement, when Angzarr fits
-- **[Architecture](https://angzarr.io/architecture)** — Core concepts, binaries, data flow
-- **[Getting Started](https://angzarr.io/getting-started)** — Installation, first domain
-- **[Components](https://angzarr.io/components)** — Aggregates, policies, projectors, reactors
 - **[High-level design](docs/high-level-design.md)** — How angzarr works; what is wanted but not built is marked *(planned)*
-- **[What we give up](docs/what-we-give-up.md)** — What the design costs
+- **[What we give up](docs/what-we-give-up.md)** — What the design costs, and so whether angzarr fits
+- **[The `angzarr` command](#the-angzarr-command)** — A first application, generated from its messages
+- **[angzarr-embedded](docs/embedded/README.md)** — An application in one program, and its [settings](docs/embedded/configuration.md)
+- **[Aggregates](docs/intent/aggregates/aggregates-design.md)** and **[handlers](docs/intent/handlers/handlers-design.md)** — What each kind of component is for
+- **[Prior art](docs/prior-art.md)** — The known patterns that it uses, and what is its own
 
 
 ## Licence

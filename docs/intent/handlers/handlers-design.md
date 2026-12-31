@@ -169,9 +169,14 @@ position is saved after its answer, so an event can come twice, but never go mis
 sequence with its rows, in one transaction, and writes only if the sequence saved for the stream is lower than the event's. So an event given twice changes nothing,
 and neither does a slow copy that comes late *(planned)*. The sequence must outlive the rows: were it removed with them at a delete, a slow copy could write one again. A caller who waits for it is told only that it is done.
 
+**Other programs are fed by a projector.** What they are told is a form of projection too: messages made for others, in types of their own
+([integration events](https://learn.microsoft.com/en-us/dotnet/architecture/microservices/multi-container-microservice-net-applications/integration-event-based-microservice-communications)).
+The raw events are internal ([Bus, *Transports*](../bus/bus-design.md#transports)). A projector may write such messages by its author's own code to where the others read: a table, a file or a queue.
+Each then needs an id that is the same at every try: the event's stream and sequence name the event.
+
 **Publishing** *(planned)* is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
-publisher that the platform supplies. **Today what a projector answers for publishing goes nowhere**: no coordinator hands it on, and nothing says so.
-Until this is built, the projector's own code writes such messages to where the others read: a table, a file or a queue.
+publisher that the platform supplies. **Today a projector that answers a message to publish fails on that event, permanently**: the event goes on the DLQ,
+and its stream waits for that projector.
 
 It is best that a projector keeps a model or publishes, not both: a model made anew then never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.

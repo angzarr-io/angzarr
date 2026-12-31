@@ -3,6 +3,12 @@
 # other components find an aggregate by it: agg- and the name of its streams, as agg-order
 # (`aggregate: {aggregate: "order"}` in its declaration, not its component_name).
 #
+# Kubernetes takes no capitals and no `_` in the name of a Service. Where the name of an
+# aggregate's streams has one, as gift_card, call its entry by a name that Kubernetes takes,
+# and say in `coordinator.env` below where it answers, by the variable
+# ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>: the streams' name in capitals, with `_` for `-`.
+#   - {name: ANGZARR_COORDINATOR_ADDRESS_GIFT_CARD, value: "http://agg-gift-card:50051"}
+#
 # components:
 #   agg-order:
 #     image: registry.example/shop-agg-order:1.4.0
