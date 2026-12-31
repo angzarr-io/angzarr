@@ -4,7 +4,7 @@
 //! whose coordinator answers for it, or that cannot be reached.
 //!
 //! Behind a broker (C-2459) three processes run, the handlers' own between the one that
-//! publishes and the target, whose address refuses connections until it is started.
+//! publishes and the target, to which there is no connection until it is started.
 //! Elsewhere each time that a held stream is given again is one step here, so that six hours
 //! are a few of them; the pauses between are the bus's own tests'.
 
@@ -511,7 +511,7 @@ fn apart_from_its_target(w: &mut Coordinator, name: &str, stream: &str) {
     // The clock goes faster than any connection.
     outlasts_its_target(handlers);
     handlers.hosted().retry_on = Some(SOON);
-    let target = Process::away(handlers, &stream, RESERVE);
+    let target = Process::away(handlers, &[stream], RESERVE);
     handlers.apps.processes = vec![target];
     let reached = Reached::over("inventory", &handlers.apps.processes);
     handlers.apps.reached = Some(reached);

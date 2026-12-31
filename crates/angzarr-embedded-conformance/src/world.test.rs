@@ -1032,10 +1032,6 @@ impl Coordinator {
             let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
             reached.register(&mut registry, within);
         }
-        if let Some(bus) = &self.apps.sends_over {
-            let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
-            bus.register(&mut registry, within);
-        }
         if let Some(source) = &self.apps.source {
             source.register(&mut registry);
         }
