@@ -1,0 +1,67 @@
+# Deploying angzarr
+
+The images, the charts and the test cluster are told of in the
+[README of the repository](../README.md#images-chart-and-test-cluster).
+
+## What an operator calls
+
+Each component's coordinator answers an operator on port 50052 of its pod, by gRPC. No Service
+leads there, and nobody is asked who he is: whoever reaches the port may call all of it.
+
+You need `kubectl`, [`grpcurl`](https://github.com/fullstorydev/grpcurl) and angzarr's protos,
+since the coordinator does not say by itself what it serves. The examples are of the component
+`projector-stock-reservations` in the namespace `shop`; put yours in their place.
+
+Once, in a checkout of this repository, the protos that it is built with:
+
+```bash
+git clone https://github.com/angzarr-io/angzarr-project target/angzarr-project
+git -C target/angzarr-project checkout "$(sed -n 's/^angzarr-project = .*rev = "\([^"]*\)".*/\1/p' Cargo.toml)"
+```
+
+In a terminal of its own, which stays open. It ends with the pod: begin it again after a release.
+
+```bash
+kubectl --namespace shop port-forward deployment/projector-stock-reservations 50052
+```
+
+In another, once:
+
+```bash
+call() {
+    grpcurl -plaintext -import-path target/angzarr-project/proto \
+        -proto io/angzarr/transport/distributed/v1/dead_letter_queue.proto \
+        -proto io/angzarr/transport/distributed/v1/readiness_admin.proto \
+        -proto io/angzarr/transport/distributed/v1/suspension_admin.proto \
+        -d "$2" localhost:50052 "io.angzarr.transport.distributed.v1.$1"
+}
+```
+
+**How a component stands.** One that is well has no `conditions`. A suspended one has
+`READINESS_CONDITION_SUSPENDED`, and under `suspensions` since when.
+
+```bash
+call ReadinessAdminService/GetComponentReadiness '{"component": "projector-stock-reservations"}'
+```
+
+**List its dead letters**: each with its `id`, its `handler`, and why it failed. A page has 100 at
+most; is there a `nextPageToken`, ask again with it as `page_token`.
+
+```bash
+call DeadLetterQueueService/ListDeadLetters '{"handler": "projector-stock-reservations"}'
+```
+
+**Put one back**, by its id, once its cause is mended; or all of a component. Each is answered
+`handled`, `failedAgain` with why, or `suspended`: then resume the component first.
+
+```bash
+call DeadLetterQueueService/ReplayDeadLetters '{"id": 111}'
+call DeadLetterQueueService/ReplayDeadLetters '{"handler": "projector-stock-reservations"}'
+```
+
+**Resume a suspended component**, once the cause is mended. The answer is `{}`; one that is not
+suspended is answered `ANGZARR_REASON_SUSPENSION_NOT_FOUND`. Its dead letters stay: put them back after it.
+
+```bash
+call SuspensionAdminService/ResumeSuspension '{"component": "projector-stock-reservations"}'
+```

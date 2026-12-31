@@ -59,12 +59,16 @@ Every component's coordinator follows the stream of shreds. There it is looked a
 | `AngzarrHandlerFallsBehind` | the oldest event that waits for a handler is older than 5 minutes |
 | `AngzarrTargetKeepsFailing` | for 5 minutes a handler has tried and got nothing through to one target, or through its own logic |
 | `AngzarrDeadLetters` | a handler has a dead letter |
-| `AngzarrHandlerSuspended` | a handler is suspended, wholly or for some streams |
+| `AngzarrHandlerSuspended` | a handler is suspended |
 | `AngzarrBrokerDisconnected` | an application has had no connection to its broker for two minutes |
 | `AngzarrLogicCrashes` | the logic of a handler or of an aggregate crashes |
 
 **A crash** is told of by the last of these from the first one on, and for as long as they go on. An event that crashes its handler is tried again and may have no dead letter for long, so nothing else reaches a person who does not read the log. It names the handler, or the aggregate whose command or fact crashed, and never the handler that sent it.
-Two things count as one: logic that panicked and was caught, and a call that had begun and ended with no answer, as when its process ends. Logic that is not there, or answers too late, has not crashed. A command or fact that fails after several tries, one of which crashed, is measured as the crash: the program that ended is only away for the tries after it. The limits: a crash after which a further try of the same command got through is in no measure, and neither is a crash that takes the whole program down, coordinator included; and a connection that breaks under a call looks like a crash.
+Two things count as one: logic that panicked and was caught, and a call that had begun and ended with no answer, as when its process ends. Logic that is not there, or answers too late, has not crashed. What each means for the program is Bus' (*When business code crashes*).
+
+- **Caught**: the program lives on, and Kubernetes sees nothing, so angzarr reports every such try, of a command too that gets through on a later one. `angzarr.message.duration` counts it as `tried`, beside the command's own end, which is there once.
+- **The program ended**: a command or fact that then fails for good is measured as that crash, since the program is only away for the tries after it. One that gets through on a later try is in no measure, for it is the cluster's own monitoring that notices a program that ended: the crash is in the program's log, and Kubernetes counts the container's restart. Alert on that by `k8s.container.restarts` of the [OpenTelemetry](../../prior-art.md#opentelemetry) collector's Kubernetes cluster receiver, or by kube-state-metrics' `kube_pod_container_status_restarts_total`.
+- **The limits**: a crash that takes the whole program down, coordinator included, is in no measure; and a connection that breaks under a call looks like a crash.
 
 Two tries of one event can lie 10 minutes and more apart, so what looks for failed tries looks back 15 minutes, and as long for a success. The cost: `AngzarrLogicCrashes` stays for 15 minutes after the last crash, and `AngzarrTargetKeepsFailing` comes up to 20 minutes after the last success.
 

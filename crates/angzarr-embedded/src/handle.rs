@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use angzarr_bus::event_hub::StreamKey;
 use angzarr_coordinator_base::Written;
-use angzarr_proto::unreachable::Logic;
+use angzarr_proto::unreachable::{Logic, BROKEN_OFF};
 use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
     Sequence, Uuid,
@@ -847,7 +847,8 @@ struct Run<'k> {
     untaken: Vec<(Input, AngzarrReason)>,
     /// A write of it failed, and may have landed.
     unsure: bool,
-    /// The crash of a try before the last, as it is told ([`told_as`]).
+    /// The crash of a try before the last that ended its program, as it is told
+    /// ([`told_as`]).
     crash: Option<String>,
     /// The calls that wait for what the handler makes of the event in hand,
     /// until they are told.
@@ -934,6 +935,8 @@ fn raced(failure: &Failure<Rejected>) -> Option<&StoreError> {
 struct Tries {
     retries: u32,
     races: u32,
+    /// When the run under way began, by [`angzarr_ports::Time::steady`].
+    began: std::time::Duration,
 }
 
 impl Tries {
@@ -1052,6 +1055,7 @@ impl<'k> Run<'k> {
     ) -> Result<Origin, Failure<Rejected>> {
         let mut tries = Tries::default();
         loop {
+            tries.began = self.kernel.time().steady();
             let failure = match self.origin(port, command.clone(), tries.run()).await {
                 Err(failure) => failure,
                 answer => return answer,
@@ -1165,8 +1169,12 @@ impl<'k> Run<'k> {
         if command.is_reaction() || !retried(&failure) || spent {
             return Err(failure);
         }
-        if let Some(crash) = as_crash(&failure) {
-            self.crash = Some(crash);
+        match as_crash(&failure) {
+            // Its program ended, which whoever restarts it counts.
+            Some(crash) if crash == BROKEN_OFF => self.crash = Some(crash),
+            // Its program lives on, and nobody else can tell.
+            Some(crash) => trace_steps::caught(self.kernel, command, &crash, tries.began),
+            None => {}
         }
         self.kernel
             .time()

@@ -239,7 +239,9 @@ An application's chart installs no alerts. With the Prometheus Operator, and app
 send their measures (`OTEL_EXPORTER_OTLP_ENDPOINT` in `coordinator.env`), whoever runs Prometheus
 installs them, with thresholds of their own: `helm install angzarr-alerts deploy/alerts-prometheus`.
 They fall silent with an application or a collector that has ended: Kubernetes' own alerts tell of that.
-What each tells is in `docs/intent/management/management-design.md`.
+What each tells is in `docs/intent/management/management-design.md`. How an operator then lists the
+dead letters, puts one back, sees how a component stands and resumes it:
+[deploy/README.md](deploy/README.md#what-an-operator-calls).
 
 ## The `angzarr` command
 

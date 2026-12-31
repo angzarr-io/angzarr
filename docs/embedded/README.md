@@ -13,6 +13,8 @@ neither: [Settings of an application](configuration.md). It runs on a SQLite fil
 that hands in its own spawner or files starts it by `angzarr_app::run(..)`; one that
 hands in its own store, as angzarr-coordinator-app does one of Postgres, by
 angzarr-embedded-host (`App::builder`), which opens nothing and names no database.
+What a panic in your code does, and how to have it end the program:
+[When your code crashes](configuration.md#when-your-code-crashes).
 Each is an `App` (angzarr-embedded-host). `App` runs the kernel
 (angzarr-embedded), which takes commands and facts, and one task group for each
 event handler, on a hub of angzarr-bus, handed each stream's events by the

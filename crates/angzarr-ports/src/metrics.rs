@@ -79,7 +79,9 @@ pub const REFUSED: &str = "refused";
 /// It is not launched again: a person is needed. Counted beside the loss that led to it.
 pub const GIVEN_UP: &str = "given_up";
 
-/// The histogram of how long commands and facts took: one for each handled.
+/// The histogram of how long commands and facts took: one for each handled, as it ended. And
+/// one, whose outcome is `tried`, for each try whose logic crashed, was caught and is asked
+/// again: it is no message's end, so whoever counts messages leaves it out.
 pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
 /// The histogram of how long handlers took with an event: one for each try and target.
 pub const EVENT_DURATION: &str = "angzarr.event.duration";
@@ -167,7 +169,8 @@ pub trait Metrics: MaybeSend + MaybeSync {
     fn component_lost(&self, component: &str, reason: &str);
 
     /// `aggregate` took `took` with a command or a fact of `message_type`, from being
-    /// taken to being answered, which ended as `ended` says.
+    /// taken to being answered, which ended as `ended` says; or with one try of it, `tried`
+    /// ([`MESSAGE_DURATION`]).
     fn message_took(&self, aggregate: &str, message_type: &str, ended: Outcome<'_>, took: Duration);
 
     /// `handler` took `took` with one try of an event, which ended as `ended` says at
@@ -712,7 +715,8 @@ mod otel {
                 messages: seconds(
                     MESSAGE_DURATION,
                     &SECONDS,
-                    "how long commands and facts took, per aggregate, type and outcome",
+                    "how long commands and facts took, per aggregate, type and outcome; tried is \
+                     no message's end but a crash that was caught, and tried again",
                 ),
                 events: seconds(
                     EVENT_DURATION,

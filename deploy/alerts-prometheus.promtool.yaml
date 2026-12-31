@@ -69,9 +69,9 @@ tests:
                 logic`, which is the component's own program. The events wait and are tried
                 again by themselves, so nothing is lost. Where to look: whether the named
                 component's pods run and are ready, then the log of the coordinator in the pod
-                of this component, where each failed try is a line with its reason. What to do:
-                bring back or mend what is named. The work then goes on by itself, within 10
-                minutes or so.
+                of this component, where each failed try is a line, `an event failed at its
+                handler`, with its reason. What to do: bring back or mend what is named. The
+                work then goes on by itself, within 10 minutes or so.
       - {<<: *stock_is_away, eval_time: 42m}
       - {<<: *stock_is_away, eval_time: 54m}
 
@@ -153,12 +153,13 @@ tests:
               description: &dead >-
                 This component could not handle an event, was tried again in vain, and has put
                 the event aside as a dead letter, which nobody handles now. Later events of the
-                same order, account or the like may wait behind it. Where to look: the log of
-                the coordinator in the component's pod names the event and the reason, and
-                ListDeadLetters on the coordinator's management port, 50052, lists them all.
-                What to do: mend the cause, mostly a mistake in the component's program or in
-                the data, and release it. Then have the events handled again with
-                ReplayDeadLetters. DiscardDeadLetter gives one up for good.
+                same order, account or the like may wait behind it. Where to look:
+                ListDeadLetters lists them, each with its reason, and so does the log of the
+                coordinator in the component's pod. What to do: mend the cause, mostly a mistake
+                in the component's program or in the data, and release it. Then have the events
+                handled again with ReplayDeadLetters. The coordinator serves these calls on port
+                50052; how to make them:
+                https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
       - {eval_time: 3m, alertname: AngzarrDeadLetters, exp_alerts: []}
 
   # Why: a suspended handler is given nothing until somebody resumes it, and nothing else
@@ -177,15 +178,16 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, job: live_shop/reactor-order-receipt, handler: reactor-order-receipt}
             exp_annotations:
-              summary: 'reactor-order-receipt of live_shop is suspended, wholly or for some streams'
+              summary: 'reactor-order-receipt of live_shop is suspended'
               description: &suspended >-
-                This component is given no events, all or those of some streams (one order, one
-                account), and they wait. Either too many of its events failed and angzarr
-                stopped it, or an operator did. It does not start again by itself. Where to
-                look: GetComponentReadiness on the coordinator's management port, 50052, says
-                what is suspended and since when; its log says why. What to do: mend the cause,
-                then call ResumeSuspension on the same port. The events that waited are then
-                handled in order; none is lost.
+                So many of this component's events failed that angzarr gives it no more. They
+                wait, and none is lost, but it does not start again by itself. Where to look:
+                the log of the coordinator in the component's pod says why each event failed,
+                and GetComponentReadiness since when it is suspended. What to do: mend the cause
+                and release it, then call ResumeSuspension, and after it ReplayDeadLetters for
+                the events that failed. The coordinator serves these calls on port 50052; how to
+                make them:
+                https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
       - {eval_time: 3m, alertname: AngzarrHandlerSuspended, exp_alerts: []}
 
   # Why: a connection that is lost and is there again a moment later concerns nobody.
@@ -238,12 +240,12 @@ tests:
               description: &crashes >-
                 The program of this component broke down in the middle of its work, or its
                 process ended: a mistake in the program, or too little memory for it. What it
-                was at is tried again, and will most likely crash again, so that order, account
-                or the like stands still, and callers are told of an error. Where to look: the
-                log of the program's own container in the component's pod, of its last run too
-                (`kubectl logs --previous`), and whether Kubernetes ended it for its memory
-                (`OOMKilled`). What to do: mend the program and release it, or go back to the
-                last release that was well. The alert goes 15 minutes after the last crash.
+                was at is tried again; what crashes it every time stands still, and with it that
+                order, account or the like. Where to look: the log of the program's own
+                container in the component's pod, of its last run too (`kubectl logs
+                --previous`), and whether Kubernetes ended it for its memory (`OOMKilled`). What
+                to do: mend the program and release it, or go back to the last release that was
+                well. The alert goes 15 minutes after the last crash.
       - {<<: *crashes_go_on, eval_time: 27m}
       - eval_time: 39m
         alertname: AngzarrLogicCrashes
@@ -300,6 +302,22 @@ tests:
             exp_annotations:
               summary: 'the logic of stock of live_shop crashes'
               description: *crashes
+
+  # Why (ruling 907): the customer's command got through on the next try, so nobody else
+  # says that the logic has a mistake.
+  - name: a crash that was caught is told of though its command gets through
+    interval: 1m
+    input_series:
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="tried", error_type="ANGZARR_REASON_HANDLER_PANICKED"}
+        values: _ 1 1 1
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="accepted"}
+        values: 5 6 7 8
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AngzarrLogicCrashes
+        exp_alerts:
+          - exp_labels: {severity: critical, job: live_shop/agg-stock, aggregate: stock}
+            exp_annotations: {summary: the logic of stock of live_shop crashes, description: *crashes}
 
   # Why: a program that is not there, or takes too long, or says no, has not crashed.
   - name: what is only unavailable, late or refused is no crash

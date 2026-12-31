@@ -271,6 +271,19 @@ impl<'a> Arriving<'a> {
     }
 }
 
+/// A try of `input` crashed as `why` says, was caught, and is made again: measured beside
+/// the message's own end, which a later try may make a good one.
+// @spec MANAGE-ALERT-001
+pub(crate) fn caught(kernel: &Kernel, input: &Identified, why: &str, began: Duration) {
+    let aggregate = input.aggregate();
+    if kernel.registry().catalog().is_remote(aggregate) {
+        return;
+    }
+    let took = kernel.time().steady().saturating_sub(began);
+    let kind = kind(kernel, input);
+    (kernel.measured_by()).message_took(aggregate, kind, (TRIED, Some(why)), took);
+}
+
 /// `step` ends as `outcome` says, for `why`: a code or a type. One that failed is marked.
 pub(crate) fn ended(step: &Span, outcome: &str, why: Option<&str>) {
     step.record(OUTCOME, outcome);
@@ -281,6 +294,9 @@ pub(crate) fn ended(step: &Span, outcome: &str, why: Option<&str>) {
         step.record(STATUS, "ERROR");
     }
 }
+
+/// Of a try of a command or a fact that crashed, was caught, and is made again.
+const TRIED: &str = "tried";
 
 /// Of an event that its handler is through with.
 const HANDLED: &str = "handled";

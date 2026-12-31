@@ -11,6 +11,15 @@
 #
 # WARNING: they fall silent with whoever measures. Of an application or a collector that has
 # ended they say nothing: that is for Kubernetes' own alerts, of pods that are not ready.
+#
+# A Prometheus without history, a new one for example, reports old crashes for 15 minutes.
+#
+# A crash that ends the program, on a command that then gets through on a later try, raises no
+# alert here. It is in the program's log, and Kubernetes counts the container's restart: have
+# your cluster's monitoring alert on that, by `k8s.container.restarts` of the OpenTelemetry
+# collector's Kubernetes cluster receiver, or kube-state-metrics'
+# `kube_pod_container_status_restarts_total`. A panic that angzarr's library catches ends no
+# program, so Kubernetes knows nothing of it, and `AngzarrLogicCrashes` tells of each.
 
 # Set on the PrometheusRule. An Operator may look only at rules with a certain label, its
 # Prometheus' `ruleSelector`: with the chart kube-prometheus-stack that is

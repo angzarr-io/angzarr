@@ -175,6 +175,45 @@ events, and the application does not start where one is given a number.
 - **With 1, a handler must not wait for itself:** one whose own code sends a command and
   waits until the handler has seen what came of it on another stream stands still.
 
+## When your code crashes
+
+**By default the program lives on.** angzarr catches a panic in your aggregate or handler and
+tries that one command or event again, three times in all unless `retry.max_retries` says
+otherwise. If it panics each time, the command's sender is told
+`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with the cause `ANGZARR_REASON_HANDLER_PANICKED`, and
+an event is put aside as a dead letter. Everything else goes on. Each crash is in the log and in the measures (OpenTelemetry). So a mistake in one
+place costs one command or one event, and you can tell it from a network that failed.
+
+**To have the program end instead**, say so in your application's own Cargo.toml:
+
+```toml
+[profile.release]
+panic = "abort"
+```
+
+It acts in builds of that profile alone, here `cargo build --release`. Cargo ignores it for
+tests: `cargo test` still catches. With it, the first panic ends the program that the code
+runs in:
+
+- **The call that crashed** has no answer, and **every other call under way there** breaks off
+  too. Nothing is half recorded: an event is written whole or not at all.
+- **Who starts it again** is whoever runs it: Kubernetes in a cluster, and angzarr for a
+  component in a child process. For a single program it is what you run it under, such as
+  systemd; without anything, it stays down.
+- **Who reports it** is Kubernetes, and not angzarr: it counts the container's restarts, so
+  alert on those. A child's end is in angzarr's measures, as `angzarr.component.lost`. The
+  panic itself is in the program's own log.
+- **An event that always crashes:** where the coordinator is another process, as in a pod, that
+  one lives on and counts. The event is a dead letter after its three crashes, and until then no
+  other event is handled while the program is away, for longer each time: Kubernetes waits up to
+  5 minutes before a restart.
+  **Warning:** in one program the count is lost with it. The event is given again at
+  every start and crashes it again, without end and without a dead letter, until you release a
+  mended build. Nothing else in that program gets done.
+
+So use it for a component with a program of its own, or where a program that goes on after a
+panic would be worse than one that is down.
+
 ## Every setting
 
 What each one does is explained in the documentation of the crate

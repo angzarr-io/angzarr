@@ -143,7 +143,15 @@ const OTHERS: [&str; 10] = [
 #[cfg(feature = "server")]
 mod shop {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
+    use angzarr_component_serve_app::descriptors;
+    use angzarr_component_serve_app::wire::shop::v1::OrderPlaced;
+    use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
+    use angzarr_embedded::{
+        BoxFuture, CodedError, Deadline, GeneratedDescriptors as _, Registry, pack,
+    };
     use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
 
     use super::*;
@@ -348,6 +356,78 @@ mod shop {
         let whys = collector.sees("the next command's end", one_more(2)).await;
         expected.insert(NOT_RUNNING.to_string(), 1);
         assert_eq!(whys, expected);
+        world.close().await;
+    }
+
+    /// An order's logic that panics once.
+    #[derive(Clone, Default)]
+    struct PanicsOnce(Arc<AtomicBool>);
+
+    impl CommandHandlerService for PanicsOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a cpb::HandleCall,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+            let has = self.0.swap(true, Ordering::Relaxed);
+            Box::pin(async move {
+                assert!(has, "a bug of the order's");
+                let placed = pack(&OrderPlaced::default());
+                let accepted = cpb::Accepted {
+                    events: vec![placed],
+                    state: None,
+                };
+                Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
+                    program_version: "0.0.0".to_string(),
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn record<'a>(
+            &'a self,
+            _: &'a cpb::RecordCall,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+            unreachable!("it is sent commands alone")
+        }
+    }
+
+    /// Why (C-2608, ruling 907): a crash that the library catches ends no program, so
+    /// nobody but the coordinator can report it; and the customer, whose command gets
+    /// through on the next try, says nothing. Whoever counts his command finds it once.
+    // @spec MANAGE-ALERT-001
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_that_was_caught_is_measured_though_the_next_try_gets_through() {
+        let mut world = World::open("caught", Broker::nats()).await;
+        let collector = Collector::grpc(|usual| usual).await;
+        world.settings = sent_to(&collector);
+        let lines = Lines::default();
+        world.restart_coordinator("order", &lines).await;
+        world.stand_in("order", |registry: &mut Registry| {
+            let order = descriptors::DESCRIPTORS.descriptor("order")?;
+            registry.command_handler("order", PanicsOnce::default(), order)?;
+            Ok(())
+        });
+        world.callers.orders(1, "lamp", 1).await;
+        let ends = |got: &[Got]| {
+            let points = got.iter().flat_map(Got::points);
+            let of_order = points.filter(|point| point.measure == "angzarr.message.duration");
+            let ends = of_order.map(|point| {
+                let why = point.attributes.get("error.type").cloned();
+                ((point.attributes["outcome"].clone(), why), point.value)
+            });
+            let ends: BTreeMap<_, _> = ends.collect();
+            (ends.len() == 2).then_some(ends)
+        };
+        let ends = collector.sees("the try and the end", ends).await;
+        let panicked = Some("ANGZARR_REASON_HANDLER_PANICKED".to_string());
+        let expected = [
+            (("accepted".to_string(), None), 1),
+            (("tried".to_string(), panicked), 1),
+        ];
+        assert_eq!(ends, BTreeMap::from(expected));
         world.close().await;
     }
 

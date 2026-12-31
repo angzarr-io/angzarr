@@ -63,8 +63,9 @@ spec:
               logic`, which is the component's own program. The events wait and are tried again by
               themselves, so nothing is lost. Where to look: whether the named component's pods
               run and are ready, then the log of the coordinator in the pod of this component,
-              where each failed try is a line with its reason. What to do: bring back or mend what
-              is named. The work then goes on by itself, within 10 minutes or so.
+              where each failed try is a line, `an event failed at its handler`, with its reason.
+              What to do: bring back or mend what is named. The work then goes on by itself,
+              within 10 minutes or so.
         - alert: AngzarrDeadLetters
           expr: max by (job, handler) (angzarr_dead_letters_entries) > {{ int64 .Values.deadLetters }}
           labels: {severity: critical}
@@ -73,25 +74,27 @@ spec:
             description: >-
               This component could not handle an event, was tried again in vain, and has put the
               event aside as a dead letter, which nobody handles now. Later events of the same
-              order, account or the like may wait behind it. Where to look: the log of the
-              coordinator in the component's pod names the event and the reason, and
-              ListDeadLetters on the coordinator's management port, 50052, lists them all. What to
-              do: mend the cause, mostly a mistake in the component's program or in the data, and
-              release it. Then have the events handled again with ReplayDeadLetters.
-              DiscardDeadLetter gives one up for good.
+              order, account or the like may wait behind it. Where to look: ListDeadLetters lists
+              them, each with its reason, and so does the log of the coordinator in the
+              component's pod. What to do: mend the cause, mostly a mistake in the component's
+              program or in the data, and release it. Then have the events handled again with
+              ReplayDeadLetters. The coordinator serves these calls on port 50052; how to make
+              them:
+              https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
         - alert: AngzarrHandlerSuspended
           expr: max by (job, handler) (angzarr_handler_suspended) == 1
           labels: {severity: critical}
           annotations:
-            summary: '{{`{{ $labels.handler }}`}} of {{`{{ $labels.job | reReplaceAll "/.*" "" }}`}} is suspended, wholly or for some streams'
+            summary: '{{`{{ $labels.handler }}`}} of {{`{{ $labels.job | reReplaceAll "/.*" "" }}`}} is suspended'
             description: >-
-              This component is given no events, all or those of some streams (one order, one
-              account), and they wait. Either too many of its events failed and angzarr stopped
-              it, or an operator did. It does not start again by itself. Where to look:
-              GetComponentReadiness on the coordinator's management port, 50052, says what is
-              suspended and since when; its log says why. What to do: mend the cause, then call
-              ResumeSuspension on the same port. The events that waited are then handled in order;
-              none is lost.
+              So many of this component's events failed that angzarr gives it no more. They wait,
+              and none is lost, but it does not start again by itself. Where to look: the log of
+              the coordinator in the component's pod says why each event failed, and
+              GetComponentReadiness since when it is suspended. What to do: mend the cause and
+              release it, then call ResumeSuspension, and after it ReplayDeadLetters for the
+              events that failed. The coordinator serves these calls on port 50052; how to make
+              them:
+              https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
         - alert: AngzarrBrokerDisconnected
           expr: min by (job, messaging_system_name) (angzarr_bus_connected) == 0
           for: {{ int64 .Values.disconnectedMinutes }}m
@@ -120,9 +123,9 @@ spec:
             description: >-
               The program of this component broke down in the middle of its work, or its process
               ended: a mistake in the program, or too little memory for it. What it was at is
-              tried again, and will most likely crash again, so that order, account or the like
-              stands still, and callers are told of an error. Where to look: the log of the
-              program's own container in the component's pod, of its last run too (`kubectl logs
-              --previous`), and whether Kubernetes ended it for its memory (`OOMKilled`). What to
-              do: mend the program and release it, or go back to the last release that was well.
-              The alert goes 15 minutes after the last crash.
+              tried again; what crashes it every time stands still, and with it that order,
+              account or the like. Where to look: the log of the program's own container in the
+              component's pod, of its last run too (`kubectl logs --previous`), and whether
+              Kubernetes ended it for its memory (`OOMKilled`). What to do: mend the program and
+              release it, or go back to the last release that was well. The alert goes 15 minutes
+              after the last crash.
