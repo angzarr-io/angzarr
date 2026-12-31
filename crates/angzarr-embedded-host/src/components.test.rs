@@ -1078,10 +1078,12 @@ fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
         ],
     );
     let (applied, acted) = std::sync::mpsc::channel();
+    let (judged, checked) = std::sync::mpsc::channel();
     let clock = crate::clock::ManualClock::drawing(0.5);
     let logged = angzarr_embedded::testing::Logged::new();
     let hooks = Hooks {
         applied: Some(applied),
+        judged: Some(judged),
         clock: Some(clock.clone()),
         logged: Some(logged.clone()),
         ..Hooks::default()
@@ -1101,10 +1103,12 @@ fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
     let _ = crate::disk::remove_file(&socket);
     let safely = Duration::from_secs(20);
     let alerts = || logged.of(angzarr_embedded::log::UPCASTER).len();
-    // Each goes on once something waits on the clock again.
+    // Each goes on once its check is judged. One still under way as the sidecar comes and
+    // goes would find it away, and tell of the next outage before that one's first check.
     let checks = |until: &dyn Fn(usize) -> bool| {
         let done = (0..100).any(|passed| {
             clock.advance_ending(interval);
+            checked.recv_timeout(safely).expect("a check is judged");
             until(passed)
         });
         assert!(done, "after {} alerts", alerts());
