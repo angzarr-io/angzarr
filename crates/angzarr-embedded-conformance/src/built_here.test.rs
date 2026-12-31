@@ -10,10 +10,10 @@
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_router::aggregate::{AggregateDispatch, Emit, FactEmit};
-use angzarr_embedded::angzarr_router::rebuild::Rebuilder;
-use angzarr_embedded::angzarr_router::PageContext;
+use angzarr_embedded::angzarr_router::rebuild::{FoldFailure, Rebuilder};
+use angzarr_embedded::angzarr_router::{page_event, PageContext};
 use angzarr_embedded::coded_diagnostic::Report;
-use angzarr_embedded::v1::ComponentDescriptor;
+use angzarr_embedded::v1::{ComponentDescriptor, EventPage};
 use angzarr_embedded::{
     markup, Aggregate, Any, Decoder, NotSnapshotted, Payload, PayloadError, Registry, State,
     Upcaster,
@@ -38,9 +38,21 @@ pub(crate) struct BuiltHere {
     without_notes: bool,
     /// How many events it records for each message beside the one.
     more: usize,
-    /// It fails to apply an ItemAdded, whatever its content.
-    fails_to_apply: bool,
+    /// It fails to apply an event of this type, by its bare name.
+    fails_to_apply: Option<&'static str>,
+    /// It crashes as it applies a [`DISCOUNT`].
+    crashes: bool,
+    /// What it records for a message of a type, by their bare names, where that
+    /// is not what it records by itself.
+    records: Vec<(String, Vec<String>)>,
 }
+
+/// The event that a scenario's order cannot apply.
+pub(crate) const DISCOUNT: &str = "DiscountApplied";
+
+/// The command that adds a note, and the event that it records.
+pub(crate) const ADD_NOTE: &str = "AddNote";
+pub(crate) const NOTE_ADDED: &str = "OrderNoteAdded";
 
 /// Its state.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -124,9 +136,10 @@ impl<const NOTES: bool> Payload for AnyEvent<NOTES> {
     }
 }
 
-struct Order<const NOTES: bool>;
+/// The aggregate, which crashes as it applies a [`DISCOUNT`] where `CRASHES` says so.
+struct Order<const NOTES: bool, const CRASHES: bool>;
 
-impl<const NOTES: bool> Aggregate for Order<NOTES> {
+impl<const NOTES: bool, const CRASHES: bool> Aggregate for Order<NOTES, CRASHES> {
     type State = OrderState;
     type Command = std::convert::Infallible;
     type Fact = std::convert::Infallible;
@@ -136,7 +149,9 @@ impl<const NOTES: bool> Aggregate for Order<NOTES> {
 
     fn apply(state: &mut OrderState, event: &AnyEvent<NOTES>, _: &PageContext<'_>) {
         let AnyEvent(any, text) = event;
-        state.after(any.type_url.rsplit('.').next().unwrap_or_default(), text);
+        let name = bare(any);
+        assert!(!CRASHES || name != DISCOUNT, "no discount can be applied");
+        state.after(name, text);
     }
 }
 
@@ -157,14 +172,29 @@ impl BuiltHere {
         }
     }
 
-    /// It, failing to apply an ItemAdded: a table over the state that it
+    /// It, failing to apply an `event`: a table over the state that it
     /// builds itself, as angzarr's client generates one, since what is built of
     /// typed events has no failure to answer.
-    pub(crate) fn failing_to_apply() -> BuiltHere {
+    pub(crate) fn failing_to_apply(event: &'static str) -> BuiltHere {
         BuiltHere {
-            fails_to_apply: true,
+            fails_to_apply: Some(event),
             ..BuiltHere::default()
         }
+    }
+
+    /// It, crashing as it applies a [`DISCOUNT`].
+    pub(crate) fn crashing() -> BuiltHere {
+        BuiltHere {
+            crashes: true,
+            ..BuiltHere::default()
+        }
+    }
+
+    /// It, recording `events` for each `message`.
+    pub(crate) fn recording(mut self, message: &str, events: &[&str]) -> BuiltHere {
+        let events = events.iter().map(|event| event.to_string()).collect();
+        self.records.push((message.to_string(), events));
+        self
     }
 
     /// The state's type, by its full name.
@@ -187,41 +217,48 @@ impl BuiltHere {
     /// Itself registered in `registry` as `descriptor` declares it: an AddItem
     /// adds an item, and so does a RecordItemDelivery.
     pub(crate) fn register(&self, registry: &mut Registry, descriptor: ComponentDescriptor) {
-        if self.fails_to_apply {
-            let item_added = format!("{}ItemAdded", package("order"));
+        if let Some(event) = self.fails_to_apply {
             let state = Rebuilder::<OrderState>::of_message()
-                .apply(&item_added, |_, _| Err("no item can be added".into()));
-            let table = self.decides(AggregateDispatch::new("order", "order", state));
+                .with_fold(move |state, pages, _| applies_but(event, state, pages));
+            let table = AggregateDispatch::new("order", "order", state)
+                .with_program_version(&descriptor.program_version);
+            let table = self.decides(table);
             let registered = registry.described_handler("order", table, descriptor);
             registered.expect("the order aggregate registers");
             return;
         }
-        match self.without_notes {
-            true => self.registers::<false>(registry, descriptor),
-            false => self.registers::<true>(registry, descriptor),
+        match (self.without_notes, self.crashes) {
+            (true, _) => self.registers::<false, false>(registry, descriptor),
+            (false, false) => self.registers::<true, false>(registry, descriptor),
+            (false, true) => self.registers::<true, true>(registry, descriptor),
         }
     }
 
-    fn registers<const NOTES: bool>(
+    fn registers<const NOTES: bool, const CRASHES: bool>(
         &self,
         registry: &mut Registry,
         descriptor: ComponentDescriptor,
     ) {
         let none = Upcaster::new("none", "order");
         registry
-            .register::<Order<NOTES>>(descriptor, none, |table| self.decides(table))
+            .register::<Order<NOTES, CRASHES>>(descriptor, none, |table| self.decides(table))
             .expect("the order aggregate registers");
     }
 
     /// `table` with what the aggregate answers its messages.
     fn decides(&self, table: AggregateDispatch<OrderState>) -> AggregateDispatch<OrderState> {
         let named = |bare: &str| format!("{}{bare}", package("order"));
-        let answers = |bare: &str| {
-            let event = Any {
-                type_url: format!("/{}", named(bare)),
-                value: Default::default(),
-            };
-            let (events, decided) = (vec![event; 1 + self.more], Arc::clone(&self.decided));
+        let answers = |message: &str, bare: &str| {
+            let recorded = self.records.iter().find(|(of, _)| of == message);
+            let recorded = recorded.map(|(_, events)| events.clone());
+            let events: Vec<Any> = (recorded.unwrap_or_else(|| vec![bare.into(); 1 + self.more]))
+                .iter()
+                .map(|event| Any {
+                    type_url: format!("/{}", named(event)),
+                    value: Default::default(),
+                })
+                .collect();
+            let decided = Arc::clone(&self.decided);
             move |message: &Any, state: &OrderState| {
                 locked(&decided).push(Decided {
                     message: message.clone(),
@@ -230,8 +267,10 @@ impl BuiltHere {
                 events.clone()
             }
         };
-        let (created, added) = (answers("OrderCreated"), answers("ItemAdded"));
-        let delivered = answers("ItemDelivery");
+        let created = answers("CreateOrder", "OrderCreated");
+        let added = answers("AddItem", "ItemAdded");
+        let delivered = answers("RecordItemDelivery", "ItemDelivery");
+        let noted = answers(ADD_NOTE, NOTE_ADDED);
         table
             .on_command(&named("CreateOrder"), move |command, state, _| {
                 Ok(Emit::of(created(command, state)))
@@ -239,8 +278,37 @@ impl BuiltHere {
             .on_command(&named("AddItem"), move |command, state, _| {
                 Ok(Emit::of(added(command, state)))
             })
+            .on_command(&named(ADD_NOTE), move |command, state, _| {
+                Ok(Emit::of(noted(command, state)))
+            })
             .on_fact(&named("RecordItemDelivery"), move |fact, state, _| {
                 Ok(FactEmit::of(delivered(fact, state)))
             })
     }
+}
+
+/// The bare name of `event`'s type.
+fn bare(event: &Any) -> &str {
+    event.type_url.rsplit('.').next().unwrap_or_default()
+}
+
+/// `state` after the events of `pages`, of which the first of the type `failing`
+/// fails.
+fn applies_but(
+    failing: &str,
+    state: &mut OrderState,
+    pages: &[EventPage],
+) -> Result<(), FoldFailure> {
+    for (index, event) in pages.iter().map(page_event).enumerate() {
+        let Some(event) = event else { continue };
+        if bare(event) == failing {
+            return Err(FoldFailure {
+                page_index: Some(index),
+                cause: None,
+            });
+        }
+        let text = String::decode(&event.value[..]).expect("a text");
+        state.after(bare(event), &text);
+    }
+    Ok(())
 }

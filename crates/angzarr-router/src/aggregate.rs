@@ -423,6 +423,7 @@ impl<S> AggregateDispatch<S> {
     /// will stamp), before the next step runs on it. Answers every step's
     /// events, in order, or the refusal of the step that refused, beside
     /// the state with every accepted event folded in.
+    // @spec AGG-STATE-003
     fn decide(
         &self,
         thunk: &HandlerFn<S>,

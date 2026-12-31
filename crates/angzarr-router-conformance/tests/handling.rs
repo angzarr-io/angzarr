@@ -499,14 +499,20 @@ async fn fold_fails_persisted(w: &mut HandlingWorld, sequence: u64) {
     condition(w, outcome);
 }
 
-#[when(regex = r"^the state fold fails on an event the command emitted at sequence (\d+)$")]
-async fn fold_fails_emitted(w: &mut HandlingWorld, sequence: u64) {
+#[when(
+    regex = r"^the state fold (fails|crashes) on an event the (command|fact) emitted at sequence (\d+)$"
+)]
+async fn fold_stops_emitted(w: &mut HandlingWorld, stops: String, kind: String, sequence: u64) {
     let history = items(sequence);
-    let outcome = order_outcome(
-        w,
-        Input::Command(conf::order_command("AddItem", conf::ROTTEN_ITEM, &history)),
-    )
-    .await;
+    let item = match stops.as_str() {
+        "fails" => conf::ROTTEN_ITEM,
+        _ => conf::EXPLOSIVE_ITEM,
+    };
+    let input = match kind.as_str() {
+        "command" => Input::Command(conf::order_command("AddItem", item, &history)),
+        _ => Input::Fact(conf::order_fact("RecordItemDelivery", item, &history)),
+    };
+    let outcome = order_outcome(w, input).await;
     condition(w, outcome);
 }
 

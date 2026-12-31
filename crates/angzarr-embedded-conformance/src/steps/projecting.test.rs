@@ -10,6 +10,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, Cover, ProjectorDescriptor};
+use prost::Message as _;
 
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
@@ -151,10 +152,10 @@ impl Projecting {
             }
         }
         // A payload whose bytes are not its type's, as its router answers
-        // one: a scenario's events otherwise carry none.
+        // one: a scenario's events otherwise carry none, or a text.
         let mut events =
             (book.pages.iter()).filter_map(angzarr_embedded::angzarr_router::page_event);
-        let bad = events.find(|any| !any.value.is_empty())?;
+        let bad = events.find(|any| String::decode(&any.value[..]).is_err())?;
         let full = bad.type_url.rsplit('/').next().unwrap_or_default();
         let text = "the bytes are not the type's";
         Some(CodedError::undecodable(
