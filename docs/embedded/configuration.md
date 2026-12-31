@@ -184,8 +184,8 @@ application itself would open your database. Give a child what it needs in its `
 ## Streams at once
 
 A policy, a projector and a reactor handle one event of each of so many streams at the same
-time, `streams_at_once`: 8 unless you say otherwise. An aggregate and an upcaster handle no
-events, and the application does not start where one is given a number.
+time, `streams_at_once`: 8 unless you say otherwise, and any whole number from 1 to 65535.
+An aggregate and an upcaster handle no events, and the application does not start where one is given a number.
 
 - **What it costs:** each takes about 1.8 KB of memory from the start on, whether or not
   there is work for it.
@@ -208,7 +208,7 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 | `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
 | `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `reactor`, `upcaster` |
 | `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |
-| `component.<name>.streams_at_once` | `ANGZARR_COMPONENT_<NAME>_STREAMS_AT_ONCE` | a whole number from 1 to 65535; 8 if not said; [a policy, a projector or a reactor](#streams-at-once) alone |
+| `component.<name>.streams_at_once` | `ANGZARR_COMPONENT_<NAME>_STREAMS_AT_ONCE` | a whole number |
 | `component.<name>.launch` | `ANGZARR_COMPONENT_<NAME>_LAUNCH` | a list |
 | `component.<name>.entry` | `ANGZARR_COMPONENT_<NAME>_ENTRY` | a list |
 | `component.<name>.dir` | `ANGZARR_COMPONENT_<NAME>_DIR` | text |
