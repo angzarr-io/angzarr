@@ -152,7 +152,7 @@ given it, and a handler that was stuck on it goes on. The write that blanks it a
 
 It is the glass that is broken in an emergency, and never a way of working. A release whose logic copes with the event, or an upcaster, comes
 first. Since it changes what recorded history counts for, a company's compliance or audit may need controls beside it that angzarr does not
-have, and the documentation says so.
+have, and the documentation will say so.
 
 An operator names the stream and the sequence, by the admin API. angzarr runs none of the author's code for it, so an event that ends the
 program each time it is read can be blanked too. Where all is one program, which such an event ends before anybody can call, the same act is a

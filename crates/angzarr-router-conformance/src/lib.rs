@@ -509,21 +509,32 @@ fn sorted_items(state: &orders::v1::OrderState) -> Vec<String> {
     items
 }
 
-/// The item whose ItemAdded the order aggregate's fold refuses to fold
+/// The item whose events the order aggregate's fold refuses to fold
 /// (C-0670's failing folds).
 pub const ROTTEN_ITEM: &str = "rotten";
 
-/// The order state's rebuilder: ItemAdded bumps an item (and fails on
-/// [`ROTTEN_ITEM`]), ItemDelivered records a delivery.
+/// The item on whose event the order aggregate's fold crashes (C-2603).
+pub const EXPLOSIVE_ITEM: &str = "explosive";
+
+/// Whether the fold takes an event of `item`: it fails on [`ROTTEN_ITEM`], and
+/// crashes on [`EXPLOSIVE_ITEM`].
+fn foldable(item: &str) -> Result<(), String> {
+    assert_ne!(item, EXPLOSIVE_ITEM, "the fold crashes");
+    match item {
+        ROTTEN_ITEM => Err(format!("cannot fold the {ROTTEN_ITEM} item")),
+        _ => Ok(()),
+    }
+}
+
+/// The order state's rebuilder: ItemAdded bumps an item, ItemDelivered records a
+/// delivery, each of an item that is [`foldable`].
 pub fn order_rebuilder() -> Rebuilder<orders::v1::OrderState> {
     Rebuilder::of_message()
         .apply(
             "orders.v1.ItemAdded",
             |state: &mut orders::v1::OrderState, event| {
                 let item = orders::v1::ItemAdded::decode(event.value.clone())?.item;
-                if item == ROTTEN_ITEM {
-                    return Err(format!("cannot fold the {ROTTEN_ITEM} item").into());
-                }
+                foldable(&item)?;
                 *state.items.entry(item).or_default() += 1;
                 Ok(())
             },
@@ -532,6 +543,7 @@ pub fn order_rebuilder() -> Rebuilder<orders::v1::OrderState> {
             "orders.v1.ItemDelivered",
             |state: &mut orders::v1::OrderState, event| {
                 let item = orders::v1::ItemDelivered::decode(event.value.clone())?.item;
+                foldable(&item)?;
                 state.delivered.push(item);
                 Ok(())
             },

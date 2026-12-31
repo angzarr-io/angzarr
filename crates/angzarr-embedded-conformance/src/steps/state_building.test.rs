@@ -7,12 +7,13 @@ use cucumber::codegen::Regex;
 use prost::Message as _;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::built_here::{saying, BuiltHere, OrderState, DISCOUNT};
+use crate::tests::built_here::{saying, BuiltHere, OrderState, ADD_NOTE, DISCOUNT, NOTE_ADDED};
+use crate::tests::handler_failure::handed_to;
 use crate::tests::messages::{message, sends};
 use crate::tests::policies::{arm_of, reaction, reacts, Header};
 use crate::tests::policy::{Reaction, Root};
 use crate::tests::policy_facts::the_events_letter;
-use crate::tests::projecting::{inline_named, run_inline};
+use crate::tests::projecting::run_inline;
 use crate::tests::versions::holds_a_damaged_event;
 use crate::tests::world::Coordinator;
 
@@ -121,10 +122,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     // C-2600 to C-2602
-    given(r#"^the projector "(\w+)" follows "order"$"#, |w, c| {
-        run_inline(w, c.text(0), "order");
-        done()
-    }),
+    given(
+        r#"^the projector "(\w+)" follows "order", and has handled both$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.business("order").declare_emits(ADD_NOTE, &[NOTE_ADDED]);
+                run_inline(w, c.text(0), "order");
+                let order = w.order();
+                w.hears_of(std::slice::from_ref(&order)).await;
+                handled(w, c.text(0), &["OrderCreated", "ItemAdded"]);
+            })
+        },
+    ),
     given(
         r"^business logic answers an? (\w+) (command|fact) with an? (?:(ItemAdded) and a )?DiscountApplied, and (fails|crashes) when it applies the DiscountApplied$",
         |w, c| {
@@ -165,12 +174,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    then(r#"^no event waits for "(\w+)"$"#, |w, c| {
+        assert_eq!(w.waiting_for(c.text(0)), []);
+        done()
+    }),
     then(
-        r#"^no event waits for "(\w+)", and it is handed none$"#,
+        r#"^its OrderNoteAdded event is the next that "(\w+)" is handed, and the only one$"#,
         |w, c| {
-            assert_eq!(w.waiting_for(c.text(0)), []);
-            let projector = inline_named(w, c.text(0)).expect("the projector");
-            assert_eq!(projector.handed.lock().unwrap().len(), 0);
+            // Beside the two that it had handled before.
+            handled(w, c.text(0), &["OrderCreated", "ItemAdded", NOTE_ADDED]);
             done()
         },
     ),
@@ -227,6 +239,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
 ];
+
+/// The projector `name` was handed these events of the order, each once and in
+/// this order, and no other, and is past them.
+#[track_caller]
+fn handled(w: &Coordinator, name: &str, events: &[&str]) {
+    let handed = handed_to(w, name).into_iter();
+    let handed: Vec<String> = handed.map(|(_, event)| event).collect();
+    assert_eq!(handed, events);
+    assert_eq!(w.position(name, &w.order()), events.len() as u64);
+}
 
 /// The scenario speaks of `order`, whose aggregate is `built`.
 fn builds(w: &mut Coordinator, built: BuiltHere, order: &str) {

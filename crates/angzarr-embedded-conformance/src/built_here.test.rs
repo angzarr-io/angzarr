@@ -50,6 +50,10 @@ pub(crate) struct BuiltHere {
 /// The event that a scenario's order cannot apply.
 pub(crate) const DISCOUNT: &str = "DiscountApplied";
 
+/// The command that adds a note, and the event that it records.
+pub(crate) const ADD_NOTE: &str = "AddNote";
+pub(crate) const NOTE_ADDED: &str = "OrderNoteAdded";
+
 /// Its state.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub(crate) struct OrderState {
@@ -266,12 +270,16 @@ impl BuiltHere {
         let created = answers("CreateOrder", "OrderCreated");
         let added = answers("AddItem", "ItemAdded");
         let delivered = answers("RecordItemDelivery", "ItemDelivery");
+        let noted = answers(ADD_NOTE, NOTE_ADDED);
         table
             .on_command(&named("CreateOrder"), move |command, state, _| {
                 Ok(Emit::of(created(command, state)))
             })
             .on_command(&named("AddItem"), move |command, state, _| {
                 Ok(Emit::of(added(command, state)))
+            })
+            .on_command(&named(ADD_NOTE), move |command, state, _| {
+                Ok(Emit::of(noted(command, state)))
             })
             .on_fact(&named("RecordItemDelivery"), move |fact, state, _| {
                 Ok(FactEmit::of(delivered(fact, state)))
