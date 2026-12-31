@@ -96,8 +96,8 @@ that nothing was done yet, and both would act. So a copy first records its **sta
 event's sequence and the time. The write holds only if the position still stands before the event and no other start is open. This is the intent of
 [intent and reconciliation](../../prior-art.md#write-ahead-intent), and the verdict the reconciliation. Only then is the verdict asked for, and
 after it the act done. The position's own write closes the start.
-- **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, or, without one, leaves the stream for a pause. That counts as no try.
-- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy comes to the event, asks for the verdict as always. Each copy counts only the tries it made itself, so several copies may make more in all than are set `[proposed]`.
+- **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, or, without one, leaves the stream for a pause. That is no try.
+- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy comes to the event, asks for the verdict as always. Each copy counts only the crashes that it saw itself, so with several copies there may be more in all than are set `[proposed]`.
 - **An act that gave no answer**, because its call was given up at the limit or broke off, keeps its start until that is too old, for this copy too. It may
   still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
 - **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again

@@ -126,9 +126,9 @@ use.
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
 can give that policy a start time (Bus), before the day the policy is added by more than the longest deadline.
 
-**Dead letters of transients** wait for an operator, if the scheduler or a target failed on a message at each
-of the few tries: an order that nobody pays has no next event of its own, since the alarm was to cause it. So whoever uses alarms has the platform put them back by age, where the setting policies run and where
-Delivery runs. While the scheduler or a target is only away, the event waits and goes on by itself.
+**While the scheduler or a target fails in a way that may pass**, or is away, the event waits and goes on by itself, however long that takes *(planned)* (Bus). That matters here, since an order that nobody pays has no next event of its own: the alarm was to cause it.
+**A dead letter waits for an operator**: after a permanent failure, or too many crashes, nothing else has the alarm set or its target told, and it comes late by as long as nobody acts. So whoever uses alarms watches the DLQ, where the setting policies run and where
+Delivery runs.
 
 **The list's storage.** The list has tables of its own, in whatever database the platform hands in, SQLite or Postgres: the event store's file or database, or another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
@@ -161,8 +161,7 @@ messages it sends, and not to which aggregates, and no coordinator knows what `A
 scheduler. The policy's event waits, as for any aggregate that is away, and each failed try is an alert that names the aggregate `scheduler`.
 The chart says at its installation if there is no `agg-scheduler`.
 
-**The scheduler's pod does not yet** put its dead letters back by age, as no coordinator does, nor delete its streams when it
-is asked.
+**The scheduler's pod does not yet** delete its streams when it is asked.
 
 An alarm does not start a program that is closed.
 
@@ -182,7 +181,7 @@ An alarm does not start a program that is closed.
 | A firing is known by the event that set the alarm | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 
 ## Relies on
-- **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *The outbox*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
+- **Bus**: *When it fails*, *The DLQ*, *Stops and crashes*, *The outbox*, *What the handler is given*; BUS-STUCK-002, -009, BUS-RUN-005,
   BUS-ORDER-003.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *Ended and deleted streams*, AGG-OVER-001.
 - **Handlers**: *Reading a projector*, for storage of its own; *A new name*.
