@@ -928,6 +928,11 @@ impl Coordinator {
         stored!(self, store => store.position(key))
     }
 
+    /// Every stream with an event that is still to be passed on to `handler`.
+    pub(crate) fn waiting_for(&self, handler: &str) -> Vec<(Cover, u64)> {
+        stored!(self, store => store.open_streams(handler, None, usize::MAX))
+    }
+
     /// Every stream of `aggregate` the store holds.
     pub(crate) fn store_covers(&self, aggregate: &str) -> Vec<Cover> {
         stored!(self, store => store.covers(aggregate))

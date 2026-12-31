@@ -1,13 +1,18 @@
 //! The state that business logic decides on: what the order aggregate that
 //! builds its state here ([`BuiltHere`]) is given with a message.
 
-use angzarr_embedded::v1::{event_page, EventMeta, EventPage, Sequence, Snapshot};
+use angzarr_embedded::v1::{event_page, Cover, EventMeta, EventPage, Sequence, Snapshot};
 use angzarr_embedded::Any;
 use cucumber::codegen::Regex;
 use prost::Message as _;
 
-use crate::tests::bind::{done, given, then, Binding, Captures as _};
-use crate::tests::built_here::{saying, BuiltHere, OrderState};
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::built_here::{saying, BuiltHere, OrderState, DISCOUNT};
+use crate::tests::messages::{message, sends};
+use crate::tests::policies::{arm_of, reaction, reacts, Header};
+use crate::tests::policy::{Reaction, Root};
+use crate::tests::policy_facts::the_events_letter;
+use crate::tests::projecting::{inline_named, run_inline};
 use crate::tests::versions::holds_a_damaged_event;
 use crate::tests::world::Coordinator;
 
@@ -47,7 +52,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^order "([\w-]+)" holds an ItemAdded event that decodes, but that business logic fails to apply$"#,
         |w, c| {
-            builds(w, BuiltHere::failing_to_apply(), c.text(0));
+            builds(w, BuiltHere::failing_to_apply("ItemAdded"), c.text(0));
             history(w, r#"OrderCreated, ItemAdded "apple""#);
             done()
         },
@@ -115,6 +120,112 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2600 to C-2602
+    given(r#"^the projector "(\w+)" follows "order"$"#, |w, c| {
+        run_inline(w, c.text(0), "order");
+        done()
+    }),
+    given(
+        r"^business logic answers an? (\w+) (command|fact) with an? (?:(ItemAdded) and a )?DiscountApplied, and (fails|crashes) when it applies the DiscountApplied$",
+        |w, c| {
+            let events = match c.text(2) {
+                "" => vec![DISCOUNT],
+                first => vec![first, DISCOUNT],
+            };
+            let built = match c.text(3) {
+                "fails" => BuiltHere::failing_to_apply(DISCOUNT),
+                _ => BuiltHere::crashing(),
+            };
+            w.built_here = Some(built.recording(c.text(0), &events));
+            let order = w.business("order");
+            if c.text(1) == "fact" {
+                order.declare_fact(c.text(0));
+            }
+            // Declared, so that nothing but its state can keep it out.
+            order.declare_emits(c.text(0), &events);
+            done()
+        },
+    ),
+    given(
+        r#"^a client's AddItem command to order "([\w-]+)" has failed on that$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(0));
+                let command = message(w, "a client's AddItem command", &order, None);
+                sends(w, command).await;
+                assert!(w.answer().status().is_some(), "{:?}", w.answer());
+            })
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds (OrderCreated and ItemAdded "\w+"), and nothing more$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(0));
+            assert_eq!(w.pages(&order), listed(w, &order, c.text(1)));
+            done()
+        },
+    ),
+    then(
+        r#"^no event waits for "(\w+)", and it is handed none$"#,
+        |w, c| {
+            assert_eq!(w.waiting_for(c.text(0)), []);
+            let projector = inline_named(w, c.text(0)).expect("the projector");
+            assert_eq!(projector.handed.lock().unwrap().len(), 0);
+            done()
+        },
+    ),
+    then(
+        r"^it is decided on the state of an order (with the items .+)$",
+        |w, c| {
+            let order = w.built_here.as_ref().expect("the order aggregate");
+            let last = order.decided().pop().expect("a decision");
+            let state = OrderState {
+                events: 2,
+                ..state_of(c.text(0))
+            };
+            assert_eq!(last.state, state);
+            done()
+        },
+    ),
+    given(
+        r#"^the policy "(\w+)" of aggregate "shipping", set to three tries, answers (\w+) with an? (\w+) (command|fact) for order "([\w-]+)"$"#,
+        |w, c| {
+            w.retry.max_retries = 2;
+            let header = Header {
+                name: c.arg(0),
+                input: "shipping".to_string(),
+                output: "order".to_string(),
+            };
+            let order = Root::Named(c.arg(4));
+            let answer = Reaction {
+                arm: arm_of(c.text(3)),
+                ..reaction(c.text(1), "order", c.text(2), order)
+            };
+            reacts(w, &header, answer);
+            done()
+        },
+    ),
+    when(r#"^shipping "([\w-]+)" records (\w+)$"#, |w, c| {
+        Box::pin(async move {
+            let shipping = w.cover("shipping", c.text(0));
+            w.record(&shipping, c.text(1), None).await;
+        })
+    }),
+    then(
+        r#"^the message was decided (once|three times), and one dead letter of "(\w+)" holds the (\w+) event, with (\w+)$"#,
+        |w, c| {
+            let times = if c.text(0) == "once" { 1 } else { 3 };
+            let order = w.built_here.as_ref().expect("the order aggregate");
+            assert_eq!(order.decided_on(), vec![2; times]);
+            the_events_letter(w, c.text(2), c.text(3));
+            assert_eq!(w.letters()[0].handler, c.text(1));
+            done()
+        },
+    ),
+    then(r"^an alert is raised once$", |w, _| {
+        assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
+        done()
+    }),
 ];
 
 /// The scenario speaks of `order`, whose aggregate is `built`.
@@ -127,9 +238,15 @@ fn builds(w: &mut Coordinator, built: BuiltHere, order: &str) {
 /// The events that `words` lists, recorded on the order, each saying what is
 /// quoted after it.
 fn history(w: &mut Coordinator, words: &str) {
-    let listed = Regex::new(r#"([A-Z]\w+)(?: (?:to )?"(\w+)")?"#).expect("a pattern");
     let cover = w.order();
-    let pages: Vec<EventPage> = (0..)
+    let pages = listed(w, &cover, words);
+    w.append_pages(&cover, &pages);
+}
+
+/// The events that `words` lists, as [`history`] records them on `cover`.
+fn listed(w: &mut Coordinator, cover: &Cover, words: &str) -> Vec<EventPage> {
+    let listed = Regex::new(r#"([A-Z]\w+)(?: (?:to )?"(\w+)")?"#).expect("a pattern");
+    (0..)
         .zip(listed.captures_iter(words))
         .map(|(at, event)| EventPage {
             sequence: Some(Sequence::at(at)),
@@ -143,8 +260,7 @@ fn history(w: &mut Coordinator, words: &str) {
             }),
             serialization: None,
         })
-        .collect();
-    w.append_pages(&cover, &pages);
+        .collect()
 }
 
 /// The state of an order that `words` describe, but for how many events it was

@@ -122,7 +122,7 @@ a limit that the platform sets; then its sender is told to try later.
 it need not know old ones.
 
 **New events are worked into the state before they are saved**, those of a command and of a fact alike. If the logic fails or crashes on
-one, nothing is recorded and the sender is told, with a reason of its own. So a transition that the aggregate cannot take never gets into
+one, nothing is recorded and the sender is told: of a failure with a reason of its own, of a crash as of any other crash (AGG-STATE-003). So a transition that the aggregate cannot take never gets into
 its history, where it would fail again at every loading. It costs little: the state is there already, and only the new events are added.
 It holds for the release that decides; a later one may still fail on an event that this one took. No handler is asked. Every save
 would wait for all who listen, and that load would cripple the system. Besides, a projector's or a reactor's work would be done by the asking, and a policy
