@@ -527,13 +527,8 @@ fn target(w: &mut Coordinator) -> &mut Process {
     &mut w.apart().world.apps.processes[0]
 }
 
-/// Neither the handlers' process nor the broker has a dead letter. NATS keeps none: what
-/// it no longer brings is lost, which the scenario's end would show.
+/// The handlers' process has no dead letter. What a broker no longer brings is lost, which
+/// the scenario's end would show.
 fn no_dead_letter(w: &mut Coordinator) {
     assert_eq!(w.apart().world.letters(), []);
-    if let Some(rabbit) = w.apps.rabbit.take() {
-        let name = last_policy(w).name;
-        assert_eq!(rabbit.dead_letters(w, &name), []);
-        w.apps.rabbit = Some(rabbit);
-    }
 }

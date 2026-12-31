@@ -327,20 +327,12 @@ impl Cluster {
         }
     }
 
-    /// No handler has given an event up, nor has the broker.
+    /// No handler has given an event up.
     async fn no_dead_letter(&self) {
         assert_eq!(dead_letters(self.policy, POLICY).await, 0);
         assert_eq!(dead_letters(self.projector, PROJECTOR).await, 0);
         assert_eq!(dead_letters(self.reactor, REACTOR).await, 0);
         assert_eq!(dead_letters(self.ingester, INGESTER).await, 0);
-        if self.broker == "rabbitmq" {
-            let list = "exec rabbitmq-0 -- rabbitmqctl --quiet list_queues name messages";
-            let list: Vec<&str> = list.split(' ').collect();
-            let queues = kubectl("default", &list);
-            let mut dead = queues.lines().filter(|line| line.contains("dead-letters"));
-            let is_empty = |line: &str| line.split_whitespace().next_back() == Some("0");
-            assert!(dead.all(is_empty), "{queues}");
-        }
     }
 }
 

@@ -17,8 +17,7 @@ const EDITION: &str = "angzarr-edition";
 const ROOT: &str = "angzarr-root";
 const SEQUENCE: &str = "angzarr-sequence";
 
-/// The message is on the disk before it is confirmed, and survives a restart in the
-/// dead letter queue too.
+/// The message is on the disk before it is confirmed.
 const PERSISTENT: u8 = 2;
 
 /// Beside the message of `page`, an event of `stream`, which stands at `place` in a

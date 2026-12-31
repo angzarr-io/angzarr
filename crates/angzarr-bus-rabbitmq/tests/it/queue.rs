@@ -1,11 +1,11 @@
-//! What a handler's queue is on the server: who takes from it, what it takes in, where a
-//! message goes that is brought too often, and what is too large for it.
+//! What a handler's queue is on the server: who takes from it, what it takes in, that it
+//! gives nothing up, and what is too large for it.
 
 use std::time::{Duration, Instant};
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Feeds as _, Notice};
 use angzarr_bus::{Publish as _, PublishFailure as _, PublishFault, Scope};
-use angzarr_bus_rabbitmq::lapin::options::{BasicGetOptions, QueueDeclareOptions};
+use angzarr_bus_rabbitmq::lapin::options::QueueDeclareOptions;
 use angzarr_bus_rabbitmq::lapin::types::{AMQPValue, FieldTable};
 use angzarr_bus_rabbitmq::{RabbitError, RabbitFeed, RabbitTransport, Settings, Ticket};
 use angzarr_proto::time::SignedDuration;
@@ -139,63 +139,22 @@ async fn an_older_copy_that_opens_its_feed_takes_nothing_from_a_newer_one() {
     assert_eq!((stream, event), (till, page(0)));
 }
 
-/// Why (rulings 393, 457): the server has a limit of its own of how often a message may be
-/// brought to copies that end without an answer, 20 by default. Past it the message is on the
-/// handler's dead letter queue, whole and naming its event, and not dropped.
+/// Why (ruling 899): the server gives up what it brought to 20 copies that ended without an
+/// answer, unless its queue says otherwise. All that such a copy held counts there, so events
+/// that nothing is wrong with would be gone from the queue.
 #[tokio::test]
-async fn a_message_whose_every_copy_ends_is_on_the_dead_letter_queue_past_the_servers_limit() {
+async fn a_message_whose_every_copy_ends_is_brought_on() {
     let (server, transport) = made().await;
     let sent = transport.publish(&ledger(1), &[page(0)]).await;
     sent.expect("published");
-    let connection = server.connection_by(port()).await;
-    let operator = connection.create_channel().await.expect("a channel");
-    let dead = format!("{}.{HANDLER}.dead-letters", server.exchange);
     let scope = Scope::aggregate(LEDGER);
-    // The first time it is brought is none too many.
-    for _ in 0..=20 {
+    // The first time it is brought is none too many, and one more finds it past the limit.
+    for _ in 0..=21 {
         let feed = opened(&server, &scope).await;
         let unanswered = feed.taken().await;
         assert_eq!(unanswered.1, page(0));
         drop((feed, unanswered));
     }
-    let dead_letter = async {
-        loop {
-            let got = operator.basic_get(dead.as_str().into(), BasicGetOptions { no_ack: true });
-            if let Some(letter) = got.await.expect("the queue is there") {
-                return letter;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let letter = tokio::time::timeout(HANGS, dead_letter).await;
-    let letter = letter.expect("it is there").delivery;
-    let headers = letter.properties.headers().as_ref().expect("headers");
-    assert!(headers.contains_key("angzarr-sequence"), "{headers:?}");
-    assert!(!letter.data.is_empty());
-}
-
-/// Why: a message leaves the handler's queue only once the dead letter queue has it
-/// (`at-least-once`). One that is away for that moment, here removed by an operator, costs no
-/// message: it stays where it was.
-#[tokio::test]
-async fn a_message_brought_too_often_stays_where_no_dead_letter_queue_takes_it() {
-    let (server, transport) = made().await;
-    let sent = transport.publish(&ledger(1), &[page(0)]).await;
-    sent.expect("published");
-    let queue = format!("{}.{HANDLER}", server.exchange);
-    let scope = Scope::aggregate(LEDGER);
-    for ends in 0..=20 {
-        let feed = opened(&server, &scope).await;
-        let unanswered = feed.taken().await;
-        if ends == 20 {
-            rabbitmqctl(&["delete_queue", &format!("{queue}.dead-letters")]).await;
-        }
-        drop((feed, unanswered));
-    }
-    // There is one, and it is neither ready nor with a copy.
-    let kept = async { while counts(&queue).await != ["1", "0", "0"] {} };
-    let kept = tokio::time::timeout(HANGS, kept).await;
-    kept.expect("it is kept until it is a dead letter");
 }
 
 /// Why: an operator limits a queue's length by a policy, and it is past it. A publish is

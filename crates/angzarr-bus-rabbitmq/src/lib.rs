@@ -12,7 +12,6 @@
 //!   its aggregate's name, so that name has at most 255 bytes.
 //! - One [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) for each handler,
 //!   `<exchange>.<consumer>`, bound to the aggregates that it reads and shared by its copies.
-//! - Its dead letter queue, `<exchange>.<consumer>.dead-letters`.
 //!
 //! A message is the event page's protobuf (`io.angzarr.v1.EventPage`). Other programs may read
 //! it, so its headers, each a text, stay as they are:
@@ -21,7 +20,7 @@
 //! |---|---|---|
 //! | `angzarr-aggregate`, `angzarr-root` (hex), `angzarr-sequence` | which event it is, so that a copy whose body is damaged still says so | always |
 //! | `angzarr-format` ([`format::HEADER`](angzarr_bus::format::HEADER)) | the format of the event's business content, as the page's `serialization` names it: `protobuf` or another name ([`angzarr_bus::format`]) | always; a message without it is protobuf |
-//! | `traceparent`, `tracestate` (W3C Trace Context) | the trace ([`angzarr_ports::trace`]), at each delivery and in the dead letter queue too | where whoever recorded the event stands in one |
+//! | `traceparent`, `tracestate` (W3C Trace Context) | the trace ([`angzarr_ports::trace`]), at each delivery | where whoever recorded the event stands in one |
 //!
 //! A message whose `angzarr-format` says something else than its page cannot be read. An event
 //! that is announced names the format that its content has in the store. A deleted stream's last
@@ -78,31 +77,29 @@
 //!   failed if its machine is gone.
 //! - **A queue keeps everything until it is handled**, however long its handler is away. The
 //!   queue of a handler that is no more grows until it is removed.
-//! - **The dead letter queue has what was brought too often to copies that then ended**
-//!   without an answer: the server's
-//!   [limit](https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling), 20 unless
-//!   a policy says otherwise. All that a crashing copy held counts, up to its prefetch, so
-//!   events stand there that nothing is wrong with. They are moved back with the server's
-//!   tools. A message is [there before it leaves the
-//!   queue](https://www.rabbitmq.com/docs/quorum-queues#activating-at-least-once-dead-lettering).
-//!   **An event that the handler fails on is not there**: it was answered, and goes on coming
-//!   back. It is among angzarr's own dead letters, with the reason.
+//! - **The server gives nothing up.** Its [limit](https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling)
+//!   of how often it brings a message to copies that then end, 20 unless told otherwise, is
+//!   off: all that a crashing copy held counts there, so it would take events that nothing is
+//!   wrong with. An event that a handler fails on for good is among angzarr's own dead
+//!   letters, with the reason. The cost: one that ends the coordinator itself is brought for
+//!   as long as it does, and shows as a program that keeps restarting.
 //! - **Waiting messages** (behind a failed event, or of a suspended stream) are counted in
 //!   the queue's length, not among those given out. **Once due they come before those that
 //!   are new.** So a queue has a limit: with more waiting than its copies can take and give
 //!   back within one delay, nothing else is reached. One copy took 5,600 a second in a test
-//!   build beside its server, which makes about 400,000 at the default delay. With 20,000
+//!   build beside its server, which makes about three million at the default delay. With 20,000
 //!   waiting an event of another stream was handled within 4 seconds; at a delay of one
 //!   second it was not in 90.
 //!
 //! # What the operator sets
 //!
-//! By [policy](https://www.rabbitmq.com/docs/policies), as `^angzarr\.`: `delivery-limit`,
-//! and `expires` for queues that nobody reads. A length limit makes the server refuse
+//! By [policy](https://www.rabbitmq.com/docs/policies), as `^angzarr\.`: `expires` for queues
+//! that nobody reads. A length limit makes the server refuse
 //! publishes ([`RabbitError::Full`]), and one full queue refuses them for the handlers
 //! of the same aggregate too; what waits counts as well. `delayed-retry-min` makes the
-//! delay shorter than the host's, never longer. A message's TTL would move events
-//! that only wait to the dead letter queue.
+//! delay shorter than the host's, never longer. A `delivery-limit` there wins over the queue's
+//! own and, as a message's TTL does, drops events that only wait: such a one is read from the
+//! event store at its stream's next event.
 //!
 //! # An event that the server does not take
 //!
@@ -244,8 +241,8 @@ pub struct Settings {
     /// How long the server may take to confirm a message. 30 seconds by default.
     pub answer_within: SignedDuration,
     /// How long a message waits that is asked for again, whatever the hub asked for: the
-    /// longest that it asks, which is [`Parts::retry`]'s longest, its jitter included. 72
-    /// seconds by default, as that has it. The queue is made with it, and one that is
+    /// longest that it asks, which is [`Parts::retry`]'s longest. 10
+    /// minutes by default, as an application's has it. The queue is made with it, and one that is
     /// there with another is refused.
     ///
     /// Shorter, a message comes before its stream is due and is given back once more;
@@ -262,7 +259,7 @@ impl Default for Settings {
             prefetch: Prefetch::default(),
             max_message: 16 * 1024 * 1024,
             answer_within: SignedDuration::from_secs(30),
-            again_after: SignedDuration::from_secs(72),
+            again_after: SignedDuration::from_mins(10),
         }
     }
 }
@@ -432,12 +429,9 @@ impl RabbitTransport {
         self.holds_back().await?;
         self.ensure_exchange().await?;
         let queue = self.queue(consumer);
-        let dead = dead_letters(&queue);
         let channel = self.channel(&queue).await?;
         let durable = QueueDeclareOptions::durable();
-        let made = channel.queue_declare(short(&dead)?, durable, quorum(&[]));
-        made.await.map_err(unmade(&dead))?;
-        let made = channel.queue_declare(short(&queue)?, durable, self.kept(&queue));
+        let made = channel.queue_declare(short(&queue)?, durable, self.kept());
         made.await.map_err(unmade(&queue))?;
         for aggregate in scope.aggregates() {
             let (exchange, none) = (short(&self.settings.exchange)?, FieldTable::default());
@@ -448,15 +442,12 @@ impl RabbitTransport {
         Ok(())
     }
 
-    /// The properties of a handler's `queue`.
-    fn kept(&self, queue: &str) -> FieldTable {
+    /// The properties of a handler's queue.
+    fn kept(&self) -> FieldTable {
         let after = milliseconds(self.settings.again_after);
         quorum(&[
-            ("x-dead-letter-exchange", text("")),
-            ("x-dead-letter-routing-key", text(&dead_letters(queue))),
-            // It is on the one before it is gone from the other, which asks for the
-            // next.
-            ("x-dead-letter-strategy", text("at-least-once")),
+            // None: past one it would drop what a copy held that ended.
+            ("x-delivery-limit", AMQPValue::LongInt(-1)),
             ("x-overflow", text("reject-publish")),
             // What is given back waits, and not what a copy had that ended.
             ("x-delayed-retry-type", text("returned")),
@@ -540,11 +531,6 @@ impl RabbitTransport {
 fn is_refused(error: &lapin::Error) -> bool {
     let refused = AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED);
     matches!(error.kind(), ErrorKind::ProtocolError(error) if *error.kind() == refused)
-}
-
-/// The dead letter queue of `queue`.
-fn dead_letters(queue: &str) -> String {
-    format!("{queue}.dead-letters")
 }
 
 impl Publish for RabbitTransport {

@@ -108,12 +108,6 @@ impl Rabbit {
         self.kept(w, WITNESS)
     }
 
-    /// Every dead letter that the server itself keeps for the handler `name`.
-    pub(crate) fn dead_letters(&self, w: &mut Coordinator, name: &str) -> Vec<EventPage> {
-        let kept = self.kept(w, &format!("{name}.dead-letters"));
-        kept.into_iter().map(|(page, _)| page).collect()
-    }
-
     /// Every message of the exchange's `queue`, taken from it.
     fn kept(&self, w: &mut Coordinator, queue: &str) -> Vec<Message> {
         let queue = format!("{}.{queue}", self.settings.exchange);
