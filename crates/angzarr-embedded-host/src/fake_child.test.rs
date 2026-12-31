@@ -43,6 +43,12 @@
 //!   and the first time only, `...Flaky` UNAVAILABLE (`VIEW_DB_DOWN`) and
 //!   `...Stale` ABORTED (`VIEW_STALE`).
 //!
+//! - `reactor`: a `ReactorService` of `ANGZARR_FAKE_INPUT`'s events, declared
+//!   idempotent where `ANGZARR_FAKE_IDEMPOTENT` is set, its verdict SKIP on a
+//!   `...Done` event, unset on an `...Unsure` one, DELIVER beside an output on a
+//!   `...Both` one and DELIVER on any other; it logs `verdict <type>` and
+//!   `act <type> <key>`, and has no act for a refusal.
+//!
 //! A policy or projector appends a line to `ANGZARR_FAKE_LOG` for each call:
 //! `handle <type>` per event, `refused <typed refusal type URL>`.
 //!
@@ -100,6 +106,7 @@ use angzarr_proto_component::v1::policy_service_server::{PolicyService, PolicySe
 use angzarr_proto_component::v1::projector_service_server::{
     ProjectorService, ProjectorServiceServer,
 };
+use angzarr_proto_component::v1::reactor_service_server::{ReactorService, ReactorServiceServer};
 use angzarr_proto_component::v1::upcaster_service_server::{
     UpcasterService, UpcasterServiceServer,
 };
@@ -122,6 +129,8 @@ pub(crate) const NAME_ENV: &str = "ANGZARR_FAKE_NAME";
 pub(crate) const KIND_ENV: &str = "ANGZARR_FAKE_KIND";
 /// A policy's or projector's input aggregate.
 pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
+/// Set: a reactor declares itself idempotent.
+pub(crate) const IDEMPOTENT_ENV: &str = "ANGZARR_FAKE_IDEMPOTENT";
 /// The file a policy or projector logs its calls to.
 pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
 /// A file the fake writes its environment's names to, one a line, as it
@@ -179,6 +188,7 @@ pub(crate) mod health {
 pub(crate) mod kind {
     pub(crate) const POLICY: &str = "policy";
     pub(crate) const PROJECTOR: &str = "projector";
+    pub(crate) const REACTOR: &str = "reactor";
     pub(crate) const UPCASTER: &str = "upcaster";
     pub(crate) const INGESTER: &str = "ingester";
 }
@@ -694,6 +704,9 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
             kind::PROJECTOR => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(ProjectorServiceServer::new(fake)),
+            kind::REACTOR => server
+                .add_service(ComponentServiceServer::new(fake.clone()))
+                .add_service(ReactorServiceServer::new(fake)),
             _ => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(CommandHandlerServiceServer::new(fake)),
@@ -898,6 +911,11 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
+            }),
+            kind::REACTOR => Kind::Reactor(pb::ReactorDescriptor {
+                input_aggregates: vec![env(INPUT_ENV)],
+                idempotent: std::env::var_os(IDEMPOTENT_ENV).is_some(),
+                ..pb::ReactorDescriptor::default()
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 aggregate: aggregate.clone(),
@@ -1138,6 +1156,62 @@ impl ProjectorService for Fake {
         request: Request<Streaming<cpb::ProjectRequest>>,
     ) -> Result<Response<Self::ProjectStream>, Status> {
         Ok(each(request.into_inner(), projected))
+    }
+}
+
+/// The type of the one event of `trigger`, which a reactor's trigger always is.
+fn trigger_type(trigger: &cpb::ReactorTrigger) -> String {
+    let book = trigger.trigger.as_ref().expect("a trigger");
+    let [page] = &book.pages[..] else {
+        panic!("one event: {book:?}");
+    };
+    let event = angzarr_router::page_event(page).expect("an event");
+    event.type_url.clone()
+}
+
+#[tonic::async_trait]
+impl ReactorService for Fake {
+    async fn verdict(
+        &self,
+        request: Request<Streaming<cpb::VerdictRequest>>,
+    ) -> Result<Response<cpb::VerdictResponse>, Status> {
+        use cpb::ReactorVerdict::{Deliver, Skip, Unspecified};
+        let request = one(request.into_inner()).await?;
+        let Some(cpb::verdict_request::Cause::Trigger(trigger)) = request.cause else {
+            return Err(Status::unimplemented("no act for a refusal"));
+        };
+        let type_url = trigger_type(&trigger);
+        log(&format!("verdict {type_url}"));
+        let (verdict, outputs) = match type_url.rsplit('.').next() {
+            Some("Done") => (Skip, vec![cpb::Output::default()]),
+            Some("Unsure") => (Unspecified, Vec::new()),
+            Some("Both") => (Deliver, vec![cpb::Output::default()]),
+            _ => (Deliver, Vec::new()),
+        };
+        Ok(Response::new(cpb::VerdictResponse {
+            verdict: verdict.into(),
+            outputs,
+        }))
+    }
+
+    async fn react(
+        &self,
+        request: Request<Streaming<cpb::ReactorTrigger>>,
+    ) -> Result<Response<cpb::ReactorResponse>, Status> {
+        let trigger = one(request.into_inner()).await?;
+        let type_url = trigger_type(&trigger);
+        log(&format!("act {type_url} {:?}", trigger.key));
+        if type_url.ends_with("Break") {
+            return Err(broke());
+        }
+        Ok(Response::new(cpb::ReactorResponse::default()))
+    }
+
+    async fn handle_refusal(
+        &self,
+        _: Request<Streaming<cpb::ReactorRefusal>>,
+    ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
+        Err(Status::unimplemented("no act for a refusal"))
     }
 }
 

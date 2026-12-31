@@ -263,6 +263,8 @@ angzarr scaffold python -I protos --dir till/cart --component agg-cart shop/v1/c
 # That child, launched as the application launches it and taken through the child
 # protocol.
 angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
+# A policy, a projector or a reactor is handed an event; the last two do their work for real.
+angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
 An application's parts are a library (`lib.rs`), so that a second program and a test in

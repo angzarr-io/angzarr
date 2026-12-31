@@ -184,7 +184,8 @@ pub(crate) struct Probe {
     /// The command an aggregate is handed, by its type URL.
     #[arg(long, value_name = "TYPE_URL", conflicts_with = "event")]
     pub(crate) command: Option<String>,
-    /// The event a policy or a projector is handed, by its type URL.
+    /// The event a policy, a projector or a reactor is handed, by its type URL. A
+    /// projector writes and a reactor acts for real.
     #[arg(long, value_name = "TYPE_URL")]
     pub(crate) event: Option<String>,
     /// The aggregate that the command or event is of [default: the one that the

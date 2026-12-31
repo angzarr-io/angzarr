@@ -25,7 +25,7 @@ kept-lacks-fix = add these lines: in Cargo.toml each below its table's heading, 
 profiles-left-out = { $path } has no build profiles, as Cargo reads those of a workspace at its root alone; for the fast dev and test builds of an application by itself, put into the workspace's Cargo.toml: [profile.dev] with debug = 0 and strip = true, and [profile.dev.package."*"] with opt-level = 2
 probe-not-listed = { $config } launches no component "{ $component }"
 probe-no-input = component "{ $component }" is handed an input by the probe: name one
-probe-no-input-fix = name the message by its type URL: --command for an aggregate, --event for a policy or a projector
+probe-no-input-fix = name the message by its type URL: --command for an aggregate, --event for a policy, a projector or a reactor
 payload-unreadable = the payload { $path } could not be read: { $ext_err_txt }
 probe-failed = component "{ $component }" failed the probe at its { $step } step
 runtime = the program's async runtime did not start: { $ext_err_txt }
