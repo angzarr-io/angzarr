@@ -120,8 +120,8 @@ pub struct PythonApp {
     /// `angzarr-<aggregate>`.
     pub aggregate: String,
     pub protos: ProtoInput,
-    /// The build version the component reports as its rules_version.
-    pub rules_version: String,
+    /// The build version the component reports as its program_version.
+    pub program_version: String,
 }
 
 impl PythonApp {
@@ -348,8 +348,8 @@ impl<'a> Project<'a> {
             file(
                 format!("{gen_dir}/_version.py"),
                 format!(
-                    "{GENERATED}\"\"\"The build version {served} reports as its rules_version.\"\"\"\n\n__version__ = {:?}\n",
-                    app.rules_version
+                    "{GENERATED}\"\"\"The build version {served} reports as its program_version.\"\"\"\n\n__version__ = {:?}\n",
+                    app.program_version
                 ),
                 Owner::Generated,
             ),

@@ -321,7 +321,7 @@ impl Registry {
     /// Register `D`, an aggregate written by hand on the untyped traits (the
     /// escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
     /// as `descriptor`, its generated descriptor (found by its proto
-    /// component name), declares it: its rules version (stamped on every
+    /// component name), declares it: its program version (stamped on every
     /// event), its commands' and facts' `emits` and `refuses`: `D` declares
     /// nothing of itself (ruling R9). Its upcaster reads its old events (and, discouraged,
     /// commands), and `handlers` registers its handlers on the router's
@@ -365,7 +365,7 @@ impl Registry {
                     .to_string(),
             });
         }
-        let rules_version = descriptor.rules_version.clone();
+        let program_version = descriptor.program_version.clone();
         let current = (D::Event::type_urls().into_iter())
             .chain(D::Command::type_urls())
             .chain(D::Fact::type_urls())
@@ -375,7 +375,7 @@ impl Registry {
         let registered = descriptor.clone();
         self.catalog.list_aggregate(descriptor, current, upcaster)?;
         self.descriptors.push(registered);
-        let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
+        let table = route::table::<D>(Arc::clone(&fresh), &program_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &angzarr_proto::Any| restored(probe(), any).map(drop);
         let handler = Handler {
@@ -395,7 +395,7 @@ impl Registry {
     /// generated `ComponentDescriptor` (decision 14.42: angzarr-build's
     /// `descriptors::DESCRIPTORS`, or the one a child answers `Describe`
     /// with). The kernel knows only what the descriptor says: its state's
-    /// descriptor and its rules version, which its events are stamped
+    /// descriptor and its program version, which its events are stamped
     /// with. Refused as [`validate_descriptor`](super::validate_descriptor)
     /// refuses it, for a descriptor of another aggregate than `aggregate`,
     /// and for a command it takes that an ingester registered here sends
@@ -518,7 +518,7 @@ impl Registry {
     /// The factory is called once per stream and reads nothing that
     /// changes.
     ///
-    /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
+    /// Its program version, commands' and facts' `emits`, `refuses`, conflict
     /// modes, and its events' commuting are the descriptor's
     /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
     /// ([`Routed`](super::markup::Routed)); nothing of it is upcast until
@@ -747,7 +747,7 @@ impl Registry {
 
     /// Whether a load of `stream` may start from its `snapshot`
     /// (docs/design/snapshots.md section 3): the catalog's rules (its
-    /// state type and rules version, [`Catalog::snapshot_usable`]), and,
+    /// state type and program version, [`Catalog::snapshot_usable`]), and,
     /// for a typed aggregate, its state restores it ([`State::restore`]), so
     /// a snapshot its state does not restore (a state that takes no
     /// snapshots restores none) is logged ([`log::snapshot_unread`]) and not

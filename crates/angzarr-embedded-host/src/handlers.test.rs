@@ -86,7 +86,7 @@ impl crate::described::Named for View {
 fn view_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: VIEW.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["table".to_string(), "player".to_string()],
         })),

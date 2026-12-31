@@ -51,7 +51,7 @@ fn spec_keys_spot_checked_against_the_spec() {
     assert_eq!(status(AngzarrReason::SyncNoHandlers), Code::InvalidArgument);
     // A readiness key never travels as a status: INTERNAL, the bug of
     // answering it.
-    assert_eq!(status(AngzarrReason::MissingRulesVersion), Code::Internal);
+    assert_eq!(status(AngzarrReason::MissingProgramVersion), Code::Internal);
     // The zero value is never answered either.
     assert_eq!(status(AngzarrReason::Unspecified), Code::Internal);
 }

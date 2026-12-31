@@ -67,14 +67,14 @@ pub enum KernelError {
         attempts: u32,
         cap: u32,
     },
-    /// The handler of `stream`'s aggregate answered reporting rules version
+    /// The handler of `stream`'s aggregate answered reporting program version
     /// `reported`, not `registered`, the version its aggregate is registered
-    /// at (`HandleResponse.rules_version`, C-0558): a handler bug, refused
+    /// at (`HandleResponse.program_version`, C-0558): a handler bug, refused
     /// with nothing persisted.
-    /// angzarr's INTERNAL, `ANGZARR_REASON_RULES_VERSION_MISMATCH`
+    /// angzarr's INTERNAL, `ANGZARR_REASON_PROGRAM_VERSION_MISMATCH`
     /// (decision 14.56), its `component` the stream's aggregate, with
     /// `registered` and `reported`.
-    RulesVersionMismatch {
+    ProgramVersionMismatch {
         stream: Box<Cover>,
         registered: String,
         reported: String,
@@ -341,7 +341,7 @@ impl KernelError {
     /// coordinator's answers. A variant whose code is a spec key (decision
     /// 14.60) goes out as itself, under the status its key's option declares
     /// (decision 14.65): a command given up at the race re-run cap ABORTED, a
-    /// response of another rules version or state type INTERNAL; a handler that could not be reached
+    /// response of another program version or state type INTERNAL; a handler that could not be reached
     /// UNAVAILABLE (decision 14.49). A store's error is answered as every
     /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
     /// table), and an upcaster sidecar that could not be reached is
@@ -384,7 +384,7 @@ impl KernelError {
         use CodedAs::{Own, Spec, Wrapped};
         match self {
             KernelError::RetryCapExhausted { .. } => Spec(K::RetryCapExhausted),
-            KernelError::RulesVersionMismatch { .. } => Spec(K::RulesVersionMismatch),
+            KernelError::ProgramVersionMismatch { .. } => Spec(K::ProgramVersionMismatch),
             KernelError::StateTypeMismatch { .. } => Spec(K::StateTypeMismatch),
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
             KernelError::SyncNoProjectors => Spec(K::SyncNoHandlers),
@@ -422,7 +422,7 @@ impl KernelError {
                 ..
             } => Recovery::Retry,
             KernelError::Upcast { .. }
-            | KernelError::RulesVersionMismatch { .. }
+            | KernelError::ProgramVersionMismatch { .. }
             | KernelError::StateTypeMismatch { .. }
             | KernelError::WrongAggregate { .. }
             | KernelError::BeforeSnapshot { .. }
@@ -529,7 +529,7 @@ impl KernelError {
     fn named_stream(&self) -> Option<&Cover> {
         match self {
             KernelError::RetryCapExhausted { stream, .. }
-            | KernelError::RulesVersionMismatch { stream, .. }
+            | KernelError::ProgramVersionMismatch { stream, .. }
             | KernelError::StateTypeMismatch { stream, .. }
             | KernelError::UnknownType { stream, .. }
             | KernelError::InvalidPayload { stream, .. }
@@ -560,7 +560,7 @@ impl KernelError {
                 (args::ATTEMPTS, (*attempts).into()),
                 (args::CAP, (*cap).into()),
             ],
-            KernelError::RulesVersionMismatch {
+            KernelError::ProgramVersionMismatch {
                 stream: s,
                 registered,
                 reported,

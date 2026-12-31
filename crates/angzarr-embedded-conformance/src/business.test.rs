@@ -196,8 +196,8 @@ pub(crate) struct Answer {
     /// Turned down, so, instead of answered.
     pub(crate) refuse: Option<Refusal>,
     pub(crate) race: Option<Race>,
-    /// The rules version reported, if not the registered one.
-    pub(crate) rules_version: Option<String>,
+    /// The program version reported, if not the registered one.
+    pub(crate) program_version: Option<String>,
     /// The state type answered, if not the registered one.
     pub(crate) state_type: Option<String>,
     /// The types of the events recorded, if not the one named for the
@@ -256,7 +256,7 @@ pub(crate) struct Business {
     /// Its aggregate's type URL package: `/orders.v1.` for `order`.
     package: String,
     /// The version it reports: the one it was built at.
-    rules_version: Mutex<String>,
+    program_version: Mutex<String>,
     state_type: String,
     /// The stream it lands races on.
     store: MemoryStore,
@@ -306,13 +306,13 @@ pub(crate) struct Business {
 impl Business {
     pub(crate) fn new(
         package: &str,
-        rules_version: &str,
+        program_version: &str,
         state_type: &str,
         store: &MemoryStore,
     ) -> Business {
         Business {
             package: package.to_string(),
-            rules_version: Mutex::new(rules_version.to_string()),
+            program_version: Mutex::new(program_version.to_string()),
             state_type: state_type.to_string(),
             store: store.clone(),
             facts: Mutex::default(),
@@ -577,7 +577,7 @@ impl Business {
 
     /// It is built at `version` from now on: what it reports.
     pub(crate) fn built_at(&self, version: &str) {
-        *locked(&self.rules_version) = version.to_string();
+        *locked(&self.program_version) = version.to_string();
     }
 
     /// Its handler for the fact `name` (a bare name: `RecordShipmentDispatch`;
@@ -745,11 +745,11 @@ fn typed_name(refusal: &Refusal) -> Option<String> {
 }
 
 /// What a delivery came to: its events and the state returned with them,
-/// at a rules version.
+/// at a program version.
 struct Decided {
     events: Vec<Any>,
     state: Any,
-    rules_version: String,
+    program_version: String,
 }
 
 /// A [`Business`] as the generated `CommandHandlerService`; its kind is its
@@ -816,9 +816,9 @@ impl Process {
         Ok(Decided {
             events,
             state,
-            rules_version: answer
-                .rules_version
-                .unwrap_or_else(|| locked(&business.rules_version).clone()),
+            program_version: answer
+                .program_version
+                .unwrap_or_else(|| locked(&business.program_version).clone()),
         })
     }
 }
@@ -831,10 +831,10 @@ impl CommandHandlerService for Process {
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
             // A refusal reports the version its delivery's answer names.
-            let rules_version = || {
+            let program_version = || {
                 let n = locked(&self.business.seen).len();
-                (self.business.answer(n).rules_version)
-                    .unwrap_or_else(|| locked(&self.business.rules_version).clone())
+                (self.business.answer(n).program_version)
+                    .unwrap_or_else(|| locked(&self.business.program_version).clone())
             };
             match self.decide(Delivered::Handle(delivered.clone())).await {
                 Ok(decided) => Ok(HandleResponse {
@@ -842,12 +842,12 @@ impl CommandHandlerService for Process {
                         events: decided.events,
                         state: Some(decided.state),
                     })),
-                    rules_version: decided.rules_version,
+                    program_version: decided.program_version,
                     serialization: None,
                 }),
                 Err(Refusal::Typed(object)) => Ok(HandleResponse {
                     answer: Some(handle_response::Answer::Refused(object)),
-                    rules_version: rules_version(),
+                    program_version: program_version(),
                     serialization: None,
                 }),
                 Err(Refusal::Error(error)) => Err(error),
@@ -869,7 +869,7 @@ impl CommandHandlerService for Process {
                         events: decided.events,
                         state: Some(decided.state),
                     }),
-                    rules_version: decided.rules_version,
+                    program_version: decided.program_version,
                     serialization: None,
                 }),
                 Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),

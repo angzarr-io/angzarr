@@ -8,7 +8,7 @@ first of all [Aggregates](../../intent/aggregates/aggregates-design.md).
 
 The main reason for event sourcing here is **auditability**: each change says
 when it was made, in which workflow, why (which command or fact, and what caused
-that), and under which rules. Who made it is a security question, answered by a
+that), and under which program version. Who made it is a security question, answered by a
 log of the application's own, kept by the command's id: no event names a person.
 
 ## Layering
@@ -96,7 +96,7 @@ expiry. The costs are accepted:
   command's events. Payloads are not compared; a client makes a new id for each
   new command.
 
-A handler's derived id names no version of its rules. Events handled again
+A handler's derived id names no version of its program. Events handled again
 therefore find what the first run wrote, even where the handler would decide
 otherwise now. **Repairs are new commands**, whose events follow the wrong ones:
 history is never rewritten.
@@ -153,15 +153,15 @@ The kernel stamps each event's `EventMeta`; business logic answers payloads only
 | `causation` | the direct cause: the command or the fact, its id and its provenance as sent. For a reaction the provenance names the event that set it off, so the store holds the whole chain |
 | `correlation_id` | the message's; never unset |
 | `recorded_at` | the instant of the call, never earlier than the stream's last event, so a read "as of" a time is a prefix |
-| `rules_version` | the version of the build that decided, in full |
+| `program_version` | the version of the build that decided, in full |
 
 - **Business time belongs in the payload**: a deadline, a draw's instant. The
   instant that an event is recorded at does not: `apply` reads it from the event's
   metadata, when it decides as when it replays.
-- **A rules version is the build's**, never a label chosen by hand: a crate's
+- **A program version is the build's**, never a label chosen by hand: a crate's
   version, or what a child's descriptor says. An answer under another version than
   the registered one is the component's bug. Replay never reads it; it only decides
-  which snapshots may be used, so a change of rules needs no migration.
+  which snapshots may be used, so a change of the program needs no migration.
 
 ## Upcasting
 
@@ -208,7 +208,7 @@ application says otherwise (`SnapshotPolicy`). It is in the write of its events,
 it can never claim events that did not land. One too large for the store is left
 out, and logged.
 
-A stored snapshot is used only if its type and its rules version are the registered
+A stored snapshot is used only if its type and its program version are the registered
 ones and it lies below the stream's head. Otherwise the stream is read from its
 first event: a snapshot is an optimisation, never data, and none is ever migrated.
 

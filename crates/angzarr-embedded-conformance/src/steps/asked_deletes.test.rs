@@ -277,7 +277,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let meta = the_marks(w);
             let request = "0192f3a4-5b6c-7d8e-9f01-23456789ab03";
             assert_eq!(cause_of(&meta).0, Some(root(request)));
-            assert_eq!(meta.rules_version, "");
+            assert_eq!(meta.program_version, "");
             done()
         },
     ),

@@ -20,7 +20,7 @@ pub use ::angzarr_embedded::markup::Refused;
 pub use ::angzarr_embedded::markup::ProjectionContext;
 /// What an `apply_` fold reads besides the event: the page it is
 /// on, its stream, its sequence and its `EventMeta` (causation,
-/// correlation, when it was recorded, rules version), the same at
+/// correlation, when it was recorded, program version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
 /// What a command handler fails with, one of three:

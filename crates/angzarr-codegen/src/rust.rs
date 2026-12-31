@@ -700,7 +700,7 @@ fn handler_reexports() -> TokenStream {
 
         /// What an `apply_` fold reads besides the event: the page it is
         /// on, its stream, its sequence and its `EventMeta` (causation,
-        /// correlation, when it was recorded, rules version), the same at
+        /// correlation, when it was recorded, program version), the same at
         /// decide time and on replay.
         pub use #root::markup::PageContext;
 

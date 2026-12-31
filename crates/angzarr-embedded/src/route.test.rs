@@ -255,14 +255,14 @@ fn a_spec_key_is_coded_under_its_declared_status() {
             Code::DataLoss,
         ),
         (
-            super::spec_coded(AngzarrReason::MissingRulesVersion, []).code,
+            super::spec_coded(AngzarrReason::MissingProgramVersion, []).code,
             Code::Internal,
         ),
     ] {
         assert_eq!(grpc, expected);
     }
     use super::SpecKey;
-    assert_eq!(AngzarrReason::MissingRulesVersion.grpc(), None);
+    assert_eq!(AngzarrReason::MissingProgramVersion.grpc(), None);
     assert_eq!(
         AngzarrReason::StreamEnded.grpc(),
         Some(Code::FailedPrecondition)

@@ -50,7 +50,7 @@ fn the_default_restore_refuses_a_snapshot() {
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(0)),
         state: Some(pack(&wire::LegacySwitchedOn { lit: true })),
-        rules_version: env!("CARGO_PKG_VERSION").to_string(),
+        program_version: env!("CARGO_PKG_VERSION").to_string(),
         serialization: None,
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
@@ -245,7 +245,7 @@ mod upcast {
                 })),
                 correlation_id: Some(Uuid::from_bytes([0x05; 16])),
                 recorded_at: Some(WireTime::of(at(5))),
-                rules_version: env!("CARGO_PKG_VERSION").to_string(),
+                program_version: env!("CARGO_PKG_VERSION").to_string(),
             }),
             sequence: Some(Sequence::at(0)),
             serialization: None,
@@ -357,7 +357,7 @@ mod upcast {
         description
             .replace(angzarr_embedded::v1::ComponentDescriptor {
                 name: component.clone(),
-                rules_version: "s1".to_string(),
+                program_version: "s1".to_string(),
                 kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Upcaster(
                     angzarr_embedded::v1::UpcasterDescriptor { component, rules },
                 )),

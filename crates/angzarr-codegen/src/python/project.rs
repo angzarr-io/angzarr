@@ -17,7 +17,7 @@ use super::{
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
-/// its name in an application, `app.rules_version` its rules version, as
+/// its name in an application, `app.program_version` its program version, as
 /// the bytes its child answers `Describe` with, unchanged.
 pub(super) fn descriptor_py(
     app: &PythonApp,
@@ -27,7 +27,7 @@ pub(super) fn descriptor_py(
     unit: &Unit,
 ) -> Result<String, CodegenError> {
     let marker = unit.component.marker.full_name();
-    let encoded = crate::descriptor::descriptors(descriptor_set, files, &app.rules_version)?
+    let encoded = crate::descriptor::descriptors(descriptor_set, files, &app.program_version)?
         .into_iter()
         .find(|d| d.component == marker)
         .map(|d| d.encoded)
@@ -40,7 +40,7 @@ pub(super) fn descriptor_py(
         .collect();
     Ok(format!(
         "{GENERATED}\"\"\"{}'s ComponentDescriptor, generated from its protos.\n\n\
-         Its rules_version is ``_version``'s. The child answers ``Describe`` with it,\n\
+         Its program_version is ``_version``'s. The child answers ``Describe`` with it,\n\
          unchanged (decision 14.42).\n\
          \"\"\"\n\n\
          from __future__ import annotations\n\n\
@@ -96,7 +96,7 @@ def _named(name: str):\n    \
 pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let script = app.script();
     let mut imports = Vec::new();
-    let mut chain = String::from("ComponentHost(rules_version=__version__)");
+    let mut chain = String::from("ComponentHost(program_version=__version__)");
     for unit in units {
         let component = &unit.component;
         let stem = snake(&component.name);
@@ -142,7 +142,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
          from angzarr_client.child import run_child\n\n\
          {}{naming}\n\n\
          {}\n    \"\"\"The {} over the logic given, on a host that\n    \
-         reports ``_version`` as its rules_version.\"\"\"\n    return {chain}\n\n\n\
+         reports ``_version`` as its program_version.\"\"\"\n    return {chain}\n\n\n\
          {}\n    \"\"\"Serves the logic as the child: what ``__main__.py`` calls.\"\"\"\n    \
          configure_logging()\n    run_child(host({args}))\n",
         imports.concat(),

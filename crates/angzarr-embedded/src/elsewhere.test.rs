@@ -173,7 +173,7 @@ impl CommandHandlerService for Till {
                     events: vec![any(&format!("/{RUNG}"))],
                     state: None,
                 })),
-                rules_version: "till-1".to_string(),
+                program_version: "till-1".to_string(),
                 serialization: None,
             })
         })
@@ -196,7 +196,7 @@ fn till_descriptor() -> ComponentDescriptor {
 fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Till".to_string(),
-        rules_version: "till-1".to_string(),
+        program_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {

@@ -33,9 +33,9 @@ pub enum Misconfigured {
     /// The upcaster names another aggregate:
     /// `ANGZARR_REASON_UPCASTER_OTHER_AGGREGATE`.
     UpcasterForAnotherAggregate { aggregate: String, upcaster: String },
-    /// An empty rules version: every event is stamped with it, so it must
-    /// say something. `ANGZARR_REASON_MISSING_RULES_VERSION`.
-    MissingRulesVersion { component: String },
+    /// An empty program version: every event is stamped with it, so it must
+    /// say something. `ANGZARR_REASON_MISSING_PROGRAM_VERSION`.
+    MissingProgramVersion { component: String },
     /// A descriptor that says no kind (its `kind` oneof unset), the
     /// upcaster arm, which only an upcaster sidecar answers and never a
     /// component registered for dispatch (decision 14.155), or another
@@ -149,7 +149,7 @@ impl Diagnostic for Misconfigured {
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
-            M::MissingRulesVersion { .. } => AngzarrReason::MissingRulesVersion,
+            M::MissingProgramVersion { .. } => AngzarrReason::MissingProgramVersion,
             M::DescriptorNoKind { .. } => AngzarrReason::DescriptorNoKind,
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
@@ -189,7 +189,7 @@ impl Diagnostic for Misconfigured {
                 ]
             }
             M::Unnamed => Vec::new(),
-            M::MissingRulesVersion { component }
+            M::MissingProgramVersion { component }
             | M::DescriptorNoKind { component }
             | M::HandlerDeletesNotEnabled { component } => {
                 vec![text(args::COMPONENT, component)]
@@ -292,7 +292,7 @@ fn names_are_storable(descriptor: &ComponentDescriptor) -> bool {
 
 /// `descriptor`, held to the coordinator's rules
 /// (docs/design/component-descriptors.md §4), in order: names that every store can
-/// hold; a rules version; a kind
+/// hold; a program version; a kind
 /// of component dispatched to, so neither none nor the upcaster arm, a
 /// sidecar's (decision 14.155); an aggregate's aggregate; a policy's, a
 /// projector's and a reactor's input aggregates (decision 14.173). A state is
@@ -316,8 +316,8 @@ pub(crate) fn says_what_it_is(descriptor: &ComponentDescriptor) -> Result<(), Mi
             component: component(),
         });
     }
-    if descriptor.rules_version.is_empty() {
-        return Err(Misconfigured::MissingRulesVersion {
+    if descriptor.program_version.is_empty() {
+        return Err(Misconfigured::MissingProgramVersion {
             component: component(),
         });
     }

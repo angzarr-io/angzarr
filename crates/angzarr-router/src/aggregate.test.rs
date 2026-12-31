@@ -42,7 +42,7 @@ fn recording(applied: Applied) -> crate::rebuild::Rebuilder<TestState> {
 /// `test.Seen(key)` records a bump of `key`.
 fn bumps(applied: Applied) -> AggregateDispatch<TestState> {
     AggregateDispatch::new("bumps", "bumps", recording(applied))
-        .with_rules_version("1.4.2")
+        .with_program_version("1.4.2")
         .on_command("test.Bump", |cmd, _state, _ctx| {
             let key = pb::Cover::decode(cmd.value.clone()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
@@ -95,7 +95,7 @@ fn a_command_runs_its_command_handler_and_a_fact_its_fact_handler() {
         .handle(&command_for(typed("test.Bump", "a")))
         .expect("handled");
     assert_eq!(events_of(&resp), ["a"]);
-    assert_eq!(resp.rules_version, "1.4.2");
+    assert_eq!(resp.program_version, "1.4.2");
     let resp = bumps(applied)
         .record(&fact_for(typed("test.Seen", "f")))
         .expect("recorded");
@@ -337,7 +337,7 @@ fn fact_failing(fail: fn() -> Bug) -> AggregateDispatch<TestState> {
 
 fn command_refusing() -> AggregateDispatch<TestState> {
     AggregateDispatch::new("cmds", "cmds", fresh_rebuilder())
-        .with_rules_version("3")
+        .with_program_version("3")
         .on_command("test.Bump", |_cmd, _state, _ctx| {
             Err(Refusal::new(cover_any("no")).into())
         })
@@ -415,14 +415,14 @@ fn a_facts_undecodable_payload_keeps_its_router_key_through_from_error() {
 
 // C-0964: a command's typed refusal is the business's OK answer, in the
 // refused arm, packed as the handler returned it, with no events and the
-// rules version (decision 14.124); it is never a status.
+// program version (decision 14.124); it is never a status.
 #[test]
 fn a_commands_refusal_is_an_ok_answer_in_the_refused_arm() {
     let resp = command_refusing()
         .handle(&command_for(typed("test.Bump", "")))
         .expect("a refusal is an answer");
     assert_eq!(refused(&resp), &cover_any("no"));
-    assert_eq!(resp.rules_version, "3");
+    assert_eq!(resp.program_version, "3");
 }
 
 // --- a fact's steps: one decision, bugs only --------------------------------------
@@ -579,9 +579,9 @@ fn accessors_report_name_aggregate_and_types() {
 }
 
 // Record answers accepted only (decision 14.121): the events and the state
-// after them, with the rules version; a refused fact cannot be expressed.
+// after them, with the program version; a refused fact cannot be expressed.
 #[test]
-fn record_answers_accepted_with_the_state_and_rules_version() {
+fn record_answers_accepted_with_the_state_and_program_version() {
     let d = AggregateDispatch::new(
         "ledger",
         "ledger",
@@ -593,12 +593,12 @@ fn record_answers_accepted_with_the_state_and_rules_version() {
             },
         ),
     )
-    .with_rules_version("9")
+    .with_program_version("9")
     .on_fact("test.Seen", |_fact, _state, _ctx| {
         Ok(FactEmit::of([cover_any("x")]))
     });
     let resp = d.record(&seen()).expect("recorded");
-    assert_eq!(resp.rules_version, "9");
+    assert_eq!(resp.program_version, "9");
     let accepted = resp.accepted.expect("accepted");
     assert_eq!(keys(&accepted.events), ["x"]);
     assert_eq!(
@@ -609,12 +609,12 @@ fn record_answers_accepted_with_the_state_and_rules_version() {
 }
 
 #[test]
-fn an_undeclared_rules_version_reports_empty() {
+fn an_undeclared_program_version_reports_empty() {
     let resp = AggregateDispatch::new("t", "t", fresh_rebuilder())
         .on_command("test.Bump", |_, _, _| Ok(Emit::none()))
         .handle(&command_for(typed("test.Bump", "")))
         .expect("handled");
-    assert_eq!(resp.rules_version, "");
+    assert_eq!(resp.program_version, "");
     assert!(accepted(&resp).events.is_empty());
 }
 

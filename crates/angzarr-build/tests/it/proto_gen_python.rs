@@ -19,7 +19,7 @@ fn app() -> PythonApp {
     PythonApp {
         aggregate: "player".to_string(),
         protos: ProtoInput::Includes,
-        rules_version: "0.1.0".to_string(),
+        program_version: "0.1.0".to_string(),
     }
 }
 

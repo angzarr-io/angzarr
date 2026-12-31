@@ -184,7 +184,7 @@ impl Routed for Inventory {
 fn descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "inventory".to_string(),
-        rules_version: "inventory-1".to_string(),
+        program_version: "inventory-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "inventory".to_string(),
             state: Some(StateDescriptor {

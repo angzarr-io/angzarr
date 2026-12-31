@@ -247,10 +247,13 @@ fn test_what_an_opened_store_replaces_is_not_in_its_closed_file() {
             .any(|bytes| bytes == marker.as_bytes())
     };
     // Closed after each, so the file holds what the log held.
-    let keep = |rules: &str| {
+    let keep = |program_version: &str| {
         block_on(async {
             let store = to_write(&opener, &path).await.unwrap();
-            store.write(snapshot_alone(&snapshot(rules))).await.unwrap();
+            store
+                .write(snapshot_alone(&snapshot(program_version)))
+                .await
+                .unwrap();
             store.close().await.unwrap();
         });
     };
@@ -261,11 +264,11 @@ fn test_what_an_opened_store_replaces_is_not_in_its_closed_file() {
     assert!(!held(OLD), "replaced, and still in the file");
 }
 
-/// A snapshot at event 0 under `rules`.
-fn snapshot(rules: &str) -> Snapshot {
+/// A snapshot at event 0 under `program_version`.
+fn snapshot(program_version: &str) -> Snapshot {
     Snapshot {
         sequence: Some(Sequence::at(0)),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
         ..Snapshot::default()
     }
 }

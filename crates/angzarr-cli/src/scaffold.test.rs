@@ -102,7 +102,7 @@ fn a_python_projects_protos_are_the_repository_named_or_the_includes() {
         dir: PathBuf::from("player"),
         proto_git: None,
         proto_ref: None,
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         missing: false,
         no_lock: true,
     };

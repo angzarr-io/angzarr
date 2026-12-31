@@ -52,7 +52,7 @@ pub struct Crate<'a> {
     pub dir: &'a Path,
     /// Its name (`CARGO_PKG_NAME`).
     pub name: &'a str,
-    /// Its version, its components' rules version (`CARGO_PKG_VERSION`).
+    /// Its version, its components' program version (`CARGO_PKG_VERSION`).
     pub version: &'a str,
     /// Whether its manifest has a `links` key (`CARGO_MANIFEST_LINKS`), without which
     /// Cargo hands nothing on.

@@ -184,7 +184,7 @@ pub struct PageContext<'a> {
     pub sequence: pb::Sequence,
     /// The page's metadata (types.proto, EventMeta): its causation (the
     /// command or fact arm, decision 14.102), correlation_id, recorded_at
-    /// and rules version. An applier sees the same meta for an event at
+    /// and program version. An applier sees the same meta for an event at
     /// decide time and on replay:
     ///
     /// - A persisted page (a rebuild's history, a projector's or a policy's

@@ -104,7 +104,7 @@ impl Counter {
                 causation: Some(causation),
                 correlation_id: None,
                 recorded_at: Some(WireTime::of(Timestamp::constant(head as i64 + 1, 0))),
-                rules_version: String::new(),
+                program_version: String::new(),
             }),
             sequence: Some(Sequence::at(head)),
             serialization: None,

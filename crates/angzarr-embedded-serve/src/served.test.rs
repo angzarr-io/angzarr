@@ -70,7 +70,7 @@ impl CommandHandlerService for Table {
             };
             Ok(cpb::HandleResponse {
                 answer: Some(answer),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -87,7 +87,7 @@ impl CommandHandlerService for Table {
                     events: vec![any(ARRIVED)],
                     state: None,
                 }),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -117,7 +117,7 @@ impl Summary {
 pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: aggregate.to_string(),
-        rules_version: "table-1".to_string(),
+        program_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
@@ -162,7 +162,7 @@ pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
 pub(crate) fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: Summary.name().to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
         })),

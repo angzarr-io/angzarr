@@ -228,7 +228,7 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     let app = angzarr_build::PythonApp {
         aggregate: "player".to_string(),
         protos: angzarr_build::ProtoInput::Includes,
-        rules_version: "0.1.0".to_string(),
+        program_version: "0.1.0".to_string(),
     };
     angzarr_build::scaffold_python_into(
         &real_fs(),

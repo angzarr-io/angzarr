@@ -41,7 +41,7 @@ impl CommandHandlerService for RcAggregate {
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::HandleResponse {
-                rules_version: across_an_await(Rc::clone(&self.0)).await,
+                program_version: across_an_await(Rc::clone(&self.0)).await,
                 ..Default::default()
             })
         })
@@ -53,7 +53,7 @@ impl CommandHandlerService for RcAggregate {
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::RecordResponse {
-                rules_version: across_an_await(Rc::clone(&self.0)).await,
+                program_version: across_an_await(Rc::clone(&self.0)).await,
                 ..Default::default()
             })
         })
@@ -120,9 +120,9 @@ fn a_router_hosts_components_that_are_not_send() {
         .build()
         .expect("one aggregate");
     let answer = now(router.dispatch_handle(&cpb::HandleCall::default()));
-    assert_eq!(answer.expect("answered").rules_version, "rc");
+    assert_eq!(answer.expect("answered").program_version, "rc");
     let answer = now(router.dispatch_record(&cpb::RecordCall::default()));
-    assert_eq!(answer.expect("answered").rules_version, "rc");
+    assert_eq!(answer.expect("answered").program_version, "rc");
 
     let router = RouterBuilder::new()
         .projector("rc", RcProjector(Rc::from("rc")))

@@ -117,14 +117,14 @@ impl ProjectorService for AwaitedProjector {
 
 fn answered_with(label: &str) -> cpb::HandleResponse {
     cpb::HandleResponse {
-        rules_version: label.to_string(),
+        program_version: label.to_string(),
         ..Default::default()
     }
 }
 
 fn recorded_with(label: &str) -> cpb::RecordResponse {
     cpb::RecordResponse {
-        rules_version: label.to_string(),
+        program_version: label.to_string(),
         ..Default::default()
     }
 }

@@ -75,7 +75,7 @@ impl ComponentService for Player {
         };
         Ok(Response::new(pb::ComponentDescriptor {
             name: "player".to_string(),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             kind: Some(pb::component_descriptor::Kind::Aggregate(aggregate)),
         }))
     }
@@ -100,7 +100,7 @@ impl CommandHandlerService for Player {
         Ok(Response::new(cpb::HandleResponse {
             serialization: None,
             answer: Some(cpb::handle_response::Answer::Accepted(accepted())),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
         }))
     }
 
@@ -111,7 +111,7 @@ impl CommandHandlerService for Player {
         Ok(Response::new(cpb::RecordResponse {
             serialization: None,
             accepted: Some(accepted()),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
         }))
     }
 }

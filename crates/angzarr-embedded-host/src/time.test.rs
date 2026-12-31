@@ -212,7 +212,7 @@ impl CommandHandlerService for Meeting {
                     }],
                     state: None,
                 })),
-                rules_version: "1.0.0".to_string(),
+                program_version: "1.0.0".to_string(),
                 serialization: None,
             })
         })
@@ -232,7 +232,7 @@ impl CommandHandlerService for Meeting {
 fn meeting_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "meeting".to_string(),
-        rules_version: "1.0.0".to_string(),
+        program_version: "1.0.0".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "meeting".to_string(),
             state: Some(StateDescriptor {

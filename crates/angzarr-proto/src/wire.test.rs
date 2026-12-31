@@ -45,7 +45,7 @@ fn a_v0_page_decodes_as_the_current_page() {
     };
     assert_eq!(event.type_url, "/t.v1.Added");
     let meta = page.meta.unwrap();
-    assert_eq!(meta.rules_version, "1.2.3");
+    assert_eq!(meta.program_version, "1.2.3");
     assert_eq!(meta.recorded_at.unwrap().seconds, 5);
     assert_eq!(meta.correlation_id.unwrap().value.as_ref(), [8u8; 16]);
     let Some(Causation::Command(cause)) = meta.causation else {
@@ -85,7 +85,7 @@ fn a_v0_snapshot_decodes_as_the_current_snapshot() {
     };
     let snapshot = decode_snapshot(0, &old.encode_to_vec()).unwrap();
     assert_eq!(snapshot.sequence, Some(v1::Sequence::at(9)));
-    assert_eq!(snapshot.rules_version, "2");
+    assert_eq!(snapshot.program_version, "2");
     assert_eq!(snapshot.state.unwrap().type_url, "/t.v1.State");
 }
 

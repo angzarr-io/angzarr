@@ -232,7 +232,7 @@ fn spec_keyed(
             Code::Aborted,
         ),
         (
-            KernelError::RulesVersionMismatch {
+            KernelError::ProgramVersionMismatch {
                 stream: Box::new(stream()),
                 registered: "1".to_string(),
                 reported: "2".to_string(),

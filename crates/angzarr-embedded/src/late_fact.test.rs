@@ -185,7 +185,7 @@ impl Aggregate for Run {
 }
 
 impl crate::toys::Declared for Run {
-    const RULES_VERSION: &'static str = "r1";
+    const PROGRAM_VERSION: &'static str = "r1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         crate::toys::toy_commands::<Self>()
     }

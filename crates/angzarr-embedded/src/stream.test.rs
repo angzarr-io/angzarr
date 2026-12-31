@@ -1,5 +1,5 @@
 //! Replay is strict and checked: every page's sequence, metadata,
-//! instant and rules; snapshots resume it; golden fixtures pin it; and every
+//! instant and program version; snapshots resume it; golden fixtures pin it; and every
 //! failure says how to recover.
 use crate::toys::prelude::*;
 use crate::v1::event_meta::Causation;
@@ -20,7 +20,7 @@ use crate::toys::{
 };
 use crate::Payload;
 
-fn meta(sequence: u64, rules: &str) -> EventMeta {
+fn meta(sequence: u64, program_version: &str) -> EventMeta {
     EventMeta {
         causation: Some(Causation::Command(crate::v1::CommandCause {
             command_id: Some(command_id(sequence as u128)),
@@ -30,7 +30,7 @@ fn meta(sequence: u64, rules: &str) -> EventMeta {
         })),
         correlation_id: Some(command_id(sequence as u128)),
         recorded_at: Some(WireTime::of(instant(sequence as i64))),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
     }
 }
 
@@ -47,7 +47,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
 /// the withdrawal decided by another build, `v1`.
 fn log() -> Vec<EventPage> {
     let mut withdrew = page(2, pack(&account::Withdrew { cents: 10 }));
-    withdrew.meta.as_mut().unwrap().rules_version = "v1".to_string();
+    withdrew.meta.as_mut().unwrap().program_version = "v1".to_string();
     vec![
         page(0, pack(&account::Opened {})),
         page(1, pack(&account::Deposited { cents: 100 })),
@@ -65,7 +65,7 @@ fn replay_folds_each_event_and_keeps_the_version_that_decided_it() {
     assert_eq!(stream.state().cents, 89);
     assert_eq!(stream.len(), 3);
     assert_eq!(stream.last_recorded_at(), Some(instant(2)));
-    assert_eq!(stream.events()[2].rules_version(), "v1");
+    assert_eq!(stream.events()[2].program_version(), "v1");
     assert_eq!(stream.events()[1].command_id(), &command_id(1));
     assert_eq!(stream.events()[1].correlation_id(), &command_id(1));
     assert_eq!(stream.events()[1].fact(), None);
@@ -92,7 +92,7 @@ fn a_fold_hands_each_event_in_order_with_its_place_and_its_metadata() {
             seen.push((event.clone(), page.sequence.sequence, page.meta.cloned()));
         },
     );
-    let given = |event, at: u64, rules| (event, at, Some(meta(at, rules)));
+    let given = |event, at: u64, program_version| (event, at, Some(meta(at, program_version)));
     let expected = [
         given(AccountEvent::Opened, 0, "v2"),
         given(AccountEvent::Deposited(100), 1, "v2"),
@@ -166,7 +166,7 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
     assert!(replay(&pages).is_ok(), "the same instant is not backwards");
 
     let mut pages = log();
-    pages[2].meta.as_mut().unwrap().rules_version = "v0".to_string();
+    pages[2].meta.as_mut().unwrap().program_version = "v0".to_string();
     assert!(
         replay(&pages).is_ok(),
         "an event another build decided folds as any: its version is never read to fold it"
@@ -237,7 +237,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
             cents: 100,
             ..Default::default()
         })),
-        rules_version: "v2".to_string(),
+        program_version: "v2".to_string(),
         serialization: None,
     };
     let resumed =
@@ -970,7 +970,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
             cents: 100,
             ..Default::default()
         })),
-        rules_version: "v2".to_string(),
+        program_version: "v2".to_string(),
         serialization: None,
     };
     let mut stream = Stream::<Account>::resume(

@@ -165,7 +165,7 @@ fn components(told: &Arc<Told>) -> Registry {
     let wallet = || vec!["wallet".to_string()];
     let described = |name: &str, kind| ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(kind),
     };
     let journal = Kind::Projector(ProjectorDescriptor {

@@ -229,7 +229,7 @@ pub(crate) fn python(args: &Python, world: &World<'_>) -> Result<Answer<Files>, 
     let app = PythonApp {
         aggregate: args.component.clone(),
         protos: proto_input(args),
-        rules_version: args.rules_version.clone(),
+        program_version: args.program_version.clone(),
     };
     Ok(Files::of(
         python_project(args, &app, world).map_err(CliError::Build)?,

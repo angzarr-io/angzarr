@@ -213,7 +213,7 @@ fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
             })),
             correlation_id: Some(uuid(2)),
             recorded_at: Some(WireTime::of(at)),
-            rules_version: "1.4.2".to_string(),
+            program_version: "1.4.2".to_string(),
         }
     );
 }
@@ -248,7 +248,7 @@ fn a_facts_cause_names_its_fact_id_and_copies_its_provenance() {
             })),
             correlation_id: Some(uuid(2)),
             recorded_at: None,
-            rules_version: "2".to_string(),
+            program_version: "2".to_string(),
         }
     );
     let produced_meta = fact_context(&record(Some(pb::fact_page::Provenance::Produced(

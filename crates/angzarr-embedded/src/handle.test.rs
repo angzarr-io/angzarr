@@ -1506,7 +1506,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
             open: true,
             ..Default::default()
         })),
-        rules_version: "v2".to_string(),
+        program_version: "v2".to_string(),
         serialization: None,
     };
     assert_eq!(
@@ -3077,7 +3077,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
                     events: vec![crate::toys::AccountEvent::Opened.into_any()],
                     state: None,
                 })),
-                rules_version: "v2".to_string(),
+                program_version: "v2".to_string(),
                 serialization: None,
             })
         })
@@ -3510,7 +3510,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
                     events: vec![recorded.into_any()],
                     state: None,
                 })),
-                rules_version: "v2".to_string(),
+                program_version: "v2".to_string(),
                 serialization: None,
             })
         })

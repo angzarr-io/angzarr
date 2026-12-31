@@ -93,7 +93,7 @@ async fn a_delete_goes_after_all_else_of_the_answer_and_names_its_event() {
     let of = event.meta.expect("meta");
     let meta = mark.meta.clone().expect("meta");
     assert_eq!(meta.correlation_id, of.correlation_id);
-    assert_eq!(meta.rules_version, "");
+    assert_eq!(meta.program_version, "");
     assert!(meta.recorded_at.is_some());
     let Some(Causation::Command(CommandCause { provenance, .. })) = meta.causation else {
         panic!("a handler's: {meta:?}");
@@ -560,7 +560,7 @@ async fn a_stream_that_another_copy_deleted_meanwhile_is_deleted() {
     world.records("stock", 7, 1).await;
     let meant = stock.clone();
     let others = EventMeta {
-        rules_version: "the other's".to_string(),
+        program_version: "the other's".to_string(),
         ..EventMeta::default()
     };
     let theirs = others.clone();

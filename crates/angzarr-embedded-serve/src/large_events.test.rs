@@ -71,7 +71,7 @@ impl CommandHandlerService for Repeats {
         };
         Box::pin(std::future::ready(Ok(HandleResponse {
             answer: Some(answer),
-            rules_version: "table-1".to_string(),
+            program_version: "table-1".to_string(),
             serialization: None,
         })))
     }
@@ -89,7 +89,7 @@ impl CommandHandlerService for Repeats {
         };
         Box::pin(std::future::ready(Ok(RecordResponse {
             accepted: Some(accepted),
-            rules_version: "table-1".to_string(),
+            program_version: "table-1".to_string(),
             serialization: None,
         })))
     }

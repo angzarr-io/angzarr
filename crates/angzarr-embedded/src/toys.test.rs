@@ -292,7 +292,7 @@ impl EditFact for ReferenceBook {
 
 /// What a toy's handler reads besides the state and its input: the
 /// router's `CommandContext` (the stream, the input's ids, a fact's
-/// origin), the instant the kernel records at, and the aggregate's rules
+/// origin), the instant the kernel records at, and the aggregate's program
 /// version. (A fixture standing in for an aggregate's handlers.)
 pub struct ToyCtx<'a, D: Aggregate> {
     pub stream: Cover,
@@ -300,7 +300,7 @@ pub struct ToyCtx<'a, D: Aggregate> {
     pub correlation_id: Uuid,
     pub source: Option<FactOrigin>,
     pub recorded_at: Timestamp,
-    pub rules_version: &'a str,
+    pub program_version: &'a str,
     pub aggregate: std::marker::PhantomData<fn() -> D>,
     /// Whether the stream had history.
     pub had_prior_events: bool,
@@ -317,13 +317,13 @@ pub struct ToyCtx<'a, D: Aggregate> {
 // does with the generated one (ruling R9: the kernel reads only the
 // descriptor).
 
-/// The rules version a test policy's or projector's descriptor carries.
-pub const TOY_RULES: &str = "toy";
+/// The program version a test policy's or projector's descriptor carries.
+pub const TOY_PROGRAM_VERSION: &str = "toy";
 
-/// What a test aggregate's proto would declare: its rules version and its
+/// What a test aggregate's proto would declare: its program version and its
 /// commands', events' and facts' descriptors (none by default).
 pub trait Declared: Aggregate {
-    const RULES_VERSION: &'static str;
+    const PROGRAM_VERSION: &'static str;
 
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         Vec::new()
@@ -365,7 +365,7 @@ pub fn sharing_descriptor<S: AsRef<str>>(
     let strings = |all: &[S]| all.iter().map(|s| s.as_ref().to_string()).collect();
     crate::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: TOY_RULES.to_string(),
+        program_version: TOY_PROGRAM_VERSION.to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
@@ -383,7 +383,7 @@ pub fn projector_descriptor<S: AsRef<str>>(
 ) -> crate::v1::ComponentDescriptor {
     crate::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: TOY_RULES.to_string(),
+        program_version: TOY_PROGRAM_VERSION.to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Projector(
             crate::v1::ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
@@ -539,7 +539,7 @@ pub trait Toy: Declared {
     }
 }
 
-/// The router's context, with the kernel's instant and the aggregate's rules
+/// The router's context, with the kernel's instant and the aggregate's program
 /// version, as a toy reads it.
 fn toy_ctx<'a, D: Declared>(cctx: &CommandContext) -> ToyCtx<'a, D> {
     ToyCtx {
@@ -553,7 +553,7 @@ fn toy_ctx<'a, D: Declared>(cctx: &CommandContext) -> ToyCtx<'a, D> {
             _ => None,
         },
         recorded_at: cctx.recorded_at.unwrap_or_default(),
-        rules_version: D::RULES_VERSION,
+        program_version: D::PROGRAM_VERSION,
         aggregate: std::marker::PhantomData,
         had_prior_events: cctx.had_prior_events,
         expected_sequence: match &cctx.arm {
@@ -691,13 +691,13 @@ pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(
 }
 
 /// The descriptor angzarr-build generates for typed aggregate `D` when a
-/// handler the kernel does not build serves it, under `rules_version`.
-pub fn descriptor_of<D: Declared>(rules_version: &str) -> crate::v1::ComponentDescriptor {
+/// handler the kernel does not build serves it, under `program_version`.
+pub fn descriptor_of<D: Declared>(program_version: &str) -> crate::v1::ComponentDescriptor {
     use crate::v1::component_descriptor::Kind;
     let state = Some(crate::markup::state_descriptor::<<D::State as State>::Anchor>());
     crate::v1::ComponentDescriptor {
         name: D::NAME.to_string(),
-        rules_version: rules_version.to_string(),
+        program_version: program_version.to_string(),
         kind: Some(Kind::Aggregate(crate::v1::AggregateDescriptor {
             aggregate: D::NAME.to_string(),
             state,
@@ -709,11 +709,11 @@ pub fn descriptor_of<D: Declared>(rules_version: &str) -> crate::v1::ComponentDe
 }
 
 /// The descriptor angzarr-build generates for aggregate `D` from its
-/// proto, at its rules version: what registers a toy, a component written
+/// proto, at its program version: what registers a toy, a component written
 /// by hand ([`Registry::register`]). (A fixture standing in for the
 /// generated descriptor: the toy's declarations, as its Rust lists them.)
 pub fn generated<D: Declared>() -> crate::v1::ComponentDescriptor {
-    descriptor_of::<D>(D::RULES_VERSION)
+    descriptor_of::<D>(D::PROGRAM_VERSION)
 }
 
 /// The registry every test runs: the three toys, each with an upcaster
@@ -896,7 +896,7 @@ pub mod account {
             #[prost(int64, tag = "3")]
             recorded_seconds: i64,
             #[prost(string, tag = "4")]
-            rules_version: String,
+            program_version: String,
             #[prost(bool, tag = "5")]
             matched: bool,
         }
@@ -1171,7 +1171,7 @@ impl Aggregate for Account {
 }
 
 impl crate::toys::Declared for Account {
-    const RULES_VERSION: &'static str = "v2";
+    const PROGRAM_VERSION: &'static str = "v2";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         toy_commands::<Self>()
     }
@@ -1245,7 +1245,7 @@ impl Toy for Account {
             cents,
             external_id,
             recorded_seconds: ctx.recorded_at.as_second(),
-            rules_version: ctx.rules_version.to_string(),
+            program_version: ctx.program_version.to_string(),
             matched: s.open,
         })]
     }
@@ -1469,7 +1469,7 @@ impl Aggregate for Shelf {
 }
 
 impl crate::toys::Declared for Shelf {
-    const RULES_VERSION: &'static str = "v1";
+    const PROGRAM_VERSION: &'static str = "v1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         toy_commands::<Self>()
     }
@@ -1658,7 +1658,7 @@ impl Aggregate for Ledger {
 }
 
 impl crate::toys::Declared for Ledger {
-    const RULES_VERSION: &'static str = "v1";
+    const PROGRAM_VERSION: &'static str = "v1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         toy_commands::<Self>()
     }

@@ -104,7 +104,7 @@ impl CommandHandlerService for &'static Racing {
                     events: vec![any("/toy.till.v1.Rung")],
                     state: None,
                 })),
-                rules_version: "till-1".to_string(),
+                program_version: "till-1".to_string(),
                 serialization: None,
             })
         })
@@ -129,7 +129,7 @@ fn any(type_url: &str) -> Any {
 fn till_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Till".to_string(),
-        rules_version: "till-1".to_string(),
+        program_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "till".to_string(),
             state: Some(StateDescriptor {

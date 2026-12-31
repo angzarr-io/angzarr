@@ -168,9 +168,9 @@ fn no_error(w: &mut Generator, _name: String) {
     let _ = w.generated();
 }
 
-#[then(regex = r#"^the descriptor carries rules version "([^"]+)"$"#)]
-fn rules_version(w: &mut Generator, version: String) {
-    assert_eq!(w.descriptor().rules_version, version);
+#[then(regex = r#"^the descriptor carries program version "([^"]+)"$"#)]
+fn program_version(w: &mut Generator, version: String) {
+    assert_eq!(w.descriptor().program_version, version);
 }
 
 #[then(regex = r#"^its aggregate arm carries aggregate "([\w-]+)" and state type_name "([^"]+)"$"#)]

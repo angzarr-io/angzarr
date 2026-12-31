@@ -74,7 +74,7 @@ pub struct CommandContext {
 
 impl CommandContext {
     /// The metadata every event of this decision is stamped with
-    /// (types.proto, EventMeta), under `rules_version`: its causation, the
+    /// (types.proto, EventMeta), under `program_version`: its causation, the
     /// input's arm with its id (the deduplication key) and its provenance,
     /// a client's without its Handling, which is never persisted (decisions
     /// 14.102 and 14.127); its correlation; and the instant it is recorded
@@ -86,7 +86,7 @@ impl CommandContext {
     /// decision's own events with it
     /// ([`crate::rebuild::Rebuilder::apply_emitted`]), so an applier reads
     /// at decide time exactly what replay will hand it.
-    pub fn event_meta(&self, rules_version: &str) -> pb::EventMeta {
+    pub fn event_meta(&self, program_version: &str) -> pb::EventMeta {
         let causation = match &self.arm {
             InputArm::Command { provenance } => {
                 pb::event_meta::Causation::Command(pb::CommandCause {
@@ -103,7 +103,7 @@ impl CommandContext {
             causation: Some(causation),
             correlation_id: self.correlation_id.clone(),
             recorded_at: self.recorded_at.map(WireTime::of),
-            rules_version: rules_version.to_string(),
+            program_version: program_version.to_string(),
         }
     }
 }

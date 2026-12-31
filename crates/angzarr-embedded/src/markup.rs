@@ -867,7 +867,7 @@ impl<T: Aggregate> Commands<T> {
 /// delivers with it, none withheld (decision 14.61): the triggering
 /// event's `EventRef` (its stream and sequence), the root of that stream,
 /// and the event's whole `EventMeta` (its cause, correlation, fact origin,
-/// rules version and `recorded_at`).
+/// program version and `recorded_at`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct PolicyContext {
     trigger: EventRef,
@@ -955,8 +955,8 @@ impl PolicyContext {
     }
 
     /// The full version of the build that decided the event.
-    pub fn rules_version(&self) -> &str {
-        &self.meta.rules_version
+    pub fn program_version(&self) -> &str {
+        &self.meta.program_version
     }
 }
 
@@ -1160,7 +1160,7 @@ fn recorded_at(meta: &EventMeta) -> Timestamp {
 /// What a projector's handler reads besides the event: everything the
 /// router delivers with it, none withheld (decision 14.61): the stream it
 /// is from, its sequence there, and its whole `EventMeta` (its cause,
-/// correlation, fact origin, rules version and `recorded_at`).
+/// correlation, fact origin, program version and `recorded_at`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct ProjectionContext {
     stream: Cover,
@@ -1231,8 +1231,8 @@ impl ProjectionContext {
     }
 
     /// The full version of the build that decided the event.
-    pub fn rules_version(&self) -> &str {
-        &self.meta.rules_version
+    pub fn program_version(&self) -> &str {
+        &self.meta.program_version
     }
 }
 
@@ -1301,24 +1301,27 @@ where
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
-    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), UNIT_RULES);
+    let table = super::route::table::<A>(
+        std::sync::Arc::new(move || seed.clone()),
+        UNIT_PROGRAM_VERSION,
+    );
     if let Err(why) = table.check_fact_step_idempotent(instance, ctx, step) {
         panic!("the fact step is not idempotent: {why:?}");
     }
 }
 
-/// The rules version the step helpers fold a handler's own events with:
+/// The program version the step helpers fold a handler's own events with:
 /// none. A handler's unit test runs outside any registry, so no descriptor
 /// names one; the kernel stamps the descriptor's.
-const UNIT_RULES: &str = "";
+const UNIT_PROGRAM_VERSION: &str = "";
 
 /// Fold `event`, the decision's `index`th, into `working`: on the stream
 /// `ctx` is for, at the sequence it would have in a new one, with the metadata the
 /// kernel will stamp it with ([`CommandContext::event_meta`] of `ctx`),
-/// under no rules version ([`UNIT_RULES`]), so the state decided is the
+/// under no program version ([`UNIT_PROGRAM_VERSION`]), so the state decided is the
 /// state replayed.
 fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context, index: usize) {
-    let meta = ctx.command.event_meta(UNIT_RULES);
+    let meta = ctx.command.event_meta(UNIT_PROGRAM_VERSION);
     let page = PageContext {
         cover: ctx.command.cover.as_ref(),
         sequence: angzarr_proto::v1::Sequence::at(index as u64),

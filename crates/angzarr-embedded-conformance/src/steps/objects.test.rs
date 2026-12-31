@@ -431,7 +431,7 @@ pub(crate) struct Objects {
 fn component(name: &str, kind: Kind) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(kind),
     }
 }

@@ -158,7 +158,7 @@ mod from_v0 {
                 causation,
                 correlation_id: old.correlation_id.map(v1::Uuid::from),
                 recorded_at: old.recorded_at,
-                rules_version: old.rules_version,
+                program_version: old.rules_version,
             }
         }
     }
@@ -179,7 +179,7 @@ mod from_v0 {
             v1::Snapshot {
                 sequence: Some(v1::Sequence::at(old.sequence)),
                 state: old.state,
-                rules_version: old.rules_version,
+                program_version: old.rules_version,
                 serialization: None,
             }
         }

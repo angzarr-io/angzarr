@@ -241,7 +241,7 @@ fn the_upcaster_describes_its_rules() {
         described,
         pb::ComponentDescriptor {
             name: "Order".to_string(),
-            rules_version: "order-7".to_string(),
+            program_version: "order-7".to_string(),
             kind: Some(pb::component_descriptor::Kind::Upcaster(
                 pb::UpcasterDescriptor {
                     component: "Order".to_string(),

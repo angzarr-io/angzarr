@@ -23,7 +23,7 @@ fn bank_feed() -> ComponentDescriptor {
     let sends = vec!["bank.v1.RecordPaid".to_string()];
     ComponentDescriptor {
         name: "bank-feed".to_string(),
-        rules_version: "1.4.2".to_string(),
+        program_version: "1.4.2".to_string(),
         kind: Some(Kind::Ingester(IngesterDescriptor { sends })),
     }
 }

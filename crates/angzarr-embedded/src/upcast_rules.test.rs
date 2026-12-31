@@ -39,7 +39,7 @@ fn current() -> BTreeSet<String> {
 fn described(rules: Vec<UpcastRule>) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: "s1".to_string(),
+        program_version: "s1".to_string(),
         kind: Some(Kind::Upcaster(UpcasterDescriptor {
             component: "order".to_string(),
             rules,
@@ -74,7 +74,7 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
     )]);
     assert!(check(sound.clone()).is_ok());
     let unversioned = ComponentDescriptor {
-        rules_version: String::new(),
+        program_version: String::new(),
         ..sound.clone()
     };
     let aggregate_kind = ComponentDescriptor {
@@ -101,7 +101,7 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
         ..sound
     };
     let rows = [
-        (unversioned, "ANGZARR_REASON_MISSING_RULES_VERSION"),
+        (unversioned, "ANGZARR_REASON_MISSING_PROGRAM_VERSION"),
         (aggregate_kind, "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
         (no_kind, "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
         (no_component, "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT"),
@@ -233,7 +233,7 @@ fn each_problem_is_named_once_and_the_first_refuses() {
 fn order(events: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: "b1".to_string(),
+        program_version: "b1".to_string(),
         kind: Some(Kind::Aggregate(AggregateDescriptor {
             aggregate: "order".to_string(),
             state: Some(StateDescriptor {
@@ -768,7 +768,7 @@ fn followed_by_a_projector() -> (Registry, crate::UpcasterDescription) {
 fn described_for_a_projector(component: &str, rules: Vec<UpcastRule>) -> ComponentDescriptor {
     ComponentDescriptor {
         name: component.to_string(),
-        rules_version: "s1".to_string(),
+        program_version: "s1".to_string(),
         kind: Some(Kind::Upcaster(UpcasterDescriptor {
             component: component.to_string(),
             rules,

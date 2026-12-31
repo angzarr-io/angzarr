@@ -4,11 +4,11 @@
 //! after it, never the stream from its start, and never the store's snapshot.
 //!
 //! - **What it holds.** A stream's state as a [`Snapshot`] (state, the
-//!   sequence of the last event folded in, the rules version), the form
+//!   sequence of the last event folded in, the program version), the form
 //!   the store keeps one in ("snapshots are this state"): one mechanism,
 //!   the aggregate's (the coordinator's load), reused, so a cached
 //!   state is offered under the same checks a stored snapshot is (its
-//!   state type and rules version, snapshots.md §3, §4; one at or past the
+//!   state type and program version, snapshots.md §3, §4; one at or past the
 //!   stream's head is dropped and the stream read from its start). A
 //!   projector's state is never cached: a projector owns its own.
 //! - **When it fills.** On demand only, never warmed at a start: a load

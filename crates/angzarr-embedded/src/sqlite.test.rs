@@ -134,7 +134,7 @@ impl Aggregate for Tally {
 }
 
 impl crate::toys::Declared for Tally {
-    const RULES_VERSION: &'static str = "v1";
+    const PROGRAM_VERSION: &'static str = "v1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         crate::toys::toy_commands::<Self>()
     }
@@ -384,7 +384,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
         let ahead = Snapshot {
             sequence: Some(Sequence::at(sequence)),
             state: Some(pack(&Count { n: 999 })),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             serialization: None,
         };
         let at = StreamRef::try_from(&stream).unwrap();

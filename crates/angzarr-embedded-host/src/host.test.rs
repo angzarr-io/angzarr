@@ -76,9 +76,9 @@ fn started(aggregates: Vec<ComponentConfig>) -> Host {
     Host::start_blocking(config(aggregates)).expect("the host starts")
 }
 
-/// The fake's `pid-<n>` rules version, from its descriptor.
+/// The fake's `pid-<n>` program version, from its descriptor.
 fn pid_of(handler: &RemoteCommandHandler) -> String {
-    handler.descriptor().rules_version.clone()
+    handler.descriptor().program_version.clone()
 }
 
 /// Whether the process `pid-<n>` names is running (a zombie is not).
@@ -104,7 +104,7 @@ fn start_describes_each_remote_aggregate() {
         angzarr_embedded::kind_of(&descriptor),
         pb::ComponentKind::Aggregate
     );
-    assert!(descriptor.rules_version.starts_with("pid-"));
+    assert!(descriptor.program_version.starts_with("pid-"));
     assert_eq!(
         format!("{handler:?}"),
         "RemoteCommandHandler { aggregate: \"player\", .. }"
@@ -163,7 +163,7 @@ fn a_command_round_trips_through_the_child() {
         .awaited()
         .expect("dispatched");
     assert_eq!(accepted_events(&response), [fake_child::noted(0)]);
-    assert_eq!(response.rules_version, pid_of(&handler));
+    assert_eq!(response.program_version, pid_of(&handler));
     host.shutdown_blocking();
 }
 
@@ -206,7 +206,7 @@ fn a_refusal_comes_back_as_the_refused_answer() {
         refused.answer,
         Some(cpb::handle_response::Answer::Refused(fake_child::refusal()))
     );
-    assert_eq!(refused.rules_version, pid_of(&handler));
+    assert_eq!(refused.program_version, pid_of(&handler));
     host.shutdown_blocking();
 }
 
@@ -281,8 +281,8 @@ fn a_dead_child_is_retryable_then_restarted() {
         )
         .awaited()
         .expect("the restarted child answers");
-    assert!(answered.rules_version.starts_with("pid-"));
-    assert_ne!(answered.rules_version, first, "a new child answered");
+    assert!(answered.program_version.starts_with("pid-"));
+    assert_ne!(answered.program_version, first, "a new child answered");
     assert!(!alive(&first));
     host.shutdown_blocking();
 }
@@ -391,7 +391,7 @@ fn stdout_ending_is_not_the_child_ending() {
             )
             .awaited()
             .expect("still serving");
-        assert_eq!(response.rules_version, pid_of(&handler));
+        assert_eq!(response.program_version, pid_of(&handler));
     }
     assert_eq!(
         host.shutdown_blocking(),
@@ -1300,7 +1300,7 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
     };
     pb::ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: "1.4.2+build.7".to_string(),
+        program_version: "1.4.2+build.7".to_string(),
         kind: Some(kind),
     }
 }
@@ -1343,13 +1343,13 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
     let cases: [(pb::ComponentKind, Fault, &str); 7] = [
         (
             Aggregate,
-            |d| d.rules_version.clear(),
-            "ANGZARR_REASON_MISSING_RULES_VERSION",
+            |d| d.program_version.clear(),
+            "ANGZARR_REASON_MISSING_PROGRAM_VERSION",
         ),
         (
             Policy,
-            |d| d.rules_version.clear(),
-            "ANGZARR_REASON_MISSING_RULES_VERSION",
+            |d| d.program_version.clear(),
+            "ANGZARR_REASON_MISSING_PROGRAM_VERSION",
         ),
         (
             Aggregate,
@@ -1417,7 +1417,7 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 /// A restarted child is registered by its new descriptor only if it is
 /// the same component: its name and kind, and for a policy or projector
 /// its inputs, which its registration routes by. An
-/// aggregate may change anything else (its rules version, its state).
+/// aggregate may change anything else (its program version, its state).
 #[test]
 fn a_restarted_child_must_describe_the_same_component() {
     use pb::component_descriptor::Kind;
@@ -1425,7 +1425,7 @@ fn a_restarted_child_must_describe_the_same_component() {
     let same = |first: &_, again: &_| same_component("order", first, again).is_ok();
     let aggregate = described(Aggregate);
     let rebuilt = pb::ComponentDescriptor {
-        rules_version: "1.5.0".to_string(),
+        program_version: "1.5.0".to_string(),
         kind: Some(Kind::Aggregate(pb::AggregateDescriptor {
             aggregate: "order".to_string(),
             state: None,
@@ -1444,7 +1444,7 @@ fn a_restarted_child_must_describe_the_same_component() {
 
     let policy = described(Policy);
     let rebuilt = pb::ComponentDescriptor {
-        rules_version: "1.5.0".to_string(),
+        program_version: "1.5.0".to_string(),
         ..policy.clone()
     };
     assert!(same(&policy, &rebuilt));
@@ -1523,23 +1523,23 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         .unwrap();
     order.link.registered().description = Some(description);
     let unversioned = pb::ComponentDescriptor {
-        rules_version: String::new(),
+        program_version: String::new(),
         ..first.clone()
     };
     let refused = order.registered_by(&unversioned, false);
     assert!(
-        matches!(&refused, Err(HostError::Register { cause }) if coded_diagnostic::Diagnostic::code(cause) == "ANGZARR_REASON_MISSING_RULES_VERSION"),
+        matches!(&refused, Err(HostError::Register { cause }) if coded_diagnostic::Diagnostic::code(cause) == "ANGZARR_REASON_MISSING_PROGRAM_VERSION"),
         "{refused:?}"
     );
     assert_eq!(order.link.registered().descriptor, first, "the old kept");
     let rebuilt = pb::ComponentDescriptor {
-        rules_version: "1.5.0".to_string(),
+        program_version: "1.5.0".to_string(),
         ..first.clone()
     };
     assert_eq!(order.registered_by(&rebuilt, false), Ok(()));
     assert_eq!(order.link.registered().descriptor, rebuilt);
     assert_eq!(
-        registry.catalog().rules_version("order").as_deref(),
+        registry.catalog().program_version("order").as_deref(),
         Some("1.5.0")
     );
 
@@ -1942,7 +1942,7 @@ fn a_healthy_child_is_checked_every_interval() {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
     let answered = supervised.sit().expect("the child answers");
-    assert_eq!(answered.rules_version, pid, "the same child");
+    assert_eq!(answered.program_version, pid, "the same child");
     supervised.host.shutdown_blocking();
 }
 
@@ -1974,7 +1974,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     supervised.restarted();
     supervised.came_up(2);
     let answered = supervised.sit().expect("the new child answers");
-    assert_ne!(answered.rules_version, first, "a new child answered");
+    assert_ne!(answered.program_version, first, "a new child answered");
     assert!(!alive(&first));
     let seen = supervised.seen();
     supervised.host.shutdown_blocking();
@@ -2032,7 +2032,7 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
     let answered = supervised.sit().expect("the child answers again");
-    assert_eq!(answered.rules_version, pid, "the same child");
+    assert_eq!(answered.program_version, pid, "the same child");
     supervised.host.shutdown_blocking();
 }
 
@@ -2058,11 +2058,11 @@ fn a_failed_liveness_check_below_the_failure_threshold_changes_nothing() {
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Up, "one failure, 1100 ms");
     let answered = supervised.sit().expect("still sent its calls");
-    assert_eq!(answered.rules_version, pid, "the same child");
+    assert_eq!(answered.program_version, pid, "the same child");
     crate::disk::remove_file(&wedge).unwrap();
     assert_eq!(supervised.check(true), Verdict::Up, "SERVING again");
     let answered = supervised.sit().expect("the child answers");
-    assert_eq!(answered.rules_version, pid, "the same child");
+    assert_eq!(answered.program_version, pid, "the same child");
     supervised.host.shutdown_blocking();
 }
 
@@ -2240,7 +2240,7 @@ fn a_child_not_ready_is_sent_no_call_and_never_restarted_for_it() {
     std::io::Write::write_all(&mut fake, b"R").unwrap();
     assert!(supervised.applied(), "published again: ready");
     let answered = supervised.sit().expect("the child answers again");
-    assert_eq!(answered.rules_version, first, "the same child");
+    assert_eq!(answered.program_version, first, "the same child");
     let _ = crate::disk::remove_file(&socket);
     let seen = supervised.seen();
     supervised.host.shutdown_blocking();

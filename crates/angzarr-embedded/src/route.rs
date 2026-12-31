@@ -292,18 +292,18 @@ pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> Code
 
 /// The router's table for typed aggregate `D`, before its handlers: named
 /// `D::NAME`, folding through `D::apply` ([`rebuilder`]), answering
-/// `rules_version` (its descriptor's) ([`Offering`] drops the answer's
+/// `program_version` (its descriptor's) ([`Offering`] drops the answer's
 /// state when it offers none).
 pub(crate) fn table<D: Aggregate>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
-    rules_version: &str,
+    program_version: &str,
 ) -> AggregateDispatch<D::State> {
     AggregateDispatch::new(
         D::NAME,
         D::NAME,
         rebuilder::<D::State, D::Event>(fresh, D::apply),
     )
-    .with_rules_version(rules_version)
+    .with_program_version(program_version)
 }
 
 /// The rebuilder of a typed state `S` whose stream stores `E`, an aggregate's:

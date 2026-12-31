@@ -23,8 +23,8 @@ from .logic import PlayerAggregate
 
 def host(*, player_aggregate: PlayerAggregate) -> ComponentHost:
     """The PlayerAggregate over the logic given, on a host that
-    reports ``_version`` as its rules_version."""
-    return ComponentHost(rules_version=__version__).add_aggregate(
+    reports ``_version`` as its program_version."""
+    return ComponentHost(program_version=__version__).add_aggregate(
         new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR
     )
 

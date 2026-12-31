@@ -83,7 +83,7 @@ mod tests {
     }
 
     /// Registered by its generated code, the orders' snapshot is usable at their
-    /// rules version, and one of another state type is not.
+    /// program version, and one of another state type is not.
     #[test]
     fn a_registered_aggregates_snapshot_of_its_anchor_is_usable() {
         let registry = registered();
@@ -94,7 +94,7 @@ mod tests {
                 ..Sequence::default()
             }),
             state: Some(state),
-            rules_version: catalog.rules_version("orders").expect("registered"),
+            program_version: catalog.program_version("orders").expect("registered"),
             ..Snapshot::default()
         };
         let orders = snapshot(pack(&State::snapshot(&placed()).expect("it offers one")));

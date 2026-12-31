@@ -566,7 +566,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
-    // rules_version.feature
+    // program_version.feature
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
     ("C-1186", PARKED),

@@ -152,7 +152,7 @@ fn a_stream_loads_from_its_newest_usable_snapshot() {
     assert_eq!(stream.state(), &replayed(&store));
 }
 
-/// A snapshot under rules the registry does not take is not used: the
+/// A snapshot under a program version the registry does not take is not used: the
 /// stream is read from its events.
 #[test]
 fn a_snapshot_the_registry_does_not_take_is_skipped() {
@@ -802,7 +802,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
                 crate::angzarr_router::error::HandlerError::Refused(refusal) => {
                     Ok(HandleResponse {
                         answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
-                        rules_version: "till-1".to_string(),
+                        program_version: "till-1".to_string(),
                         serialization: None,
                     })
                 }
@@ -840,7 +840,7 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
     };
     let descriptor = ComponentDescriptor {
         name: "Till".to_string(),
-        rules_version: "till-1".to_string(),
+        program_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "till".to_string(),
             state: Some(StateDescriptor {

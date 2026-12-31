@@ -102,7 +102,7 @@ fn a_pages_context_is_its_cover_sequence_and_meta() {
     let page = pb::EventPage {
         sequence: Some(at),
         meta: Some(pb::EventMeta {
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             ..Default::default()
         }),
         ..Default::default()

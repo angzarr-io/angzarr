@@ -286,20 +286,20 @@ mod registration {
     use super::*;
     use std::sync::Arc;
 
-    /// A generated aggregate's rules version is its crate's build version
+    /// A generated aggregate's program version is its crate's build version
     /// (`CARGO_PKG_VERSION`, the version angzarr-build writes into its
     /// descriptor), and its events are recorded under it.
     #[test]
     fn its_events_carry_its_crates_build_version() {
         let registry = Arc::new(registry());
         assert_eq!(
-            registry.catalog().rules_version("wallet").as_deref(),
+            registry.catalog().program_version("wallet").as_deref(),
             Some(env!("CARGO_PKG_VERSION"))
         );
         let wallet = opened(&registry, 5);
         assert_eq!(wallet.events().len(), 2);
         for envelope in wallet.events() {
-            assert_eq!(envelope.rules_version(), env!("CARGO_PKG_VERSION"));
+            assert_eq!(envelope.program_version(), env!("CARGO_PKG_VERSION"));
         }
     }
 }

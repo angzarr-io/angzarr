@@ -29,7 +29,7 @@ pub struct Envelope<E> {
     pub(crate) command_id: Uuid,
     pub(crate) correlation_id: Uuid,
     pub(crate) recorded_at: Timestamp,
-    pub(crate) rules_version: String,
+    pub(crate) program_version: String,
     pub(crate) event: E,
 }
 
@@ -79,10 +79,10 @@ impl<E> Envelope<E> {
     }
 
     /// The full version of the build that decided the event
-    /// (`EventMeta.rules_version`): it explains the decision, and is never
+    /// (`EventMeta.program_version`): it explains the decision, and is never
     /// read to fold it.
-    pub fn rules_version(&self) -> &str {
-        &self.rules_version
+    pub fn program_version(&self) -> &str {
+        &self.program_version
     }
 
     pub fn event(&self) -> &E {
@@ -95,7 +95,7 @@ impl<E> Envelope<E> {
             causation: Some(self.causation.clone()),
             correlation_id: Some(self.correlation_id.clone()),
             recorded_at: Some(WireTime::of(self.recorded_at)),
-            rules_version: self.rules_version.clone(),
+            program_version: self.program_version.clone(),
         }
     }
 
@@ -164,7 +164,7 @@ impl<E> Envelope<E> {
             command_id,
             correlation_id,
             recorded_at,
-            rules_version: meta.rules_version,
+            program_version: meta.program_version,
             event,
         })
     }
@@ -177,7 +177,7 @@ impl<E> Envelope<E> {
             command_id: self.command_id,
             correlation_id: self.correlation_id,
             recorded_at: self.recorded_at,
-            rules_version: self.rules_version,
+            program_version: self.program_version,
             event,
         }
     }
@@ -493,14 +493,14 @@ impl<D: Aggregate> Stream<D> {
 
     /// The stream's state as an angzarr `Snapshot`: the last sequence, the
     /// state's anchor packed as `Any` (its type URL is what a load
-    /// compares), the registered rules version. `None` for an empty stream,
+    /// compares), the registered program version. `None` for an empty stream,
     /// and for a state that offers none ([`State::snapshot`]).
     pub fn snapshot(&self, registry: &Registry) -> Option<Snapshot> {
         let sequence = self.len().checked_sub(1)?;
         Some(Snapshot {
             sequence: Some(angzarr_proto::v1::Sequence::at(sequence)),
             state: Some(pack(&self.state.snapshot()?)),
-            rules_version: registry.catalog().rules_version(D::NAME)?,
+            program_version: registry.catalog().program_version(D::NAME)?,
             serialization: None,
         })
     }

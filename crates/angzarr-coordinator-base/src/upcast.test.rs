@@ -26,7 +26,7 @@ fn format(of: u64) -> Serialization {
 fn page(sequence: u64, name: &str) -> EventPage {
     EventPage {
         meta: Some(EventMeta {
-            rules_version: format!("v{sequence}"),
+            program_version: format!("v{sequence}"),
             ..EventMeta::default()
         }),
         sequence: Some(Sequence::at(sequence)),

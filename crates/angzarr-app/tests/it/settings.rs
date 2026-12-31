@@ -319,7 +319,7 @@ fn agg_wallet(registry: &mut Registry) -> Result<(), Misconfigured> {
     };
     let described = ComponentDescriptor {
         name: "agg-wallet".to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(aggregate)),
     };
     let called = registry.command_handler("wallet", NotCalled, described);

@@ -695,7 +695,7 @@ fn component_samples() -> Vec<HostError> {
         },
         HostError::Descriptor {
             aggregate: d(),
-            cause: angzarr_embedded::Misconfigured::MissingRulesVersion {
+            cause: angzarr_embedded::Misconfigured::MissingProgramVersion {
                 component: "TableWalletPolicy".to_string(),
             },
         },

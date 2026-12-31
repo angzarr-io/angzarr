@@ -327,7 +327,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
             value: vec![7].into(),
         })),
         meta: Some(angzarr_embedded::v1::EventMeta {
-            rules_version: format!("player-{sequence}"),
+            program_version: format!("player-{sequence}"),
             ..Default::default()
         }),
         serialization: None,
@@ -582,19 +582,19 @@ pub(crate) mod fixtures {
         });
         ComponentDescriptor {
             name: name.to_string(),
-            rules_version: VERSION.to_string(),
+            program_version: VERSION.to_string(),
             kind: Some(kind),
         }
     }
 
     /// One event, `type_url`.
-    pub fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
+    pub fn decided(type_url: &str, program_version: &str) -> HandleResponse {
         HandleResponse {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],
                 state: None,
             })),
-            rules_version: rules_version.to_string(),
+            program_version: program_version.to_string(),
             serialization: None,
         }
     }
@@ -1046,7 +1046,7 @@ mod parts {
                         events: vec![any(MET)],
                         state: Some(any("/test.stated.v1.State")),
                     })),
-                    rules_version: VERSION.to_string(),
+                    program_version: VERSION.to_string(),
                     serialization: None,
                 })
             })

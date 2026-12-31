@@ -217,7 +217,7 @@ fn a_changed_description_is_keyed_by_whether_its_kind_changed() {
 /// registration the registry refuses.
 #[test]
 fn a_wrapped_refusal_answers_the_key_it_wraps() {
-    let cause = angzarr_embedded::Misconfigured::MissingRulesVersion {
+    let cause = angzarr_embedded::Misconfigured::MissingProgramVersion {
         component: "table-wallet".to_string(),
     };
     let descriptor = HostError::Descriptor {
@@ -228,7 +228,7 @@ fn a_wrapped_refusal_answers_the_key_it_wraps() {
         cause: Report::of(&cause),
     };
     for error in [descriptor, register] {
-        assert_eq!(error.code(), "ANGZARR_REASON_MISSING_RULES_VERSION");
+        assert_eq!(error.code(), "ANGZARR_REASON_MISSING_PROGRAM_VERSION");
         assert_eq!(texts(&error), [("component", "table-wallet".to_string())]);
     }
 }

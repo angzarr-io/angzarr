@@ -1156,7 +1156,7 @@ fn upcasts(handler: &str) -> ComponentDescriptor {
     };
     ComponentDescriptor {
         name: handler.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
             component: handler.to_string(),
             rules: vec![rule],

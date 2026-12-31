@@ -312,12 +312,12 @@ pub type MetaSink = Arc<Mutex<Vec<(Vec<u8>, u64, Option<pb::EventMeta>)>>>;
 /// the label `command`'s UUID v5 and whose external id is `fact` (the
 /// causation's fact arm with its provenance, decisions 14.102 and 14.127),
 /// in correlation
-/// `correlation`, decided under `rules_version`, recorded at `second`.
+/// `correlation`, decided under `program_version`, recorded at `second`.
 pub fn full_meta(
     command: &str,
     correlation: &str,
     fact: &str,
-    rules_version: &str,
+    program_version: &str,
     second: i64,
 ) -> pb::EventMeta {
     pb::EventMeta {
@@ -333,7 +333,7 @@ pub fn full_meta(
             seconds: second,
             nanos: 0,
         }),
-        rules_version: rules_version.to_string(),
+        program_version: program_version.to_string(),
     }
 }
 
@@ -495,7 +495,7 @@ impl AddItemFails {
 /// How the order aggregate is built for a scenario.
 #[derive(Debug, Clone, Default)]
 pub struct OrderBehaviour {
-    pub rules_version: String,
+    pub program_version: String,
     /// How AddItem fails, when it does.
     pub fails: Option<AddItemFails>,
 }
@@ -547,11 +547,11 @@ pub fn order_aggregate(
 ) -> AggregateDispatch<orders::v1::OrderState> {
     let facts = seen.clone();
     let OrderBehaviour {
-        rules_version,
+        program_version,
         fails,
     } = behaviour;
     AggregateDispatch::new("order", "order", order_rebuilder())
-        .with_rules_version(rules_version)
+        .with_program_version(program_version)
         .on_command("orders.v1.AddItem", move |cmd, state, cctx| {
             let item = angzarr_router::decode_message::<orders::v1::AddItem>(
                 angzarr_router::error::PayloadKind::Command,

@@ -34,10 +34,10 @@ mod ingest {
                 cents: 70,
                 external_id: "pi_7".to_string(),
                 recorded_seconds: 40,
-                rules_version: "v2".to_string(),
+                program_version: "v2".to_string(),
                 matched: true,
             })],
-            "the context's recorded_at, source and rules version, copied by the toy"
+            "the context's recorded_at, source and program version, copied by the toy"
         );
         let meta = handled.books()[0].pages[0].meta.clone().unwrap();
         let Some(crate::v1::event_meta::Causation::Fact(cause)) = meta.causation else {
@@ -122,7 +122,7 @@ mod tx {
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct Probed {
         #[prost(string, tag = "1")]
-        pub rules_version: String,
+        pub program_version: String,
         #[prost(string, tag = "2")]
         pub aggregate: String,
         #[prost(int64, tag = "3")]
@@ -246,7 +246,7 @@ mod tx {
     }
 
     impl crate::toys::Declared for ProbeAggregate {
-        const RULES_VERSION: &'static str = "p7";
+        const PROGRAM_VERSION: &'static str = "p7";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }
@@ -259,7 +259,7 @@ mod tx {
             ctx: &ToyCtx<'_, Self>,
         ) -> Result<Vec<ProbeEvent>, Infallible> {
             let probed = Probed {
-                rules_version: ctx.rules_version.to_string(),
+                program_version: ctx.program_version.to_string(),
                 aggregate: ctx.stream.aggregate.clone(),
                 root: (ctx.stream.root.as_ref()).map_or_else(Vec::new, |root| root.value.to_vec()),
                 recorded_seconds: ctx.recorded_at.as_second(),
@@ -350,10 +350,10 @@ mod tx {
     }
 
     /// A policy's step decides on the bus (decision 14.171), at the
-    /// host's instant the bus sampled for it: decide reads the rules
+    /// host's instant the bus sampled for it: decide reads the program
     /// version, the stream, that instant and the ids the reaction derives.
     #[test]
-    fn decide_reads_the_rules_version_the_stream_the_instant_and_the_ids() {
+    fn decide_reads_the_program_version_the_stream_the_instant_and_the_ids() {
         let plain = Arc::new(registry());
         let mut registry = registry();
         registry.declared_policy(Probing).unwrap();
@@ -379,7 +379,7 @@ mod tx {
         assert_eq!(
             probes(&probe_book(&store)),
             [Probed {
-                rules_version: "p7".to_string(),
+                program_version: "p7".to_string(),
                 aggregate: "probe".to_string(),
                 root: probe_root().value.to_vec(),
                 recorded_seconds: 50,
@@ -705,7 +705,7 @@ mod applier {
     }
 
     impl crate::toys::Declared for Badge {
-        const RULES_VERSION: &'static str = "b1";
+        const PROGRAM_VERSION: &'static str = "b1";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }

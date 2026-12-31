@@ -81,7 +81,7 @@ impl CommandHandlerService for Table {
             };
             Ok(cpb::HandleResponse {
                 answer: Some(answer),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -98,7 +98,7 @@ impl CommandHandlerService for Table {
                     events: vec![any(ARRIVED)],
                     state: None,
                 }),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -108,7 +108,7 @@ impl CommandHandlerService for Table {
 fn table_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
-        rules_version: "table-1".to_string(),
+        program_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: AGGREGATE.to_string(),
             state: Some(StateDescriptor {

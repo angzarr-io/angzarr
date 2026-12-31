@@ -17,7 +17,7 @@
 //! A snapshot that is due is written with its events, in the step's one
 //! write ([`angzarr_ports::Append::snapshot`]). One too large for the store is
 //! left out of it, and the events land without. It is a cache still: one the
-//! load cannot use (its state type or rules version not the registered ones:
+//! load cannot use (its state type or program version not the registered ones:
 //! [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)) counts as
 //! none, so the next write that is due replaces it.
 //!

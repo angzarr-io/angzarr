@@ -107,7 +107,7 @@ fn a_stream_is_ended_once_and_the_answer_names_its_end() {
         let Some(EventMeta {
             causation,
             correlation_id,
-            rules_version,
+            program_version,
             recorded_at: Some(_),
         }) = &end.meta
         else {
@@ -117,7 +117,7 @@ fn a_stream_is_ended_once_and_the_answer_names_its_end() {
         let cause = Causation::Request(RequestCause { request_id });
         assert_eq!(causation.as_ref(), Some(&cause));
         assert_eq!(correlation_id.as_ref(), Some(&carried));
-        assert_eq!(rules_version, "");
+        assert_eq!(program_version, "");
 
         for again in [request, asks(8)] {
             let ended = asked((&store, &kernel), &again).expect("ended still");

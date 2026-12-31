@@ -542,7 +542,7 @@ fn a_policy_is_handed_its_triggers_whole_metadata() {
     account.given([AccountEvent::Opened]);
     account.when(AccountCmd::Deposit(5)).events();
     let stored = account.pages()[1].meta.clone().unwrap();
-    assert!(stored.causation.is_some() && !stored.rules_version.is_empty());
+    assert!(stored.causation.is_some() && !stored.program_version.is_empty());
     assert!(WITNESSED.lock().unwrap().contains(&stored), "{stored:?}");
 }
 

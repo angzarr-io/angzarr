@@ -6,7 +6,7 @@
 //! The pipeline's business-blind steps ([`check`](super::check), the
 //! coordinator's) look an aggregate up here by `cover.aggregate` and see only
 //! what angzarr's coordinator sees: the state's `StateDescriptor` (its type's
-//! name), the rules version, and what its payloads are upcast through. A policy
+//! name), the program version, and what its payloads are upcast through. A policy
 //! and a projector are listed by their descriptors too: their names and the
 //! aggregates they read. Every entry is made from a `ComponentDescriptor`,
 //! generated for a Rust component (from its markup or its `Aggregate`) or
@@ -52,8 +52,8 @@ struct Described {
     /// The state's descriptor, if it declares one: none is never
     /// snapshotted (decision 14.170).
     state: Option<StateDescriptor>,
-    /// The registered rules version.
-    rules_version: String,
+    /// The registered program version.
+    program_version: String,
     /// An aggregate's commands, by full name, as its descriptor lists
     /// them: each one's conflict mode and the refusals it declares.
     commands: BTreeMap<String, CommandDescriptor>,
@@ -249,7 +249,7 @@ impl fmt::Debug for Description {
 
 impl Description {
     /// List `descriptor` as the aggregate's in place of the one it was
-    /// registered by: its state and its rules version, at once. Refused, the old
+    /// registered by: its state and its program version, at once. Refused, the old
     /// one kept, as registering an aggregate refuses a descriptor, and, with
     /// an in-process upcaster, for the first problem decision 14.155 finds
     /// in its rules against the new current types, as
@@ -318,7 +318,7 @@ fn described(
         name: descriptor.name,
         // A state of no type is none.
         state: aggregates.state.filter(|s| !s.type_name.is_empty()),
-        rules_version: descriptor.rules_version,
+        program_version: descriptor.program_version,
         commuting: commuting_pairs(&aggregates.events),
         commands: (aggregates.commands.into_iter())
             .map(|command| (command.type_name.clone(), command))
@@ -660,12 +660,12 @@ impl Catalog {
         (self.aggregates.get(aggregate)).is_some_and(|listed| listed.described().state.is_some())
     }
 
-    /// `aggregate`'s registered rules version: what its events are stamped
+    /// `aggregate`'s registered program version: what its events are stamped
     /// with.
-    pub fn rules_version(&self, aggregate: &str) -> Option<String> {
+    pub fn program_version(&self, aggregate: &str) -> Option<String> {
         self.aggregates
             .get(aggregate)
-            .map(|listed| listed.described().rules_version.clone())
+            .map(|listed| listed.described().program_version.clone())
     }
 
     /// The conflict mode `aggregate`'s descriptor declares for `command`, a
@@ -931,7 +931,7 @@ impl Catalog {
 
     /// Whether a load may start from `snapshot` of an `aggregate` stream
     /// (docs/design/snapshots.md §3): its state's type, by the name its
-    /// type URL ends in, is the registered state's (decision 14.101), and its rules version is the very one
+    /// type URL ends in, is the registered state's (decision 14.101), and its program version is the very one
     /// registered: any other build may work the state out differently
     /// (ruling 249), so versions are never compared. A
     /// snapshot that fails is not offered: the stream is replayed from its
@@ -942,7 +942,7 @@ impl Catalog {
             return false;
         };
         let described = listed.described();
-        snapshot.rules_version == described.rules_version
+        snapshot.program_version == described.program_version
             && snapshot
                 .state
                 .as_ref()

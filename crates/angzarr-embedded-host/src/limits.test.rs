@@ -159,7 +159,7 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
         let mut registry = Registry::new();
         let feed = ComponentDescriptor {
             name: "feed".to_string(),
-            rules_version: VERSION.to_string(),
+            program_version: VERSION.to_string(),
             kind: Some(component_descriptor::Kind::Ingester(IngesterDescriptor {
                 sends: vec!["test.meet.v1.Met".to_string()],
             })),

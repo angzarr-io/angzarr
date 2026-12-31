@@ -263,7 +263,7 @@ pub struct AggregateDispatch<S> {
     rebuilder: Rebuilder<S>,
     handlers: HashMap<String, HandlerFn<S>>,
     facts: HashMap<String, HandlerFn<S>>,
-    rules_version: String,
+    program_version: String,
 }
 
 impl<S> AggregateDispatch<S> {
@@ -279,15 +279,15 @@ impl<S> AggregateDispatch<S> {
             rebuilder,
             handlers: HashMap::new(),
             facts: HashMap::new(),
-            rules_version: String::new(),
+            program_version: String::new(),
         }
     }
 
-    /// The rules version reported on every answer (`rules_version`;
+    /// The program version reported on every answer (`program_version`;
     /// decision 14.56): the business binary's full version string, baked in
     /// at build. Empty until declared.
-    pub fn with_rules_version(mut self, rules_version: impl Into<String>) -> Self {
-        self.rules_version = rules_version.into();
+    pub fn with_program_version(mut self, program_version: impl Into<String>) -> Self {
+        self.program_version = program_version.into();
         self
     }
 
@@ -369,7 +369,7 @@ impl<S> AggregateDispatch<S> {
     /// (decision 14.124): accepted, with the events, payloads only, in
     /// order (the coordinator wraps and stamps them) and the state after
     /// them, when the state has a codec (decision 14.12); or refused, with
-    /// the typed refusal. Either carries the rules version. Every outcome
+    /// the typed refusal. Either carries the program version. Every outcome
     /// with no business answer is the error, a bug.
     pub fn handle(&self, req: &cpb::HandleCall) -> Result<cpb::HandleResponse, CodedError> {
         crate::known_edition([req.command.cover.as_ref()])?;
@@ -387,7 +387,7 @@ impl<S> AggregateDispatch<S> {
         };
         Ok(cpb::HandleResponse {
             answer: Some(answer),
-            rules_version: self.rules_version.clone(),
+            program_version: self.program_version.clone(),
             serialization: None,
         })
     }
@@ -411,7 +411,7 @@ impl<S> AggregateDispatch<S> {
                 events,
                 state: self.rebuilder.encode_state(&state),
             }),
-            rules_version: self.rules_version.clone(),
+            program_version: self.program_version.clone(),
             serialization: None,
         })
     }
@@ -432,7 +432,7 @@ impl<S> AggregateDispatch<S> {
     ) -> Result<(Decided, S), CodedError> {
         let (mut state, _) = self.rebuilder.rebuild(Some(history))?;
         let cover = history.cover.as_ref().or(ctx.cover.as_ref());
-        let meta = ctx.event_meta(&self.rules_version);
+        let meta = ctx.event_meta(&self.program_version);
         let mut answered = Vec::new();
         let mut step: Step<'_, S> = Box::new(|state| thunk(any, state, ctx));
         loop {
@@ -485,7 +485,7 @@ impl<S> AggregateDispatch<S> {
     {
         let first = call_handler(|| step(state, ctx)).map_err(NotIdempotent::Failed)?;
         let mut after = state.clone();
-        let meta = ctx.event_meta(&self.rules_version);
+        let meta = ctx.event_meta(&self.program_version);
         self.rebuilder
             .apply_emitted(&mut after, &first.events, ctx.cover.as_ref(), 0, &meta)
             .map_err(NotIdempotent::Failed)?;

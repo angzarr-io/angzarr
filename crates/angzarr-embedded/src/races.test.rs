@@ -130,7 +130,7 @@ impl CommandHandlerService for &'static Orders {
             self.decide(&request.history).await;
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
-                rules_version: "order-1".to_string(),
+                program_version: "order-1".to_string(),
                 serialization: None,
             })
         })
@@ -145,7 +145,7 @@ impl CommandHandlerService for &'static Orders {
             self.decide(&request.history).await;
             Ok(RecordResponse {
                 accepted: Some(accepted(SHIPMENT_DISPATCHED)),
-                rules_version: "order-1".to_string(),
+                program_version: "order-1".to_string(),
                 serialization: None,
             })
         })
@@ -179,10 +179,10 @@ fn accepted(type_url: &str) -> Accepted {
 /// A losing script: every delivery loses the race.
 const ALWAYS: usize = usize::MAX;
 
-fn descriptor(name: &str, aggregate: &str, rules_version: &str) -> ComponentDescriptor {
+fn descriptor(name: &str, aggregate: &str, program_version: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: rules_version.to_string(),
+        program_version: program_version.to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
@@ -540,7 +540,7 @@ impl CommandHandlerService for Bell {
                 answer: Some(handle_response::Answer::Accepted(accepted(&format!(
                     "/{RUNG}"
                 )))),
-                rules_version: "bell-1".to_string(),
+                program_version: "bell-1".to_string(),
                 serialization: None,
             })
         })

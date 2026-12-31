@@ -56,7 +56,7 @@ fn an_announced_page_keeps_its_sequence_and_its_formats_name_and_nothing_else() 
 fn a_pages_size_counts_its_metadata_and_its_event_whole() {
     let size = |names: usize, event: crate::Any| {
         let meta = v1::EventMeta {
-            rules_version: "v".repeat(names),
+            program_version: "v".repeat(names),
             ..Default::default()
         };
         let page = v1::EventPage {

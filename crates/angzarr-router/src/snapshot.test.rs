@@ -3,7 +3,7 @@
 //! emitted events, encoded by the state's codec, on every aggregate's
 //! accepted answer (Handle's and Record's).
 //! Business code never decides when; the coordinator decides whether to
-//! write it as a snapshot and stamps its sequence and rules version
+//! write it as a snapshot and stamps its sequence and program version
 //! (decisions 14.40 and 14.78).
 
 use std::collections::BTreeMap;
@@ -55,7 +55,7 @@ fn image(pairs: &[(&str, u32)]) -> Any {
 /// recorded and flagged with a bump of "flag".
 fn items(rebuilder: Rebuilder<Items>) -> AggregateDispatch<Items> {
     AggregateDispatch::new("items", "items", rebuilder)
-        .with_rules_version("7")
+        .with_program_version("7")
         .on_command("test.Bump", |cmd, _state, _cctx| {
             let key = pb::Cover::decode(cmd.value.clone()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
@@ -108,7 +108,7 @@ fn a_command_answers_the_state_after_its_events() {
         .handle(&over(command_for(typed("test.Bump", "a")), &["a", "b"]))
         .expect("accepted");
     assert_eq!(state_of(&resp), image(&[("a", 2), ("b", 1)]));
-    assert_eq!(resp.rules_version, "7");
+    assert_eq!(resp.program_version, "7");
     assert_eq!(accepted(&resp).events, vec![cover_any("a")]);
 }
 
@@ -129,7 +129,7 @@ fn a_refusal_answers_the_refusal_and_no_state() {
         .handle(&over(command_for(typed("test.Refuse", "")), &["a"]))
         .expect("a refusal is an answer");
     assert_eq!(refused(&resp), &cover_any("no"));
-    assert_eq!(resp.rules_version, "7");
+    assert_eq!(resp.program_version, "7");
 }
 
 #[test]

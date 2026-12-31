@@ -21,7 +21,7 @@ handed to the runtime that runs them) it:
   outcome as an OK answer (decision 14.124): a command accepted (the
   events, the state after them) or refused (the typed refusal object, one
   of the command's declared refusals), a fact accepted only, beside the
-  build's rules version;
+  build's program version;
 - answers a status only when there is no business answer: a bug, a
   panic, a type nothing handles; a fact's handling never refuses, so a
   refusal from a fact handler is answered as the bug it is;

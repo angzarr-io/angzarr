@@ -105,19 +105,19 @@ fn handle_answers_accepted_or_refused_and_carries_the_window() {
     assert_eq!(numbers, [ld(1), ld(2), ld(3), ld(4)]);
     let ok = HandleResponse {
         answer: Some(handle_response::Answer::Accepted(accepted())),
-        rules_version: "1.4.2".into(),
+        program_version: "1.4.2".into(),
         serialization: None,
     };
     let refused = HandleResponse {
         answer: Some(handle_response::Answer::Refused(any(
             "/table.v1.AlreadyBet",
         ))),
-        rules_version: "1.4.2".into(),
+        program_version: "1.4.2".into(),
         serialization: None,
     };
     round_trip(&ok);
     round_trip(&refused);
-    // accepted 1, refused 2, rules_version 3.
+    // accepted 1, refused 2, program_version 3.
     assert_eq!(tags(&ok), [ld(1), ld(3)]);
     assert_eq!(tags(&refused), [ld(2), ld(3)]);
     // Accepted: events 1, state 2.
@@ -150,7 +150,7 @@ fn record_takes_a_reference_book_and_answers_accepted_only() {
     assert_eq!(numbers, [ld(1), ld(2), ld(3)]);
     let response = RecordResponse {
         accepted: Some(accepted()),
-        rules_version: "1.4.2".into(),
+        program_version: "1.4.2".into(),
         serialization: None,
     };
     round_trip(&response);

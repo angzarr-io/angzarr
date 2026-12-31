@@ -307,7 +307,7 @@ impl CommandHandlerService for Unwritable {
             };
             Ok(cpb::HandleResponse {
                 answer: Some(answer),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })

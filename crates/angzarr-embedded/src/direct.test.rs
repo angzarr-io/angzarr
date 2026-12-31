@@ -203,7 +203,7 @@ impl CommandHandlerService for OfDesk {
             let decided = self.0.decided((book.cover, &payload, page.command_id));
             Ok(cpb::HandleResponse {
                 answer: Some(decided.await?),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 // As the message was written.
                 serialization: page.serialization,
             })
@@ -225,7 +225,7 @@ impl CommandHandlerService for OfDesk {
             };
             Ok(cpb::RecordResponse {
                 accepted: Some(accepted),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 // As the message was written.
                 serialization: page.serialization,
             })
@@ -246,7 +246,7 @@ pub(super) fn aggregate(aggregate: &str, shared: Option<&str>) -> ComponentDescr
     takes.refuses = vec![name_of(aggregate, "No")];
     ComponentDescriptor {
         name: aggregate.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
@@ -563,7 +563,7 @@ fn reactor_descriptor(rule: &Rule) -> ComponentDescriptor {
     });
     ComponentDescriptor {
         name: rule.name.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(kind),
     }
 }

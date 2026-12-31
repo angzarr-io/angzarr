@@ -210,19 +210,19 @@ pub fn deleting() -> EventMeta {
         })),
         correlation_id: Some(command(0xC0).into()),
         recorded_at: Some(WireTime::of(at(0xDE))),
-        rules_version: String::new(),
+        program_version: String::new(),
     }
 }
 
-/// A snapshot after event `sequence`, under `rules`.
-pub fn snapshot(sequence: u64, rules: &str) -> Snapshot {
+/// A snapshot after event `sequence`, under `program_version`.
+pub fn snapshot(sequence: u64, program_version: &str) -> Snapshot {
     Snapshot {
         sequence: Some(Sequence::at(sequence)),
         state: Some(Any {
             type_url: "/angzarr.contract.v1.State".to_string(),
             value: sequence.to_be_bytes().to_vec().into(),
         }),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
         serialization: None,
     }
 }
@@ -270,7 +270,7 @@ fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
             causation: Some(causation),
             correlation_id: Some(command(correlation).into()),
             recorded_at: Some(WireTime::of(at(sequence))),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
         serialization: None,
@@ -4698,7 +4698,7 @@ where
 }
 
 /// I3: each page lands at its own sequence with its own meta (cause,
-/// correlation, instant, rules), never restamped, and is found by its
+/// correlation, instant, program version), never restamped, and is found by its
 /// command as a written one is.
 pub async fn an_import_keeps_each_pages_sequence_and_meta<S>(store: S)
 where

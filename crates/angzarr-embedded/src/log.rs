@@ -111,7 +111,7 @@
 //!   that the aggregate refuses, so that the stream is read from its events
 //!   (AGG-STATE-002): at warn under [`STORE`], naming the stream ([`STREAM`])
 //!   and why: the code ([`REASON`]) and its code and args ([`ERROR`]). One of
-//!   another rules version or state type is not used either, and is not told.
+//!   another program version or state type is not used either, and is not told.
 //!
 //! - a program of business logic that ended with several events open
 //!   (BUS-STUCK-007): the alert, once, at error under [`HANDLER`], naming whose
@@ -738,7 +738,7 @@ fn handlers_fault(error: &KernelError, sent: &Any) -> bool {
         KernelError::Router(coded) => {
             crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
         }
-        KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        KernelError::ProgramVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
         // Its program ended, or it is only away.
         KernelError::HandlerUnavailable { .. } => crashed(error),
         KernelError::Upcast { error, .. } => is_upcasters_fault(error, &sent.type_url),

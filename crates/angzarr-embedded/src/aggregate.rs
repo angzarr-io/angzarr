@@ -128,7 +128,7 @@ impl Diagnostic for NotSnapshotted {
 /// - **Business output is payloads only.** A handler emits events; the
 ///   kernel builds the pages: their sequences and their `EventMeta`.
 /// - everything `'static` and `Send`.
-/// - **Declared by its proto, never its Rust** (ruling R9): its rules
+/// - **Declared by its proto, never its Rust** (ruling R9): its program
 ///   version, its commands' and facts' `emits`, `refuses`, conflict modes
 ///   and roots, and its events' commuting are its generated descriptor's, which it is registered with
 ///   ([`Registry::aggregate`](super::Registry::aggregate),
@@ -159,7 +159,7 @@ pub trait Aggregate: Sized + 'static {
     /// Fold one event into the state, given where it sits: `page`, the
     /// router's page context, its stream's cover, its sequence and its
     /// whole metadata ([`EventMeta`](angzarr_proto::v1::EventMeta): its
-    /// cause, correlation, fact origin, rules version and `recorded_at`).
+    /// cause, correlation, fact origin, program version and `recorded_at`).
     /// An event of the decision being made is folded with the metadata it
     /// will be stamped with when it is committed
     /// ([`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta) of the handler's context: its

@@ -243,7 +243,7 @@ async fn an_event_larger_than_the_server_takes_is_announced_and_read_from_its_so
     let world = World::on(server, Duration::from_secs(5), Settings::default()).await;
     let large = EventPage {
         meta: Some(EventMeta {
-            rules_version: "v".repeat(32 * 1024),
+            program_version: "v".repeat(32 * 1024),
             ..EventMeta::default()
         }),
         ..page(1)

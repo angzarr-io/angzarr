@@ -44,7 +44,7 @@ fn test_generated_adapters_use_no_markup_macro() {
     }
 }
 
-/// No adapter declares anything: a name, rules version, descriptor part, source
+/// No adapter declares anything: a name, program version, descriptor part, source
 /// list or sends in Rust would be a second declaration beside the proto's
 /// (ruling R9), and the kernel reads the generated descriptor the adapter is
 /// registered with.

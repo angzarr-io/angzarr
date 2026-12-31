@@ -15,7 +15,7 @@ fn state(at: u64, bytes: usize) -> Snapshot {
             type_url: "type.googleapis.com/toy.State".to_string(),
             value: vec![7; bytes].into(),
         }),
-        rules_version: "1.0.0".to_string(),
+        program_version: "1.0.0".to_string(),
         serialization: None,
     }
 }

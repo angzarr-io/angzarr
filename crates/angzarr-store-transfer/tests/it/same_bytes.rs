@@ -294,7 +294,7 @@ async fn a_map_a_oneof_and_a_number_cross_as_json_to_their_own_bytes() {
     let both = packed("google.protobuf.Struct", both.encode_to_vec());
     let meta = EventMeta {
         causation: Some(Causation::Request(RequestCause::default())),
-        rules_version: "markup-1".to_string(),
+        program_version: "markup-1".to_string(),
         ..Default::default()
     };
     let oneof = packed("io.angzarr.v1.EventMeta", meta.encode_to_vec());

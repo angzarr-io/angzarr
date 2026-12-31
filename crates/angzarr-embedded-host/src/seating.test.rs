@@ -75,7 +75,7 @@ impl CommandHandlerService for OneEvent {
                     events: vec![any(self.event)],
                     state: None,
                 })),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 serialization: None,
             })
         })
@@ -94,7 +94,7 @@ impl OneEvent {
     fn descriptor(&self, aggregate: &str) -> ComponentDescriptor {
         ComponentDescriptor {
             name: self.name.to_string(),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate: aggregate.to_string(),
                 state: Some(StateDescriptor {
@@ -151,7 +151,7 @@ pub(crate) fn seating() -> PolicyDispatch {
 pub(crate) fn seating_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: POLICY.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["table".to_string()],
             sends: vec!["test.player.v1.SitDown".to_string()],

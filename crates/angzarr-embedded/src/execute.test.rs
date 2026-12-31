@@ -70,9 +70,9 @@ impl<D: Aggregate> Stream<D> {
         let snapshot = offered.map(|anchor| Snapshot {
             sequence: Some(crate::v1::Sequence::at(self.first - 1)),
             state: Some(pack(&anchor)),
-            rules_version: registry
+            program_version: registry
                 .catalog()
-                .rules_version(D::NAME)
+                .program_version(D::NAME)
                 .unwrap_or_default(),
             serialization: None,
         });

@@ -571,7 +571,7 @@ fn a_messages_comment_is_its_types_documentation() {
     assert!(made.source.contains(comment), "{}", made.source);
 }
 
-/// Why: a component is told apart from an older build of itself by its rules version,
+/// Why: a component is told apart from an older build of itself by its program version,
 /// its crate's.
 #[test]
 fn a_description_has_the_crates_version() {

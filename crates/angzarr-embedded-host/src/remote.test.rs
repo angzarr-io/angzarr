@@ -1112,7 +1112,7 @@ async fn an_answer_that_came_whole_counts_however_its_call_ends() {
 #[tokio::test]
 async fn an_aggregates_whole_answer_counts_though_its_call_breaks_off_after_it() {
     let answer = cpb::HandleResponse {
-        rules_version: "7".to_string(),
+        program_version: "7".to_string(),
         ..Default::default()
     };
     for (messages, ends) in [

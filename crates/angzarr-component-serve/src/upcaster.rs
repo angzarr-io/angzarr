@@ -51,7 +51,7 @@ fn described(upcaster: &Upcaster) -> ComponentDescriptor {
     let versions: Vec<_> = rules.iter().map(version).collect();
     ComponentDescriptor {
         name: component.clone(),
-        rules_version: match versions.is_empty() {
+        program_version: match versions.is_empty() {
             true => "no rules".to_string(),
             false => versions.join(", "),
         },

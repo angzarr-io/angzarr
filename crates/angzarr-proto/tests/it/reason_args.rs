@@ -52,7 +52,7 @@ fn a_keys_args_are_its_options() {
     );
     assert_eq!(AngzarrReason::NoComponentsRegistered.args(), &[] as &[&str]);
     assert_eq!(
-        AngzarrReason::RulesVersionMismatch.args(),
+        AngzarrReason::ProgramVersionMismatch.args(),
         &["stream", "component", "registered", "reported"]
     );
     // Decision 14.124: a refusal is an OK answer, so the only refusal key
@@ -287,7 +287,7 @@ fn the_generator_reproduces_the_generated_code() {
         "Self::PayloadUndecodable => Some(crate::ReasonSurface::GrpcStatus(crate::google::rpc::Code::DataLoss)),"
     ));
     assert!(
-        generated.contains("Self::MissingRulesVersion => Some(crate::ReasonSurface::Readiness),")
+        generated.contains("Self::MissingProgramVersion => Some(crate::ReasonSurface::Readiness),")
     );
 }
 
@@ -317,7 +317,7 @@ fn a_keys_surface_is_its_options() {
         (AngzarrReason::SyncHandlerFailed, status(Code::Unavailable)),
         (AngzarrReason::SyncNoHandlers, status(Code::InvalidArgument)),
         (
-            AngzarrReason::MissingRulesVersion,
+            AngzarrReason::MissingProgramVersion,
             Some(ReasonSurface::Readiness),
         ),
         (
@@ -361,7 +361,7 @@ fn a_key_of_one_stream_names_it_first() {
         AngzarrReason::StreamEnded,
         AngzarrReason::RetryCapExhausted,
         AngzarrReason::HandlerUnavailable,
-        AngzarrReason::RulesVersionMismatch,
+        AngzarrReason::ProgramVersionMismatch,
         AngzarrReason::StateTypeMismatch,
         AngzarrReason::SyncHandlerFailed,
     ] {

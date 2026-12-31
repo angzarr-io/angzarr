@@ -56,7 +56,7 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
                 1_761_930_950 + sequence as i64,
                 139_429_316,
             ))),
-            rules_version: "markup-1".to_string(),
+            program_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
         serialization: None,
@@ -92,7 +92,7 @@ async fn store() -> MemoryStore {
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(1)),
         state: Some(origin("state")),
-        rules_version: "markup-1".to_string(),
+        program_version: "markup-1".to_string(),
         serialization: None,
     };
     put_snapshot(&store, stream(), &snapshot).await.unwrap();
@@ -212,7 +212,7 @@ async fn export_writes_header_records_then_end() {
         "the event expanded"
     );
     assert_eq!(first["page"]["event"]["externalId"], "event-0");
-    assert_eq!(first["page"]["meta"]["rulesVersion"], "markup-1");
+    assert_eq!(first["page"]["meta"]["programVersion"], "markup-1");
     assert_eq!(
         first["page"]["meta"]["recordedAt"], "2025-10-31T17:15:50.139429316Z",
         "a Timestamp in RFC 3339"

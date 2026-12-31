@@ -640,7 +640,7 @@ impl Def {
         let sends = std::iter::once(&self.effect).chain(&self.first);
         ComponentDescriptor {
             name: self.name.clone(),
-            rules_version: "conformance".to_string(),
+            program_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Reactor(ReactorDescriptor {
                 input_aggregates: vec![self.source.clone()],
                 sends: sends

@@ -5,7 +5,7 @@
 //! refusals. An undeclared event is the component's bug, INTERNAL
 //! `ANGZARR_REASON_UNDECLARED_EVENT`, and nothing of the answer is kept:
 //! the store would keep it forever, where refusing it sacrifices the one
-//! input. The answer's rules version is compared first, so an answer from
+//! input. The answer's program version is compared first, so an answer from
 //! another build is reported as that, never as an undeclared answer.
 //!
 //! The aggregate here is hand-written as the generated `CommandHandlerService`,
@@ -96,7 +96,7 @@ impl CommandHandlerService for &'static Order {
             };
             Ok(HandleResponse {
                 answer: Some(answer),
-                rules_version: self.version.to_string(),
+                program_version: self.version.to_string(),
                 serialization: None,
             })
         })
@@ -110,7 +110,7 @@ impl CommandHandlerService for &'static Order {
         Box::pin(async move {
             Ok(RecordResponse {
                 accepted: Some(self.accepted()),
-                rules_version: self.version.to_string(),
+                program_version: self.version.to_string(),
                 serialization: None,
             })
         })
@@ -134,7 +134,7 @@ fn aggregate_descriptor() -> ComponentDescriptor {
     };
     ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: REGISTERED.to_string(),
+        program_version: REGISTERED.to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "order".to_string(),
             state: Some(StateDescriptor {
@@ -287,7 +287,7 @@ fn an_answer_from_another_build_is_a_version_mismatch_not_an_undeclared_answer()
             .ready()
             .expect_err("a failure");
         match &failure {
-            Failure::Kernel(KernelError::RulesVersionMismatch {
+            Failure::Kernel(KernelError::ProgramVersionMismatch {
                 registered,
                 reported,
                 ..
@@ -351,7 +351,7 @@ fn the_last_event_of_an_answer_ends_the_stream() {
         assert!(!before.iter().any(crate::handle::ends::is));
         assert!(crate::handle::ends::is(end), "{end:?}");
         let meta = end.meta.as_ref().expect("its meta");
-        assert_eq!(meta.rules_version, REGISTERED);
+        assert_eq!(meta.program_version, REGISTERED);
         assert!(meta.causation.is_some() && meta.correlation_id.is_some());
         assert!(before.iter().all(|one| one.meta.as_ref() == Some(meta)));
         let snapshot = store.read_snapshot(sref(&stream())).ready();

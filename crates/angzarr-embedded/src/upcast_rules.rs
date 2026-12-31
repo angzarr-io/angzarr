@@ -307,7 +307,7 @@ pub(crate) struct Component<'c> {
 }
 
 /// `descriptor`, a sidecar's answer to `Describe`, checked as 14.155
-/// checks it for `component`, in order: a rules version; the upcaster arm;
+/// checks it for `component`, in order: a program version; the upcaster arm;
 /// its component's name, which both the descriptor and the arm give; then its
 /// rules ([`Checked::problems`], the first refused). Its rules when it
 /// passes.
@@ -316,8 +316,8 @@ pub(crate) fn checked(
     component: &Component<'_>,
 ) -> Result<Routes, Misconfigured> {
     let name = || descriptor.name.clone();
-    if descriptor.rules_version.is_empty() {
-        return Err(Misconfigured::MissingRulesVersion { component: name() });
+    if descriptor.program_version.is_empty() {
+        return Err(Misconfigured::MissingProgramVersion { component: name() });
     }
     let Some(component_descriptor::Kind::Upcaster(upcaster)) = &descriptor.kind else {
         return Err(Misconfigured::DescriptorNoKind { component: name() });

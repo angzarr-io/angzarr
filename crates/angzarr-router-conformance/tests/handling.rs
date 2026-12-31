@@ -30,7 +30,7 @@ impl std::fmt::Debug for Registered {
 
 #[derive(Debug, Default, World)]
 struct HandlingWorld {
-    rules_version: String,
+    program_version: String,
     behaviour: conf::OrderBehaviour,
     seen: conf::OrderSink,
     /// The answer to a Handle or a Record, as one shape.
@@ -49,13 +49,13 @@ struct HandlingWorld {
 }
 
 /// A Handle or a Record answer, as one shape: its accepted arm (events and
-/// state), its refused arm (a Handle's only; decision 14.124) and the rules
+/// state), its refused arm (a Handle's only; decision 14.124) and the program
 /// version it reports.
 #[derive(Debug, Clone, PartialEq)]
 struct Answer {
     accepted: Option<cpb::Accepted>,
     refused: Option<angzarr_router::angzarr_proto::Any>,
-    rules_version: String,
+    program_version: String,
 }
 
 impl From<cpb::HandleResponse> for Answer {
@@ -68,7 +68,7 @@ impl From<cpb::HandleResponse> for Answer {
         Answer {
             accepted,
             refused,
-            rules_version: answer.rules_version,
+            program_version: answer.program_version,
         }
     }
 }
@@ -78,7 +78,7 @@ impl From<cpb::RecordResponse> for Answer {
         Answer {
             accepted: answer.accepted,
             refused: None,
-            rules_version: answer.rules_version,
+            program_version: answer.program_version,
         }
     }
 }
@@ -128,7 +128,7 @@ impl HandlingWorld {
     fn order(&self) -> angzarr_router::aggregate::AggregateDispatch<conf::orders::v1::OrderState> {
         conf::order_aggregate(
             conf::OrderBehaviour {
-                rules_version: self.rules_version.clone(),
+                program_version: self.program_version.clone(),
                 ..self.behaviour.clone()
             },
             self.seen.clone(),
@@ -235,7 +235,7 @@ fn expected_metadata(text: &str) -> Vec<(String, Option<String>)> {
 
 #[given(regex = r#"^an "order" business binary built as version "([^"]*)"$"#)]
 async fn order_binary(w: &mut HandlingWorld, version: String) {
-    w.rules_version = version;
+    w.program_version = version;
 }
 
 // --- registration (C-0580) ----------------------------------------------------
@@ -245,7 +245,7 @@ async fn order_registered(w: &mut HandlingWorld) {
     // The descriptor angzarr-cli generates for it (decision 14.42).
     let descriptor = pb::ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: w.rules_version.clone(),
+        program_version: w.program_version.clone(),
         kind: Some(pb::component_descriptor::Kind::Aggregate(
             pb::AggregateDescriptor {
                 aggregate: "order".to_string(),

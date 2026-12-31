@@ -83,7 +83,7 @@ impl CommandHandlerService for Payments {
                 events: vec![any(RECORDED, "")],
                 state: None,
             }),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             ..Default::default()
         })))
     }
@@ -104,7 +104,7 @@ fn any(type_name: &str, text: &str) -> Any {
 fn described(name: &str, kind: Kind) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(kind),
     }
 }

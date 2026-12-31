@@ -34,7 +34,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
             )),
             correlation_id: Some(command_id(sequence as u128)),
             recorded_at: Some(WireTime::of(instant(sequence as i64))),
-            rules_version: "v2".to_string(),
+            program_version: "v2".to_string(),
         }),
         sequence: Some(crate::v1::Sequence::at(sequence)),
         serialization: None,
@@ -673,7 +673,7 @@ fn stored_at(sequence: u64, seconds: i64, payload: crate::Any) -> EventPage {
 fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
     crate::v1::ComponentDescriptor {
         name: "account".to_string(),
-        rules_version: "v2".to_string(),
+        program_version: "v2".to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
             crate::v1::UpcasterDescriptor {
                 component: "account".to_string(),
@@ -875,7 +875,7 @@ fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
             open: true,
             ..Default::default()
         })),
-        rules_version: "v2".to_string(),
+        program_version: "v2".to_string(),
         serialization: None,
     };
     let resumed = Stream::<Account>::resume(account.clone(), &snapshot, None, &log[1..], &registry)

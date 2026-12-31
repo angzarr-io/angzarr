@@ -50,7 +50,7 @@ impl CommandHandlerService for Payments {
         };
         Box::pin(std::future::ready(Ok(cpb::RecordResponse {
             accepted: Some(accepted),
-            rules_version: decided.rules_version,
+            program_version: decided.program_version,
             ..Default::default()
         })))
     }
@@ -69,7 +69,7 @@ fn registry() -> Registry {
     added.expect("registered");
     let ingester = ComponentDescriptor {
         name: INGESTER.to_string(),
-        rules_version: VERSION.to_string(),
+        program_version: VERSION.to_string(),
         kind: Some(Kind::Ingester(IngesterDescriptor {
             sends: vec![SETTLED.trim_start_matches('/').to_string()],
         })),

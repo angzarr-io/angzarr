@@ -41,7 +41,7 @@ fn with_ingester() -> Registry {
     let mut registry = Registry::new();
     let descriptor = ComponentDescriptor {
         name: INGESTER.to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Ingester(IngesterDescriptor {
             sends: vec![
                 NOTE.to_string(),

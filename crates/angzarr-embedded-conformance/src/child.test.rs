@@ -686,7 +686,7 @@ async fn is_up() {
 /// The business logic of whatever it is.
 struct Logic;
 
-const RULES_VERSION: &str = "1";
+const PROGRAM_VERSION: &str = "1";
 
 /// The aggregate's decision on `payload`: the event that it takes it as.
 fn decided(payload: &Any) -> cpb::Accepted {
@@ -760,7 +760,7 @@ impl commands::CommandHandlerService for Logic {
         let (_, command) = given.last().expect("a command");
         Ok(only(call.answers(vec![cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(decided(command))),
-            rules_version: RULES_VERSION.to_string(),
+            program_version: PROGRAM_VERSION.to_string(),
             serialization: None,
         }])))
     }
@@ -787,7 +787,7 @@ impl commands::CommandHandlerService for Logic {
         let (_, fact) = given.last().expect("a fact");
         Ok(only(call.answers(vec![cpb::RecordResponse {
             accepted: Some(decided(fact)),
-            rules_version: RULES_VERSION.to_string(),
+            program_version: PROGRAM_VERSION.to_string(),
             serialization: None,
         }])))
     }
@@ -997,7 +997,7 @@ impl component::ComponentService for Logic {
         };
         Ok(Response::new(pb::ComponentDescriptor {
             name,
-            rules_version: RULES_VERSION.to_string(),
+            program_version: PROGRAM_VERSION.to_string(),
             kind: Some(kind),
         }))
     }

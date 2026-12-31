@@ -169,7 +169,7 @@ impl OneEvent {
     fn descriptor(&self, aggregate: &str) -> ComponentDescriptor {
         ComponentDescriptor {
             name: self.name.to_string(),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate: aggregate.to_string(),
                 state: Some(StateDescriptor {
@@ -202,7 +202,7 @@ impl CommandHandlerService for OneEvent {
                     events: vec![any(self.event)],
                     state: None,
                 })),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 serialization: None,
             })
         })
@@ -259,7 +259,7 @@ impl Seating {
     fn descriptor() -> ComponentDescriptor {
         ComponentDescriptor {
             name: POLICY.to_string(),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: vec!["table".to_string()],
                 sends: vec![SIT_DOWN.to_string()],
@@ -324,7 +324,7 @@ impl Seen {
         let mut registry = registry(OneEvent::table(), OneEvent::player());
         let descriptor = ComponentDescriptor {
             name: PROJECTOR.to_string(),
-            rules_version: "1".to_string(),
+            program_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: vec!["table".to_string()],
             })),

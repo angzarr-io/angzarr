@@ -864,7 +864,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^the "order" aggregate is registered with rules version "([^"]+)"$"#,
+        r#"^the "order" aggregate is registered with program version "([^"]+)"$"#,
         |w, c| {
             w.registered_at("order", c.text(0));
             done()
@@ -879,7 +879,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^order "([\w-]+)" holds events at sequences 0 to 7, and a snapshot at sequence (\d+) of type (\w+), recorded under rules version "([^"]*)"$"#,
+        r#"^order "([\w-]+)" holds events at sequences 0 to 7, and a snapshot at sequence (\d+) of type (\w+), recorded under program version "([^"]*)"$"#,
         |w, c| {
             let state = format!("/{}{}", package("order"), c.text(2));
             snapshotted(w, c.text(0), c.arg(1), &state, c.text(3));
@@ -1073,11 +1073,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-/// The "order" aggregate's state type and rules version.
+/// The "order" aggregate's state type and program version.
 fn registered(w: &mut Coordinator) -> (String, String) {
     let order = w.aggregate("order");
     let state = format!("/{}", order.state_type);
-    (state, order.rules_version.clone())
+    (state, order.program_version.clone())
 }
 
 /// Order `order` holding eight events, and the snapshot the rest says.

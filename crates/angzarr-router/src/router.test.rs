@@ -307,7 +307,7 @@ impl CommandHandlerService for Plain {
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::RecordResponse {
-                rules_version: "plain".to_string(),
+                program_version: "plain".to_string(),
                 ..Default::default()
             })
         })
@@ -327,7 +327,7 @@ fn a_hand_written_aggregate_builds_a_router() {
     assert_eq!(
         now(router.dispatch_record(&fact("plain", "test.Plain")))
             .expect("dispatch")
-            .rules_version,
+            .program_version,
         "plain"
     );
 }
@@ -359,14 +359,14 @@ fn a_held_component_answers_as_itself() {
     let none = Deadline::NONE;
     let agg: Box<dyn CommandHandlerService> = Box::new(
         AggregateDispatch::new("agg", "agg", Rebuilder::<LedgerState>::of_message())
-            .with_rules_version("3")
+            .with_program_version("3")
             .on_command("test.Start", |_, _, _| Ok(Emit::none()))
             .on_fact("test.Seen", |_, _, _| Ok(FactEmit::none())),
     );
     let handled = now(agg.handle(&command("agg", "test.Start"), none));
-    assert_eq!(handled.expect("handled").rules_version, "3");
+    assert_eq!(handled.expect("handled").program_version, "3");
     let recorded = now(agg.record(&fact("agg", "test.Seen"), none));
-    assert_eq!(recorded.expect("recorded").rules_version, "3");
+    assert_eq!(recorded.expect("recorded").program_version, "3");
 
     let projector: Box<dyn ProjectorService> =
         Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(vec![any_of_type("p")])));
@@ -378,7 +378,7 @@ fn a_held_component_answers_as_itself() {
 
 fn ledger(version: &str) -> AggregateDispatch<LedgerState> {
     AggregateDispatch::new("ledger", "ledger", Rebuilder::of_message())
-        .with_rules_version(version)
+        .with_program_version(version)
         .on_command("test.Ledger", |_, _, _| Ok(Emit::none()))
 }
 
@@ -390,7 +390,7 @@ fn ledger(version: &str) -> AggregateDispatch<LedgerState> {
 fn describe_answers_the_descriptor_it_was_given_unchanged() {
     let given = pb::ComponentDescriptor {
         name: "ledger".to_string(),
-        rules_version: String::new(),
+        program_version: String::new(),
         kind: Some(pb::component_descriptor::Kind::Policy(
             pb::PolicyDescriptor {
                 sends: vec!["inventory.v1.Reserve".to_string()],

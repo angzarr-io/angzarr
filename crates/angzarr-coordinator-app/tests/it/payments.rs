@@ -400,8 +400,8 @@ fn own_program(
     coordinator(Some(world.intake(pod).into())).expect("a path")
 }
 
-/// The version that an order's rules have which declares none.
-const RULES: &str = "0.0.0";
+/// The version that an order's program has which declares none.
+const PROGRAM_VERSION: &str = "0.0.0";
 
 /// An order's logic that fails, until it is mended; then it records each payment.
 struct Fails {
@@ -436,7 +436,7 @@ impl CommandHandlerService for Fails {
                     )],
                     state: None,
                 }),
-                rules_version: RULES.to_string(),
+                program_version: PROGRAM_VERSION.to_string(),
                 ..Default::default()
             }),
         };

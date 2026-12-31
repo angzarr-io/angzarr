@@ -80,7 +80,7 @@ impl Ingesting {
         }
         let descriptor = ComponentDescriptor {
             name: self.name.clone(),
-            rules_version: "conformance".to_string(),
+            program_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Ingester(IngesterDescriptor {
                 sends: self.sends.clone(),
             })),

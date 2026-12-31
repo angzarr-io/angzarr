@@ -211,7 +211,7 @@ impl<D: Aggregate> Harness<D> {
 
     /// **Given**: `events` recorded on the stream, one write at the next
     /// sample, stamped as the kernel stamps a command's events (its
-    /// sample's command id their cause and correlation, the rules version
+    /// sample's command id their cause and correlation, the program version
     /// `D` is registered at, the sample's instant).
     pub fn given(&mut self, events: impl IntoIterator<Item = D::Event>) -> &mut Harness<D> {
         let (now, id) = self.samples.next_sample();
@@ -225,10 +225,10 @@ impl<D: Aggregate> Harness<D> {
             })),
             correlation_id: Some(id),
             recorded_at: Some(WireTime::of(now)),
-            rules_version: self
+            program_version: self
                 .registry
                 .catalog()
-                .rules_version(D::NAME)
+                .program_version(D::NAME)
                 .unwrap_or_default(),
         };
         let pages: Vec<EventPage> = (head..)

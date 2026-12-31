@@ -23,15 +23,15 @@ use crate::scaffold::{Generation, application, file, home};
 
 /// The generated registration of every component of the application
 /// declared in `files`, each with its generated descriptor at
-/// `rules_version`, the `remote` aggregates (served by a child process)
+/// `program_version`, the `remote` aggregates (served by a child process)
 /// left to the host; every interface in `crate::domain`.
 pub fn register(
     descriptor_set: &[u8],
     files: &[&str],
     remote: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<String, CodegenError> {
-    register_with(descriptor_set, files, remote, rules_version, &[])
+    register_with(descriptor_set, files, remote, program_version, &[])
 }
 
 /// [`register`], each component's interface read in its package's domain
@@ -41,7 +41,7 @@ pub fn register_with(
     descriptor_set: &[u8],
     files: &[&str],
     remote: &[&str],
-    rules_version: &str,
+    program_version: &str,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     crate::Paths::of(&[], domain)?;
@@ -51,7 +51,7 @@ pub fn register_with(
         keep: &keep,
         generation: Generation::Ordinary,
     };
-    registration(descriptor_set, files, rules_version, &kept, domain)
+    registration(descriptor_set, files, program_version, &kept, domain)
 }
 
 /// The generated registration of the components of `files` named in
@@ -62,7 +62,7 @@ pub fn register_only(
     descriptor_set: &[u8],
     files: &[&str],
     names: &[&str],
-    rules_version: &str,
+    program_version: &str,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     crate::Paths::of(&[], domain)?;
@@ -71,24 +71,24 @@ pub fn register_only(
         keep: &keep,
         generation: Generation::Ordinary,
     };
-    registration(descriptor_set, files, rules_version, &kept, domain)
+    registration(descriptor_set, files, program_version, &kept, domain)
 }
 
 /// The registration of the policies and reactors declared in `files` alone, but for
 /// those of `by_hand`, each with
-/// its generated descriptor at `rules_version`, its interface in the wiring
+/// its generated descriptor at `program_version`, its interface in the wiring
 /// layer, `crate::domain` (decision 14.153, [`crate::policies`]).
 pub(crate) fn policies(
     descriptor_set: &[u8],
     files: &[&str],
     by_hand: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<String, CodegenError> {
     let kept = Kept {
         keep: &|c| !by_hand.contains(&c.component_name.as_str()),
         generation: Generation::PoliciesAlone,
     };
-    registration(descriptor_set, files, rules_version, &kept, &[])
+    registration(descriptor_set, files, program_version, &kept, &[])
 }
 
 /// Which components of `files` a registration registers: those its
@@ -106,12 +106,12 @@ const TABLE: &str = "REGISTER_DESCRIPTORS";
 fn registration(
     descriptor_set: &[u8],
     files: &[&str],
-    rules_version: &str,
+    program_version: &str,
     Kept { keep, generation }: &Kept,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     let (components, descriptors): (Vec<Component>, Vec<crate::descriptor::Descriptor>) =
-        crate::descriptor::build(descriptor_set, files, rules_version)?
+        crate::descriptor::build(descriptor_set, files, program_version)?
             .into_iter()
             .unzip();
     let generated = match generation {

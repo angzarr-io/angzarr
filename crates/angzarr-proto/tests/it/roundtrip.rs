@@ -240,7 +240,7 @@ fn event_meta_causation_is_a_oneof_of_command_and_fact() {
             seconds: 1_700_000_001,
             nanos: 0,
         }),
-        rules_version: "1.4.2".into(),
+        program_version: "1.4.2".into(),
     };
     let fact = EventMeta {
         causation: Some(event_meta::Causation::Fact(FactCause {
@@ -259,7 +259,7 @@ fn event_meta_causation_is_a_oneof_of_command_and_fact() {
     for meta in [&command, &fact, &reaction] {
         assert_eq!(&round_trip(meta), meta);
     }
-    // command 1, fact 2, correlation_id 3, recorded_at 4, rules_version 5.
+    // command 1, fact 2, correlation_id 3, recorded_at 4, program_version 5.
     assert_eq!(tags(&command), [ld(1), ld(3), ld(4), ld(5)]);
     assert_eq!(tags(&fact), [ld(2), ld(3), ld(4), ld(5)]);
     // CommandCause: command_id 1, client 2, produced 3; FactCause: fact_id
@@ -358,17 +358,17 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
 }
 
 #[test]
-fn a_snapshot_records_its_state_and_rules_version_in_fields_one_to_three() {
+fn a_snapshot_records_its_state_and_program_version_in_fields_one_to_three() {
     let original = Snapshot {
         sequence: Some(Sequence::at(u64::from(u32::MAX) + 9)),
         state: Some(any("/draws.v1.DrawState", &[1, 1])),
-        rules_version: "1.4.2".into(),
+        program_version: "1.4.2".into(),
         serialization: None,
     };
     assert_eq!(round_trip(&original), original);
     assert_eq!(
         Snapshot {
-            rules_version: "r".into(),
+            program_version: "r".into(),
             ..Snapshot::default()
         }
         .encode_to_vec(),
@@ -438,11 +438,11 @@ fn a_component_descriptor_names_its_kind_by_arm() {
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5)]) {
         let original = ComponentDescriptor {
             name: "c".into(),
-            rules_version: "1.4.2+build.7".into(),
+            program_version: "1.4.2+build.7".into(),
             kind: Some(kind),
         };
         assert_eq!(round_trip(&original), original);
-        // name 1, rules_version 2, then the kind's arm.
+        // name 1, program_version 2, then the kind's arm.
         assert_eq!(tags(&original), [ld(1), ld(2), tag]);
     }
     assert_eq!(

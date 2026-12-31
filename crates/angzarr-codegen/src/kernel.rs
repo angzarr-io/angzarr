@@ -1,6 +1,6 @@
 //! The kernel's traits, implemented by each generated adapter. The proto is the
 //! only declaration (the owner's ruling R9): what a component declares (its
-//! rules version, emits, refusals, conflict modes, roots, commuting, sources,
+//! program version, emits, refusals, conflict modes, roots, commuting, sources,
 //! target, sends) is its generated descriptor's, which `register` hands the
 //! kernel, never these impls. They carry only what runs: angzarr-embedded's
 //! `Aggregate`, `Routed`, `State`, `Decides`, `Ingests`, `Policy`,

@@ -107,7 +107,7 @@ impl CommandHandlerService for Table {
                     events: vec![any(&format!("/{SEATED}"))],
                     state: None,
                 })),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -131,7 +131,7 @@ fn table_descriptor() -> ComponentDescriptor {
 fn descriptor_in(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
-        rules_version: "table-1".to_string(),
+        program_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: state("test.table.v1.State"),
@@ -156,7 +156,7 @@ fn host() -> Host {
 
 /// A command for the remote aggregate, handled through the kernel: the
 /// child decides, and its events land on the aggregate's stream, stamped with
-/// its rules version; the next command reaches the child with them.
+/// its program version; the next command reaches the child with them.
 #[test]
 fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let host = host();
@@ -165,11 +165,11 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     let kernel = Kernel::new(Settings::new(registry.clone()));
-    let rules_version = host
+    let program_version = host
         .handler("player")
         .unwrap()
         .descriptor()
-        .rules_version
+        .program_version
         .clone();
 
     let handled = block_on(kernel.handle_any(
@@ -189,8 +189,8 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let written = pages(&store, &cover("player"));
     assert_eq!(events(&written), [Some(noted(0)), Some(noted(1))]);
     assert_eq!(
-        written[0].meta.as_ref().map(|m| m.rules_version.as_str()),
-        Some(rules_version.as_str())
+        written[0].meta.as_ref().map(|m| m.program_version.as_str()),
+        Some(program_version.as_str())
     );
     host.shutdown_blocking();
 }
@@ -221,7 +221,7 @@ fn a_snapshot_the_child_cannot_decode_is_logged_and_the_events_decide() {
             type_url: "/test.player.v1.State".to_string(),
             value: b"\xff".to_vec().into(),
         }),
-        rules_version: descriptor.rules_version.clone(),
+        program_version: descriptor.program_version.clone(),
         serialization: None,
     };
     let player = cover("player");
@@ -384,7 +384,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     let handler = host.handler("player").unwrap();
     let first = registry
         .catalog()
-        .rules_version("player")
+        .program_version("player")
         .map(|v| v.to_string())
         .expect("registered");
     let mut generations = handler.generations();
@@ -409,7 +409,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     assert_eq!(published, Ok(true), "the child was restarted");
     let registered = registry
         .catalog()
-        .rules_version("player")
+        .program_version("player")
         .map(|v| v.to_string())
         .expect("registered");
     assert_ne!(
@@ -427,12 +427,12 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     .expect("handled");
     let written = pages(&store, &cover("player"));
     assert_eq!(
-        written[0].meta.as_ref().map(|m| m.rules_version.as_str()),
+        written[0].meta.as_ref().map(|m| m.program_version.as_str()),
         Some(registered.as_str()),
         "stamped with the build that decided"
     );
     assert_eq!(
-        host.handler("player").unwrap().descriptor().rules_version,
+        host.handler("player").unwrap().descriptor().program_version,
         registered,
         "the handler's descriptor is the new child's"
     );

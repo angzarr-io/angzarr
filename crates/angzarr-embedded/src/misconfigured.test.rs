@@ -19,7 +19,7 @@ fn state() -> Option<StateDescriptor> {
 fn named(kind: Kind) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "order".to_string(),
-        rules_version: "1.0.0".to_string(),
+        program_version: "1.0.0".to_string(),
         kind: Some(kind),
     }
 }
@@ -139,10 +139,10 @@ fn each_rule_refuses_under_its_key() {
     for (descriptor, key) in [
         (
             ComponentDescriptor {
-                rules_version: String::new(),
+                program_version: String::new(),
                 ..named(Kind::Aggregate(aggregate()))
             },
-            "ANGZARR_REASON_MISSING_RULES_VERSION",
+            "ANGZARR_REASON_MISSING_PROGRAM_VERSION",
         ),
         (
             ComponentDescriptor {

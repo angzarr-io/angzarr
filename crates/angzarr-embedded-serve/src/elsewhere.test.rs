@@ -72,7 +72,7 @@ impl CommandHandlerService for Full {
         Box::pin(async {
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Refused(any(TABLE_FULL))),
-                rules_version: "table-1".to_string(),
+                program_version: "table-1".to_string(),
                 serialization: None,
             })
         })
@@ -105,7 +105,7 @@ fn sending(channel: Channel, sends: &[&str], ushers: PolicyDispatch) -> Registry
     sending.remote(TABLE, there).unwrap();
     let descriptor = ComponentDescriptor {
         name: "ushers".to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![DOOR.to_string()],
             sends: sends.iter().map(|name| name.to_string()).collect(),

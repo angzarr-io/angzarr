@@ -175,7 +175,7 @@ async fn a_grpc_read_sends_the_upcaster_the_old_events_alone() {
         let upcaster = upcaster(|| Ok(any(SEATED)));
         let described = ComponentDescriptor {
             name: "table".to_string(),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             kind: Some(Kind::Upcaster(UpcasterDescriptor {
                 component: "table".to_string(),
                 rules: upcaster.rules(),

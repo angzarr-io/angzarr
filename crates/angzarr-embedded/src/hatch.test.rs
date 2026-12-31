@@ -1,7 +1,7 @@
 //! The escape hatch: a component written by hand on the untyped kernel
 //! traits (an [`Aggregate`](crate::Aggregate) with its router handlers,
 //! the generated `PolicyService` and `ProjectorService`) is registered
-//! by its proto component name, so what it declares (its kind, rules
+//! by its proto component name, so what it declares (its kind, program
 //! version, commands' `emits` and `refuses`, a policy's sources, output
 //! aggregate and `sends`, a projector's sources) is its generated
 //! descriptor's, never its Rust's (ruling R9: the proto is the only place a
@@ -32,7 +32,7 @@ use crate::v1::{
 };
 use crate::{pack, Answer, GeneratedDescriptors, Kernel, Misconfigured, Registry, Upcaster};
 
-/// The rules version angzarr-build writes into the descriptors here: never
+/// The program version angzarr-build writes into the descriptors here: never
 /// the toy fixture's (`Ledger`'s is "v1").
 const GENERATED: &str = "2.0.0+generated";
 
@@ -53,7 +53,7 @@ fn recorded() -> String {
 fn ledger_descriptor(emits: &[&str], refuses: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "ledger".to_string(),
-        rules_version: GENERATED.to_string(),
+        program_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "ledger".to_string(),
             state: Some(StateDescriptor {
@@ -84,7 +84,7 @@ fn account_descriptor() -> ComponentDescriptor {
 fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: GENERATED.to_string(),
+        program_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: names(["account"]),
             sends: names(sends.iter().copied()),
@@ -97,7 +97,7 @@ fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
 fn projector_descriptor(name: &str, sources: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: GENERATED.to_string(),
+        program_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: names(sources.iter().copied()),
         })),
@@ -169,15 +169,15 @@ fn a_hand_written_component_is_found_by_its_proto_name() {
     );
 }
 
-/// A hand-written aggregate's events carry its descriptor's rules version
+/// A hand-written aggregate's events carry its descriptor's program version
 /// and the catalog lists it as the descriptor says: the build's declared
 /// version is the proto's, not a constant written by hand.
 #[test]
-fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
+fn a_hand_written_aggregate_answers_under_its_descriptors_program_version() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &["toy.v1.ToyRefusal"])]);
     let registry = Arc::new(registry_with_ledger(&table));
     assert_eq!(
-        registry.catalog().rules_version("ledger").as_deref(),
+        registry.catalog().program_version("ledger").as_deref(),
         Some(GENERATED)
     );
     let store = MemoryStore::new();
@@ -193,7 +193,7 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
     };
     let pages = pages(&store, &cover("ledger", 1));
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].meta.as_ref().unwrap().rules_version, GENERATED);
+    assert_eq!(pages[0].meta.as_ref().unwrap().program_version, GENERATED);
 }
 
 /// The run-time backstop (decision 14.146): the ledger's Rust lists

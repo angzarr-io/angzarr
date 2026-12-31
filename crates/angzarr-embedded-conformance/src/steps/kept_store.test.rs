@@ -86,7 +86,7 @@ async fn cut_off(w: &mut Coordinator, step: &str) {
             .every(|answer| answer.events = Some(two));
         let (state, version) = {
             let order = w.aggregate("order");
-            (order.state_type.clone(), order.rules_version.clone())
+            (order.state_type.clone(), order.program_version.clone())
         };
         w.snapshot(&order, 1, &format!("/{state}"), &version);
         w.snapshots = Some(SnapshotPolicy::every(NonZeroU64::MIN.saturating_add(1)));
@@ -195,7 +195,7 @@ async fn holds_each(w: &mut Coordinator, order: &str) {
     w.write(&order, &["OrderPlaced", "ItemAdded", "ItemAdded"]);
     let (state, version) = {
         let order = w.aggregate("order");
-        (order.state_type.clone(), order.rules_version.clone())
+        (order.state_type.clone(), order.program_version.clone())
     };
     w.snapshot(&order, 1, &format!("/{state}"), &version);
     let fails = Broken::Fails(internal("LEDGER_BROKEN"));
@@ -378,7 +378,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let meta = recorded.as_ref().and_then(|page| page.meta.as_ref());
             let meta = meta.expect("its meta");
             assert!(meta.recorded_at.is_some() && meta.causation.is_some());
-            assert!(!meta.rules_version.is_empty());
+            assert!(!meta.program_version.is_empty());
             let first = w.pages(&w.cover("order", c.text(0))).into_iter().next();
             assert_eq!(first, recorded);
             done()

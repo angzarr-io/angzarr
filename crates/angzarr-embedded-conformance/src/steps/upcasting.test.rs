@@ -51,7 +51,7 @@ pub(crate) enum Keying {
 /// decision 14.155's.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fault {
-    EmptyRulesVersion,
+    EmptyProgramVersion,
     OtherKind,
     NoComponent,
     OtherComponent,
@@ -66,7 +66,7 @@ impl Fault {
     /// The fault a scenario's row words.
     fn worded(fault: &str) -> Fault {
         match fault {
-            "has an empty rules version" => Fault::EmptyRulesVersion,
+            "has an empty program version" => Fault::EmptyProgramVersion,
             "is of another kind than COMPONENT_KIND_UPCASTER" => Fault::OtherKind,
             "is an upcaster naming no component" => Fault::NoComponent,
             "is an upcaster of another component" => Fault::OtherComponent,
@@ -89,7 +89,7 @@ impl Fault {
         };
         let first = upcaster.rules[0].clone();
         match self {
-            Fault::EmptyRulesVersion => descriptor.rules_version.clear(),
+            Fault::EmptyProgramVersion => descriptor.program_version.clear(),
             Fault::OtherKind => {
                 descriptor.kind = Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
                     aggregate: upcaster.component.clone(),
@@ -157,7 +157,7 @@ impl Sidecar {
             .collect();
         let mut descriptor = ComponentDescriptor {
             name: aggregate.to_string(),
-            rules_version: "sidecar-1".to_string(),
+            program_version: "sidecar-1".to_string(),
             kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
                 component: aggregate.to_string(),
                 rules,

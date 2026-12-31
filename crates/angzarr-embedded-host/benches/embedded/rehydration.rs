@@ -171,7 +171,7 @@ async fn catch_up_once(path: &Path) -> (Duration, u64, u64) {
         .described_projector(
             ComponentDescriptor {
                 name: COUNTING.to_string(),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: vec![aggregate::AGGREGATE.to_string()],
                 })),

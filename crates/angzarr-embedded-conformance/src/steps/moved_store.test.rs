@@ -100,7 +100,7 @@ fn told(sequence: u64, name: &str) -> EventPage {
                 1_600_000_000 + i64::try_from(sequence).expect("small"),
                 7,
             ))),
-            rules_version: "1.0.0".to_string(),
+            program_version: "1.0.0".to_string(),
         }),
         serialization: None,
     }
@@ -187,7 +187,7 @@ fn snapshotted(w: &mut Coordinator) {
             type_url: format!("/{}", aggregate.state_type),
             value: state.encode_to_vec().into(),
         }),
-        rules_version: aggregate.rules_version.clone(),
+        program_version: aggregate.program_version.clone(),
         serialization: None,
     };
     w.keep_snapshot(&order, &snapshot);

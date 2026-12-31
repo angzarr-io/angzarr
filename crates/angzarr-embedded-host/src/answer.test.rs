@@ -134,7 +134,7 @@ impl CommandHandlerService for Desk {
         };
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(answer),
-            rules_version: "desk-1".to_string(),
+            program_version: "desk-1".to_string(),
             serialization: None,
         })))
     }
@@ -151,7 +151,7 @@ impl CommandHandlerService for Desk {
         }
         Box::pin(std::future::ready(Ok(cpb::RecordResponse {
             accepted: Some(answered()),
-            rules_version: "desk-1".to_string(),
+            program_version: "desk-1".to_string(),
             serialization: None,
         })))
     }
@@ -177,7 +177,7 @@ fn desk() -> ComponentDescriptor {
     };
     ComponentDescriptor {
         name: "desk".to_string(),
-        rules_version: "desk-1".to_string(),
+        program_version: "desk-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "desk".to_string(),
             state: Some(StateDescriptor {

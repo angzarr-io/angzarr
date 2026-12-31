@@ -68,7 +68,7 @@ fn page(sequence: u64) -> EventPage {
             })),
             correlation_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x0d; 16])),
             recorded_at: Some(WireTime::of(at(sequence))),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
         serialization: None,
@@ -87,7 +87,7 @@ fn snapshot() -> Snapshot {
             type_url: "/probe.v1.State".to_string(),
             value: vec![1].into(),
         }),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         serialization: None,
     }
 }
@@ -186,7 +186,7 @@ impl cpb::CommandHandlerService for Happens {
         };
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             serialization: None,
         })))
     }
@@ -204,7 +204,7 @@ impl cpb::CommandHandlerService for Happens {
 fn described(name: &str, kind: component_descriptor::Kind) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(kind),
     }
 }

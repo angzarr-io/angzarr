@@ -109,7 +109,7 @@ impl cpb::ReactorService for Acted {
 fn described(name: &str, kind: Kind) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "1.4.2".to_string(),
+        program_version: "1.4.2".to_string(),
         kind: Some(kind),
     }
 }
@@ -441,19 +441,19 @@ fn only_one_component_that_can_be_attached_to_is_served() {
 fn a_refused_registration_says_why() {
     let nameless = |registry: &mut Registry| {
         let mut unversioned = aggregate("order");
-        unversioned.rules_version.clear();
+        unversioned.program_version.clear();
         let held = Held::letting(1);
         registry.command_handler("order", held, unversioned)?;
         Ok(())
     };
     let refused = Component::registered(nameless).err().expect("refused");
-    let cause = Misconfigured::MissingRulesVersion {
+    let cause = Misconfigured::MissingProgramVersion {
         component: "order".to_string(),
     };
     assert_eq!(refused.code(), cause.code());
     assert_eq!(refused.to_string(), cause.to_string());
     let said = format!("{refused:?}");
-    assert!(said.contains("rules version"), "in words: {said}");
+    assert!(said.contains("program version"), "in words: {said}");
 }
 
 /// A program told nothing, a path that depends on where it runs, or an address

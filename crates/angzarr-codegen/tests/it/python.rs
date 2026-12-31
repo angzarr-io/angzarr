@@ -23,7 +23,7 @@ fn player_app() -> PythonApp {
             url: "https://github.com/angzarr-io/angzarr-project".to_string(),
             rev: "ef975bcf6fd6a0207476667d18ddc7bb29a10ab4".to_string(),
         },
-        rules_version: "0.1.0".to_string(),
+        program_version: "0.1.0".to_string(),
     }
 }
 
@@ -747,7 +747,7 @@ fn basket_app() -> PythonApp {
     PythonApp {
         aggregate: "store".to_string(),
         protos: ProtoInput::Includes,
-        rules_version: "0.1.0".to_string(),
+        program_version: "0.1.0".to_string(),
     }
 }
 

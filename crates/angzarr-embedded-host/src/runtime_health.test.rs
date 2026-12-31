@@ -47,7 +47,7 @@ impl CommandHandlerService for Table {
                     }],
                     state: None,
                 })),
-                rules_version: "1".to_string(),
+                program_version: "1".to_string(),
                 serialization: None,
             })
         })
@@ -65,7 +65,7 @@ impl CommandHandlerService for Table {
 fn registry() -> Registry {
     let descriptor = ComponentDescriptor {
         name: "Table".to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "table".to_string(),
             state: Some(StateDescriptor {

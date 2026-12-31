@@ -107,7 +107,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: format!("{name}-1"),
+        program_version: format!("{name}-1"),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: name.to_lowercase(),
             state: Some(StateDescriptor {
@@ -151,13 +151,13 @@ fn fact_input(req: &cpb::RecordCall) -> Any {
         .unwrap_or_default()
 }
 
-fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
+fn one_event(payload: Any, program_version: &str) -> cpb::HandleResponse {
     cpb::HandleResponse {
         answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
             events: vec![payload],
             state: None,
         })),
-        rules_version: rules_version.to_string(),
+        program_version: program_version.to_string(),
         serialization: None,
     }
 }
@@ -190,7 +190,7 @@ impl CommandHandlerService for Table {
                     events: vec![fact_input(req)],
                     state: None,
                 }),
-                rules_version: "Table-1".to_string(),
+                program_version: "Table-1".to_string(),
                 serialization: None,
             })
         })
@@ -215,7 +215,7 @@ impl CommandHandlerService for Wallet {
             if input(req).type_url == HOLD_TOO_MUCH {
                 return Ok(cpb::HandleResponse {
                     answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
-                    rules_version: "Wallet-1".to_string(),
+                    program_version: "Wallet-1".to_string(),
                     serialization: None,
                 });
             }

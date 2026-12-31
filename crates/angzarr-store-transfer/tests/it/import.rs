@@ -85,7 +85,7 @@ fn page(sequence: u64) -> EventPage {
                 1_761_930_950 + sequence as i64,
                 139_429_316,
             ))),
-            rules_version: "markup-1".to_string(),
+            program_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
         serialization: None,
@@ -114,7 +114,7 @@ async fn source() -> MemoryStore {
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(1)),
         state: Some(origin("state")),
-        rules_version: "markup-1".to_string(),
+        program_version: "markup-1".to_string(),
         serialization: None,
     };
     put_snapshot(&store, stream(), &snapshot).await.unwrap();

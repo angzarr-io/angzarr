@@ -288,7 +288,7 @@ fn beside_a_sidecar(kind: &'static str) -> (Registry, UpcasterDescription, Arc<A
 fn description(kind: &'static str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "shelf".to_string(),
-        rules_version: "1".to_string(),
+        program_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
             component: "shelf".to_string(),
             rules: upcaster(kind).rules(),

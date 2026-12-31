@@ -226,7 +226,7 @@ impl cpb::ReactorService for Booker {
 fn descriptor(idempotent: bool) -> ComponentDescriptor {
     ComponentDescriptor {
         name: BOOKER.to_string(),
-        rules_version: crate::toys::TOY_RULES.to_string(),
+        program_version: crate::toys::TOY_PROGRAM_VERSION.to_string(),
         kind: Some(component_descriptor::Kind::Reactor(ReactorDescriptor {
             input_aggregates: vec!["account".to_string()],
             sends: crate::toys::sends!(ledger::Record, crate::toys::account::cmd::Deposit).to_vec(),

@@ -42,8 +42,8 @@ use crate::{
 /// angzarr-router's trait.
 type Boxed = Box<dyn crate::angzarr_router::cpb::CommandHandlerService>;
 
-/// The rules version every remote ledger here answers and registers by.
-const REMOTE_RULES: &str = "remote-1";
+/// The program version every remote ledger here answers and registers by.
+const REMOTE_PROGRAM_VERSION: &str = "remote-1";
 
 /// The ledger's one stream.
 fn ledger_cover() -> Cover {
@@ -85,7 +85,7 @@ fn coded<R: fmt::Debug>(failure: &Failure<R>) -> &CodedError {
 
 /// A ledger the kernel knows only as the generated `CommandHandlerService` (a
 /// remote one, say), written by hand, registered by its descriptor
-/// ([`remote_descriptor`]: its state and its rules version); it answers
+/// ([`remote_descriptor`]: its state and its program version); it answers
 /// every command with one `Recorded` of the stream's head.
 struct Remote;
 
@@ -105,7 +105,7 @@ impl CommandHandlerService for Remote {
                     })],
                     state: None,
                 })),
-                rules_version: REMOTE_RULES.to_string(),
+                program_version: REMOTE_PROGRAM_VERSION.to_string(),
                 serialization: None,
             })
         })
@@ -140,7 +140,7 @@ fn as_recorded(
     match response.answer {
         Some(cpb::handle_response::Answer::Accepted(accepted)) => Ok(cpb::RecordResponse {
             accepted: Some(accepted),
-            rules_version: response.rules_version,
+            program_version: response.program_version,
             serialization: None,
         }),
         other => panic!("a fact is never refused: {other:?}"),
@@ -150,7 +150,7 @@ fn as_recorded(
 /// [`Remote`]'s descriptor, as angzarr-build generates it (decision
 /// 14.42): what every remote ledger here registers by.
 fn remote_descriptor() -> crate::v1::ComponentDescriptor {
-    crate::toys::descriptor_of::<Ledger>(REMOTE_RULES)
+    crate::toys::descriptor_of::<Ledger>(REMOTE_PROGRAM_VERSION)
 }
 
 /// A hand-written `CommandHandlerService`, boxed as `dyn`, registers as an
@@ -179,7 +179,7 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
         }))
     );
     let meta = written[0].meta.clone().expect("stamped");
-    assert_eq!(meta.rules_version, REMOTE_RULES);
+    assert_eq!(meta.program_version, REMOTE_PROGRAM_VERSION);
     assert_eq!(
         meta.causation,
         Some(Causation::Command(crate::v1::CommandCause {

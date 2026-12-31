@@ -67,7 +67,7 @@ macro_rules! stored {
 /// An aggregate as its descriptor registers it, and the business process
 /// behind it.
 pub(crate) struct Aggregate {
-    pub(crate) rules_version: String,
+    pub(crate) program_version: String,
     /// The state message's full name, no type URL prefix (decision 14.101).
     pub(crate) state_type: String,
     pub(crate) business: Arc<Business>,
@@ -722,7 +722,7 @@ impl Coordinator {
             .unwrap_or_else(|| name.to_lowercase())
     }
 
-    /// `name`'s aggregate, registered at rules version `1.4.2+build.7`
+    /// `name`'s aggregate, registered at program version `1.4.2+build.7`
     /// with state `<package><Name>State` (`orders.v1.OrderState`), unless a
     /// given has said otherwise.
     pub(crate) fn aggregate(&mut self, name: &str) -> &mut Aggregate {
@@ -730,12 +730,12 @@ impl Coordinator {
         self.aggregates.entry(name.to_string()).or_insert_with(|| {
             let package = package(name);
             let state_type = format!("{package}{}State", camel(name));
-            let rules_version = "1.4.2+build.7";
+            let program_version = "1.4.2+build.7";
             Aggregate {
-                rules_version: rules_version.to_string(),
+                program_version: program_version.to_string(),
                 business: Arc::new(Business::new(
                     &package,
-                    rules_version,
+                    program_version,
                     &format!("/{state_type}"),
                     &store,
                 )),
@@ -760,7 +760,7 @@ impl Coordinator {
     /// `name` registered at, and its business process built at, `version`.
     pub(crate) fn registered_at(&mut self, name: &str, version: &str) {
         let aggregate = self.aggregate(name);
-        aggregate.rules_version = version.to_string();
+        aggregate.program_version = version.to_string();
         aggregate.business.built_at(version);
     }
 
@@ -879,13 +879,13 @@ impl Coordinator {
     }
 
     /// A snapshot of `cover` at `sequence`, its state's type URL
-    /// `state_type`, recorded under `rules_version`.
+    /// `state_type`, recorded under `program_version`.
     pub(crate) fn snapshot(
         &mut self,
         cover: &Cover,
         sequence: u64,
         state_type: &str,
-        rules_version: &str,
+        program_version: &str,
     ) {
         let snapshot = Snapshot {
             sequence: Some(Sequence::at(sequence)),
@@ -893,7 +893,7 @@ impl Coordinator {
                 type_url: state_type.to_string(),
                 value: b"given".to_vec().into(),
             }),
-            rules_version: rules_version.to_string(),
+            program_version: program_version.to_string(),
             serialization: None,
         };
         self.keep_snapshot(cover, &snapshot);
@@ -1089,7 +1089,7 @@ impl Coordinator {
         };
         let descriptor = ComponentDescriptor {
             name: def.name.clone(),
-            rules_version: "conformance".to_string(),
+            program_version: "conformance".to_string(),
             kind: Some(kind),
         };
         let policy = Policy {
@@ -1170,7 +1170,7 @@ impl Coordinator {
         });
         ComponentDescriptor {
             name: name.to_string(),
-            rules_version: aggregate.rules_version.clone(),
+            program_version: aggregate.program_version.clone(),
             kind: Some(kind),
         }
     }
@@ -1315,7 +1315,7 @@ impl Coordinator {
         for (name, projected) in &self.projectors {
             let descriptor = ComponentDescriptor {
                 name: name.clone(),
-                rules_version: "conformance".to_string(),
+                program_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
                 })),

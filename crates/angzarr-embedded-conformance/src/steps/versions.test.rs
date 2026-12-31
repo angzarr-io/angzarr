@@ -1,4 +1,4 @@
-//! The rules version: registered with an aggregate, reported with every
+//! The program version: registered with an aggregate, reported with every
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
@@ -46,7 +46,7 @@ pub(crate) fn holds_a_damaged_event(w: &mut Coordinator, order: &str) {
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^an "(\w+)" aggregate registered with state type "([^"]+)" and rules version "([^"]*)"$"#,
+        r#"^an "(\w+)" aggregate registered with state type "([^"]+)" and program version "([^"]*)"$"#,
         |w, c| {
             registered_with(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -61,7 +61,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^order "([\w-]+)" has a snapshot at sequence (\d+) of state type "([^"]+)" recorded under rules version "([^"]*)"$"#,
+        r#"^order "([\w-]+)" has a snapshot at sequence (\d+) of state type "([^"]+)" recorded under program version "([^"]*)"$"#,
         |w, c| {
             snapshot_of(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -225,12 +225,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the snapshot names the state's type, (\w+), and rules version "([^"]+)"$"#,
+        r#"^the snapshot names the state's type, (\w+), and program version "([^"]+)"$"#,
         |w, c| {
             let stored = w.stored_snapshot(&w.order()).expect("a snapshot");
             let state = stored.state.expect("a state");
             assert_eq!(state.type_url, format!("/orders.v1.{}", c.text(0)));
-            assert_eq!(stored.rules_version, c.text(1));
+            assert_eq!(stored.program_version, c.text(1));
             done()
         },
     ),
@@ -305,7 +305,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let pages = w.pages(&w.order());
             let metas = pages.iter().map(|page| page.meta.clone().expect("a meta"));
-            let versions: Vec<_> = metas.map(|meta| meta.rules_version).collect();
+            let versions: Vec<_> = metas.map(|meta| meta.program_version).collect();
             assert_eq!(versions, [c.text(0), c.text(0), c.text(1)]);
             done()
         },
@@ -432,7 +432,7 @@ fn saves_snapshot(w: &mut Coordinator, order: &str, sequence: u64) {
     let cover = order_named(w, order);
     let registered = w.aggregate("order");
     let state = format!("/{}", registered.state_type);
-    let version = registered.rules_version.clone();
+    let version = registered.program_version.clone();
     w.snapshot(&cover, sequence, &state, &version);
 }
 

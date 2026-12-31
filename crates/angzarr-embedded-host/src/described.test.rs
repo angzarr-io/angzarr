@@ -9,8 +9,8 @@ use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor};
 use angzarr_embedded::v1::{PolicyDescriptor, ProjectorDescriptor};
 use angzarr_embedded::{Misconfigured, Registry};
 
-/// The rules version a test component's descriptor carries.
-const RULES: &str = "test";
+/// The program version a test component's descriptor carries.
+const PROGRAM_VERSION: &str = "test";
 
 /// Registering a hand-built test component by the descriptor it stands in
 /// for.
@@ -36,7 +36,7 @@ impl Described for Registry {
     fn dispatch_policy(&mut self, table: PolicyDispatch) -> Result<&mut Registry, Misconfigured> {
         let descriptor = ComponentDescriptor {
             name: table.name().to_string(),
-            rules_version: RULES.to_string(),
+            program_version: PROGRAM_VERSION.to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: table.input_aggregates().to_vec(),
                 sends: table.sends().to_vec(),
@@ -53,7 +53,7 @@ impl Described for Registry {
     ) -> Result<&mut Registry, Misconfigured> {
         let descriptor = ComponentDescriptor {
             name: projector.name().to_string(),
-            rules_version: RULES.to_string(),
+            program_version: PROGRAM_VERSION.to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
             })),

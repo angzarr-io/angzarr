@@ -26,7 +26,7 @@ impl CommandHandlerService for Browser {
         Box::pin(async move {
             std::future::ready(()).await;
             Ok(RecordResponse {
-                rules_version: held.to_string(),
+                program_version: held.to_string(),
                 ..RecordResponse::default()
             })
         })

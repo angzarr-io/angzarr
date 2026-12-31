@@ -7,7 +7,7 @@
 //!
 //! The child serves stub `CommandHandlerService` and `ComponentService`s
 //! on `ANGZARR_SOCKET`, describing itself as `ANGZARR_FAKE_NAME` (an
-//! aggregate whose rules version is `pid-<its pid>`, so a test can tell one
+//! aggregate whose program version is `pid-<its pid>`, so a test can tell one
 //! child from its restart), and handles a command by its type URL's last
 //! segment:
 //!
@@ -23,7 +23,7 @@
 //!   router does; else one event, [`counted`], of what it was handed;
 //! - `...Trace`: one event whose value is the trace that the call came in, as its
 //!   header says it;
-//! - anything else: one event, [`noted`], on the command's cover, rules
+//! - anything else: one event, [`noted`], on the command's cover, program
 //!   version `pid-<its pid>`.
 //!
 //! A fact is recorded as any other command is: one event, [`noted`].
@@ -830,7 +830,7 @@ impl UpcasterService for Fake {
     }
 }
 
-fn rules_version() -> String {
+fn program_version() -> String {
     format!("pid-{}", std::process::id())
 }
 
@@ -904,7 +904,7 @@ impl ComponentService for Fake {
         };
         Ok(Response::new(pb::ComponentDescriptor {
             name: renamed.unwrap_or_else(|| self.name.clone()),
-            rules_version: rules_version(),
+            program_version: program_version(),
             kind: Some(kind),
         }))
     }
@@ -924,11 +924,11 @@ impl CommandHandlerService for Fake {
             .and_then(|page| page.payload.as_ref())
             .map(|any| any.type_url.clone())
             .unwrap_or_default();
-        log(&format!("handle {type_url} {}", rules_version()));
+        log(&format!("handle {type_url} {}", program_version()));
         if type_url.ends_with("Refuse") {
             return Ok(Response::new(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Refused(refusal())),
-                rules_version: rules_version(),
+                program_version: program_version(),
                 serialization: None,
             }));
         }
@@ -958,7 +958,7 @@ impl CommandHandlerService for Fake {
                 events: vec![event],
                 state: None,
             })),
-            rules_version: rules_version(),
+            program_version: program_version(),
             serialization: None,
         }))
     }
@@ -973,13 +973,13 @@ impl CommandHandlerService for Fake {
             .and_then(|page| page.payload.as_ref())
             .map(|any| any.type_url.clone())
             .unwrap_or_default();
-        log(&format!("record {type_url} {}", rules_version()));
+        log(&format!("record {type_url} {}", program_version()));
         Ok(Response::new(cpb::RecordResponse {
             accepted: Some(cpb::Accepted {
                 events: vec![noted(next)],
                 state: None,
             }),
-            rules_version: rules_version(),
+            program_version: program_version(),
             serialization: None,
         }))
     }

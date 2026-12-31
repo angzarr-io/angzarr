@@ -112,7 +112,7 @@ fn upcasting(mut registry: Registry, upcasts: Runs, sent: &Seen<Any>) -> Registr
     let rule = rule(Seen::default());
     let described = ComponentDescriptor {
         name: of.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(Kind::Upcaster(UpcasterDescriptor {
             component: of.to_string(),
             rules: rule.rules(),
@@ -209,7 +209,7 @@ impl cpb::CommandHandlerService for History {
         let answer = cpb::handle_response::Answer::Accepted(cpb::Accepted::default());
         let answer = cpb::HandleResponse {
             answer: Some(answer),
-            rules_version: "v2".to_string(),
+            program_version: "v2".to_string(),
             ..Default::default()
         };
         Box::pin(std::future::ready(Ok(answer)))

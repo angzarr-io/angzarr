@@ -141,7 +141,7 @@ fn a_dispatch_waiting_for_the_instance_sleeps_until_it_is_back() {
 // ---------------------------------------------------------------- contexts
 
 /// A full event metadata: a fact's cause with its origin, a correlation, an
-/// instant and a rules version.
+/// instant and a program version.
 fn full_meta() -> crate::v1::EventMeta {
     crate::v1::EventMeta {
         causation: Some(crate::v1::event_meta::Causation::Fact(
@@ -157,7 +157,7 @@ fn full_meta() -> crate::v1::EventMeta {
         )),
         correlation_id: Some(correlation(8)),
         recorded_at: Some(WireTime::of(instant(1_700_000_000))),
-        rules_version: "1.4.2+build.7".to_string(),
+        program_version: "1.4.2+build.7".to_string(),
     }
 }
 
@@ -211,7 +211,7 @@ fn a_policys_context_holds_the_whole_metadata() {
         ctx.fact_origin().map(|f| f.external_id.as_str()),
         Some("pi_1234")
     );
-    assert_eq!(ctx.rules_version(), "1.4.2+build.7");
+    assert_eq!(ctx.program_version(), "1.4.2+build.7");
     assert_eq!(ctx.recorded_at(), instant(1_700_000_000));
     let small = PolicyContext::new(trigger(), correlation(2), instant(3));
     assert_eq!(small.command_id(), None);
@@ -241,7 +241,7 @@ fn a_projectors_context_holds_the_whole_metadata() {
         ctx.fact_origin().map(|f| f.external_id.as_str()),
         Some("pi_1234")
     );
-    assert_eq!(ctx.rules_version(), "1.4.2+build.7");
+    assert_eq!(ctx.program_version(), "1.4.2+build.7");
     assert_eq!(ctx.recorded_at(), instant(1_700_000_000));
     let small = ProjectionContext::new(stream, 4, instant(3));
     assert_eq!((small.command_id(), small.correlation_id()), (None, None));

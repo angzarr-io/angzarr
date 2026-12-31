@@ -1,7 +1,7 @@
 //! The generated `ComponentDescriptor` (spec decision 14.42,
 //! `features/codegen/descriptor.feature`): the whole descriptor of each
 //! component, generated at build time from its protos, with the build's
-//! version as its rules version. Rust gets it in `OUT_DIR`
+//! version as its program version. Rust gets it in `OUT_DIR`
 //! (`descriptors_rs`), a Python project in its generated `_descriptor.py`;
 //! the business process answers `Describe` with it unchanged.
 
@@ -67,7 +67,7 @@ fn projector(d: ComponentDescriptor) -> angzarr_proto::v1::ProjectorDescriptor {
 #[test]
 fn a_policy_descriptor_names_its_derived_input_aggregate() {
     let d = descriptor("policy-order-inventory");
-    assert_eq!(d.rules_version, VERSION);
+    assert_eq!(d.program_version, VERSION);
     let policy = policy(d);
     assert_eq!(policy.input_aggregates, ["order"]);
 }
@@ -95,7 +95,7 @@ fn a_descriptor_names_the_sent_facts_that_any_aggregate_may_take() {
 fn the_generated_descriptor_carries_the_build_version_and_the_states_name() {
     let order = descriptor("order");
     assert_eq!(order.name, "order");
-    assert_eq!(order.rules_version, VERSION);
+    assert_eq!(order.program_version, VERSION);
     let aggregate = aggregate(order);
     assert_eq!(aggregate.aggregate, "order");
     // A name, not a type URL (decision 14.101).
@@ -268,7 +268,7 @@ fn order_app() -> PythonApp {
     PythonApp {
         aggregate: "order".to_string(),
         protos: ProtoInput::Includes,
-        rules_version: VERSION.to_string(),
+        program_version: VERSION.to_string(),
     }
 }
 

@@ -146,7 +146,7 @@ pub(crate) struct Python {
     pub(crate) proto_ref: Option<String>,
     /// The version that the component reports of itself.
     #[arg(long, value_name = "VERSION", default_value = "0.1.0")]
-    pub(crate) rules_version: String,
+    pub(crate) program_version: String,
     /// Add the functions that an existing file lacks, and change nothing else.
     #[arg(long)]
     pub(crate) missing: bool,

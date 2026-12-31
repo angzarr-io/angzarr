@@ -1,7 +1,7 @@
 //! The tally, written by hand on the untyped kernel traits: an
 //! [`Aggregate`] over its wire types and its handler on angzarr-router's
 //! table. Declared in `surface/v1/tally.proto`, it is registered by that
-//! component name (`crate::register_all`), so what it declares (its rules
+//! component name (`crate::register_all`), so what it declares (its program
 //! version, its command's `emits`) is its generated descriptor's, never
 //! this Rust's.
 

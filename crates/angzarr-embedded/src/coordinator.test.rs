@@ -639,7 +639,7 @@ mod pipeline {
 
 mod snapshot {
     //! Snapshots: a framework optimisation, never business data. Used only
-    //! under the current rules version and state type.
+    //! under the current program version and state type.
     use crate::toys::prelude::*;
     use crate::Settings;
     use std::sync::Arc;
@@ -656,7 +656,7 @@ mod snapshot {
 
     /// A snapshot of an account at sequence 1 claiming `cents`: a poisoned one
     /// shows when it is used.
-    fn poisoned(rules: &str, cents: i64) -> Snapshot {
+    fn poisoned(program_version: &str, cents: i64) -> Snapshot {
         Snapshot {
             sequence: Some(crate::v1::Sequence::at(1)),
             state: Some(pack(&account::AccountState {
@@ -664,7 +664,7 @@ mod snapshot {
                 cents,
                 ..Default::default()
             })),
-            rules_version: rules.to_string(),
+            program_version: program_version.to_string(),
             serialization: None,
         }
     }
@@ -699,8 +699,8 @@ mod snapshot {
     }
 
     /// The state cache is read before the store's snapshot, under the
-    /// same checks (decision 14.166): a cached state the rules take is
-    /// used (its poison shows), one under other rules is not. Guards a
+    /// same checks (decision 14.166): a cached state those checks take is
+    /// used (its poison shows), one under another program version is not. Guards a
     /// cache that skips the snapshot checks, or is never read.
     #[test]
     fn a_cached_state_is_used_before_the_stores_snapshot_under_its_checks() {
@@ -771,7 +771,7 @@ mod snapshot {
     }
 
     #[test]
-    fn a_snapshot_under_another_rules_version_is_discarded() {
+    fn a_snapshot_under_another_program_version_is_discarded() {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
@@ -786,7 +786,7 @@ mod snapshot {
         assert_eq!(
             load(&store, None),
             (None, 100),
-            "folded under v1, the current rules are v2: replayed from 0"
+            "folded under v1, the current program version is v2: replayed from 0"
         );
 
         angzarr_ports::contract::put_snapshot(
@@ -811,7 +811,7 @@ mod snapshot {
         let foreign = Snapshot {
             sequence: Some(crate::v1::Sequence::at(1)),
             state: Some(pack(&shelf::ShelfState::default())),
-            rules_version: "v2".to_string(),
+            program_version: "v2".to_string(),
             serialization: None,
         };
         angzarr_ports::contract::put_snapshot(&store, sref(&cover("account", 1)), &foreign)
@@ -855,7 +855,7 @@ mod snapshot {
 
     /// The kernel writes the snapshot from the state the router returns
     /// with a command's events (decision 14.40), stamped with the last
-    /// event's sequence and the aggregate's rules version, under a policy of
+    /// event's sequence and the aggregate's program version, under a policy of
     /// each write: the newest only, each replacing the last. A decision with no
     /// events writes none.
     #[test]
@@ -875,8 +875,8 @@ mod snapshot {
         let snapshot = stored().expect("written with the deposit");
         assert_eq!(snapshot.plain_sequence(), 1, "the last event's");
         assert_eq!(
-            snapshot.rules_version, "v2",
-            "the aggregate's current rules"
+            snapshot.program_version, "v2",
+            "the aggregate's current program version"
         );
         assert_eq!(state(&snapshot).cents, 100);
         assert!(registry.catalog().snapshot_usable("account", &snapshot));
@@ -938,7 +938,7 @@ mod snapshot {
     }
 
     impl crate::toys::Declared for UnsnapshottedAccount {
-        const RULES_VERSION: &'static str = "v2";
+        const PROGRAM_VERSION: &'static str = "v2";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }
@@ -1325,7 +1325,7 @@ mod snapshot {
         assert_eq!(written, [None, Some(1), Some(1), Some(3), Some(3), Some(5)]);
     }
 
-    /// A stored snapshot the load cannot use (under other rules) counts as
+    /// A stored snapshot the load cannot use (under another program version) counts as
     /// none: the policy counts from the stream's start, so the first write
     /// past the policy's events replaces it.
     #[test]
@@ -1346,7 +1346,7 @@ mod snapshot {
     }
 
     #[test]
-    fn a_stream_snapshots_under_the_current_rules_version() {
+    fn a_stream_snapshots_under_the_current_program_version() {
         let registry = registry();
         let mut stream = Stream::<Shelf>::new(root(3), None).unwrap();
         stream
@@ -1355,7 +1355,7 @@ mod snapshot {
             .unwrap();
         let snapshot = stream.snapshot(&registry).unwrap();
         assert_eq!(snapshot.plain_sequence(), 0);
-        assert_eq!(snapshot.rules_version, "v1");
+        assert_eq!(snapshot.program_version, "v1");
         assert_eq!(
             snapshot.state.as_ref().unwrap().type_url,
             "/toy.shelf.v1.ShelfState"
@@ -1416,7 +1416,7 @@ mod snapshot {
                 next_source: 1,
                 total: -5,
             })),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             serialization: None,
         };
         let error = Stream::<crate::toys::Ledger>::resume(
@@ -1646,7 +1646,7 @@ mod upcasting {
         };
         let descriptor = crate::v1::ComponentDescriptor {
             name: "account".to_string(),
-            rules_version: "v2".to_string(),
+            program_version: "v2".to_string(),
             kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
                 crate::v1::UpcasterDescriptor {
                     component: "account".to_string(),
@@ -1807,7 +1807,7 @@ mod upcasting {
                 })),
                 correlation_id: Some(crate::toys::command_id(u128::from(sequence) + 1)),
                 recorded_at: Some(crate::WireTime::of(crate::toys::instant(sequence as i64))),
-                rules_version: "v2".to_string(),
+                program_version: "v2".to_string(),
             }),
             sequence: Some(crate::v1::Sequence::at(sequence)),
             serialization: None,
@@ -1883,9 +1883,9 @@ mod upcasting {
     }
 }
 
-mod rules_version {
-    //! The rules version an answer reports (command_handler.proto,
-    //! `CommandHandlerResponse.rules_version`): stamped in full, and refused
+mod program_version {
+    //! The program version an answer reports (command_handler.proto,
+    //! `CommandHandlerResponse.program_version`): stamped in full, and refused
     //! as a handler bug when it is not the registered one (C-0558).
     use crate::angzarr_router::error::CodedError;
     use crate::toys::prelude::*;
@@ -1924,7 +1924,7 @@ mod rules_version {
                             value: Default::default(),
                         }),
                     })),
-                    rules_version: self.reported.to_string(),
+                    program_version: self.reported.to_string(),
                     serialization: None,
                 })
             })
@@ -1966,7 +1966,7 @@ mod rules_version {
                 Reporting { reported, state },
                 pb::ComponentDescriptor {
                     name: "order".to_string(),
-                    rules_version: "1.4.2+build.7".to_string(),
+                    program_version: "1.4.2+build.7".to_string(),
                     kind: Some(pb::component_descriptor::Kind::Aggregate(
                         pb::AggregateDescriptor {
                             aggregate: "order".to_string(),
@@ -2008,7 +2008,7 @@ mod rules_version {
             .expect("applied");
         let written = pages(&store, &cover("order", 1));
         assert_eq!(
-            written[0].meta.as_ref().map(|m| m.rules_version.as_str()),
+            written[0].meta.as_ref().map(|m| m.program_version.as_str()),
             Some("1.4.2+build.7")
         );
     }
@@ -2031,7 +2031,7 @@ mod rules_version {
                 panic!("a kernel error: {failure:?}");
             };
             let coded = error.as_coded().expect("a spec key");
-            assert_eq!(coded.key, "ANGZARR_REASON_RULES_VERSION_MISMATCH");
+            assert_eq!(coded.key, "ANGZARR_REASON_PROGRAM_VERSION_MISMATCH");
             assert_eq!(coded.code, crate::angzarr_router::error::Code::Internal);
             assert_eq!(
                 coded.args.get("registered").map(String::as_str),
@@ -2165,11 +2165,11 @@ mod rules_version {
     /// one that cannot be read costs only the reading, whichever finds it
     /// damaged, the state it would restore or the store that holds it. Nobody
     /// is answered for it, so the log is where it is told. One made under
-    /// another version of the rules is no damage: each release leaves them,
+    /// another version of the program is no damage: each release leaves them,
     /// and nothing is said.
     #[test]
     fn a_snapshot_that_cannot_be_read_is_logged_and_its_events_decide() {
-        let stored = |rules: &str, value: &'static [u8]| {
+        let stored = |program_version: &str, value: &'static [u8]| {
             let store = CountsSnapshotReads::default();
             crate::toys::opened(&store.store, &Arc::new(crate::toys::registry()), 1, 100);
             let snapshot = crate::v1::Snapshot {
@@ -2178,7 +2178,7 @@ mod rules_version {
                     type_url: "/toy.account.v1.AccountState".to_string(),
                     value: value.into(),
                 }),
-                rules_version: rules.to_string(),
+                program_version: program_version.to_string(),
                 serialization: None,
             };
             let at = crate::toys::sref(&cover("account", 1)).to_cover();
@@ -2512,7 +2512,7 @@ mod undecoded_by_the_logic {
                 };
                 cpb::HandleResponse {
                     answer: Some(answer),
-                    rules_version: self.version(),
+                    program_version: self.version(),
                     serialization: None,
                 }
             })))
@@ -2527,7 +2527,7 @@ mod undecoded_by_the_logic {
             Box::pin(std::future::ready(accepted.map(|accepted| {
                 cpb::RecordResponse {
                     accepted: Some(accepted),
-                    rules_version: self.version(),
+                    program_version: self.version(),
                     serialization: None,
                 }
             })))
@@ -2551,7 +2551,7 @@ mod undecoded_by_the_logic {
         });
         pb::ComponentDescriptor {
             name: "order".to_string(),
-            rules_version: version.to_string(),
+            program_version: version.to_string(),
             kind: Some(kind),
         }
     }
@@ -2617,7 +2617,7 @@ mod undecoded_by_the_logic {
                 type_url: format!("/{STATE}"),
                 value: state.into(),
             }),
-            rules_version: VERSION.to_string(),
+            program_version: VERSION.to_string(),
             serialization: None,
         };
         let order = cover("order", 1);
@@ -2731,7 +2731,7 @@ mod undecoded_by_the_logic {
         let order = cover("order", 1);
         let kept = store.inner().read_snapshot(sref(&order)).ready().unwrap()?;
         let state: pb::Sequence = prost::Message::decode(kept.state?.value).unwrap();
-        Some((kept.rules_version, state.sequence))
+        Some((kept.program_version, state.sequence))
     }
 
     /// Why (ruling 249): any other build may work the state out differently, so

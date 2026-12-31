@@ -151,7 +151,7 @@ impl CommandHandlerService for &'static Orders {
             if let Some(refusal) = self.refusal {
                 return Ok(HandleResponse {
                     answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
-                    rules_version: "order-1".to_string(),
+                    program_version: "order-1".to_string(),
                     serialization: None,
                 });
             }
@@ -168,7 +168,7 @@ impl CommandHandlerService for &'static Orders {
                     events: vec![any(event)],
                     state: None,
                 })),
-                rules_version: "order-1".to_string(),
+                program_version: "order-1".to_string(),
                 serialization: None,
             })
         })
@@ -224,7 +224,7 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
     };
     ComponentDescriptor {
         name: "Order".to_string(),
-        rules_version: "order-1".to_string(),
+        program_version: "order-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: "order".to_string(),
             state: Some(StateDescriptor {

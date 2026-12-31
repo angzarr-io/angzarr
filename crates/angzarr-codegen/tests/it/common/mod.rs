@@ -125,7 +125,7 @@ pub fn described_in(
 pub const DECLARATIONS: &[&str] = &[
     "const NAME: &'static str = \"policy",
     "const NAME: &'static str = \"projector",
-    "RULES_VERSION",
+    "PROGRAM_VERSION",
     "fn commands()",
     "fn events()",
     "fn facts()",

@@ -220,7 +220,7 @@ fn sequence_of(book: &EventBook) -> Option<u64> {
 fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
     crate::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: crate::toys::TOY_RULES.to_string(),
+        program_version: crate::toys::TOY_PROGRAM_VERSION.to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Reactor(
             crate::v1::ReactorDescriptor {
                 input_aggregates: vec!["account".to_string()],

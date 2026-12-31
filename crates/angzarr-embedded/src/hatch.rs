@@ -7,7 +7,7 @@
 //! a `cpb::PolicyService` or `cpb::ProjectorService`) takes its
 //! declarations from its generated descriptor, found by its component name
 //! in the table that angzarr-build generates, `descriptors` ([`GeneratedDescriptors`]):
-//! its kind, rules version, commands' `emits` and `refuses`, a policy's
+//! its kind, program version, commands' `emits` and `refuses`, a policy's
 //! sources and `sends`, a projector's sources. What the
 //! Rust says of itself is not read. Nothing narrows the hatch at compile
 //! time; the kernel's run-time checks (UNDECLARED_EVENT, UNDECLARED_REFUSAL,
@@ -53,7 +53,7 @@
 //! // An application reads it from its generated table (`GeneratedDescriptors`).
 //! let descriptor = ComponentDescriptor {
 //!     name: "projector-account-counter".to_string(),
-//!     rules_version: "v1".to_string(),
+//!     program_version: "v1".to_string(),
 //!     kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
 //!         input_aggregates: vec!["account".to_string()],
 //!         ..ProjectorDescriptor::default()

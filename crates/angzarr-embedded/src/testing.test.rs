@@ -45,7 +45,7 @@ fn given_events_are_stored_as_recorded_pages() {
         [0, 1, 2]
     );
     let meta = |n: usize| pages[n].meta.clone().expect("stamped");
-    assert_eq!(meta(0).rules_version, "v2");
+    assert_eq!(meta(0).program_version, "v2");
     assert_eq!(
         meta(0).recorded_at,
         Some(WireTime::of(Timestamp::constant(1, 0)))

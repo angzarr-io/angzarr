@@ -523,7 +523,7 @@ fn kernel_samples() -> Vec<KernelError> {
             attempts: 3,
             cap: 3,
         },
-        KernelError::RulesVersionMismatch {
+        KernelError::ProgramVersionMismatch {
             stream: Box::new(sample_stream()),
             registered: "1.4.2+build.7".to_string(),
             reported: "1.5.0+build.9".to_string(),
@@ -701,7 +701,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             aggregate: component(),
             upcaster: "ledger".to_string(),
         },
-        Misconfigured::MissingRulesVersion {
+        Misconfigured::MissingProgramVersion {
             component: component(),
         },
         Misconfigured::DescriptorNoKind {

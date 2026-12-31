@@ -306,7 +306,7 @@ mod deleted {
             let request_id = request.request_id;
             let request = Causation::Request(RequestCause { request_id });
             assert_eq!(meta.causation, Some(request));
-            assert_eq!(meta.rules_version, "");
+            assert_eq!(meta.program_version, "");
         }
     }
 
@@ -373,7 +373,7 @@ mod deleted {
             })),
             correlation_id: request(),
             recorded_at: Some(WireTime::of(now)),
-            rules_version: String::new(),
+            program_version: String::new(),
         };
         let mark = angzarr_ports::tombstone::page(2, meta);
         assert_eq!(pages(&store, &stream), [mark]);

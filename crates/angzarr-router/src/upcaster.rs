@@ -134,12 +134,12 @@ impl<E> UpcasterDispatch<E> {
 
     /// Its description (decision 14.155), as the sidecar answers
     /// `ComponentService.Describe`: the upcaster arm of `component`, the
-    /// business process it is part of, under `rules_version`
+    /// business process it is part of, under `program_version`
     /// ([`Self::rules`]).
-    pub fn descriptor(&self, component: &str, rules_version: &str) -> pb::ComponentDescriptor {
+    pub fn descriptor(&self, component: &str, program_version: &str) -> pb::ComponentDescriptor {
         pb::ComponentDescriptor {
             name: component.to_string(),
-            rules_version: rules_version.to_string(),
+            program_version: program_version.to_string(),
             kind: Some(pb::component_descriptor::Kind::Upcaster(
                 pb::UpcasterDescriptor {
                     component: component.to_string(),

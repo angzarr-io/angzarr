@@ -79,10 +79,10 @@ async fn projected(w: &mut ContextWorld, label: String, first: u64, second: u64)
 }
 
 /// The metadata a step names, `recorded by command "c" in correlation "r"
-/// from fact "f" under rules version "v" at second N`, as an EventMeta.
+/// from fact "f" under program version "v" at second N`, as an EventMeta.
 fn metadata(text: &str) -> pb::EventMeta {
     let quoted: Vec<&str> = text.split('"').skip(1).step_by(2).collect();
-    let [command, correlation, fact, rules] = quoted[..] else {
+    let [command, correlation, fact, program_version] = quoted[..] else {
         panic!("four quoted metadata fields: {text}");
     };
     let second = text
@@ -90,7 +90,7 @@ fn metadata(text: &str) -> pb::EventMeta {
         .next()
         .and_then(|n| n.parse().ok())
         .expect("the recording second");
-    conf::full_meta(command, correlation, fact, rules, second)
+    conf::full_meta(command, correlation, fact, program_version, second)
 }
 
 #[when(

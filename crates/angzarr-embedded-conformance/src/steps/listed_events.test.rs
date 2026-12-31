@@ -68,7 +68,7 @@ impl Listed {
         };
         let descriptor = ComponentDescriptor {
             name: self.name.clone(),
-            rules_version: "conformance".to_string(),
+            program_version: "conformance".to_string(),
             kind: Some(kind),
         };
         let registered = match self.of {

@@ -322,7 +322,7 @@ fn present(w: &mut Coordinator, at: u64) -> EventPage {
             causation: Some(causation),
             correlation_id: w.order().root,
             recorded_at: Some(WireTime::of(recorded_at(at))),
-            rules_version: "0.9.0".to_string(),
+            program_version: "0.9.0".to_string(),
         }),
         sequence: Some(Sequence::at(at)),
         serialization: None,

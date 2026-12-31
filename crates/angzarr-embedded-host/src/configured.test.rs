@@ -257,7 +257,7 @@ mod exposure {
             Box::pin(async move {
                 Ok(HandleResponse {
                     answer: Some(handle_response::Answer::Accepted(Accepted::default())),
-                    rules_version: VERSION.to_string(),
+                    program_version: VERSION.to_string(),
                     serialization: None,
                 })
             })
@@ -580,7 +580,7 @@ mod listing {
             registry.command_handler("left", meeting, descriptor("left"))?;
             let reactor = angzarr_embedded::v1::ComponentDescriptor {
                 name: "left-mail".to_string(),
-                rules_version: "1.0.0".to_string(),
+                program_version: "1.0.0".to_string(),
                 kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Reactor(
                     angzarr_embedded::v1::ReactorDescriptor {
                         input_aggregates: vec!["left".to_string()],

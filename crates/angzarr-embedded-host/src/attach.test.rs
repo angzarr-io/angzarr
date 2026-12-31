@@ -259,7 +259,7 @@ impl Drop for Process {
 pub(super) fn orders(version: &str, kind: Option<Kind>) -> pb::ComponentDescriptor {
     pb::ComponentDescriptor {
         name: "orders".to_string(),
-        rules_version: version.to_string(),
+        program_version: version.to_string(),
         kind,
     }
 }
@@ -324,7 +324,7 @@ fn unregistered(conditions: &RuntimeConditions) -> bool {
 
 /// The version that the aggregate `order` is registered at.
 fn registered(registry: &Registry) -> String {
-    let version = registry.catalog().rules_version("order");
+    let version = registry.catalog().program_version("order");
     version.expect("registered").to_string()
 }
 
@@ -354,7 +354,7 @@ async fn a_process_that_comes_later_is_described_and_then_given_work() {
     let host = attached.await.expect("ran").expect("attached");
     assert!(!unregistered(&conditions), "described");
     let descriptor = host.handler("order").expect("the aggregate").descriptor();
-    assert_eq!(descriptor.rules_version, process.version());
+    assert_eq!(descriptor.program_version, process.version());
     commanded(&host).await.expect("handled by the process");
 }
 
@@ -495,13 +495,13 @@ async fn another_is_refused(attach: fn(Place) -> Attach) {
     assert_eq!(told.next_but_tries().await, refused);
     assert!(unregistered(&conditions));
     commanded(&host).await.expect_err("given no work");
-    assert_ne!(aggregate.descriptor().rules_version, other.version());
+    assert_ne!(aggregate.descriptor().program_version, other.version());
 
     drop(other);
     crate::disk::remove_file(&renamed).expect("removed");
     let right = Started::on(&socket, &renamed);
     assert_eq!(told.next_but_tries().await, "published");
-    assert_eq!(aggregate.descriptor().rules_version, right.version());
+    assert_eq!(aggregate.descriptor().program_version, right.version());
     commanded(&host).await.expect("handled");
 }
 
@@ -603,7 +603,7 @@ async fn an_ingester_is_registered_by_its_word_and_never_called() {
 async fn a_descriptor_that_cannot_be_registered_is_an_alert_at_once() {
     let upcaster = Some(Kind::Upcaster(pb::UpcasterDescriptor::default()));
     let cases = [
-        (orders("", owning("order")), "MISSING_RULES_VERSION"),
+        (orders("", owning("order")), "MISSING_PROGRAM_VERSION"),
         (orders("1.0.0", None), "DESCRIPTOR_NO_KIND"),
         (orders("1.0.0", upcaster), "DESCRIPTOR_NO_KIND"),
         (orders("1.0.0", owning("")), "DESCRIPTOR_NO_AGGREGATE"),
@@ -819,7 +819,7 @@ async fn a_refused_process_is_asked_again_only_once_it_is_gone() {
     let attach = Host::attach("orders", Place::socket(&*socket), Arc::clone(&clock));
     let (attach, mut told) = observed(attach);
     let attached = tokio::spawn(attach.start());
-    let reason = "refused ANGZARR_REASON_MISSING_RULES_VERSION";
+    let reason = "refused ANGZARR_REASON_MISSING_PROGRAM_VERSION";
     assert_eq!(told.next().await, reason);
     // A pause before another try would be a sleep on the clock.
     let paused = async {

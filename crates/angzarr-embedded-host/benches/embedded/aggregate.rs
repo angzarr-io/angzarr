@@ -271,7 +271,7 @@ fn descriptor() -> ComponentDescriptor {
     );
     ComponentDescriptor {
         name: AGGREGATE.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: AGGREGATE.to_string(),
             state: Some(StateDescriptor {

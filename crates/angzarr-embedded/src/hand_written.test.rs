@@ -432,7 +432,7 @@ impl Counter {
     fn descriptor() -> ComponentDescriptor {
         ComponentDescriptor {
             name: Counter::NAME.to_string(),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate: Counter::NAME.to_string(),
                 state: Some(markup::state_descriptor::<wire::CounterState>()),
@@ -523,7 +523,7 @@ impl NoteBumps {
 fn policy_descriptor(name: &str, source: &str, sends: TypeName) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(
             ::angzarr_embedded::v1::PolicyDescriptor {
                 input_aggregates: vec![source.to_string()],
@@ -907,7 +907,7 @@ impl CommandHandlerService for PlayerChild {
                     }],
                     state: None,
                 })),
-                rules_version: "player-1".to_string(),
+                program_version: "player-1".to_string(),
                 serialization: None,
             })
         })
@@ -926,7 +926,7 @@ impl CommandHandlerService for PlayerChild {
 fn player_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Player".to_string(),
-        rules_version: "player-1".to_string(),
+        program_version: "player-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: Player::AGGREGATE.to_string(),
             state: Some(StateDescriptor {

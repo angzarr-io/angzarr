@@ -16,7 +16,7 @@
 //! an `Any` of [`StreamDeleted`] (the spec's `io.angzarr.v1.StreamDeleted`,
 //! decision 14.68) under [`StreamDeleted::type_url`]. It is empty; its `meta`
 //! is the delete's own, as any event's is its write's: what caused it, the
-//! correlation, and when. It names no rules version, for no business logic
+//! correlation, and when. It names no program version, for no business logic
 //! decided it.
 
 pub use angzarr_proto::v1::StreamDeleted;

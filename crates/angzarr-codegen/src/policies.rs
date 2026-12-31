@@ -47,7 +47,7 @@ pub fn policies(
     files: &[&str],
     domain: &[(&str, &str)],
     by_hand: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<PolicyLayer, CodegenError> {
     let declared = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
@@ -61,7 +61,7 @@ pub fn policies(
     Ok(PolicyLayer {
         domain: crate::scaffold::wiring_layer(&policies, &pool, &paths)?,
         adapters: crate::scaffold::wiring_adapters(&policies, &pool, &paths, files)?,
-        register: crate::register::policies(descriptor_set, files, by_hand, rules_version)?,
+        register: crate::register::policies(descriptor_set, files, by_hand, program_version)?,
     })
 }
 

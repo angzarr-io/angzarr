@@ -81,7 +81,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     type_url: format!("/{}", aggregate.state_type),
                     value: state.encode_to_vec().into(),
                 }),
-                rules_version: aggregate.rules_version.clone(),
+                program_version: aggregate.program_version.clone(),
                 serialization: None,
             };
             let cover = w.order();

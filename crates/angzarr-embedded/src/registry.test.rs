@@ -1,5 +1,5 @@
 //! The registry: angzarr-embedded's mirror of each component's
-//! descriptor (its kind, its state's type, its rules version), looked up
+//! descriptor (its kind, its state's type, its program version), looked up
 //! by `cover.aggregate`. These run.
 
 use std::sync::Arc;
@@ -23,7 +23,7 @@ fn registration_fills_the_state_descriptor_from_the_generated_impl() {
     assert_eq!(shelf.type_name, "toy.shelf.v1.ShelfState");
     assert_eq!(registry.catalog().state("nowhere"), None);
     assert_eq!(
-        registry.catalog().rules_version("account").as_deref(),
+        registry.catalog().program_version("account").as_deref(),
         Some("v2")
     );
     assert_eq!(
@@ -75,7 +75,7 @@ fn misconfiguration_is_refused_at_registration() {
     }
 
     impl crate::toys::Declared for Unversioned {
-        const RULES_VERSION: &'static str = "";
+        const PROGRAM_VERSION: &'static str = "";
     }
     assert_eq!(
         fresh
@@ -85,7 +85,7 @@ fn misconfiguration_is_refused_at_registration() {
                 |t| t
             )
             .err(),
-        Some(Misconfigured::MissingRulesVersion {
+        Some(Misconfigured::MissingProgramVersion {
             component: "unversioned".to_string()
         })
     );
@@ -99,10 +99,10 @@ fn misconfiguration_is_refused_at_registration() {
 fn a_snapshot_is_usable_only_under_the_same_version_and_the_state_type() {
     let registry = registry();
     let state = pack(&account::AccountState::default());
-    let snapshot = |rules: &str, state: &crate::Any| Snapshot {
+    let snapshot = |program_version: &str, state: &crate::Any| Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state.clone()),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
         serialization: None,
     };
     assert!(registry
@@ -138,7 +138,7 @@ fn no_snapshot_of_an_aggregate_declaring_no_state_is_usable() {
     let snapshot = Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(pack(&account::AccountState::default())),
-        rules_version: hello(None).rules_version,
+        program_version: hello(None).program_version,
         serialization: None,
     };
     assert!(!registry.catalog().snapshot_usable("hello", &snapshot));
@@ -173,14 +173,14 @@ fn hello(state: Option<crate::v1::StateDescriptor>) -> angzarr_proto::v1::Compon
     named("hello", aggregate_of("hello", state))
 }
 
-/// A descriptor named `name` of `kind`, under rules version h1.
+/// A descriptor named `name` of `kind`, under program version h1.
 fn named(
     name: &str,
     kind: angzarr_proto::v1::component_descriptor::Kind,
 ) -> angzarr_proto::v1::ComponentDescriptor {
     angzarr_proto::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "h1".to_string(),
+        program_version: "h1".to_string(),
         kind: Some(kind),
     }
 }
@@ -206,7 +206,7 @@ fn base_state() -> crate::v1::StateDescriptor {
 }
 
 /// A handler registers on what its descriptor says: refused without a
-/// rules version, and for a descriptor of another aggregate than the one
+/// program version, and for a descriptor of another aggregate than the one
 /// it is registered as. One declaring no state registers with none, so it
 /// is never snapshotted (decision 14.170); a state of no type is none.
 #[test]
@@ -218,12 +218,12 @@ fn a_command_handler_registers_by_its_descriptor() {
             .err()
     };
     let unversioned = angzarr_proto::v1::ComponentDescriptor {
-        rules_version: String::new(),
+        program_version: String::new(),
         ..hello(Some(base_state()))
     };
     assert_eq!(
         refused(unversioned),
-        Some(Misconfigured::MissingRulesVersion {
+        Some(Misconfigured::MissingProgramVersion {
             component: "hello".to_string()
         })
     );
@@ -259,7 +259,7 @@ fn a_command_handler_registers_by_its_descriptor() {
         ComponentKind::Unspecified
     );
     assert_eq!(
-        aggregate.catalog().rules_version("hello").as_deref(),
+        aggregate.catalog().program_version("hello").as_deref(),
         Some("h1")
     );
 }
@@ -320,7 +320,7 @@ fn another_aggregates_description_is_refused_under_the_components_name() {
 
 /// C-0563: an aggregate registered by its descriptor is described again
 /// through its [`Description`](crate::Description): the new
-/// descriptor replaces the old whole (its rules version, its state), and
+/// descriptor replaces the old whole (its program version, its state), and
 /// one the registry refuses leaves the old in place.
 #[test]
 fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
@@ -337,23 +337,23 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
     };
     description
         .replace(angzarr_proto::v1::ComponentDescriptor {
-            rules_version: "h2".to_string(),
+            program_version: "h2".to_string(),
             ..hello(Some(next.clone()))
         })
         .unwrap();
     assert_eq!(
-        registry.catalog().rules_version("hello").as_deref(),
+        registry.catalog().program_version("hello").as_deref(),
         Some("h2")
     );
     assert_eq!(registry.catalog().state("hello"), Some(next));
 
     let refused = description.replace(angzarr_proto::v1::ComponentDescriptor {
-        rules_version: String::new(),
+        program_version: String::new(),
         ..hello(Some(base_state()))
     });
     assert_eq!(
         refused,
-        Err(Misconfigured::MissingRulesVersion {
+        Err(Misconfigured::MissingProgramVersion {
             component: "hello".to_string()
         })
     );
@@ -376,7 +376,7 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         "another aggregate's is no description of it again (decision 14.157)"
     );
     assert_eq!(
-        registry.catalog().rules_version("hello").as_deref(),
+        registry.catalog().program_version("hello").as_deref(),
         Some("h2"),
         "the old kept"
     );
@@ -545,7 +545,7 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
 
 /// Why (ruling 249, C-0524): any release, a patch or a rebuild included, may
 /// work out the same kind of state differently, so a snapshot made under any
-/// other version of the rules is not used. Versions are told apart as they are
+/// other version of the program is not used. Versions are told apart as they are
 /// written, never compared.
 #[test]
 fn a_snapshot_is_usable_under_the_very_same_version_alone() {
@@ -556,19 +556,19 @@ fn a_snapshot_is_usable_under_the_very_same_version_alone() {
                 aggregate,
                 Hello,
                 angzarr_proto::v1::ComponentDescriptor {
-                    rules_version: version.to_string(),
+                    program_version: version.to_string(),
                     ..named(aggregate, aggregate_of(aggregate, Some(base_state())))
                 },
             )
             .unwrap();
     }
-    let snapshot = |rules: &str| Snapshot {
+    let snapshot = |program_version: &str| Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(crate::Any {
             type_url: "/toy.hello.v1.State".to_string(),
             value: Default::default(),
         }),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
         serialization: None,
     };
     assert!((registry.catalog()).snapshot_usable("hello", &snapshot("1.4.2+build.7")));
@@ -626,7 +626,7 @@ fn reactor_named(name: &str) -> crate::v1::ComponentDescriptor {
     use crate::v1::component_descriptor::Kind;
     crate::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: crate::toys::TOY_RULES.to_string(),
+        program_version: crate::toys::TOY_PROGRAM_VERSION.to_string(),
         kind: Some(Kind::Reactor(crate::v1::ReactorDescriptor {
             input_aggregates: vec!["account".to_string()],
             ..Default::default()
@@ -793,10 +793,10 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
     registry
         .remote("bank", crate::Remote::new(crate::toys::Elsewhere))
         .unwrap();
-    let snapshot = |state: crate::Any, rules: &str| Snapshot {
+    let snapshot = |state: crate::Any, program_version: &str| Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state),
-        rules_version: rules.to_string(),
+        program_version: program_version.to_string(),
         serialization: None,
     };
     let restored = snapshot(pack(&account::AccountState::default()), "v2");
@@ -814,7 +814,7 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
     );
     assert!(
         !registry.snapshot_usable(&cover("hello", 1), &snapshot(hello.clone(), "h2")),
-        "hand-written, another rules version"
+        "hand-written, another program version"
     );
     assert!(
         !registry.snapshot_usable(&cover("bank", 1), &snapshot(hello, "h1")),
@@ -863,7 +863,7 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
 
     let descriptor = |name: &str| crate::v1::ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: vec!["account".to_string()],
@@ -926,7 +926,7 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
     let mut registry = registry();
     let descriptor = crate::v1::ComponentDescriptor {
         name: "python".to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: vec!["account".to_string()],

@@ -47,7 +47,7 @@ mod v0 {
         #[prost(message, optional, tag = "5")]
         pub recorded_at: Option<prost_types::Timestamp>,
         #[prost(string, tag = "7")]
-        pub rules_version: String,
+        pub program_version: String,
     }
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct EventPage {
@@ -65,7 +65,7 @@ mod v0 {
         #[prost(message, optional, tag = "3")]
         pub state: Option<angzarr_ports::angzarr_proto::Any>,
         #[prost(string, tag = "5")]
-        pub rules_version: String,
+        pub program_version: String,
     }
 }
 
@@ -86,7 +86,7 @@ fn legacy_page(sequence: u64) -> v0::EventPage {
                 value: COMMAND.to_vec(),
             }),
             recorded_at: Some(WireTime::of(Timestamp::constant(1_700_000_000, 0))),
-            rules_version: "1.0.0".into(),
+            program_version: "1.0.0".into(),
         }),
         sequence,
     }
@@ -129,7 +129,7 @@ async fn legacy_store(path: &Path, level: u64, pages: &[v0::EventPage]) {
             type_url: "/t.v1.State".into(),
             value: vec![9].into(),
         }),
-        rules_version: "1.0.0".into(),
+        program_version: "1.0.0".into(),
     };
     sqlx::query(
         "INSERT INTO snapshots (domain, edition, root, snapshot) VALUES ('tasks', '', ?, ?)",
@@ -195,14 +195,14 @@ async fn a_store_that_notes_an_older_format_reads_as_current() {
         meta.recorded_at.as_ref().map(|t| t.seconds),
         Some(1_700_000_000)
     );
-    assert_eq!(meta.rules_version, "1.0.0");
+    assert_eq!(meta.program_version, "1.0.0");
     let snapshot: Snapshot = store
         .read_snapshot(main_stream("tasks", 1))
         .await
         .unwrap()
         .expect("the legacy snapshot maps");
     assert_eq!(snapshot.sequence, Some(Sequence::at(1)));
-    assert_eq!(snapshot.rules_version, "1.0.0");
+    assert_eq!(snapshot.program_version, "1.0.0");
     store.close().await.unwrap();
 
     assert_eq!(stamp(&db).await, (V0, V0));

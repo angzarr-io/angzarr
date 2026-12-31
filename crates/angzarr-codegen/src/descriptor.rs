@@ -1,6 +1,6 @@
 //! Each component's whole `ComponentDescriptor` (types.proto), generated at
 //! build time from its protos (decision 14.42): its name in an application
-//! (decision 14.87), the build's version as its rules version, and, in the arm
+//! (decision 14.87), the build's version as its program version, and, in the arm
 //! of its kind (decision 14.78), what that kind has: an aggregate's name, state,
 //! commands, facts and events, an event handler's derived input aggregates, a
 //! policy's and a reactor's sends. Types are
@@ -36,13 +36,13 @@ pub struct Descriptor {
 }
 
 /// The descriptor of every component declared in `files`, in declaration
-/// order, `rules_version` the build's version.
+/// order, `program_version` the build's version.
 pub fn descriptors(
     descriptor_set: &[u8],
     files: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<Vec<Descriptor>, CodegenError> {
-    Ok(build(descriptor_set, files, rules_version)?
+    Ok(build(descriptor_set, files, program_version)?
         .into_iter()
         .map(|(_, d)| d)
         .collect())
@@ -52,7 +52,7 @@ pub fn descriptors(
 pub(crate) fn build(
     descriptor_set: &[u8],
     files: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<Vec<(Component, Descriptor)>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     Ok(components
@@ -61,7 +61,7 @@ pub(crate) fn build(
             let descriptor = Descriptor {
                 component: component.marker.full_name().to_string(),
                 name: component.component_name.clone(),
-                encoded: encode(&component, rules_version),
+                encoded: encode(&component, program_version),
             };
             (component, descriptor)
         })
@@ -70,7 +70,7 @@ pub(crate) fn build(
 
 /// `component`'s `ComponentDescriptor`, encoded: its name and the build's
 /// version, and in the arm of its kind what that kind has.
-fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
+fn encode(component: &Component, program_version: &str) -> Vec<u8> {
     let kind = match component.kind {
         ComponentKind::Aggregate => Kind::Aggregate(AggregateDescriptor {
             aggregate: component.aggregate.clone(),
@@ -101,7 +101,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
     };
     ComponentDescriptor {
         name: component.component_name.clone(),
-        rules_version: rules_version.to_string(),
+        program_version: program_version.to_string(),
         kind: Some(kind),
     }
     .encode_to_vec()
@@ -180,9 +180,9 @@ pub fn descriptors_rs(
     descriptor_set: &[u8],
     files: &[&str],
     remote: &[&str],
-    rules_version: &str,
+    program_version: &str,
 ) -> Result<String, CodegenError> {
-    let entries = build(descriptor_set, files, rules_version)?
+    let entries = build(descriptor_set, files, program_version)?
         .into_iter()
         .filter(|(c, _)| {
             !remote.contains(&c.aggregate.as_str()) && !remote.contains(&c.component_name.as_str())
@@ -194,8 +194,8 @@ pub fn descriptors_rs(
         });
     let doc = [
         " Each component's `ComponentDescriptor`, encoded, by name: generated from".to_string(),
-        format!(" its protos with this build's version, {rules_version:?}, as its"),
-        " rules_version (decision 14.42). It is answered to `Describe` unchanged.".to_string(),
+        format!(" its protos with this build's version, {program_version:?}, as its"),
+        " program_version (decision 14.42). It is answered to `Describe` unchanged.".to_string(),
     ];
     let source = crate::scaffold::file(quote! {
         #(#[doc = #doc])*

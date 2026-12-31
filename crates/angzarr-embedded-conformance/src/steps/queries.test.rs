@@ -317,11 +317,11 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
 }
 
 /// A snapshot the registered aggregate could start from: its state type,
-/// its rules version.
+/// its program version.
 pub(crate) fn aggregate_snapshot(w: &mut World, at: u64) {
     let cover = w.order();
     let order = w.aggregate("order");
-    let (state, version) = (order.state_type.clone(), order.rules_version.clone());
+    let (state, version) = (order.state_type.clone(), order.program_version.clone());
     w.snapshot(&cover, at, &format!("/{state}"), &version);
 }
 

@@ -667,7 +667,7 @@ impl Host {
     /// in-process, by its last description if it has one (a refused one
     /// leaves it unreachable, the refusal logged; decision 14.155). In-process components are registered by the caller as
     /// ever. Refused as the registry refuses a component: an aggregate
-    /// registered already, a descriptor with no state or rules version, a
+    /// registered already, a descriptor with no state or program version, a
     /// policy, projector or reactor of a name registered already, an upcaster of
     /// what is not registered.
     pub fn register(&self, registry: &mut Registry) -> Result<(), Misconfigured> {

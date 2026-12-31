@@ -11,7 +11,7 @@
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
 //!    snapshot, of the registered state type and made under the
-//!    registered rules version,
+//!    registered program version,
 //!    [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable), and that
 //!    its state restores (the registry's check), below
 //!    the head, then the events after it),
@@ -38,7 +38,7 @@
 //!    the router, whose handler decides or records; the kernel stamps every
 //!    event it answers with
 //!    [`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)
-//!    of the request's context and the rules version the answer reports,
+//!    of the request's context and the program version the answer reports,
 //!    which must be the registered one, as its state's type must be the
 //!    registered state's. The router catches a panicking handler.
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
@@ -438,7 +438,7 @@ pub(crate) async fn read_history<S: Store>(
         }
         // At or past the head: it claims events the stream does not hold
         // (a delete left it, or it was written ahead of them), so it is
-        // unusable, like one under other rules, and the stream is read
+        // unusable, like one under another program version, and the stream is read
         // from its events.
         (Some(_), read) if read.pages.first().map(EventPage::plain_sequence) != Some(from) => {
             port.forget_state(stream);
@@ -580,10 +580,10 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// Step 5: `command` through its aggregate's router, against its stream's
 /// history: the events it answers, stamped at the instant the input was
 /// accepted, `recorded_at = max(now, the stream's last)` (the
-/// `HandleCall.recorded_at` its handler read), with the rules version
+/// `HandleCall.recorded_at` its handler read), with the program version
 /// the answer reports, in full, from the head on. An answer reporting
 /// another version than the registered one (C-0558:
-/// [`KernelError::RulesVersionMismatch`]), or a state of another type
+/// [`KernelError::ProgramVersionMismatch`]), or a state of another type
 /// (C-0818: [`KernelError::StateTypeMismatch`]), is a handler bug: nothing
 /// kept. The router catches a handler's panic, which may
 /// pass (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
@@ -622,13 +622,13 @@ pub(crate) async fn decide(
     // it gets work, so its answer meets its version.
     let registered = registry
         .catalog()
-        .rules_version(aggregate)
+        .program_version(aggregate)
         .unwrap_or_default();
-    if answered.rules_version() != registered {
-        return Err(kernel(KernelError::RulesVersionMismatch {
+    if answered.program_version() != registered {
+        return Err(kernel(KernelError::ProgramVersionMismatch {
             stream: Box::new(identified.cover().clone()),
             registered,
-            reported: answered.rules_version().to_string(),
+            reported: answered.program_version().to_string(),
         }));
     }
     let (
@@ -636,9 +636,9 @@ pub(crate) async fn decide(
             answer,
             serialization,
         },
-        rules_version,
+        program_version,
     ) = match answered {
-        Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
+        Answer::Accepted(accepted, program_version) => (accepted, program_version),
         Answer::Refused(refusal, _) => {
             if let Err(undeclared) = declared(command, registry, &refusal.payload) {
                 return Err(failed(command, undeclared));
@@ -667,12 +667,12 @@ pub(crate) async fn decide(
             }
         }
     }
-    let meta = request.context().event_meta(&rules_version);
+    let meta = request.context().event_meta(&program_version);
     let accepted = Kept {
         answer: accepted,
         serialization,
     };
-    let mut decided = stamped(accepted, rules_version, command.head, &meta);
+    let mut decided = stamped(accepted, program_version, command.head, &meta);
     decided.history = history;
     Ok(decided)
 }
@@ -743,7 +743,7 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
 }
 
 /// What a handler answered: accepted (its events and state, under the
-/// rules version it reported) or, for a command, refused.
+/// program version it reported) or, for a command, refused.
 enum Answer {
     Accepted(Kept, String),
     Refused(Written, String),
@@ -756,8 +756,8 @@ struct Kept {
 }
 
 impl Answer {
-    /// The rules version the answer reports.
-    fn rules_version(&self) -> &str {
+    /// The program version the answer reports.
+    fn program_version(&self) -> &str {
         match self {
             Answer::Accepted(_, version) | Answer::Refused(_, version) => version,
         }
@@ -793,7 +793,7 @@ impl Request {
                 let response = response.map_err(|error| {
                     error.of_required(cpb::command_handler_service_calls::HANDLE)
                 })?;
-                let (serialization, version) = (response.serialization, response.rules_version);
+                let (serialization, version) = (response.serialization, response.program_version);
                 let answer = match response.answer {
                     Some(cpb::handle_response::Answer::Refused(payload)) => {
                         let refusal = Written {
@@ -817,7 +817,7 @@ impl Request {
                     answer: response.accepted.unwrap_or_default(),
                     serialization: response.serialization,
                 };
-                Answer::Accepted(accepted, response.rules_version)
+                Answer::Accepted(accepted, response.program_version)
             }
         };
         if let Answer::Accepted(accepted, _) = &answer {
@@ -843,10 +843,10 @@ fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
 
 /// The answer's events, kept from the stream's `head` on, each an aggregate
 /// event stamped with `meta`, and its state as the snapshot at the last of
-/// them, under the rules version it reported. The one that ends the stream,
+/// them, under the program version it reported. The one that ends the stream,
 /// always the last ([`emitted`]), is recorded as an end is, and no snapshot
 /// covers it.
-fn stamped(accepted: Kept, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
+fn stamped(accepted: Kept, program_version: String, head: u64, meta: &EventMeta) -> Decided {
     let Kept {
         answer,
         serialization,
@@ -867,7 +867,7 @@ fn stamped(accepted: Kept, rules_version: String, head: u64, meta: &EventMeta) -
         (Some(last), Some(state)) if !ends::is(last) => Some(Snapshot {
             sequence: last.sequence,
             state: Some(state),
-            rules_version,
+            program_version,
             serialization,
         }),
         _ => None,
@@ -885,7 +885,7 @@ pub(crate) struct Decided {
     /// The events, from the head on.
     pub(crate) pages: Vec<EventPage>,
     /// The state the router returned with them, as the snapshot at the last
-    /// event under the rules version they were stamped with (decision 14.40);
+    /// event under the program version they were stamped with (decision 14.40);
     /// `None` with no events, or for a state that offers none.
     pub(crate) snapshot: Option<Snapshot>,
     /// The history it was decided on, as its aggregate's upcast port

@@ -321,7 +321,7 @@ impl Tallies {
     fn descriptor() -> ComponentDescriptor {
         ComponentDescriptor {
             name: Tallies::NAME.to_string(),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate: Tallies::NAME.to_string(),
                 state: Some(markup::state_descriptor::<wire::TallyState>()),
@@ -413,7 +413,7 @@ impl AsyncProjector for Watching {
 fn policy_descriptor(name: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
             sends: Vec::new(),
@@ -425,7 +425,7 @@ fn policy_descriptor(name: &str) -> ComponentDescriptor {
 fn projector_descriptor(name: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
-        rules_version: "v1".to_string(),
+        program_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
         })),
@@ -618,7 +618,7 @@ impl CommandHandlerService for ByHand {
         };
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
-            rules_version: "v1".to_string(),
+            program_version: "v1".to_string(),
             serialization: None,
         })))
     }

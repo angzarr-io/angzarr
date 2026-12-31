@@ -16,10 +16,10 @@ use crate::Timestamp;
 use crate::{pack, WireTime};
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
-/// at `recorded_at`, under `rules_version`: the router's context of the
+/// at `recorded_at`, under `program_version`: the router's context of the
 /// request holding its input (`HandleCall` for a command,
 /// `RecordCall` for a fact), `event_meta`.
-fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> EventMeta {
+fn stamped(id: &Identified, recorded_at: Timestamp, program_version: &str) -> EventMeta {
     use angzarr_router::aggregate::{command_context, fact_context};
     use angzarr_router::cpb;
     let context = match id.to_input() {
@@ -34,7 +34,7 @@ fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> Even
             ..Default::default()
         }),
     };
-    context.event_meta(rules_version)
+    context.event_meta(program_version)
 }
 
 fn deposit(cents: i64) -> Any {
@@ -331,7 +331,7 @@ fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
             })),
             correlation_id: Some(command_id(7)),
             recorded_at: Some(WireTime::of(instant(31))),
-            rules_version: "v2".to_string(),
+            program_version: "v2".to_string(),
         }
     );
 

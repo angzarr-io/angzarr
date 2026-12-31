@@ -14,7 +14,7 @@ use crate::tests::world::{package, Coordinator};
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^an? "(\w+)" aggregate registered with rules version "([^"]*)"$"#,
+        r#"^an? "(\w+)" aggregate registered with program version "([^"]*)"$"#,
         |w, c| {
             registered_at(w, c.arg(0), c.arg(1));
             done()
@@ -104,15 +104,15 @@ fn events_named(answered: &str) -> Vec<String> {
 }
 
 /// Every delivery to the order answered as `said` words it: events, a refusal
-/// or a failure, and the state type or the rules version reported with it.
+/// or a failure, and the state type or the program version reported with it.
 fn answers(w: &mut Coordinator, kind: &str, said: &str) {
     let business = w.business("order");
     let (said, version) = match said.split_once(", reporting ") {
-        Some((said, "no rules version")) => (said, Some(String::new())),
+        Some((said, "no program version")) => (said, Some(String::new())),
         Some((said, version)) => (said, version.split('"').nth(1).map(str::to_string)),
         None => (said, None),
     };
-    business.every(|a| a.rules_version = version);
+    business.every(|a| a.program_version = version);
     if let Some(code) = said.strip_prefix("rejection under its own code ") {
         let error = CodedError::bug(code, []);
         return business.every(|a| a.refuse = Some(error.into()));
