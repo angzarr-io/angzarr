@@ -15,6 +15,8 @@ use angzarr_scheduler::scheduler_of;
 use angzarr_store_postgres::sqlx;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
+use tracing::Dispatch;
+use tracing::dispatcher::with_default;
 
 use crate::ports::free;
 use crate::program::{Lines, Program, channel, health, until};
@@ -51,17 +53,16 @@ pub async fn lists(database: &str, many: i64) {
     .await;
 }
 
-/// Waits until the list and Delivery have each saved that they had the first `many` events of
+/// Whether the list and Delivery have each saved that they had the first `many` events of
 /// the one schedule in `database`.
-pub async fn both_stand_at(database: &str, many: i64) {
+pub async fn both_stand_at(database: &str, many: i64) -> bool {
     let pool = server::pool(database).await;
     let stand = "SELECT count(*) FROM positions WHERE next = $1 \
                  AND handler IN ('projector-scheduler-list', 'policy-scheduler-delivery')";
-    until(&format!("both stand at {many}"), async || {
-        let stand = sqlx::query_scalar::<_, i64>(stand).bind(many);
-        (stand.fetch_one(&pool).await.expect("read") == 2).then_some(())
-    })
-    .await;
+    let stand = sqlx::query_scalar::<_, i64>(stand).bind(many);
+    let stand = stand.fetch_one(&pool).await;
+    pool.close().await;
+    stand.expect("read") == 2
 }
 
 /// How many events `database` has.
@@ -215,21 +216,28 @@ impl Place {
     /// A copy here on `time`, whose aggregates are `shop`'s, once it is ready. It ends
     /// with what is returned, as a program that is killed: nothing in it is told.
     pub async fn on_time(&self, shop: &Shop, time: Arc<dyn Time>) -> Copy {
+        let copy = self.told_to(Dispatch::none(), shop, time);
+        self.is_ready().await;
+        copy
+    }
+
+    /// The same, not waited for, whose main thread tells `hears` what it says.
+    pub fn told_to(&self, hears: Dispatch, shop: &Shop, time: Arc<dyn Time>) -> Copy {
         let told = self.finding(shop);
         let (alive, killed) = oneshot::channel::<()>();
         std::thread::spawn(move || {
             let runtime = Runtime::new().expect("a runtime");
             let program = angzarr_scheduler_pod::program();
-            let ended = runtime.block_on(async {
+            let ends = async {
                 tokio::select! {
                     ended = program.run(&told, None, time) => Some(ended),
                     _ = killed => None,
                 }
-            });
+            };
+            let ended = with_default(&hears, || runtime.block_on(ends));
             runtime.shutdown_background();
             assert!(ended.is_none(), "it ends: {ended:?}");
         });
-        self.is_ready().await;
         Copy(alive)
     }
 
@@ -257,13 +265,16 @@ impl Place {
         told
     }
 
-    async fn is_ready(&self) {
+    pub async fn is_ready(&self) {
         until("the scheduler is ready", async || {
-            health(self.management, "angzarr-readiness")
-                .await?
-                .then_some(())
+            self.says_ready().await.then_some(())
         })
         .await;
+    }
+
+    /// Whether the copy here says that it is ready.
+    pub async fn says_ready(&self) -> bool {
+        health(self.management, "angzarr-readiness").await == Some(true)
     }
 
     /// The alarm `name` of the payment, set for `at`, by a client.

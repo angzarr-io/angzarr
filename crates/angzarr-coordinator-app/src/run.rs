@@ -9,7 +9,7 @@ use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_server::StreamAdminServiceServer;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
+use angzarr_embedded::v1::{ComponentDescriptor, RuntimeCondition, component_descriptor::Kind};
 use angzarr_embedded::{Registry, Spawn, Time};
 use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
@@ -41,6 +41,11 @@ const LAST: Duration = Duration::from_secs(1);
 /// sends calls to a pod for a moment after it began to end it; one sent to a pod that is
 /// gone already is not even refused, and its caller waits for over a minute.
 const STILL_CALLED: Duration = Duration::from_secs(3);
+
+/// What of the program is starting until the application is served on both ports. The
+/// application is ready by itself a moment before, and whoever is sent to a ready pod is
+/// answered: no longer that nothing is there yet.
+const SERVED: &str = "served";
 
 /// Who measures, where the name that it is given is not used.
 const PROGRAM: &str = "angzarr-coordinator";
@@ -258,8 +263,10 @@ pub async fn run(
     let is_drained = drained_port(&settings).await?;
     let mut opened = Opened::by(&settings, &on).await?;
     let unnamed = opened.sends_named(telemetry);
+    let conditions = component.conditions();
+    conditions.set(RuntimeCondition::Starting, SERVED, None);
     // The two ports last: nothing after them ends the program but by a stop.
-    let ports = ports(&settings, &on, &component.conditions()).await?;
+    let ports = ports(&settings, &on, &conditions).await?;
     component.hangs_told(&ports.management, &on.spawn).await;
     let mut coordinator = None;
     let mut is_called = false;
@@ -273,6 +280,7 @@ pub async fn run(
             let app = Arc::clone(&started.app);
             is_called = started.is_called;
             served(&ports, coordinator.insert(started.app), &on)?;
+            conditions.clear(RuntimeCondition::Starting, SERVED);
             (started.beside)(app.into(), Arc::clone(&on.time)).await;
             std::future::pending::<Result<(), Report>>().await
         } => Ending::Failed(failed),
