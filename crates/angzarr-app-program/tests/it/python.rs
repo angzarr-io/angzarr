@@ -1,11 +1,11 @@
 //! One application whose parts are all in Python, as `angzarr scaffold python` writes them,
-//! with their logic written: an aggregate, a policy, a projector and a reactor, each a child
-//! that angzarr launches, and the scheduler, for the policy's alarm.
+//! with their logic written: an aggregate, a policy, a projector and a reactor, each launched
+//! by the program `angzarr-app`, and the scheduler in that, for the policy's alarm.
 
 use std::path::Path;
 use std::time::Duration;
 
-use angzarr_app::{App, TokioTime, on_file};
+use angzarr_app::TokioTime;
 use angzarr_build::{
     Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
     scaffold_python_into,
@@ -16,7 +16,10 @@ use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service
 use angzarr_proto_transport_distributed::v1::command_result::Answer;
 use test_dir::TestDir;
 
-use crate::ports::channel;
+use tonic::transport::Endpoint;
+
+use crate::program::{program, refused};
+use crate::running::Program;
 
 /// How long a wait lasts before it fails the test: never the way it passes.
 const SAFETY_NET: Duration = Duration::from_secs(60);
@@ -92,7 +95,7 @@ fn installed(root: &Path) {
 
 /// The parts, their projects in `folder`, as angzarr.yaml has them.
 fn listed(folder: &Path) -> String {
-    let mut file = "components:\n".to_string();
+    let mut file = "components:\n  agg-scheduler: {}\n".to_string();
     for part in PARTS {
         project(folder, part);
         let name = part.0;
@@ -105,8 +108,8 @@ fn listed(folder: &Path) -> String {
     file
 }
 
-/// The parcel sent over the application's port, to be collected at `by`.
-async fn sent(app: &App, by: prost_types::Timestamp) {
+/// The parcel sent over the application's `port`, to be collected at `by`.
+async fn sent(port: u16, by: prost_types::Timestamp) {
     let mut value = Vec::new();
     prost::encoding::message::encode(1, &by, &mut value);
     let payload = angzarr_embedded::Any {
@@ -119,8 +122,10 @@ async fn sent(app: &App, by: prost_types::Timestamp) {
         edition: None,
     };
     let book = CommandBook::command(parcel, payload).with_id(Uuid::from([1; 16]));
-    let mut port = CommandHandlerCoordinatorServiceClient::new(channel(app.listens_on()).await);
-    let answered = port.handle(book).await.expect("taken").into_inner();
+    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{port}")).expect("a uri");
+    let channel = endpoint.connect().await.expect("it connects");
+    let mut client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let answered = client.handle(book).await.expect("taken").into_inner();
     let accepted = matches!(answered.answer, Some(Answer::Accepted(_)));
     assert!(accepted, "{answered:?}");
 }
@@ -148,19 +153,24 @@ async fn shown(board: &Path, sequence: u64) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
 async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
-    let folder = TestDir::new("angzarr-build-alarms-app-python");
+    let folder = TestDir::new("angzarr-app-program-python");
     let board = folder.join("shown");
     std::fs::create_dir(&board).unwrap();
-    let file = folder.join("angzarr.yaml");
-    std::fs::write(&file, listed(&folder)).unwrap();
-    let app = on_file(&file)
-        .env([("ANGZARR_LISTEN", "127.0.0.1:0")])
-        .with_package(angzarr_scheduler::package)
-        .start()
-        .await
-        .expect("it starts");
+    let file = listed(&folder);
+    let written = |text: &str| std::fs::write(folder.join("angzarr.yaml"), text).unwrap();
+    let port = ("ANGZARR_LISTEN", "127.0.0.1:0");
+
+    // The line that is forgotten: the policy sets an alarm.
+    written(&file.replace("  agg-scheduler: {}\n", ""));
+    let told = refused(&mut program(folder.path(), &[port]));
+    let last = told.lines().last().unwrap_or_default();
+    assert!(last.contains("policy-parcel-deadline"), "{told}");
+    assert!(last.contains("`agg-scheduler: {}`"), "{told}");
+
+    written(&file);
+    let mut running = Program::run(&mut program(folder.path(), &[port]));
     let by = TokioTime::new().now() + COLLECTED_WITHIN;
-    sent(&app, prost_types::Timestamp::of(by)).await;
+    sent(running.port(), prost_types::Timestamp::of(by)).await;
 
     let root = "07070707-0707-0707-0707-070707070707";
     let first = shown(&board, 0).await;
@@ -170,5 +180,7 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     assert_eq!(shown(&board, 2).await, format!("{root} overdue"));
     assert_eq!(shown(&board, 3).await, format!("{root} lost to {root}"));
     assert_eq!(shown(&board, 4).await, format!("{root} ended"));
-    app.stop().await.expect("closed");
+    running.hears(libc::SIGTERM);
+    running.sent(libc::SIGTERM);
+    assert_eq!(running.ended(), Some(0), "stopped in order");
 }

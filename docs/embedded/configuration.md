@@ -27,6 +27,22 @@ differs: the database's place, a limit, a password for a child. That is what
 over. Without that line no variable counts. A test hands over what it likes:
 `.env([("ANGZARR_STORE_PATH", "test.db")])`.
 
+**An application with no Rust in it** has no `main`: the program `angzarr-app` starts it.
+
+```text
+angzarr-app                       # with the angzarr.yaml of this folder
+angzarr-app shop/angzarr.yaml     # or with another
+```
+
+It takes the same file and the same variables, and here the file is needed, with a `launch`
+for each component. Only the scheduler is inside: `agg-scheduler: {}` switches it on, and a
+component that sets alarms does not start without it. Ctrl-C or SIGTERM stops the
+application in order, a second one at once. Its log goes to stderr, from the level on that
+`ANGZARR_LOG` names: `error`, `warn`, `info` (the default), `debug` or `trace`. Set
+`OTEL_EXPORTER_OTLP_ENDPOINT` to the address of an OpenTelemetry collector, and it sends
+measures and traces there, under the name of the file's folder unless `OTEL_SERVICE_NAME`
+says another. For a test, `ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
+
 ## Components
 
 `components` has an entry for each component, under the component's own name

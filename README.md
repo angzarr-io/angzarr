@@ -66,6 +66,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-component-serve-deadline-app` | test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-app` | starts an application written in Rust, with the usual choices made |
+| `angzarr-app-program` | the `angzarr-app` program: starts an application whose components are all launched, in Python say, with the scheduler of its alarms inside |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |

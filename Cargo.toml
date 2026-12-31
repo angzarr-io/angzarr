@@ -6,6 +6,7 @@
 [workspace]
 members = [
     "crates/angzarr-app",
+    "crates/angzarr-app-program",
     "crates/angzarr-build",
     "crates/angzarr-build-alarms-app",
     "crates/angzarr-build-buyin-app",
