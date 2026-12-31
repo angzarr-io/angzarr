@@ -16,7 +16,6 @@ use std::time::Duration;
 use angzarr_coordinator::coded_diagnostic::{Arg, Diagnostic as _};
 use angzarr_embedded::angzarr_bus::{self as bus, Failed, Outcome};
 use angzarr_embedded::angzarr_ports::metrics::{Measure, Recorder, LOAD};
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, CommandHandlerCoordinatorService,
 };
@@ -30,7 +29,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Any, Backoff, CommandBookExt as _, DeadLetterStore as _, EventStore as _, Letter, OnRetryable,
-    PositionKey, PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Why, Write,
+    PositionKey, PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Write,
 };
 use angzarr_embedded_host::angzarr_embedded_host_config::{
     ComponentKindConfig, HostConfig, StoreConfig, Supervision,
@@ -681,39 +680,6 @@ fn stopped_from_outside(w: &mut Coordinator, orders: &[String]) {
     child.gathers_no_more();
 }
 
-/// Order "order-1" comes back from the DLQ by `what`, while two other orders are at
-/// their events. It is not given to the logic before they are done.
-fn comes_back(w: &mut Coordinator, what: &str) {
-    children(w).begins();
-    children(w).ends().gathers(usize::MAX, false);
-    all_record(w, &[order(2), order(3)], "PlaceOrder");
-    let (stream, of) = (order_1(w), root_of(w, "order-1"));
-    let children = children(w);
-    let handler = children.handler().to_string();
-    comes_to("the others are open", 2, || children.given(&handler).len());
-    if what.starts_with("order") {
-        children.records(&stream, "PlaceOrder", Vec::new());
-        waits(children, &of);
-        return;
-    }
-    children.block_on(async {
-        let asked = Some(Which::Handler(handler));
-        let mut asked = children.app.put_back(asked).await.expect("asked");
-        tokio::join!(asked.next(), async {
-            tokio::task::block_in_place(|| waits(children, &of));
-        });
-    });
-}
-
-/// The event of the order rooted at `of` waits while others are open, and they are
-/// done then.
-fn waits(children: &Children, of: &str) {
-    let child = children.ends();
-    let given = || children.given(&child.name).iter().any(|one| one.of == of);
-    assert!(!comes_within(Duration::from_millis(100), given));
-    child.gathers_no_more();
-}
-
 /// Five clients' commands to an order each, sent at once: how each is answered.
 fn sent_at_once(children: &Children, messages: &[Message]) -> Vec<Result<EventBook, CodedError>> {
     std::thread::scope(|scope| {
@@ -748,7 +714,7 @@ fn letter(children: &Children) -> Letter {
 }
 
 /// The one dead letter holds the first event of order "order-1" with `reason`,
-/// counting three failures, and an alert was raised.
+/// and an alert was raised.
 fn given_up(w: &mut Coordinator, reason: &str) {
     let stream = order_1(w);
     let children = children(w);
@@ -756,25 +722,13 @@ fn given_up(w: &mut Coordinator, reason: &str) {
     let letter = letter(children);
     assert_eq!(letter.stream, stream);
     assert_eq!(letter.event.plain_sequence(), 0);
-    assert_eq!(letter.failures, THREE);
-    match &letter.latest.why {
-        Why::Reasons(why) => {
-            let codes: Vec<_> = why.items.iter().map(|one| one.code.as_str()).collect();
-            assert_eq!(codes, [reason]);
-        }
-        Why::Transport(why) => assert!(names(why, reason), "{why:?}"),
-    }
+    let codes = letter.failure.reasons.items.iter().map(|one| &*one.code);
+    assert_eq!(codes.collect::<Vec<_>>(), [reason]);
     comes_to("an alert", 1, || {
         let failed = locked(&children.failed);
         let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered { behind: false };
         failed.iter().filter(given_up).count()
     });
-}
-
-/// Whether `why`, packed, names `reason`.
-fn names(why: &Any, reason: &str) -> bool {
-    let reason = reason.as_bytes();
-    why.value.windows(reason.len()).any(|part| part == reason)
 }
 
 /// Of `given`, the event of order "order-1" three times, to a process each and with
@@ -1224,7 +1178,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^one dead letter holds that event with the reason, counting three failures, and an alert is raised$",
+        r"^one dead letter holds that event with the reason, and an alert is raised$",
         |w, _| {
             given_up(w, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
             done()
@@ -1326,7 +1280,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^one dead letter holds the event with reason (\w+), counting three failures, and an alert is raised$",
+        r"^one dead letter holds the event with reason (\w+), and an alert is raised$",
         |w, c| {
             given_up(w, c.text(0));
             done()
@@ -1389,7 +1343,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let children = children(w);
             until("its dead letter", || !children.letters().is_empty());
             let letter = letter(children);
-            assert_eq!(letter.failures, THREE);
             assert_eq!(child::hex(letter.stream.root.as_ref()), of);
             alone_three_times(&given_after(children), |one| one.of == of);
             done()
@@ -1430,7 +1383,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(last.of, nine, "{given:?}");
             assert!(before.iter().all(|one| one.of != nine && one.open == 1));
             are_handled(w, &five()[1..]);
-            assert_eq!(letter(children(w)).failures, THREE);
+            letter(children(w));
             done()
         },
     ),
@@ -1494,46 +1447,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // C-2443
-    given(
-        r#"^the (projector) "(\w+)" of aggregate "order", its business logic running <logic runs>, and the OrderPlaced event of order "order-1" on the DLQ since it ended the process each time$"#,
-        |w, c| {
-            handler(w, c.text(0), c.text(1));
-            let of = root_of(w, "order-1");
-            ends_each_time(w, Some(of));
-            all_record(w, &[order(1)], "PlaceOrder");
-            let children = children(w);
-            until("its dead letter", || !children.letters().is_empty());
-            done()
-        },
-    ),
-    when(
-        r"^<what brings it back>, while events of other orders are being handled$",
-        |w, _| {
-            let what = w.row.get("what brings it back").cloned();
-            comes_back(w, &what.expect("a row's"));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" is given that event while nothing else is open$"#,
-        |w, c| {
-            let of = root_of(w, "order-1");
-            let children = children(w);
-            comes_to("three more tries", 2 * THREE as usize, || {
-                children.letters()[0].failures as usize
-            });
-            alone_three_times(&children.given(c.text(0)), |one| one.of == of);
-            done()
-        },
-    ),
-    then(
-        r"^if it ends the process again, no other event loses a try$",
-        |w, _| {
-            are_handled(w, &[order(2), order(3)]);
-            done()
-        },
-    ),
     // C-2444
     then(r#"^"\w+" is not suspended by that crash$"#, |w, _| {
         // What suspends it is three dead letters, each of three tries alone.
@@ -1549,7 +1462,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             are_handled(w, &five()[1..]);
             let children = children(w);
             until("its dead letter", || !children.letters().is_empty());
-            assert_eq!(letter(children).failures, THREE);
+            letter(children);
             assert!(locked(&children.suspended).is_empty());
             done()
         },
@@ -1563,8 +1476,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             });
             let given = given_after(children);
             assert!(given.iter().all(|one| one.open == 1), "{given:?}");
-            let failures = children.letters().into_iter().map(|one| one.failures);
-            assert_eq!(failures.collect::<Vec<_>>(), [THREE; 3]);
+            assert_eq!(children.letters().len(), THREE as usize);
             assert_eq!(*locked(&children.suspended), [children.handler()]);
             done()
         },

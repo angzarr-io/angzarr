@@ -198,10 +198,10 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
-    /// Looks for the next dead letter that can pass made, and how many more
+    /// Reads of the events that are given again made, and how many more
     /// fail.
-    passing_reads: u32,
-    failing_passing: u32,
+    given_again_reads: u32,
+    failing_given_again: u32,
     /// How many more reads of the outbox fail.
     failing_outbox: u32,
     /// Listings of streams made ([`ListStreams`], [`Processed`], `covers`).
@@ -235,8 +235,8 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
-            passing_reads: 0,
-            failing_passing: 0,
+            given_again_reads: 0,
+            failing_given_again: 0,
             failing_outbox: 0,
             listings: 0,
             backlogs: 0,
@@ -443,15 +443,15 @@ impl<S> FaultyStore<S> {
         self.script().unit_pages
     }
 
-    /// Looks for the next dead letter that can pass
-    /// ([`DeadLetterStore::next_passing`]) made so far.
-    pub fn passing_reads(&self) -> u32 {
-        self.script().passing_reads
+    /// Reads of the events that are given again
+    /// ([`DeadLetterStore::letters_given_again`]) made so far.
+    pub fn given_again_reads(&self) -> u32 {
+        self.script().given_again_reads
     }
 
-    /// The next `times` such looks fail: the store could not say.
-    pub fn fail_passing_reads(&self, times: u32) {
-        self.script().failing_passing = times;
+    /// The next `times` such reads fail: the store could not say.
+    pub fn fail_given_again_reads(&self, times: u32) {
+        self.script().failing_given_again = times;
     }
 
     /// The next `times` reads of a handler's open streams ([`EventStore::open_streams`])
@@ -494,12 +494,12 @@ impl<S> FaultyStore<S> {
         locked(&self.script)
     }
 
-    /// Whether this look for the next dead letter that can pass fails, counting it.
-    fn passing_read_fails(&self) -> bool {
+    /// Whether this read of the events that are given again fails, counting it.
+    fn given_again_read_fails(&self) -> bool {
         let mut script = self.script();
-        script.passing_reads += 1;
-        let fails = script.failing_passing > 0;
-        script.failing_passing = script.failing_passing.saturating_sub(1);
+        script.given_again_reads += 1;
+        let fails = script.failing_given_again > 0;
+        script.failing_given_again = script.failing_given_again.saturating_sub(1);
         fails
     }
 
@@ -930,14 +930,25 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         self.inner.letters(handler, stream, after, limit).await
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        if self.passing_read_fails() {
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        if self.given_again_read_fails() {
             return Err(unavailable());
         }
-        self.inner.next_passing(after).await
+        let given = self
+            .inner
+            .letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        self.medium_takes_writes()?;
+        self.inner.give_again(id, at).await
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {

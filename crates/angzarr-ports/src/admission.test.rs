@@ -6,7 +6,7 @@ use angzarr_proto::v1::{EventPage, Sequence};
 use angzarr_proto::uuid::Uuid;
 
 use super::*;
-use crate::store::{LetterFailure, Why};
+use crate::store::LetterFailure;
 
 const OWNER: &str = "wallet";
 
@@ -32,7 +32,7 @@ fn mark(stream: StreamRef<'_>) -> Mark<'_> {
 fn why() -> LetterFailure {
     LetterFailure {
         at: Default::default(),
-        why: Why::Transport(Default::default()),
+        reasons: Default::default(),
     }
 }
 
@@ -47,11 +47,8 @@ fn failed<'a>(
         position: 0,
         handler_kind: angzarr_proto::v1::ComponentKind::Reactor,
         event,
-        tries: std::num::NonZeroU32::MIN,
-        first: why,
-        latest: why,
+        failure: why,
         counts: None,
-        passes: false,
         behind: false,
     }
 }

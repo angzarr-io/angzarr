@@ -489,7 +489,7 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
     };
-    let why = format!("{:?}", letter.latest);
+    let why = format!("{:?}", letter.failure);
     assert!(why.contains("ANGZARR_REASON_HANDLER_PANICKED"), "{why}");
 }
 

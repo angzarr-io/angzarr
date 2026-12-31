@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::angzarr_ports::angzarr_proto::wire::{v0, WireVersion};
-use angzarr_embedded::angzarr_ports::{Letter, StoreError, Why, WireStamp};
+use angzarr_embedded::angzarr_ports::{Letter, StoreError, WireStamp};
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{
     event_page, fact_cause, CommandCause, ComponentKind, Diagnostic, EventMeta, EventPage,
@@ -355,19 +355,15 @@ fn letter_as_before(w: &mut Coordinator) {
         handler_kind,
         stream,
         event,
-        failures,
-        first,
-        latest,
+        failure,
         ..
     } = letter;
     assert_eq!(handler, "OrderSummary");
     assert_eq!(*handler_kind, ComponentKind::Projector);
     assert_eq!(*stream, w.order());
     assert_eq!(*event, present(w, HANDLED));
-    assert_eq!(*failures, 4);
-    assert_eq!((first.at, latest.at), (recorded_at(10), recorded_at(11)));
-    assert_eq!(first.why, Why::from(why()));
-    assert_eq!(latest.why, Why::from(why()));
+    assert_eq!(failure.at, recorded_at(11));
+    assert_eq!(failure.reasons.items, [why()]);
 }
 
 /// A new file beside the App's, as the earlier release left it: at its schema,

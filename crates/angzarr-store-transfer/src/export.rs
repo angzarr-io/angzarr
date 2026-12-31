@@ -4,8 +4,8 @@ use std::io::Write;
 
 use angzarr_ports::angzarr_proto::v1::{Cover, DiagnosticList, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
-    AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef,
-    Suspended, Why, WireTime,
+    AppliedMigration, Export, ExportRow, Migration, Migrations, StreamRef, Suspended, Timestamp,
+    WireTime,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
@@ -13,9 +13,9 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::raw::bytes_json;
 use crate::record::{
-    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FactRecord,
-    FailureRecord, FeedRecord, Header, OutboxRecord, PageRecord, PositionRecord, Record,
-    SeenFactRecord, SnapshotRecord, StreamCount, SuspensionRecord, WhyRecord,
+    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FactRecord, FeedRecord,
+    Header, OutboxRecord, PageRecord, PositionRecord, Record, SeenFactRecord, SnapshotRecord,
+    StreamCount, SuspensionRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -263,12 +263,13 @@ impl<'p> Writer<'p> {
                 handler: letter.handler.clone(),
                 handler_kind: letter.handler_kind.as_str_name().to_string(),
                 event: self.stored::<EventPage>(&self.page, stored, &at)?,
-                failures: letter.failures,
-                first: self.failure(&letter.first, &at)?,
-                latest: self.failure(&letter.latest, &at)?,
+                at: self.instant(letter.failure.at, &at)?,
+                reasons: self.json(&self.reasons, &letter.failure.reasons.encode_to_vec(), &at)?,
                 counts: letter.counts,
-                passes: letter.passes,
                 behind: letter.behind,
+                again: (letter.again)
+                    .map(|again| self.instant(again, &at))
+                    .transpose()?,
             }),
             ExportRow::Outbox {
                 stream,
@@ -325,27 +326,14 @@ impl<'p> Writer<'p> {
         })
     }
 
-    /// Why a dead letter's try failed, and when.
-    fn failure(
+    /// An instant, as proto3 JSON.
+    fn instant(
         &self,
-        failure: &LetterFailure,
+        instant: Timestamp,
         at: &dyn Fn() -> RowAt,
-    ) -> Result<FailureRecord, ExportError> {
-        Ok(FailureRecord {
-            at: self.json(
-                &self.timestamp,
-                &prost_types::Timestamp::of(failure.at).encode_to_vec(),
-                at,
-            )?,
-            why: match &failure.why {
-                Why::Reasons(why) => {
-                    WhyRecord::Reasons(self.json(&self.reasons, &why.encode_to_vec(), at)?)
-                }
-                Why::Transport(why) => {
-                    WhyRecord::Transport(self.json(&self.any, &why.encode_to_vec(), at)?)
-                }
-            },
-        })
+    ) -> Result<serde_json::Value, ExportError> {
+        let wire = prost_types::Timestamp::of(instant);
+        self.json(&self.timestamp, &wire.encode_to_vec(), at)
     }
 
     /// A cover, as proto3 JSON.

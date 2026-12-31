@@ -8,7 +8,7 @@
 //!   read, as a real step does, and says what it saved.
 
 use std::collections::{BTreeMap, HashSet};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -20,10 +20,12 @@ use angzarr_bus_rabbitmq::{RabbitError, RabbitTransport};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure, SignedDuration,
-    Spawn, StoreError, Why, Write,
+    Spawn, StoreError, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
+use angzarr_proto::v1::{
+    event_page, ComponentKind, Cover, Diagnostic, DiagnosticList, EventPage, Sequence, Uuid,
+};
 use angzarr_proto::{Any, CodedError};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -291,21 +293,20 @@ impl Noted {
         let position = book.pages[0].plain_sequence();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::from(Diagnostic {
-                code: FAILURE.to_string(),
-                ..Diagnostic::default()
-            }),
+            reasons: DiagnosticList {
+                items: vec![Diagnostic {
+                    code: FAILURE.to_string(),
+                    ..Diagnostic::default()
+                }],
+            },
         };
         let failed_event = FailedEvent {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
             event: &book.pages[0],
-            tries: NonZeroU32::MIN,
-            first: &failed,
-            latest: &failed,
+            failure: &failed,
             counts: None,
-            passes: false,
             behind: false,
         };
         let marks = [book.mark(position).expect("nothing is deleted")];

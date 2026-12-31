@@ -26,6 +26,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     replay_dead_letters_request,
 };
 use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_embedded::v1::angzarr_dead_letter::What;
 use angzarr_embedded::v1::{AngzarrDeadLetter, DeliveryOutcome, ReadinessCondition};
 use angzarr_embedded::{
     BoxFuture, CodedError, Deadline, GeneratedDescriptors as _, Misconfigured, Registry, pack,
@@ -512,7 +513,10 @@ async fn a_payment_is_lost_by_who_says_so_and_the_statement_goes_on() {
 
     queue.lost(&letter).await.expect("thrown out");
     let behind = queue.one().await;
-    let fact = behind.rejected_fact.clone().and_then(|its| its.fact);
+    let fact = match behind.what.clone() {
+        Some(What::Fact(its)) => its.fact,
+        _ => None,
+    };
     assert_eq!(fact.and_then(|fact| fact.cover), Some(order(2)));
     mended.store(true, Ordering::Relaxed);
     queue.put_back(&behind).await;
@@ -635,12 +639,12 @@ impl Queue {
         thrown_out.map(drop).map_err(|status| from_status(&status))
     }
 
-    /// Put back, and what came of it waited for.
+    /// Put back.
     async fn put_back(&self, letter: &AngzarrDeadLetter) {
         let which = Some(replay_dead_letters_request::Which::Id(letter.id));
         let mut queue = DeadLetterQueueServiceClient::new(channel(self.0));
-        let tried = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
-        let mut tried = tried.await.expect("begun").into_inner();
-        while tried.message().await.expect("tried").is_some() {}
+        let told = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
+        let told = told.await.expect("answered").into_inner();
+        assert_eq!(told.put_back, [letter.id]);
     }
 }

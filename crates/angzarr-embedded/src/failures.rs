@@ -2,12 +2,14 @@
 //! store (decision 14.165).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
+use futures_channel::mpsc::UnboundedSender;
 
-use crate::attempts::Before;
 use crate::event_handlers::Runs;
+use crate::given_again::GivenAgain;
 use crate::sync::Listening;
 use crate::{CodedError, Letter};
 
@@ -41,6 +43,8 @@ pub struct RuntimeMemory {
     listening: Mutex<Vec<Weak<Listening>>>,
     /// The facts that operators throw out now, each waiting for its stream's turn.
     thrown_out: Mutex<Vec<Weak<ThrownOut>>>,
+    /// Where the events of dead letters go that are given again (`crate::given_again`).
+    given_again: Mutex<Option<UnboundedSender<GivenAgain>>>,
 }
 
 /// An ingester's dead letter that an operator throws out, in its stream's turn, and what came
@@ -141,8 +145,8 @@ struct Counted {
     sequence: u64,
     /// The message that they are of; none, they are the event's own.
     message: Option<Uuid>,
-    /// Those that failed and were counted, if any did.
-    before: Option<Before>,
+    /// How many failed and were counted, if any did.
+    before: Option<NonZeroU32>,
     /// How many were begun, whatever they failed on.
     begun: u32,
 }
@@ -210,6 +214,21 @@ impl RuntimeMemory {
         })
     }
 
+    /// The events of dead letters that are given again go to `to` from now on.
+    pub(crate) fn gives(&self, to: UnboundedSender<GivenAgain>) {
+        let mut gives = (self.given_again.lock()).unwrap_or_else(PoisonError::into_inner);
+        *gives = Some(to);
+    }
+
+    /// `one` seen through to its end; not once a stop is under way, after which its store
+    /// has it for the next start.
+    pub(crate) fn give(&self, one: GivenAgain) {
+        let gives = (self.given_again.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(to) = &*gives {
+            let _ = to.unbounded_send(one);
+        }
+    }
+
     /// `handler`'s connection `nth` is up, or down.
     pub(crate) fn connected(&self, (handler, nth): (&str, usize), up: bool) {
         let mut down = self.down.lock().unwrap_or_else(PoisonError::into_inner);
@@ -252,12 +271,12 @@ impl RuntimeMemory {
         &self,
         (handler, stream, sequence): (&str, &Cover, u64),
         message: Option<&Uuid>,
-    ) -> Option<Before> {
+    ) -> Option<NonZeroU32> {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tried = tried.iter();
         let at = (handler, stream, sequence);
         let kept = tried.find(|kept| kept.is_of(at, message))?;
-        kept.before.clone()
+        kept.before
     }
 
     /// `before` kept for [`RuntimeMemory::tried`].
@@ -265,7 +284,7 @@ impl RuntimeMemory {
         &self,
         at: (&str, &Cover, u64),
         message: Option<Uuid>,
-        before: Before,
+        before: NonZeroU32,
     ) {
         self.counted(at, message, |counted| counted.before = Some(before));
     }

@@ -102,10 +102,7 @@ async fn a_compensation_to_a_stream_that_is_over_is_told_of_in_one_line() {
     assert_eq!(caught.as_str_name(), "CATCH_UP_OUTCOME_CAUGHT_UP");
     let told = told(&logged, &cover("order", 1));
     assert_eq!(told, [line(Level::WARN, "failed", over)]);
-    assert_eq!(
-        (world.letter(), world.alerts()),
-        ((0, over.to_string(), 1), 1)
-    );
+    assert_eq!((world.letter(), world.alerts()), ((0, over.to_string()), 1));
 }
 
 /// Why (C-1714, AGG-RECORD-002): a fact that meets a bug is an operator's to

@@ -202,7 +202,7 @@ where
     F: RowsFixture<Store: DeadLetterStore>,
 {
     let (at, store) = rows.store().await;
-    let failure = fails(stopped(), 0, 1, 1);
+    let failure = fails(stopped(), 0, 1);
     let put = put_failure(&store, "wallet", &failure).await;
     put.expect("kept");
     if !rows.damage(&at, "dead_letters", column, value).await {
@@ -240,7 +240,6 @@ where
         // An event without a sequence.
         ("event", Bytes(b"")),
         ("event", Number(7)),
-        ("first_at", Bytes(b"\xff")),
         ("latest_at", Text("now")),
         ("latest_why", Bytes(b"\xff")),
         ("handler", Bytes(b"\xff")),
@@ -248,10 +247,8 @@ where
         ("handler_kind", Number(99)),
         ("handler_kind", Number(1 << 40)),
         ("handler_kind", Text("policy")),
-        ("first_why_kind", Text("refusal")),
         ("latest_why_kind", Text("refusal")),
         ("latest_why_kind", Bytes(b"\xff")),
-        ("failures", Number(1 << 32)),
         ("id", Number(-1)),
     ] {
         let Some(refused) = read_damaged(&rows, column, value).await else {

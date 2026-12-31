@@ -174,8 +174,6 @@ pub(crate) mod policy_facts;
 pub(crate) mod processed;
 #[path = "steps/projecting.test.rs"]
 pub(crate) mod projecting;
-#[path = "steps/put_back_by_age.test.rs"]
-mod put_back_by_age;
 #[path = "steps/queries.test.rs"]
 pub(crate) mod queries;
 #[path = "steps/reactors.test.rs"]
@@ -289,7 +287,6 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         nothing_written::STEPS,
         compensated::STEPS,
         how_it_stands::STEPS,
-        put_back_by_age::STEPS,
         late_copies::STEPS,
         event_buses::STEPS,
         facts::STEPS,

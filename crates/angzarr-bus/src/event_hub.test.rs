@@ -519,7 +519,7 @@ fn an_event_given_up_is_handed_again_with_its_streams_next_one() {
     world.run();
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
     assert_eq!(world.disk.position(1), 0);
-    assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(2));
+    assert!(world.disk.letter(1).is_some());
     world.disk.commit(1, 1);
     world.run();
     assert_eq!(world.ledger.books_of(1), [events(0, 2), events(0, 3)]);

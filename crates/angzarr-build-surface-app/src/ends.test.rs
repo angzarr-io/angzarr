@@ -236,7 +236,7 @@ fn a_function_nobody_wrote_leaves_the_delete_or_the_end_as_its_dead_letter() {
         );
         let letters = letters(&of.store);
         assert_eq!(letters.len(), 1, "{over:?}");
-        is_unwritten(&format!("{:?}", letters[0].latest), name);
+        is_unwritten(&format!("{:?}", letters[0].failure), name);
         assert_eq!(of.position(), 1, "{over:?} waits");
     }
 }

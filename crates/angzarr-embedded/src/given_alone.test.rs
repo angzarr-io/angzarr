@@ -221,12 +221,10 @@ fn positions(world: &World, accounts: impl IntoIterator<Item = u128>) -> Vec<u64
     accounts.into_iter().map(at).collect()
 }
 
-/// Of each dead letter, its account and how many tries failed.
-fn given_up(world: &World) -> Vec<(u128, u32)> {
+/// Of each dead letter, its account.
+fn given_up(world: &World) -> Vec<u128> {
     let letters = letters(&*world.store).into_iter();
-    letters
-        .map(|letter| (number(&letter.stream), letter.failures))
-        .collect()
+    letters.map(|letter| number(&letter.stream)).collect()
 }
 
 /// The accounts that the host was told of a failed try of.
@@ -259,7 +257,7 @@ async fn ten_orders_open_when_the_process_ends_lose_nothing_beside_the_one_that_
         positions(&world, 1..=10),
         [[0].as_slice(), &[1; 9]].concat()
     );
-    assert_eq!(given_up(&world), [(1, 3)]);
+    assert_eq!(given_up(&world), [1]);
     assert_eq!(failed(&told), [1, 1, 1], "no try of an innocent one");
     let alerts = logged.of(crate::log::HANDLER);
     assert_eq!(alerts.len(), 1, "one for all of them");
@@ -299,7 +297,7 @@ async fn others_wait_until_the_last_of_them_and_then_several_are_given_at_once()
         5,
         "after every innocent one of the five: {done:?}"
     );
-    assert_eq!(given_up(&world), [(1, 3)], "and after the culprit");
+    assert_eq!(given_up(&world), [1], "and after the culprit");
 
     // Nothing is handled before four are open at once.
     process.state().together = 4;
@@ -333,7 +331,7 @@ async fn an_event_on_the_dlq_for_ending_the_process_comes_back_alone() {
     let (told, hub) = started(&world);
     commit(&world, 1).await;
     hub.quiet().await;
-    assert_eq!(given_up(&world), [(1, 3)]);
+    assert_eq!(given_up(&world), [1]);
     process.state().ends.clear();
     commits(&world, [2, 1, 3, 4]).await;
     hub.quiet().await;
@@ -369,7 +367,7 @@ async fn what_an_event_left_behind_did_is_not_held_against_the_one_after_it() {
         };
         let failed = angzarr_ports::LetterFailure {
             at: at(1),
-            why: angzarr_ports::Why::Reasons(why),
+            reasons: why,
         };
         let write = angzarr_ports::Write {
             marks: if behind { &[mark] } else { &[] },
@@ -379,11 +377,8 @@ async fn what_an_event_left_behind_did_is_not_held_against_the_one_after_it() {
                 behind,
                 handler_kind: crate::v1::ComponentKind::Projector,
                 event,
-                tries: NonZeroU32::MIN,
-                first: &failed,
-                latest: &failed,
+                failure: &failed,
                 counts: None,
-                passes: false,
             }),
             ..angzarr_ports::Write::by(PROJECTOR)
         };
@@ -395,7 +390,7 @@ async fn what_an_event_left_behind_did_is_not_held_against_the_one_after_it() {
     let quiet = tokio::time::timeout(Duration::from_secs(9), hub.quiet());
     quiet.await.expect("both are given at once");
     assert_eq!(positions(&world, [1, 2]), [3, 1]);
-    assert_eq!(given_up(&world), [(1, 1)], "the one left behind");
+    assert_eq!(given_up(&world), [1], "the one left behind");
 }
 
 /// Why (C-2444): five streams stopped at one crash would suspend a handler that can
@@ -537,5 +532,5 @@ async fn a_copy_behind_a_broker_keeps_what_was_open_and_gives_the_others_back_at
     let innocent = answers[1..].iter().map(|(n, answer)| (*n, *answer));
     let done: Vec<_> = (2..=5).map(|n| (n, Answer::Done)).collect();
     assert_eq!(innocent.collect::<Vec<_>>(), done);
-    assert_eq!(given_up(&world), [(1, 3)]);
+    assert_eq!(given_up(&world), [1]);
 }

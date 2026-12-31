@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,10 +14,10 @@ use std::task::{Context, Poll};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     Backoff, BoxFuture, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure,
-    PositionKey, PositionStore as _, SignedDuration, Spawn, StoreError, Why, Write,
+    PositionKey, PositionStore as _, SignedDuration, Spawn, StoreError, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage};
+use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, DiagnosticList, EventPage};
 use angzarr_proto::CodedError;
 
 use super::{event, ledger, soon, stream_of, Broker, AGGREGATE, LONG, NEWER, SHARED_OUT};
@@ -96,21 +96,20 @@ impl Told {
         let position = book.pages[0].plain_sequence();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::from(Diagnostic {
-                code: FAILURE.to_string(),
-                ..Diagnostic::default()
-            }),
+            reasons: DiagnosticList {
+                items: vec![Diagnostic {
+                    code: FAILURE.to_string(),
+                    ..Diagnostic::default()
+                }],
+            },
         };
         let failure = FailedEvent {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
             event: &book.pages[0],
-            tries: NonZeroU32::MIN,
-            first: &failed,
-            latest: &failed,
+            failure: &failed,
             counts: None,
-            passes: false,
             behind: false,
         };
         let marks = [book.mark(position).expect("nothing is deleted")];

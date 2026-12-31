@@ -494,9 +494,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             the_events_letter(w, event, w.apps.alarms.refusal);
             let letter = w.letters().remove(0);
             assert_eq!(letter.handler, c.text(0));
-            if !c.text(1).is_empty() {
-                assert_eq!(letter.failures, 1);
-            }
             alerted(w);
             done()
         },

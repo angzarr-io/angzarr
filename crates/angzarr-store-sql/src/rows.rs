@@ -4,10 +4,9 @@
 
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, DiagnosticList, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
-use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
     Cause, Letter, LetterFailure, LetterId, StoreError, StoredInstant as _, SuspendedStream,
-    Suspension, Timestamp, Why,
+    Suspension, Timestamp,
 };
 use prost::Message;
 
@@ -97,10 +96,8 @@ pub struct LetterRow {
     pub handler: String,
     pub handler_kind: i64,
     pub event: Vec<u8>,
-    pub failures: i64,
-    /// Of its first failure and its latest: when, why's kind and why.
-    pub first: (Vec<u8>, String, Vec<u8>),
-    pub latest: (Vec<u8>, String, Vec<u8>),
+    /// When it failed, why's kind and why.
+    pub failure: (Vec<u8>, String, Vec<u8>),
     pub counts: bool,
     pub passing_at: Option<i64>,
     pub behind: i64,
@@ -130,12 +127,10 @@ impl LetterRow {
                 .ok_or("handler_kind")?,
             stream: cover.clone(),
             event: (event.filter(|event| event.sequence.is_some())).ok_or("event")?,
-            failures: self.failures.try_into().map_err(|_| "failures")?,
-            first: failure(&self.first, ["first_at", "first_why_kind", "first_why"])?,
-            latest: failure(&self.latest, ["latest_at", "latest_why_kind", "latest_why"])?,
+            failure: failure(&self.failure)?,
             behind: self.behind != HELD,
             counts: self.counts,
-            passes: self.passing_at.is_some(),
+            again: self.passing_at.map(instant),
         })
     }
 }
@@ -162,9 +157,9 @@ pub fn recorded(nanos: i64) -> Timestamp {
     Timestamp::from_nanosecond(nanos.into()).unwrap_or(range)
 }
 
-/// When a dead letter's event failed first, of its column's bytes.
-pub fn first_failed(at: &[u8]) -> Result<Timestamp, Cause> {
-    instant_of(at).map_err(|_| bad_column("first_at"))
+/// When a dead letter's event failed, of its column's bytes.
+pub fn failed_at(at: &[u8]) -> Result<Timestamp, Cause> {
+    instant_of(at).map_err(|_| bad_column("latest_at"))
 }
 
 /// The instant that `at`, Protobuf's bytes, holds: one that does not exist is
@@ -173,19 +168,17 @@ fn instant_of(at: &[u8]) -> Result<Timestamp, prost::DecodeError> {
     Ok(prost_types::Timestamp::decode(at)?.nearest())
 }
 
+/// The one kind of why that a dead letter's failure has.
+pub const REASONS: &str = "reasons";
+
 /// A stored failure, decoded, or the one of its columns that is damaged.
-fn failure(
-    (at, kind, why): &(Vec<u8>, String, Vec<u8>),
-    [at_column, kind_column, why_column]: [&'static str; 3],
-) -> Result<LetterFailure, &'static str> {
-    let why = match kind.as_str() {
-        "transport" => Any::decode(why.as_slice()).map(Why::Transport),
-        "reasons" => DiagnosticList::decode(why.as_slice()).map(Why::Reasons),
-        _ => return Err(kind_column),
-    };
+fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure, &'static str> {
+    if kind != REASONS {
+        return Err("latest_why_kind");
+    }
     Ok(LetterFailure {
-        at: instant_of(at).map_err(|_| at_column)?,
-        why: why.map_err(|_| why_column)?,
+        at: instant_of(at).map_err(|_| "latest_at")?,
+        reasons: DiagnosticList::decode(why.as_slice()).map_err(|_| "latest_why")?,
     })
 }
 

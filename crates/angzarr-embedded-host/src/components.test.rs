@@ -550,7 +550,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
         "{}",
         failures[0].cause
     );
-    lettered(&store, "PROJECTOR_BROKE", 1);
+    lettered(&store, "PROJECTOR_BROKE");
     host.shutdown_blocking();
 }
 
@@ -594,7 +594,7 @@ fn a_remote_projectors_business_status_is_its_bug() {
         "{}",
         failures[0].cause
     );
-    lettered(&store, "VIEW_REFUSED", 1);
+    lettered(&store, "VIEW_REFUSED");
     host.shutdown_blocking();
 }
 
@@ -634,7 +634,7 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
         outcomes(&failures)[4..],
         [Outcome::DeadLettered { behind: false }]
     );
-    lettered(&store, "VIEW_DB_DOWN", 4);
+    lettered(&store, "VIEW_DB_DOWN");
     host.shutdown_blocking();
 }
 
@@ -649,23 +649,20 @@ fn letters(store: &MemoryStore) -> Vec<Letter> {
 }
 
 /// `store`'s one letter is the projector's, for the child's own `key` as it
-/// answered it, `failures` calls counted.
+/// answered it.
 #[track_caller]
-fn lettered(store: &MemoryStore, key: &str, failures: u32) {
+fn lettered(store: &MemoryStore, key: &str) {
     let [letter] = &letters(store)[..] else {
         panic!("one letter: {:?}", letters(store));
     };
-    let angzarr_embedded::Why::Reasons(reasons) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
-    let [reason] = &reasons.items[..] else {
-        panic!("one reason: {reasons:?}");
+    let [reason] = &letter.failure.reasons.items[..] else {
+        panic!("one reason: {letter:?}");
     };
     assert_eq!(
         (letter.handler.as_str(), letter.handler_kind),
         ("table-view", angzarr_embedded::v1::ComponentKind::Projector)
     );
-    assert_eq!((reason.code.as_str(), letter.failures), (key, failures));
+    assert_eq!(reason.code, key);
 }
 
 // ---------------------------------------------------------------------
@@ -782,7 +779,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
         told,
         [Outcome::Tried, Outcome::DeadLettered { behind: false }]
     );
-    lettered(&store, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR", 1);
+    lettered(&store, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     host.shutdown_blocking();
 }
 

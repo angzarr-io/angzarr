@@ -17,7 +17,6 @@
 use angzarr_proto::time::SignedDuration;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
-use std::num::NonZeroU32;
 use std::ops::Range;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -31,10 +30,12 @@ use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     Backoff, BoxFuture, Cause, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower,
     Head, Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, Standing,
-    StoreError, StreamRef, Touched, Uuid, Why, Write, Written,
+    StoreError, StreamRef, Touched, Uuid, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
+use angzarr_proto::v1::{
+    event_page, ComponentKind, Cover, Diagnostic, DiagnosticList, EventPage, Sequence,
+};
 use angzarr_proto::{Any, CodedError};
 use futures_channel::oneshot;
 
@@ -807,21 +808,20 @@ impl Ledger {
         let stored = page.clone();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::from(Diagnostic {
-                code: code.to_string(),
-                ..Diagnostic::default()
-            }),
+            reasons: DiagnosticList {
+                items: vec![Diagnostic {
+                    code: code.to_string(),
+                    ..Diagnostic::default()
+                }],
+            },
         };
         let failure = FailedEvent {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
             event: &stored,
-            tries: NonZeroU32::MIN,
-            first: &failed,
-            latest: &failed,
+            failure: &failed,
             counts: None,
-            passes: false,
             behind: false,
         };
         // Below it a delete may have left a gap.

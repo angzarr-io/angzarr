@@ -337,11 +337,21 @@ impl DeadLetterStore for Shown {
         self.told(damage).map_or(Ok(listed), Err)
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        self.inner.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let given = self
+            .inner
+            .letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        self.inner.give_again(id, at).await
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {

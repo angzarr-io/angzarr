@@ -855,13 +855,12 @@ impl World {
         crate::toys::position(self.store.inner(), POLICY, &cover("order", n))
     }
 
-    /// The one dead letter there is: the sequence of its event, what it last
-    /// failed for, and how often it has.
+    /// The one dead letter there is: the sequence of its event, and what it failed for.
     #[track_caller]
-    pub(super) fn letter(&self) -> (u64, String, u32) {
+    pub(super) fn letter(&self) -> (u64, String) {
         let letter = crate::toys::one_letter(self.store.inner());
         let last = crate::toys::last_code(&letter).to_string();
-        (letter.event.plain_sequence(), last, letter.failures)
+        (letter.event.plain_sequence(), last)
     }
 
     /// Every dead letter there is.
@@ -1159,10 +1158,7 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
             .map(|line| (line.level, line.field(crate::log::REASON)))
             .collect();
         assert_eq!(told, [(tracing::Level::WARN, Some(key))], "at {target}");
-        assert_eq!(
-            (world.letter(), world.alerts()),
-            ((0, key.to_string(), 1), 1)
-        );
+        assert_eq!((world.letter(), world.alerts()), ((0, key.to_string()), 1));
     }
 }
 
@@ -1202,7 +1198,7 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(deleted)], "at {target}");
         assert_eq!(
             (world.letter(), world.alerts()),
-            ((0, deleted.to_string(), 1), 1)
+            ((0, deleted.to_string()), 1)
         );
     }
 }

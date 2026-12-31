@@ -30,7 +30,7 @@ use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use crate::tests::apps::records_each;
 use crate::tests::away_targets::SOON;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::{rejection, Business};
+use crate::tests::business::{recorded, rejection, Business};
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::failed_messages::away;
 use crate::tests::hosted::{until, until_passing};
@@ -53,7 +53,8 @@ const HOLDS: Duration = Duration::from_secs(70);
 /// What kept an effect's messages from all being handled, in C-1709's rows, and
 /// the one of them that no crash is.
 const STOPPED: &str = "what stopped it";
-const UNREACHED: &str = "shipping could not be reached for \"ShipmentBooked\", so the event waited";
+const UNREACHED: &str =
+    "shipping could not be reached for \"RecordShipmentBooked\", so the event waited";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -100,17 +101,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| Box::pin(async move { is_new(w).await }),
     ),
     then(
-        r#"^"\w+" is asked nothing, no try is counted, and the dead letter stays as it was$"#,
+        r#"^"\w+" is asked nothing, no try is counted, and the event is on the DLQ no more$"#,
         |w, _| {
             brought_again_after(w, HOLDS / 2);
-            let world = &w.apart().world;
-            let letters = world.letters();
-            let [letter] = &letters[..] else {
-                panic!("one dead letter: {letters:?}");
-            };
-            // Which counts the tries, too.
-            assert_eq!(*letter, world.dlq.before[0]);
-            assert_eq!(letter.failures, 1);
+            assert_eq!(w.apart().world.letters(), []);
             assert_eq!(locked(&the_one(w).outside).asked.len(), 1);
             done()
         },
@@ -146,8 +140,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a reactor "(\w+)" that books a carrier for each "(\w+)" of aggregate "([\w-]+)" and records "(\w+)" on aggregate "([\w-]+)"$"#,
+        r#"^a reactor "(\w+)" that books a carrier for each "(\w+)" of aggregate "([\w-]+)" and sends "(\w+)" to aggregate "([\w-]+)", which records "(\w+)"$"#,
         |w, c| {
+            assert_eq!(recorded(c.text(3)), c.text(5));
             let effect = Effect {
                 on: c.arg(1),
                 output_aggregate: c.arg(4),
@@ -306,7 +301,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let events = pages.iter();
                 let events = events.filter_map(angzarr_embedded::angzarr_router::page_event);
                 let names: Vec<String> = events.map(bare).collect();
-                assert_eq!(names, [crate::tests::business::recorded(holds)]);
+                assert_eq!(names, [recorded(holds)]);
             }
             done()
         },
@@ -992,7 +987,8 @@ fn output_stream(w: &Coordinator, def: &Def) -> Cover {
 /// The events of type `name` on `cover`'s stream, each with its fact id.
 fn facts_on(w: &Coordinator, cover: &Cover, name: &str) -> Vec<Option<Uuid>> {
     let of_type = w.pages(cover).into_iter().filter(|page| {
-        angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == name)
+        angzarr_embedded::angzarr_router::page_event(page)
+            .is_some_and(|any| bare(any) == recorded(name))
     });
     let ids = of_type.map(|page| {
         let meta = page.meta.unwrap_or_default();
@@ -1264,10 +1260,9 @@ async fn is_new(w: &mut Coordinator) {
     let running = w.apart().world.hosted().running();
     let app = Arc::clone(&running.app);
     let told = running.block_on("the operator is answered", async move {
-        let mut asked = app.put_back(Some(which)).await.expect("begun");
-        asked.next().await.expect("one").expect_err("not now")
+        app.put_back(Some(which)).await.expect("answered")
     });
-    assert_eq!(told.key, "angzarr-embedded-another-copy-at-work");
+    assert_eq!(told.put_back.len(), 1);
 }
 
 /// `span` passes, and then the broker brings what waits once more, which it is asked to

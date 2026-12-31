@@ -79,9 +79,10 @@ pub struct PositionRecord {
 
 /// A dead letter: its stream, its store-assigned id, the handler that failed
 /// and its kind (a `ComponentKind` by name), the event it failed on
-/// (`EventPage`), how many tries failed, why the first and the latest did,
-/// whether it counts towards suspending its whole handler, whether the latest
-/// failure can pass by itself, and whether the handler has gone on past the event.
+/// (`EventPage`), when that was (`Timestamp`) and why (`DiagnosticList`),
+/// whether it counts towards suspending its whole handler, whether the handler
+/// has gone on past the event, and, unless it rests, since when its event is given
+/// again (`Timestamp`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeadLetterRecord {
@@ -90,12 +91,12 @@ pub struct DeadLetterRecord {
     pub handler: String,
     pub handler_kind: String,
     pub event: Value,
-    pub failures: u32,
-    pub first: FailureRecord,
-    pub latest: FailureRecord,
+    pub at: Value,
+    pub reasons: Value,
     pub counts: bool,
-    pub passes: bool,
     pub behind: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Value>,
 }
 
 /// An entry in the outbox: `hearer` has yet to have the stream's event at `sequence`.
@@ -134,22 +135,6 @@ pub struct SeenFactRecord {
     pub ingester: String,
     pub id: Value,
     pub at: Value,
-}
-
-/// When a try failed (`Timestamp`) and why.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FailureRecord {
-    pub at: Value,
-    pub why: WhyRecord,
-}
-
-/// Why a try failed: `{"reasons": DiagnosticList}` or `{"transport": Any}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WhyRecord {
-    Reasons(Value),
-    Transport(Value),
 }
 
 /// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)

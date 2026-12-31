@@ -20,7 +20,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
 use crate::tests::catch_up::asks_stream;
 use crate::tests::dead_letter_queue::puts_back;
-use crate::tests::hosted::{until, until_passing};
+use crate::tests::hosted::until;
 use crate::tests::how_it_stands::{runs, unavailable, RESERVE, UNHANDLED};
 use crate::tests::on_tasks::starts_by_commits;
 use crate::tests::policies::reaction;
@@ -37,7 +37,6 @@ const PLACED: &str = "OrderPlaced";
 const TO_INVENTORY: &str = "OrderToInventory";
 const LEVELS: &str = "StockLevels";
 const SCHEDULER: &str = "scheduler";
-const HOUR: Duration = Duration::from_secs(60 * 60);
 const REFUSED: &str = "OrderRefused";
 
 /// What the operator of the scenario's platform is shown.
@@ -184,28 +183,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2404
     given(
-        r#"^a command under correlation "([\w-]+)" recorded OrderPlaced on order "order-1", which "OrderToInventory" has not handled, since (its program crashed right after OrderPlaced was recorded|it failed on OrderPlaced for good, which left a dead letter|it was not part of the application yet|it answered UNAVAILABLE to every try, which left a dead letter)$"#,
+        r#"^a command under correlation "([\w-]+)" recorded OrderPlaced on order "order-1", which "OrderToInventory" has not handled, since (its program crashed right after OrderPlaced was recorded|it failed on OrderPlaced for good, which left a dead letter|it was not part of the application yet)$"#,
         |w, c| Box::pin(async move { not_handled(w, c.text(0), c.text(1)).await }),
     ),
     given(r"^<since then>$", |w, _| {
         // Each comes to this: the policy runs, and handles what it is given.
         locked(&w.policies[0].script).fails = None;
-        done()
-    }),
-    when(r"^that hour has passed$", |w, _| {
-        let clock = Arc::clone(&w.hosted().clock);
-        clock.advance(HOUR);
-        // Time goes on: the hour may have passed just before the wait for it began.
-        until_passing(
-            &clock,
-            "the dead letter was put back, and that is told",
-            || {
-                let handled = [(HANDLER, TO_INVENTORY), (OUTCOME, "handled")];
-                w.letters().is_empty()
-                    && !named(w, "operator", &[]).is_empty()
-                    && !named(w, "event", &handled).is_empty()
-            },
-        );
         done()
     }),
     when(r"^its program starts again$", |w, _| {
@@ -237,15 +220,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let cause = match &*w.row["the trace"] {
                 "the trace of the command that recorded OrderConfirmed" => the_later(w),
-                "a new trace" if &*w.row["cause"] == "its program starts again" => {
+                "a new trace" => {
                     let event = placed_at_the_policy(w);
                     assert_eq!((event.under, event.links.len()), (None, 0));
                     event
-                }
-                "a new trace" => {
-                    let putting_back = one(w, "operator", &[]);
-                    assert_eq!((putting_back.under, putting_back.links.len()), (None, 0));
-                    putting_back
                 }
                 _ => the(w, "the client's own request"),
             };
@@ -800,21 +778,13 @@ async fn confirms(w: &mut Coordinator) {
 /// OrderPlaced recorded on "order-1" under `correlation`, and the policy has not
 /// handled it, for `why`.
 async fn not_handled(w: &mut Coordinator, correlation: &str, why: &str) {
-    let away_for_now = why.starts_with("it answered UNAVAILABLE");
-    if away_for_now {
-        w.hosted().put_back_after = Some(HOUR);
-    }
-    let fails = away_for_now || why.starts_with("it failed");
+    let fails = why.starts_with("it failed");
     let away = match why.starts_with("it was not part") {
         true => std::mem::take(&mut w.policies),
         false => Vec::new(),
     };
     if fails {
-        let why = match away_for_now {
-            true => unavailable(UNHANDLED),
-            false => internal(UNHANDLED),
-        };
-        locked(&w.policies[0].script).fails = Some(why);
+        locked(&w.policies[0].script).fails = Some(internal(UNHANDLED));
     }
     let under = |book: &mut CommandBook| {
         if let Some(page) = &mut book.page {

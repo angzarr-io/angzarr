@@ -19,8 +19,8 @@
 //!   given up after its few tries.
 //!   Of a target's store only what is so for every stream is away: damage is the
 //!   target's failure.
-//! - **Any other failure** is the event's ([`Tried`]): its dead letter says how
-//!   often, and why the first time and the last. One for good, and a crash,
+//! - **Any other failure** is the event's ([`Tried`]): its dead letter says
+//!   why. One for good, and a crash,
 //!   counts towards suspending the handler ([`super::suspension`]). It is told over
 //!   a target that is away for another message of the event ([`Ended::and`]).
 //!
@@ -40,8 +40,8 @@ use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::trace::{brought, Traces};
-use angzarr_ports::{LetterFailure, MaybeSend, Why};
-use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
+use angzarr_ports::{LetterFailure, MaybeSend};
+use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, DiagnosticList, Uuid};
 use angzarr_proto_transport_distributed::v1::DistributedReason;
 use angzarr_router::cpb::Delivery;
 use angzarr_router::error::CodedError;
@@ -97,9 +97,7 @@ impl Ended {
             (Ended::Over(one), Ended::Over(other)) => Ended::Over(one.beside(&other)),
             (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
                 tries: one.tries.saturating_add(other.tries.get()),
-                first: one.first,
                 counts: one.counts || other.counts,
-                passes: one.passes && other.passes,
                 ..*other
             })),
             (Ended::Away(one), _) | (_, Ended::Away(one)) if one.is_told_first() => {
@@ -123,27 +121,17 @@ impl Ended {
     }
 }
 
-/// The failed tries of an event that were counted before.
-#[derive(Clone, Debug)]
-pub(crate) struct Before {
-    tries: NonZeroU32,
-    first: LetterFailure,
-}
-
 /// The failed tries of an event, or of what it needed.
 #[derive(Debug)]
 pub(crate) struct Tried {
     pub(crate) tries: NonZeroU32,
-    pub(crate) first: LetterFailure,
-    pub(crate) latest: LetterFailure,
-    /// The latest failure.
+    /// The latest, as the dead letter says it.
+    pub(crate) failure: LetterFailure,
+    /// And as it was met.
     pub(crate) error: KernelError,
     /// Whether it is one that a wait does not mend, the handler's or a
     /// target's: for good, or a crash. It counts towards suspending the handler.
     pub(crate) counts: bool,
-    /// Whether it can pass by itself ([`may_pass`]), so that its dead letter is put
-    /// back by its age; of several messages' failures, whether every one can.
-    pub(crate) passes: bool,
     /// Whether it was met at the target of a message, the handler having answered.
     pub(crate) at_target: bool,
 }
@@ -152,15 +140,10 @@ impl Tried {
     /// This, whose dead letter gives the reasons of `over` too: each stream that was
     /// over once, however many messages it had.
     fn beside(mut self: Box<Self>, over: &Tried) -> Box<Tried> {
-        for failure in [&mut self.first, &mut self.latest] {
-            let (Why::Reasons(all), Why::Reasons(more)) = (&mut failure.why, &over.latest.why)
-            else {
-                continue;
-            };
-            for reason in &more.items {
-                if !all.items.contains(reason) {
-                    all.items.push(reason.clone());
-                }
+        let all = &mut self.failure.reasons.items;
+        for reason in &over.failure.reasons.items {
+            if !all.contains(reason) {
+                all.push(reason.clone());
             }
         }
         self
@@ -357,7 +340,7 @@ pub(crate) struct Tries<'a> {
     acting: Option<&'a Acting>,
     /// How often in a row it was.
     waited: u32,
-    failed: Option<Before>,
+    failed: Option<NonZeroU32>,
     /// The message that is sent; none, it is the handler's own call.
     message: Option<Uuid>,
 }
@@ -404,7 +387,7 @@ impl Tries<'_> {
             true => made.saturating_add(retry.max_retries),
             false => made,
         };
-        let over = waits_on || !tried.passes || kernel.hangs(&tried.error);
+        let over = waits_on || !may_pass(&tried.error) || kernel.hangs(&tried.error);
         if over || made > retry.max_retries {
             return Err(self.ended(
                 away,
@@ -417,12 +400,7 @@ impl Tries<'_> {
         self.waited = 0;
         match away {
             true => self.waited = made,
-            false => {
-                self.failed = Some(Before {
-                    tries: tried.tries,
-                    first: tried.first.clone(),
-                })
-            }
+            false => self.failed = Some(tried.tries),
         }
         if self.acting.is_some() {
             let tried = Tried {
@@ -436,22 +414,17 @@ impl Tries<'_> {
     }
 
     /// The try that failed with `error`, after those that did `before`.
-    fn tried(&self, error: KernelError, before: Option<Before>) -> Tried {
-        let latest = LetterFailure {
+    fn tried(&self, error: KernelError, before: Option<NonZeroU32>) -> Tried {
+        let failure = LetterFailure {
             at: self.of.kernel.time().now(),
-            why: reason(&error).into(),
+            reasons: DiagnosticList {
+                items: vec![reason(&error)],
+            },
         };
-        let (tries, first) = match before {
-            None => (NonZeroU32::MIN, latest.clone()),
-            Some(before) => (before.tries.saturating_add(1), before.first),
-        };
-        let passes = may_pass(&error);
         Tried {
-            tries,
-            first,
-            latest,
-            counts: !passes || crashed(&error),
-            passes,
+            tries: before.map_or(NonZeroU32::MIN, |before| before.saturating_add(1)),
+            failure,
+            counts: !may_pass(&error) || crashed(&error),
             error,
             at_target: self.message.is_some(),
         }

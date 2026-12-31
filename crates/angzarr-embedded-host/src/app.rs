@@ -38,8 +38,8 @@
 //!
 //! An event a handler failed on is kept as a dead letter in the store (an
 //! angzarr-ports `DeadLetterStore`), told to the host's report callback and
-//! logged; it is put back by an operator ([`App::put_back`]), or by its age where
-//! the host sets one ([`AppBuilder::put_back_after`]). A command or fact that fails is its caller's: it is answered, and
+//! logged; its event is given again with the next event of its stream, or once an
+//! operator puts it back ([`App::put_back`]). A command or fact that fails is its caller's: it is answered, and
 //! nothing is kept.
 //! The host writes to no terminal: what it would say goes back to its
 //! caller, and its children's output goes
@@ -87,8 +87,8 @@ use angzarr_embedded::{
     catch_up_unopened, delete_unopened, discard_unopened, end_unopened, known_edition,
     list_dead_letters, put_back_unopened, resume_unopened, CatchUp, CatchUpBehind, CatchUpError,
     DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Observed,
-    PutBack, Registry, Scope, Settings, StateCache, StoreError, StreamRef, Suspension, Time,
-    TimeLimit, Which,
+    Registry, Scope, Settings, StateCache, StoreError, StreamRef, Suspension, Time, TimeLimit,
+    Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::unreachable::Logic;
@@ -96,12 +96,11 @@ use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
     CatchUpOutcome, DeleteStreamResponse, DiscardDeadLetterRequest, EndStreamRequest,
     EndStreamResponse, IngestService, ListDeadLettersRequest, ListDeadLettersResponse,
-    ResumeSuspensionRequest, StreamCatchUp,
+    ReplayDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use coded_diagnostic::Report;
 
 pub use crate::builder::AppBuilder;
-use crate::by_age::PutBackAfter;
 use crate::door::{self, AtDoor, Call, CutOff, Door};
 use crate::error::{HostError, NotCaughtUp};
 use crate::host::{ChildExit, Host};
@@ -125,9 +124,6 @@ pub struct App<R: Stores> {
     /// What each of its stores is opened with.
     pub(crate) opening: Opening,
     pub(crate) stores: R,
-    /// The age that its dead letters are put back at
-    /// ([`AppBuilder::put_back_after`]).
-    pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
     /// Who may reach each aggregate from outside.
     pub(crate) exposure: Exposure,
     /// Its stores by key, each opened once ([`App::open_in`]).
@@ -185,7 +181,6 @@ impl<R: Stores> App<R> {
             zeroes: BTreeSet::new(),
             start_times: BTreeMap::new(),
             streams_at_once: BTreeMap::new(),
-            put_back_after: None,
             room: crate::door::ROOM,
         }
     }
@@ -302,8 +297,7 @@ impl<R: Stores> App<R> {
         if self.door.is_cut() {
             return Err(gone(whose));
         }
-        let after = self.put_back_after.as_ref();
-        let open = || Arc::new(self.opening.open(&name, (kernel, store), after));
+        let open = || Arc::new(self.opening.open(&name, (kernel, store)));
         let open = (slot.open).get_or_init(open);
         Ok(Arc::clone(open))
     }
@@ -374,15 +368,13 @@ impl<R: Stores> App<R> {
         list_dead_letters(&*open.store, request).await
     }
 
-    /// The dead letters in the store of `key` that `which` names, put back, each
-    /// told of as it ends, its stream then going on by itself
-    /// ([`Kernel::put_back`], [`PutBack::next`]). What it
-    /// answers borrows nothing of the App, and ends with [`App::shutdown`].
+    /// The dead letters in the store of `key` that `which` names, put back: which
+    /// were, and why the others were not ([`Kernel::put_back`]). It waits for no try.
     pub async fn put_back_in(
         &self,
         key: &R::Key,
         which: impl Into<Option<Which>>,
-    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    ) -> Result<ReplayDeadLettersResponse, CodedError>
     where
         R::Store: DeadLetterStore,
     {
@@ -394,8 +386,7 @@ impl<R: Stores> App<R> {
         };
         let open = self.open_in(key, whose).await;
         let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
-        let store = Arc::clone(&open.store);
-        open.kernel.put_back(store, which).await
+        open.kernel.put_back(&*open.store, which).await
     }
 
     /// The dead letter that `request` names in the store of `key` thrown out, and nothing with
@@ -495,9 +486,7 @@ impl<R: Stores> App<R> {
     pub async fn resume_in(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
         let whose = Some(Logic::Component(&suspension.component));
         let open = self.open_in(key, whose).await?;
-        open.kernel.resume(&*open.store, suspension).await?;
-        open.resumed();
-        Ok(())
+        open.kernel.resume(&*open.store, suspension).await
     }
 
     /// [`App::resume_in`] as an operator's request names the suspension
@@ -514,9 +503,7 @@ impl<R: Stores> App<R> {
         let whose = Some(Logic::Component(&request.component));
         let open = self.open_in(key, whose).await;
         let open = open.map_err(|cause| resume_unopened(request, cause))?;
-        (open.kernel.resume_suspension(&*open.store, request)).await?;
-        open.resumed();
-        Ok(())
+        (open.kernel.resume_suspension(&*open.store, request)).await
     }
 
     /// How the component `component` stands in the store of `key`
@@ -1032,7 +1019,7 @@ impl<R: Stores<Key = ()>> App<R> {
     pub async fn put_back(
         &self,
         which: impl Into<Option<Which>>,
-    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    ) -> Result<ReplayDeadLettersResponse, CodedError>
     where
         R::Store: DeadLetterStore,
     {

@@ -186,7 +186,7 @@ fn position(next: u64) -> ImportRow {
 fn letter(id: u64) -> ImportRow {
     let why = crate::LetterFailure {
         at: Default::default(),
-        why: crate::Why::Transport(Default::default()),
+        reasons: Default::default(),
     };
     ImportRow::DeadLetter(Box::new(crate::Letter {
         id: crate::LetterId(id),
@@ -194,11 +194,9 @@ fn letter(id: u64) -> ImportRow {
         handler_kind: angzarr_proto::v1::ComponentKind::Reactor,
         stream: main_cover(),
         event: event(0),
-        failures: 1,
-        first: why.clone(),
-        latest: why,
+        failure: why,
         counts: false,
-        passes: false,
+        again: None,
         behind: false,
     }))
 }

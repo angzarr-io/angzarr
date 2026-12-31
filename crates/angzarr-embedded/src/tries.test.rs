@@ -46,7 +46,7 @@ async fn an_event_is_tried_three_times_and_again_with_the_next() {
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), [10, 10, 10], "{fails:?}");
         assert_eq!(world.stands_at(1), 0, "{fails:?}");
-        assert_eq!(world.letter(), (0, last.to_string(), 3), "{fails:?}");
+        assert_eq!(world.letter(), (0, last.to_string()), "{fails:?}");
         assert_eq!(world.alerts(), 1, "{fails:?}: once");
         assert_eq!(world.reports.tried().len(), 3, "{fails:?}: each is logged");
 
@@ -74,12 +74,12 @@ async fn an_application_that_wants_five_tries_has_five() {
     world.records("order", 1, 10).await;
     left_alone(&live).await;
     assert_eq!(world.asked(POLICY).len(), 5);
-    assert_eq!(world.letter(), (0, "test-away".to_string(), 5));
+    assert_eq!(world.letter(), (0, "test-away".to_string()));
 }
 
 /// Why (C-1158, C-1165): a failure that will not pass is called once for each
 /// time its stream is looked at, and never the event behind it. It is the one
-/// letter, which counts on, and a person is told each time.
+/// letter, a new one each time, and a person is told of each.
 #[tokio::test(start_paused = true)]
 async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
     let wrong = Fails::With(Code::Internal, "test-wrong");
@@ -89,7 +89,7 @@ async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
         world.records("order", 1, value).await;
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), asked);
-        assert_eq!(world.letter(), (0, "test-wrong".to_string(), times));
+        assert_eq!(world.letter(), (0, "test-wrong".to_string()));
         assert_eq!(world.alerts(), times as usize);
     }
     assert_eq!(world.stands_at(1), 0);
@@ -151,11 +151,7 @@ async fn a_message_is_sent_three_times_and_then_its_event_waits() {
         assert_eq!(world.asked(POLICY), [10], "reactor: {reactor}");
         assert_eq!(*verdicts.lock().unwrap(), u32::from(reactor));
         assert_eq!(world.stands_at(1), 0);
-        assert_eq!(
-            world.letter(),
-            (0, last.to_string(), 3),
-            "reactor: {reactor}"
-        );
+        assert_eq!(world.letter(), (0, last.to_string()), "reactor: {reactor}");
         assert_eq!(world.alerts(), 1);
 
         world.records("order", 1, 11).await;
@@ -315,7 +311,7 @@ async fn a_target_whose_logic_says_that_somebody_is_away_has_failed() {
             let live = world.started().await;
             world.records("order", 1, 10).await;
             left_alone(&live).await;
-            assert_eq!(world.letter(), (0, UNHANDLED.to_string(), 3), "{key}");
+            assert_eq!(world.letter(), (0, UNHANDLED.to_string()), "{key}");
             assert_eq!(world.desk.reached(&stock).len(), 3, "{key}");
         }
     }
@@ -395,11 +391,11 @@ async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries(
         left_alone(&live).await;
         let reached = world.desk.reached(&eighth).len();
         assert_eq!(reached, rounds.len(), "{ends:?}: and no more");
-        let (at, _, failures) = world.letter();
-        assert_eq!((at, failures), (0, 3), "{ends:?}");
+        let (at, _) = world.letter();
+        assert_eq!(at, 0, "{ends:?}");
         assert_eq!(world.recorded("stock", 9), [10], "{ends:?}");
 
-        // What was counted went into the letter: an operator's try begins anew.
+        // What was counted went with the letter: an operator's try begins anew.
         world.desk.answers(&eighth, [Does::Ends; 2]);
         assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
         assert_eq!(world.recorded("stock", 8), [10], "{ends:?}");
@@ -407,16 +403,16 @@ async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries(
     }
 }
 
-/// Why: an operator who puts an event back, or brings a stream up to date, while the
-/// target of its message is away is told so, and not that the event failed again: of
-/// the stream, as its outcome. Where the handler's own logic is away no stream could go
-/// on, and the call fails. The dead letter stands as it was, for the next call.
+/// Why (C-1155): an operator who puts an event back while what it needs is away need not come
+/// again: it waits as any other event does, on no list, and is handled once that is back.
+/// Whoever brings the stream up to date meanwhile is told: of the stream, as its outcome,
+/// where a target is away; and where the handler's own logic is, by the call's failure.
 // @spec BUS-AWAY-001
 #[tokio::test(start_paused = true)]
-async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
+async fn an_event_put_back_waits_for_what_is_away_and_a_backfill_says_so() {
     for targets in [true, false] {
         let gone = Fails::Unanswered(unreachable::NOT_RUNNING);
-        let own = [vec![AWAY; 3], vec![gone; 6]].concat();
+        let own = [vec![AWAY; 3], vec![gone; 9]].concat();
         let rule = if targets {
             three()
         } else {
@@ -424,32 +420,27 @@ async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
         };
         let world = World::usual([rule]);
         if targets {
-            let does = [vec![Does::Ends; 3], vec![Does::Away; 6]].concat();
+            let does = [vec![Does::Ends; 3], vec![Does::Away; 9]].concat();
             world.desk.answers(&cover("stock", 8), does);
         }
         let live = world.started().await;
         world.records("order", 1, 10).await;
-        left_alone(&live).await;
-        let letter = world.letter();
-        assert_eq!(letter.2, 3, "of a target: {targets}");
+        live.quiet().await;
+        world.letter();
 
-        let back = async || {
-            let which = Some(Which::Handler(POLICY.to_string()));
-            let mut back = (world.kernel.put_back(&*world.store, which).await).expect("put back");
-            back.next().await.expect("the one letter")
-        };
-        let told = back().await.expect_err("not handled");
-        assert_eq!(told.key, UNAVAILABLE, "of a target: {targets}");
+        let which = Some(Which::Handler(POLICY.to_string()));
+        let back = world.kernel.put_back(&*world.store, which).await;
+        assert_eq!(back.expect("put back").put_back.len(), 1);
         match (targets, world.catches_up(1).await) {
             (true, Ok(ended)) => assert_eq!(ended, CatchUpOutcome::Away),
             (false, Err(ended)) => assert!(ended.to_string().contains(UNAVAILABLE), "{ended}"),
             (_, ended) => panic!("of a target: {targets}, {ended:?}"),
         }
-        assert_eq!(world.letter(), letter, "of a target: {targets}");
+        assert_eq!(world.letters(), [], "of a target: {targets}");
         assert_eq!(world.stands_at(1), 0, "of a target: {targets}");
 
-        back().await.expect("handled");
         left_alone(&live).await;
+        assert_eq!(world.stands_at(1), 1, "of a target: {targets}");
         assert_eq!(world.letters(), [], "of a target: {targets}");
         assert_eq!(world.recorded("stock", 8), [10], "of a target: {targets}");
     }
@@ -650,7 +641,7 @@ async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
 #[tokio::test(start_paused = true)]
 async fn a_message_that_failed_ends_its_event_though_another_target_is_away() {
     let wrong = Does::Fails(Code::Internal, "test-wrong");
-    for (fails, reason, times) in [(wrong, "test-wrong", 1), (Does::Ends, UNAVAILABLE, 3)] {
+    for (fails, reason) in [(wrong, "test-wrong"), (Does::Ends, UNAVAILABLE)] {
         for (failing, away) in [(7, 9), (9, 7)] {
             let world = World::usual([three()]);
             world
@@ -662,7 +653,7 @@ async fn a_message_that_failed_ends_its_event_though_another_target_is_away() {
             let live = world.started().await;
             world.records("order", 1, 10).await;
             left_alone(&live).await;
-            assert_eq!(world.letter(), (0, reason.to_string(), times));
+            assert_eq!(world.letter(), (0, reason.to_string()));
             assert_eq!(world.asked(POLICY), [10], "at once");
             assert_eq!(world.alerts(), 1);
             assert_eq!(world.recorded("stock", 8), [10]);
@@ -686,7 +677,7 @@ async fn a_target_that_fails_for_good_is_sent_the_message_once() {
         left_alone(&live).await;
         assert_eq!(world.desk.reached(&stock).len(), 1);
         assert_eq!(world.stands_at(1), 0, "not past it");
-        assert_eq!(world.letter(), (0, "test-wrong".to_string(), 1));
+        assert_eq!(world.letter(), (0, "test-wrong".to_string()));
         assert_eq!(world.alerts(), 1);
 
         world.records("order", 1, 11).await;
@@ -710,7 +701,7 @@ async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), [10], "{landing}");
         let reason = "ANGZARR_REASON_WRITE_TOO_LARGE".to_string();
-        assert_eq!(world.letter(), (0, reason, 1), "{landing}");
+        assert_eq!(world.letter(), (0, reason), "{landing}");
         assert_eq!((world.stands_at(1), world.alerts()), (0, 1), "{landing}");
 
         world.records("order", 1, 11).await;
@@ -742,8 +733,8 @@ async fn a_damaged_target_stream_is_the_targets_failure() {
         world.records("order", 1, 10).await;
         left_alone(&live).await;
         assert_eq!(world.stands_at(1), 0, "{error:?}: not past it");
-        let (sequence, _, failures) = world.letter();
-        assert_eq!((sequence, failures), (0, 1), "{error:?}");
+        let (sequence, _) = world.letter();
+        assert_eq!(sequence, 0, "{error:?}");
         assert_eq!(world.alerts(), 1, "{error:?}");
         world.records("order", 2, 20).await;
         left_alone(&live).await;
@@ -824,13 +815,9 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
     let bare = || Some(crate::Any::default());
     let panics = || panic!("the callback panics");
     type Callback = fn() -> Option<crate::Any>;
-    let callbacks: [(Callback, u32, bool); 4] = [
-        (bare, 1, false),
-        (panics, 3, false),
-        (bare, 1, true),
-        (panics, 3, true),
-    ];
-    for (callback, times, reactor) in callbacks {
+    let callbacks: [(Callback, bool); 4] =
+        [(bare, false), (panics, false), (bare, true), (panics, true)];
+    for (callback, reactor) in callbacks {
         let to = |value, _: &crate::v1::Cover| {
             vec![
                 notes("stock", 7, value),
@@ -847,8 +834,8 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
         world.records("order", 1, 10).await;
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), [10], "asked for the event once");
-        let (sequence, _, failures) = world.letter();
-        assert_eq!((sequence, failures), (0, times));
+        let (sequence, _) = world.letter();
+        assert_eq!(sequence, 0);
         assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
         for (n, values) in [(7, vec![10]), (8, vec![]), (9, vec![10])] {
             assert_eq!(world.recorded("stock", n), values, "stock {n}");
@@ -879,7 +866,7 @@ async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice()
         let live = world.started().await;
         world.records("order", 1, 10).await;
         left_alone(&live).await;
-        assert_eq!(world.letter(), (0, "test-broken".to_string(), 1));
+        assert_eq!(world.letter(), (0, "test-broken".to_string()));
         assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
         assert_eq!(world.recorded("stock", 8), [10]);
 
@@ -908,7 +895,7 @@ async fn a_key_of_the_targets_own_is_the_reason_of_its_senders_letter() {
     world.records("order", 1, 10).await;
     left_alone(&live).await;
     assert_eq!(world.desk.reached(&stock).len(), 1, "not sent again");
-    assert_eq!(world.letter(), (0, "ACCOUNT_CLOSED".to_string(), 1));
+    assert_eq!(world.letter(), (0, "ACCOUNT_CLOSED".to_string()));
     assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
 }
 
@@ -1010,11 +997,11 @@ async fn an_event_that_ends_its_logic_each_time_is_given_up_after_three_tries() 
         11,
         "none once it broke off thrice"
     );
-    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string(), 3));
+    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string()));
     assert_eq!(world.stands_at(1), 0);
 
     // What is left of the script: away once more, which counts for nothing, and
-    // the event's tries begin anew, its letter being what counts on.
+    // the event's tries begin anew.
     world.records("order", 1, 11).await;
     left_alone(&live).await;
     assert_eq!(world.recorded("stock", 7), [10, 11]);
@@ -1032,7 +1019,7 @@ async fn logic_that_does_not_answer_in_its_time_was_tried() {
     world.records("order", 1, 10).await;
     left_alone(&live).await;
     assert_eq!(world.asked(POLICY).len(), 3);
-    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string(), 3));
+    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string()));
 }
 
 /// Whether a person was told, at each time that the stream was held.

@@ -37,9 +37,9 @@ use angzarr_embedded::v1::{
     ReactorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
-    PositionKey, PositionStore, Registry, SnapshotPolicy, SnapshotStore, StoreError, StreamRef,
-    Time, Timestamp, Write,
+    Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, LetterId,
+    OnRetryable, PositionKey, PositionStore, Registry, SnapshotPolicy, SnapshotStore, StoreError,
+    StreamRef, Time, Timestamp, Write,
 };
 
 use crate::tests::answer::Answered;
@@ -1492,6 +1492,15 @@ impl Coordinator {
     /// Every dead letter the store holds.
     pub(crate) fn letters(&self) -> Vec<Letter> {
         stored!(self, store => store.letters(None, None, None, usize::MAX))
+    }
+
+    /// The write alone that begins to give the event of the dead letter `id` again.
+    pub(crate) fn gives_again(&self, id: LetterId) {
+        let at = angzarr_embedded::Timestamp::default();
+        assert!(
+            stored!(self, store => store.give_again(id, at)),
+            "it rested"
+        );
     }
 
     /// Whether the host was told that an event of `stream` waits, its tries over.

@@ -53,15 +53,12 @@ fn a_root_not_sixteen_bytes_is_the_stores_damage() {
 /// failure is made up in its place.
 #[test]
 fn a_dead_letter_with_a_bad_value_is_unreadable_naming_its_column() {
-    let failed = || (Vec::new(), "reasons".to_string(), Vec::new());
     let row = rows::LetterRow {
         id: 1,
         handler: "summary".to_string(),
         handler_kind: 99,
         event: Vec::new(),
-        failures: 1,
-        first: failed(),
-        latest: failed(),
+        failure: (Vec::new(), rows::REASONS.to_string(), Vec::new()),
         counts: false,
         passing_at: None,
         behind: rows::HELD,

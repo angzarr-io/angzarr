@@ -398,17 +398,16 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The dead letters of `handler` on `stream`, by id: one statement.
+    /// The dead letters of `handler` on `stream`, by id, of [`statements::letters`]: one
+    /// statement.
     fn letters(
         &mut self,
-        handler: Option<&str>,
-        stream: Option<StreamRef<'_>>,
-        after: Option<LetterId>,
-        limit: usize,
+        given: Option<bool>,
+        of: (Option<&str>, Option<StreamRef<'_>>),
+        page: (Option<LetterId>, usize),
     ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + Send {
         async move {
-            let letters = statements::letters(handler, stream, after, limit);
-            let rows = self.rows(letters).await?;
+            let rows = self.rows(statements::letters(given, of, page)).await?;
             (rows.iter())
                 .map(|row| {
                     let (_, stream) = stored_stream(row)?;
@@ -418,20 +417,13 @@ pub trait Session: SqlRunner {
         }
     }
 
-    /// The first of the dead letters that can pass, after `after`: one statement.
-    fn next_passing(
+    /// The event of the dead letter `id` is given again since `at`: whether it rested.
+    fn give_again(
         &mut self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + Send {
-        async move {
-            let rows = self.rows(statements::next_passing(after)).await?;
-            let Some(row) = rows.first() else {
-                return Ok(None);
-            };
-            let at = row.number(0).map_err(Self::Dialect::unavailable)?;
-            let id = row.number(1).map_err(Self::Dialect::unavailable)?;
-            Ok(Some((rows::instant(at), LetterId(id.unsigned_abs()))))
-        }
+        id: LetterId,
+        at: Timestamp,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        async move { Ok(self.execute(statements::give_again(id, at)).await? > 0) }
     }
 
     /// The fact of `owner`'s write the admission rule needs next, added to
@@ -496,9 +488,10 @@ pub trait Session: SqlRunner {
             if let Some(append) = write.events {
                 self.land(append).await?;
             }
-            let suspended = self.put_marks(write, &landing, &mut facts).await?;
+            let (dead_letter, suspended) = self.put_marks(write, &landing, &mut facts).await?;
             Ok(Written {
                 next_sequence: landing.next_sequence(),
+                dead_letter,
                 suspended,
                 waiting: self.keep_outbox(write).await?,
             })
@@ -629,7 +622,7 @@ pub trait Session: SqlRunner {
                 let one = found.entry(part.hearer.clone()).or_default();
                 *one = Backlog {
                     entries: one.entries + part.entries,
-                    oldest: one.oldest.or(part.oldest),
+                    oldest: one.oldest.into_iter().chain(part.oldest).min(),
                     dead_letters: one.dead_letters + part.dead_letters,
                     oldest_dead_letter: one.oldest_dead_letter.or(part.oldest_dead_letter),
                     hearer: part.hearer,
@@ -690,14 +683,19 @@ pub trait Session: SqlRunner {
     /// admitted ([`Landing::moves`]): a position moved has taken the dead letter that
     /// held the owner there with it (a trigger's), so one that it goes on from is made
     /// such a one first, and the failure the write carries lands after. Whether the
-    /// failure suspended the owner.
+    /// failure left a dead letter, and whether it suspended the owner.
     fn put_marks(
         &mut self,
         write: &Write<'_>,
         landing: &Landing<'_>,
         facts: &mut Facts,
-    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+    ) -> impl Future<Output = Result<(bool, bool), StoreError>> + Send {
         async move {
+            let mut met = 0;
+            if let Some(failed) = &write.failure {
+                let given_again = statements::delete_given_again(write.owner, failed);
+                met = self.execute(given_again).await?;
+            }
             if let Some(failed) = write.failure.filter(|failed| moves_past(write, failed)) {
                 self.execute(statements::leave_behind(write.owner, &failed))
                     .await?;
@@ -710,31 +708,32 @@ pub trait Session: SqlRunner {
                 }
             }
             let Some(failed) = &write.failure else {
-                return Ok(false);
+                return Ok((false, false));
             };
             self.alone_with_dead_letters().await?;
-            match failed.behind && !moves_past(write, failed) {
-                true => self.count_again(write.owner, failed, facts).await?,
-                false => {
-                    let put = statements::put_letter::<Self::Dialect>(write.owner, failed, None);
-                    self.insert(put).await?;
-                }
+            if met == 0 && failed.behind && !moves_past(write, failed) {
+                self.still_behind(write.owner, failed, facts).await?;
             }
-            self.suspend_at(write.owner, failed).await
+            let put = statements::put_letter::<Self::Dialect>(write.owner, failed, None);
+            let is_new = self.insert(put).await? > 0;
+            Ok((
+                is_new,
+                is_new && self.suspend_at(write.owner, failed).await?,
+            ))
         }
     }
 
-    /// `failed` counted on the dead letter that `owner`, past its event as `facts` say,
-    /// has of it: refused where that is there no more ([`FailedEvent`]).
-    fn count_again(
+    /// The dead letter that `owner`, past the event of `failed` as `facts` say, has of it
+    /// rests: refused where that is there no more ([`FailedEvent`]).
+    fn still_behind(
         &mut self,
         owner: &str,
         failed: &FailedEvent<'_>,
         facts: &Facts,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
-            let counted = self.execute(statements::count_again(owner, failed)).await?;
-            if counted > 0 {
+            let rests = self.rows(statements::rests_behind(owner, failed));
+            if !rests.await?.is_empty() {
                 return Ok(());
             }
             let stands = facts.standing.unwrap_or_default();
@@ -759,7 +758,7 @@ pub trait Session: SqlRunner {
                 return Ok(false);
             }
             let whole = Suspension::of_handler(owner);
-            let put = statements::put_suspension(&whole, failed.latest.at);
+            let put = statements::put_suspension(&whole, failed.failure.at);
             Ok(self.insert(put).await? == 1)
         }
     }
@@ -1028,14 +1027,11 @@ pub trait Session: SqlRunner {
                 behind: letter.behind,
                 handler_kind: letter.handler_kind,
                 event: &letter.event,
-                tries: NonZeroU32::new(letter.failures).unwrap_or(NonZeroU32::MIN),
-                first: &letter.first,
-                latest: &letter.latest,
+                failure: &letter.failure,
                 counts: letter.counts.then_some(NonZeroU32::MIN),
-                passes: letter.passes,
             };
-            let id = Some(letter.id);
-            let put = statements::put_letter::<Self::Dialect>(&letter.handler, &failed, id);
+            let was = Some(letter);
+            let put = statements::put_letter::<Self::Dialect>(&letter.handler, &failed, was);
             self.insert(put).await.map(drop)
         }
     }
@@ -1103,7 +1099,7 @@ fn stored_backlog<R: Stored>(row: &R) -> Result<Backlog, Cause> {
         None => Backlog {
             hearer,
             dead_letters: count(sound(row, R::number, 3)?),
-            oldest_dead_letter: Some(rows::first_failed(&sound(row, R::bytes, 4)?)?),
+            oldest_dead_letter: Some(rows::failed_at(&sound(row, R::bytes, 4)?)?),
             ..Backlog::default()
         },
     })
@@ -1118,12 +1114,10 @@ fn letter_row<R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> {
         handler: text(4)?,
         handler_kind: number(5)?,
         event: bytes(6)?,
-        failures: number(7)?,
-        first: (bytes(8)?, text(9)?, bytes(10)?),
-        latest: (bytes(11)?, text(12)?, bytes(13)?),
-        counts: number(14)? != 0,
-        passing_at: sound(row, R::number_or_none, 15)?,
-        behind: number(16)?,
+        failure: (bytes(7)?, text(8)?, bytes(9)?),
+        counts: number(10)? != 0,
+        passing_at: sound(row, R::number_or_none, 11)?,
+        behind: number(12)?,
     })
 }
 

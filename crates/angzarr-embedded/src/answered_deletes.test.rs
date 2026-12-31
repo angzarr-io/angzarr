@@ -133,8 +133,8 @@ async fn no_delete_goes_while_a_message_beside_it_failed() {
     live.quiet().await;
     assert_eq!(world.recorded("order", 1), [10]);
     assert_eq!(world.recorded("stock", 8), [5]);
-    let (at, _, failures) = world.letter();
-    assert_eq!((at, failures), (0, 1));
+    let (at, _) = world.letter();
+    assert_eq!(at, 0);
 
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
     live.quiet().await;
@@ -157,7 +157,7 @@ async fn the_events_own_stream_goes_last_and_not_while_another_is_not_deleted() 
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(world.recorded("order", 1), [10], "not before the other");
-    assert_eq!(world.letter(), (0, "test-away".to_string(), 1));
+    assert_eq!(world.letter(), (0, "test-away".to_string()));
 
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
     live.quiet().await;
@@ -731,7 +731,7 @@ async fn a_delete_that_says_more_than_its_stream_refuses_the_answer() {
         };
         let world = refused(answering(answer)).await;
         let letter = crate::toys::one_letter(world.store.inner());
-        let why = format!("{:?}", letter.latest);
+        let why = format!("{:?}", letter.failure);
         assert!(why.contains("angzarr-embedded-malformed-delete"), "{why}");
         assert!(why.contains(field), "{field}: {why}");
     }
@@ -744,7 +744,7 @@ async fn a_delete_that_its_handler_did_not_declare_refuses_the_answer() {
     let answer = |_, _: &Cover| vec![notes("stock", 7, 1), deletes(cover("stock", 8))];
     let world = refused(Rule::new((POLICY, "order"), answer)).await;
     let undeclared = AngzarrReason::UndeclaredOutput.as_str_name();
-    assert_eq!(world.letter(), (0, undeclared.to_string(), 1));
+    assert_eq!(world.letter(), (0, undeclared.to_string()));
 }
 
 /// Why: there is no such stream in an aggregate that nobody has, and a delete of
@@ -754,7 +754,7 @@ async fn a_delete_in_an_aggregate_that_nobody_has_refuses_the_answer() {
     let answer = || vec![notes("stock", 7, 1), deletes(cover("stok", 8))];
     let world = refused(answering(answer)).await;
     let unknown = AngzarrReason::PolicyCommandUnknownAggregate.as_str_name();
-    assert_eq!(world.letter(), (0, unknown.to_string(), 1));
+    assert_eq!(world.letter(), (0, unknown.to_string()));
 }
 
 /// A world whose `rule` answered the order's first event wrongly: nothing of
@@ -1128,7 +1128,7 @@ async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
         world.records("order", 1, 10).await;
         world.records("order", 1, 11).await;
         live.quiet().await;
-        let (at, last, _) = world.letter();
+        let (at, last) = world.letter();
         assert_eq!((at, &*last), (0, why));
         assert_eq!(world.stands_at(1), 0, "{why}");
         assert!(!world.asked(POLICY).contains(&11), "{why}");

@@ -57,7 +57,7 @@ pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
     Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
     ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Standing, Store, StoreError,
-    StreamRef, Suspension, Watch, Why, Write, Written,
+    StreamRef, Suspension, Watch, Write, Written,
 };
 
 use angzarr_ports::{Hearer, Touched, Waiting};

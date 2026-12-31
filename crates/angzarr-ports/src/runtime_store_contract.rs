@@ -51,7 +51,7 @@ pub const CHECKS: &[&str] = &[
     "a_resume_is_handed_to_nobody",
     "the_failure_that_reaches_the_limit_suspends_its_whole_handler",
     "a_stream_that_fails_again_counts_once",
-    "a_letter_counts_until_its_event_is_handled",
+    "a_letter_counts_while_it_rests",
     "a_refused_failure_suspends_nobody",
     "after_a_handlers_resume_only_newly_stopped_streams_count",
     "two_handles_at_the_last_stream_suspend_once",
@@ -462,7 +462,15 @@ where
 /// Stream `n` of `order` failing at its first event, for good, a handler being
 /// suspended at `limit` of them.
 fn stops(n: u8, limit: u32) -> Fails {
-    fails(main_stream("order", n), 0, 1, n).counting(limit)
+    fails(main_stream("order", n), 0, n).counting(limit)
+}
+
+/// `handler`'s dead letter on stream `n` of `order` is given again.
+async fn gives_again<S: DeadLetterStore>(store: &S, handler: &str, n: u8) {
+    let stream = Some(main_stream("order", n));
+    let letters = store.letters(Some(handler), stream, None, 1).await;
+    let id = letters.expect("the store answers")[0].id;
+    assert_eq!(store.give_again(id, at(50)).await, Ok(true));
 }
 
 /// `failure` written for `handler`: whether that suspended it.
@@ -483,16 +491,16 @@ pub async fn the_failure_that_reaches_the_limit_suspends_its_whole_handler<S>(st
 where
     S: Store + DeadLetterStore + RuntimeStore,
 {
-    let in_passing = fails(main_stream("order", 8), 0, 1, 1);
+    let in_passing = fails(main_stream("order", 8), 0, 1);
     assert!(!suspends(&store, "summary", &in_passing).await, "no count");
     for n in 1..=2 {
         assert!(!suspends(&store, "summary", &stops(n, 3)).await, "{n} of 3");
         assert!(!suspends(&store, "audit", &stops(n, 3)).await, "another's");
     }
     assert_eq!(listed(&store, "summary").await, [], "2 of 3");
-    let elsewhere = fails(in_edition("payment", 1, "what-if"), 0, 1, 40).counting(3);
+    let elsewhere = fails(in_edition("payment", 1, "what-if"), 0, 40).counting(3);
     assert!(suspends(&store, "summary", &elsewhere).await, "3 of 3");
-    let whole = [since(&Suspension::of_handler("summary"), 41)];
+    let whole = [since(&Suspension::of_handler("summary"), 40)];
     assert_eq!(in_place(&store, "summary").await, whole, "since it failed");
     assert_eq!(listed(&store, "audit").await, [], "another at 2 of 3");
     assert!(
@@ -514,36 +522,37 @@ where
 {
     for _ in 0..4 {
         assert!(!suspends(&store, "summary", &stops(1, 2)).await);
+        gives_again(&store, "summary", 1).await;
     }
+    assert!(!suspends(&store, "summary", &stops(1, 2)).await);
     assert!(suspends(&store, "summary", &stops(2, 2)).await);
 }
 
-/// Why (C-1717, BUS-STUCK-006): a stream that failed for good stands at the
-/// event that did it until that event is handled. An outage its next tries meet
-/// mends nothing of that: were it to take the stream out of the count, an outage
-/// over many stopped streams would keep a broken handler going. One that has
-/// met an outage alone never counts, and one whose event has since been handled
-/// is not stopped at all.
-pub async fn a_letter_counts_until_its_event_is_handled<S>(store: S)
+/// Why (C-1717, BUS-STUCK-006): a stream that failed for good is stopped until its event
+/// is given again: from then on nobody knows that the event cannot be handled, and it
+/// counts again if it fails for good again. One whose failure is no fault of the handler
+/// never counts, and one whose event has since been handled is not stopped at all.
+pub async fn a_letter_counts_while_it_rests<S>(store: S)
 where
     S: Store + DeadLetterStore + RuntimeStore,
 {
     let handled = main_stream("order", 2);
-    let away = |n| fails(main_stream("order", n), 0, 1, 5);
+    let away = |n| fails(main_stream("order", n), 0, 5);
     let counts = |letters: Vec<crate::Letter>| -> Vec<bool> {
         letters.iter().map(|letter| letter.counts).collect()
     };
     for n in [1, 2] {
         assert!(!suspends(&store, "summary", &stops(n, 3)).await);
     }
-    for n in [1, 3] {
-        assert!(!suspends(&store, "summary", &away(n)).await);
-    }
+    assert!(!suspends(&store, "summary", &away(3)).await);
     let counting = counts(every_letter(&store).await);
-    assert_eq!(counting, [true, true, false], "1 stands where it stopped");
+    assert_eq!(counting, [true, true, false], "3 does not");
+    gives_again(&store, "summary", 1).await;
     put(&store, key("summary", handled), 1).await.unwrap();
-    assert!(!suspends(&store, "summary", &stops(4, 3)).await, "2 of 3");
-    assert!(suspends(&store, "summary", &stops(3, 3)).await, "3 of 3");
+    for n in [4, 5] {
+        assert!(!suspends(&store, "summary", &stops(n, 3)).await, "{n}");
+    }
+    assert!(suspends(&store, "summary", &stops(1, 3)).await, "3 of 3");
 }
 
 /// Why: the dead letter, the count and the suspension are one write: whole, or
@@ -587,6 +596,7 @@ where
     let counting: Vec<_> = letters.iter().map(|l| (&*l.handler, l.counts)).collect();
     let want = [("audit", true), ("summary", false), ("summary", false)];
     assert_eq!(counting, want, "every letter kept");
+    gives_again(&store, "summary", 2).await;
     assert!(!suspends(&store, "summary", &stops(2, 2)).await, "1 of 2");
     let one = Suspension::of_stream(main_stream("order", 2), "summary");
     suspend(&store, &one).await;
@@ -625,7 +635,7 @@ where
     let letters = [
         stops(1, 2).letter("summary", 1),
         stops(2, 2).letter("summary", 2),
-        fails(main_stream("order", 3), 0, 1, 3).letter("summary", 3),
+        fails(main_stream("order", 3), 0, 3).letter("summary", 3),
     ];
     let rows = (letters.clone()).map(|letter| ImportRow::DeadLetter(Box::new(letter)));
     store.import(&rows).await.expect("the import lands");
@@ -712,7 +722,7 @@ macro_rules! runtime_store_contract {
         $crate::runtime_store_contract!(@each [$(#[$t])+], $f;
             the_failure_that_reaches_the_limit_suspends_its_whole_handler,
             a_stream_that_fails_again_counts_once,
-            a_letter_counts_until_its_event_is_handled,
+            a_letter_counts_while_it_rests,
             a_refused_failure_suspends_nobody,
             after_a_handlers_resume_only_newly_stopped_streams_count,
         );

@@ -29,7 +29,7 @@ fn stream(n: u8) -> StreamRef<'static> {
 
 /// The failure of `ledger` on stream `n` for good, one of two that suspend it.
 fn one_of_two(n: u8) -> Fails {
-    fails(stream(n), 0, 1, n).counting(2)
+    fails(stream(n), 0, n).counting(2)
 }
 
 /// `ledger`'s failure on stream `n` written on a task of its own: whether it

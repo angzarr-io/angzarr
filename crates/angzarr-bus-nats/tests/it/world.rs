@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -33,10 +33,12 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, DeadLetterStore as _, EventStore, FailedEvent, Letter, LetterFailure, PositionKey,
-    PositionStore, Spawn, StoreError, Timestamp, Why, Write,
+    PositionStore, Spawn, StoreError, Timestamp, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
+use angzarr_proto::v1::{
+    event_page, ComponentKind, Cover, Diagnostic, DiagnosticList, EventPage, Sequence, Uuid,
+};
 use angzarr_proto::{Any, CodedError};
 use async_nats::jetstream;
 use tokio::sync::{oneshot, watch};
@@ -516,21 +518,20 @@ impl Noted {
         let position = book.pages[0].plain_sequence();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::from(Diagnostic {
-                code: code.to_string(),
-                ..Diagnostic::default()
-            }),
+            reasons: DiagnosticList {
+                items: vec![Diagnostic {
+                    code: code.to_string(),
+                    ..Diagnostic::default()
+                }],
+            },
         };
         let failure = FailedEvent {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
             event: &page(position),
-            tries: NonZeroU32::MIN,
-            first: &failed,
-            latest: &failed,
+            failure: &failed,
             counts: None,
-            passes: false,
             behind: false,
         };
         let Some(mark) = book.mark(position) else {

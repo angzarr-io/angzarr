@@ -8,16 +8,15 @@
 
 use std::num::NonZeroU32;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_embedded::v1::dead_letter_failure::Why;
-use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, DeadLetterFailure, EventPage};
-use angzarr_embedded::{list_dead_letters, CodedError, Letter};
+use angzarr_embedded::v1::angzarr_dead_letter::What;
+use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, EventPage};
+use angzarr_embedded::{list_dead_letters, CodedError, Letter, LetterId};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
-use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    DiscardDeadLetterRequest, ListDeadLettersRequest, ReplayedDeadLetter,
+    DiscardDeadLetterRequest, ListDeadLettersRequest, ReplayDeadLettersResponse,
 };
 use tracing::instrument::WithSubscriber as _;
 
@@ -26,6 +25,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::deletes::deletes;
 use crate::tests::handler_deletes::delete_on;
+use crate::tests::ingesting;
 use crate::tests::policies::{of_its_rows_kind, quoted, reacts, Header};
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{inline_named, run_inline};
@@ -50,8 +50,8 @@ pub(crate) struct Dlq {
     listed: Option<Result<Vec<Vec<AngzarrDeadLetter>>, CodedError>>,
     /// What each of many like listings answered.
     pub(crate) every: Vec<Vec<AngzarrDeadLetter>>,
-    /// What was told of each letter put back last, or why it was refused.
-    told: Option<Result<Vec<ReplayedDeadLetter>, CodedError>>,
+    /// What was answered as letters were put back last.
+    told: Option<Result<ReplayDeadLettersResponse, CodedError>>,
     /// What he was answered as he threw one out.
     pub(crate) thrown_out: Option<Result<(), CodedError>>,
 }
@@ -89,18 +89,10 @@ impl Dlq {
             .collect()
     }
 
-    /// What was told of each letter put back.
-    pub(crate) fn told(&self) -> &[ReplayedDeadLetter] {
+    /// What was told of the letters put back.
+    pub(crate) fn told(&self) -> &ReplayDeadLettersResponse {
         let told = self.told.as_ref().expect("put back");
         told.as_ref().expect("answered")
-    }
-
-    /// What was told of the letter that a scenario numbers `n`.
-    fn told_of(&self, n: i64) -> &Outcome {
-        let mut told = self.told().iter();
-        let one = told.find(|one| one.id == self.id(n));
-        let one = one.unwrap_or_else(|| panic!("{n}: {:?}", self.told));
-        one.outcome.as_ref().expect("an outcome")
     }
 }
 
@@ -168,14 +160,7 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
     let store = store(w);
     let registry = Arc::new(w.registry());
     let kernel = w.kernel(&registry);
-    let call = async {
-        let mut asked = kernel.kernel().put_back(&store, which).await?;
-        let mut told = Vec::new();
-        while let Some(one) = asked.next().await {
-            told.push(one?);
-        }
-        Ok(told)
-    };
+    let call = kernel.kernel().put_back(&store, which);
     let told = w.heard(kernel.during(&store, call)).await;
     w.dlq.told = Some(told);
     w.dlq.after = w.letters();
@@ -235,28 +220,12 @@ fn nothing_is_handed(w: &Coordinator) {
     }
 }
 
-pub(crate) fn why(failure: &DeadLetterFailure) -> &angzarr_embedded::v1::Diagnostic {
-    match &failure.why {
-        Some(Why::Reasons(reasons)) if reasons.items.len() == 1 => &reasons.items[0],
+pub(crate) fn why(letter: &AngzarrDeadLetter) -> &angzarr_embedded::v1::Diagnostic {
+    let reasons = letter.reasons.as_ref().map(|reasons| &reasons.items[..]);
+    match reasons {
+        Some([one]) => one,
         other => panic!("one reason: {other:?}"),
     }
-}
-
-/// `failure`'s reason, failed again as the operator was told of `n`.
-fn failed_again(w: &Coordinator, n: i64) -> &angzarr_embedded::v1::Diagnostic {
-    match w.dlq.told_of(n) {
-        Outcome::FailedAgain(failure) => {
-            assert!(failure.at.is_some(), "when");
-            why(failure)
-        }
-        other => panic!("failed again: {other:?}"),
-    }
-}
-
-#[track_caller]
-fn was_handled(w: &Coordinator, n: i64) {
-    let told = w.dlq.told_of(n);
-    assert!(matches!(told, Outcome::Handled(_)), "{n}: {told:?}");
 }
 
 /// `projector` fails for good on `order`'s first event, which is recorded.
@@ -326,7 +295,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^dead letter (\d+) holds an event (?:on which )?the projector "(\w+)" failed (?:on|once, for good, with its own code (\w+))$"#,
+        r#"^dead letter (\d+) holds an event (?:on which )?the projector "(\w+)" failed (?:on|for good with its own code (\w+))$"#,
         |w, c| {
             Box::pin(async move {
                 let code = match c.text(2) {
@@ -396,6 +365,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 for event in [c.text(0), c.text(1)] {
                     w.record(&order, event, None).await;
                 }
+                // Each has the first tried again, which fails again.
+                let numbered = *w.dlq.numbers.keys().last().expect("a dead letter");
+                let left = w.letters().into_iter().find(|one| one.stream == order);
+                w.dlq
+                    .numbers
+                    .insert(numbered, id_of(&left.expect("it fails still")));
             })
         },
     ),
@@ -407,6 +382,82 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             projector.sticks_on(&order, None);
             *projector.fails_on.lock().unwrap() = Some((order, c.arg(1)));
             forgets_what_was_handed(w);
+            done()
+        },
+    ),
+    // C-2633
+    given(
+        r#"^dead letter (\d+) of the (?:projector|policy|reactor|ingester) "\w+", which holds the (?:last event of order "order-1"|fact of "pi_3"), and what failed on it works now$"#,
+        |w, c| {
+            Box::pin(async move {
+                if of_the_ingester(w) {
+                    w.goes_on_hosted();
+                    ingesting::has_the_feed(w);
+                    return ingesting::left_a_letter(w, c.arg(0));
+                }
+                let (name, order) = (whose(w), w.cover("order", "order-1"));
+                if w.row["whose"].starts_with("the projector") {
+                    // Its dead letter 8 is of that order's last event.
+                    numbered(w, c.arg(0), (&name, &order));
+                    inline_named(w, &name).expect("it").sticks_on(&order, None);
+                } else {
+                    let script = w.policy(&name, "order", "inventory");
+                    let reactor = w.row["whose"].starts_with("the reactor");
+                    w.policies.last_mut().expect("it").reactor = reactor;
+                    let at = (order.clone(), "OrderConfirmed".to_string());
+                    locked(&script).fails_on.push(at);
+                    w.record(&order, "OrderConfirmed", None).await;
+                    numbered(w, c.arg(0), (&name, &order));
+                    locked(&script).fails_on.clear();
+                }
+                forgets_what_was_handed(w);
+            })
+        },
+    ),
+    when(
+        r#"^the operator puts back dead letter (\d+), and the program of the \w+ "\w+" crashes before it is tried$"#,
+        |w, c| {
+            // What the crash leaves of the operator's act: its one write, before the try.
+            let id = LetterId(w.dlq.id(c.arg(0)).try_into().expect("an id"));
+            if of_the_ingester(w) {
+                w.hosted().crash();
+            }
+            w.gives_again(id);
+            assert!(w.letters().iter().all(|one| one.id != id));
+            done()
+        },
+    ),
+    when(
+        r"^that program starts again, and nothing more is recorded or handed in$",
+        |w, _| {
+            Box::pin(async move {
+                if of_the_ingester(w) {
+                    w.started();
+                    w.quiet();
+                } else {
+                    w.restarted().await;
+                }
+            })
+        },
+    ),
+    then(
+        r#"^(?:"\w+" handles that event|aggregate "payment" records that fact), once, and no dead letter holds it$"#,
+        |w, _| {
+            if of_the_ingester(w) {
+                ingesting::the_letters_fact_is_recorded(w);
+                return done();
+            }
+            let (name, order) = (whose(w), w.cover("order", "order-1"));
+            assert_eq!(w.position(&name, &order), w.pages(&order).len() as u64);
+            assert!(w
+                .letters()
+                .iter()
+                .all(|one| one.stream != order || one.handler != name));
+            let times = match inline_named(w, &name) {
+                Some(_) => handed(w, &name, &order).len(),
+                None => locked(&w.policy(&name, "order", "inventory")).sources.len(),
+            };
+            assert_eq!(times, 1);
             done()
         },
     ),
@@ -423,7 +474,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         })
     }),
     given(
-        r#"^"(\w+)" has since handled the event of dead letter (\d+), which so left the DLQ$"#,
+        r#"^"(\w+)" has since been given the event of dead letter (\d+), which so left the DLQ$"#,
         |w, c| {
             Box::pin(async move {
                 let held = letter(w, c.arg(1));
@@ -534,7 +585,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the dead letter is put back(?:, and the projector "(\w+)" fails again)?$"#,
+        r#"^the dead letter is put back(?:, and the projector "(\w+)" fails for good again)?$"#,
         |w, c| {
             Box::pin(async move {
                 let [one] = &w.letters()[..] else {
@@ -587,7 +638,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(recorded.len(), 1);
             let held: Vec<_> = (w.dlq.listed().into_iter())
                 .filter(|one| one.handler == c.text(0))
-                .filter_map(|one| one.rejected_events.as_ref())
+                .filter_map(|one| match one.what.as_ref()? {
+                    What::Event(event) => Some(event),
+                    What::Fact(_) => None,
+                })
                 .filter(|held| held.cover.as_ref() == Some(&cover))
                 .map(|held| held.pages.clone())
                 .collect();
@@ -596,47 +650,43 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the operator is told that it failed again, with reason (\w+), and an alert is raised$",
+        r"^dead letter (\d+) is gone, and one new dead letter holds that event, with reason (\w+) and when that was$",
         |w, c| {
-            assert_eq!(failed_again(w, 11).code, c.text(0));
-            assert_eq!(w.alerts()[w.dlq.alerted..], [c.text(0)]);
+            let (old, new) = one_before_and_after(w);
+            assert_eq!(id_of(&old), w.dlq.id(c.arg(0)));
+            let new = AngzarrDeadLetter::from(new);
+            assert_eq!(why(&new).code, c.text(1));
+            assert!(new.at.is_some(), "when");
             done()
         },
     ),
     then(
-        r"^dead letter (\d+) says that it failed twice, first for (\w+) and latest for (\w+), and when each was$",
-        |w, c| {
-            let one = AngzarrDeadLetter::from(letter(w, c.arg(0)));
-            assert_eq!(one.failures, 2);
-            let [first, latest] = [one.first, one.latest].map(|one| one.expect("a failure"));
-            assert!(first.at.is_some() && latest.at.is_some());
-            let codes = [&first, &latest].map(|one| why(one).code.as_str());
-            assert_eq!(codes, [c.text(1), c.text(2)]);
-            done()
-        },
-    ),
-    then(r"^no other dead letter holds that event$", |w, _| {
-        let cover = w.cover("order", "order-11");
-        let letters = w.letters();
-        let on_it = letters.iter().filter(|one| one.stream == cover);
-        assert_eq!(on_it.count(), 1, "{letters:?}");
-        done()
-    }),
-    then(
-        r"^the operator is told that (\d+) was handled, and that (\d+) (?:was handled|(failed again, and why))$",
-        |w, c| {
-            was_handled(w, c.arg(0));
-            match c.text(2) {
-                "" => was_handled(w, c.arg(1)),
-                _ => assert_eq!(failed_again(w, c.arg(1)).code, "LEDGER_MISMATCH"),
-            }
-            done()
-        },
-    ),
-    then(
-        r"^each handler whose event was handled is then given OrderConfirmed of that order, once, though that order records nothing more$",
+        r"^an alert is raised, and no other dead letter holds that event$",
         |w, _| {
-            let handled = left(w);
+            one_before_and_after(w);
+            assert_eq!(w.alerts().len(), w.dlq.alerted + 1);
+            done()
+        },
+    ),
+    then(
+        r"^the operator is told that <put back> are put back, and these are gone from the DLQ$",
+        |w, _| {
+            let put_back = w.row["put back"].split(" and ");
+            let asked: Vec<i64> = put_back.map(|n| w.dlq.id(n.parse().unwrap())).collect();
+            let told = w.dlq.told();
+            assert_eq!(
+                (&told.put_back[..], &told.not_put_back[..]),
+                (&asked[..], &[][..])
+            );
+            let gone = |id: &i64| w.letters().iter().all(|one| id_of(one) != *id);
+            assert!(asked.iter().all(gone), "{:?}", w.letters());
+            done()
+        },
+    ),
+    then(
+        r"^each handler that can handle its event is then given OrderConfirmed of that order, once, though that order records nothing more$",
+        |w, _| {
+            let handled = handled(w);
             assert!(!handled.is_empty(), "one at least");
             for one in handled {
                 let given = handed(w, &one.handler, &one.stream);
@@ -646,8 +696,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r"^the operator is told that (\d+) was handled$", |w, c| {
-        was_handled(w, c.arg(0));
+    then(r#"^"(\w+)" handles OrderPlaced$"#, |w, c| {
+        let order = w.dlq.of.clone().expect("the order");
+        assert_eq!(w.position(c.text(0), &order), 1);
         done()
     }),
     then(
@@ -667,24 +718,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^no other dead letter is put back, and of these only those handled have left the DLQ$",
-        |w, _| {
-            let told = w.dlq.told.as_ref().expect("put back");
-            let told = told.as_ref().expect("answered").iter();
-            let handled =
-                |one: &&ReplayedDeadLetter| matches!(one.outcome, Some(Outcome::Handled(_)));
-            let handled: BTreeSet<i64> = told.filter(handled).map(|one| one.id).collect();
-            let gone: BTreeSet<i64> = left(w).iter().map(id_of).collect();
-            assert_eq!(gone, handled);
-            let asked = w.dlq.told.iter().flatten().flatten().count();
-            assert_eq!(asked, 2, "none beside those asked for");
+        r"^(a new dead letter holds one|no dead letter holds any) of these events$",
+        |w, c| {
+            let new = (w.letters().into_iter())
+                .filter(|one| w.dlq.before.iter().all(|before| before.id != one.id));
+            let left = usize::from(c.text(0).starts_with("a new"));
+            assert_eq!(new.count(), left);
+            assert_eq!(handled(w).len(), 2 - left);
             done()
         },
     ),
     then(
-        r#"^the operator is told that it failed, with reason (\w+) with arg component "(\w+)" and arg component_kind "(\w+)"$"#,
+        r#"^the operator is told that it is not put back, with reason (\w+) with arg component "(\w+)" and arg component_kind "(\w+)"$"#,
         |w, c| {
-            let reason = failed_again(w, 10);
+            let told = w.dlq.told();
+            let ([], [reason]) = (&told.put_back[..], &told.not_put_back[..]) else {
+                panic!("not put back: {told:?}");
+            };
             assert_eq!(reason.code, c.text(0));
             let args: BTreeMap<String, String> = reason.flat_args().into_iter().collect();
             let expected = [("component", c.arg(1)), ("component_kind", c.arg(2))];
@@ -736,12 +786,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the dead letter stays, counting one failure more, and an alert is raised$",
+        r"^that dead letter is gone, a new one holds the event, and an alert is raised$",
         |w, _| {
-            let ([before], [after]) = (&w.dlq.before[..], &w.letters()[..]) else {
-                panic!("one: {:?}", w.letters());
-            };
-            assert_eq!((after.id, after.failures), (before.id, before.failures + 1));
+            one_before_and_after(w);
             assert_eq!(w.alerts().len(), w.dlq.alerted + 1);
             done()
         },
@@ -759,15 +806,52 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-/// The letters that were on the DLQ as the operator put some back, and were not
-/// once that had ended.
-fn left(w: &Coordinator) -> Vec<Letter> {
-    let now: BTreeSet<_> = w.dlq.after.iter().map(|one| one.id).collect();
-    let before = w.dlq.before.iter();
+/// Whose dead letter C-2633's row is about.
+fn whose(w: &Coordinator) -> String {
+    quoted(&w.row["whose"])[0].clone()
+}
+
+fn of_the_ingester(w: &Coordinator) -> bool {
+    w.row["whose"].starts_with("the ingester")
+}
+
+/// The dead letters that the operator put back whose events are handled: none holds them now.
+fn handled(w: &Coordinator) -> Vec<Letter> {
+    let put_back = &w.dlq.told().put_back;
+    let holds = |of: &Letter| {
+        let is_its = |one: &Letter| (&one.handler, &one.stream) == (&of.handler, &of.stream);
+        w.dlq.after.iter().any(is_its)
+    };
+    let before = w.dlq.before.iter().cloned();
     before
-        .filter(|one| !now.contains(&one.id))
-        .cloned()
+        .filter(|one| put_back.contains(&id_of(one)) && !holds(one))
         .collect()
+}
+
+/// The one dead letter there was, and the one that holds the same event now.
+#[track_caller]
+fn one_before_and_after(w: &Coordinator) -> (Letter, Letter) {
+    let of = |letters: &[Letter]| match letters {
+        [one] => one.clone(),
+        other => panic!("one: {other:?}"),
+    };
+    let put_back = &w.dlq.told().put_back;
+    let before = w.dlq.before.iter().cloned();
+    let before = of(&before
+        .filter(|one| put_back.contains(&id_of(one)))
+        .collect::<Vec<_>>());
+    let after = w
+        .letters()
+        .into_iter()
+        .filter(|one| one.stream == before.stream);
+    let after = of(&after.collect::<Vec<_>>());
+    assert_ne!(after.id, before.id, "a new one");
+    assert_eq!(
+        (&after.handler, &after.stream),
+        (&before.handler, &before.stream)
+    );
+    assert_eq!(after.event, before.event);
+    (before, after)
 }
 
 /// A letter for each of `rows`: its projector fails on its order's OrderPlaced,

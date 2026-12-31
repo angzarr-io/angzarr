@@ -93,10 +93,7 @@ async fn a_compensated_command_is_not_sent_again_with_its_dead_letter() {
         assert_eq!(world.letter().0, 0);
 
         let which = Some(Which::Handler(POLICY.to_string()));
-        let mut back = (world.kernel.put_back(&*world.store, which).await).expect("put back");
-        while let Some(one) = back.next().await {
-            one.expect("told of");
-        }
+        (world.kernel.put_back(&*world.store, which).await).expect("put back");
         // The compensation's event waited behind it, and follows.
         live.quiet().await;
         stands_once(&world, &told, &[10, 99]);

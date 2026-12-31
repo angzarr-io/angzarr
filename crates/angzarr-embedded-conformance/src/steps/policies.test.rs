@@ -199,8 +199,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     command: "ReleaseStock".to_string(),
                     ..sound.clone()
                 },
-                "InvoiceIssued fact, which its sends does not list" => Reaction {
-                    command: "InvoiceIssued".to_string(),
+                "RecordInvoiceIssued fact, which its sends does not list" => Reaction {
+                    command: "RecordInvoiceIssued".to_string(),
                     arm: Arm::Fact,
                     ..sound.clone()
                 },

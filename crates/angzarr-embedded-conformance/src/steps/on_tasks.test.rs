@@ -15,7 +15,6 @@ use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 
-use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::{mark, Yielding};
 use crate::tests::clock::ManualClock;
@@ -356,14 +355,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^it failed on the event at sequence 3 with its own code (\w+), (which may pass|a permanent failure), and a dead letter was saved$",
+        r"^it failed for good with its own (\w+) on the event at sequence 3, and a dead letter was saved$",
         |w, c| {
             let name = w.apps.on_tasks.name.clone();
-            let mut why = internal(c.text(0));
-            if c.text(1) == "which may pass" {
-                why.code = status("UNAVAILABLE");
-            }
-            fails_with(w, &name, Some(why));
+            fails_with(w, &name, Some(internal(c.text(0))));
             let order = the_stream(w);
             records(w, &order, EVENTS[3]);
             quiet(w);

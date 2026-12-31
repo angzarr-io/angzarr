@@ -396,56 +396,32 @@ async fn one_stream_is_caught_up_in_the_request_and_many_each_in_a_trace_linked_
     drop(handlers);
 }
 
-/// Why (C-2405, C-2406, ruling 626): what an operator puts back is tried because he
-/// asked, so it stands in his request; what is put back by its age was asked for by
-/// nobody, and begins a trace.
+/// Why (MANAGE-TRACE-001): what an operator puts back is tried because he asked, so it
+/// stands in his request.
 #[tokio::test(start_paused = true)]
-async fn a_dead_letter_is_put_back_in_the_operators_trace_or_by_age_in_a_new_one() {
-    for by_age in [false, true] {
-        let view = Scripted::failing([bug()]);
-        let listened = Listened::new(&view, &Scripted::default(), |set| set);
-        let world = &listened.world;
-        let handlers = world.running().await;
-        world.commit(1).await;
-        handlers.quiet().await;
-        let recorded = listened.one("command").trace;
+async fn a_dead_letter_is_put_back_in_the_operators_trace() {
+    let view = Scripted::failing([bug()]);
+    let listened = Listened::new(&view, &Scripted::default(), |set| set);
+    let world = &listened.world;
+    let handlers = world.running().await;
+    world.commit(1).await;
+    handlers.quiet().await;
+    let recorded = listened.one("command").trace;
 
-        let asked = async {
-            if by_age {
-                let id = world.letters()[0].id;
-                let tried = world.kernel.put_back_by_age(&*world.store, id);
-                tried.await.expect("put back");
-                return;
-            }
-            let which = Which::Handler(PROJECTOR.to_string());
-            let mut asked = world
-                .kernel
-                .put_back(&*world.store, Some(which))
-                .await
-                .expect("asked");
-            while let Some(one) = asked.next().await {
-                one.expect("tried");
-            }
-        };
-        match by_age {
-            true => asked.await,
-            false => asked.instrument(caller()).await,
-        }
-        handlers.quiet().await;
+    let which = Some(Which::Handler(PROJECTOR.to_string()));
+    let asked = world.kernel.put_back(&*world.store, which);
+    asked.instrument(caller()).await.expect("put back");
+    handlers.quiet().await;
 
-        let events = listened.events(PROJECTOR);
-        let tried = events.last().expect("tried again");
-        assert_eq!(tried.field(OUTCOME), "handled", "by age: {by_age}");
-        assert_ne!(tried.trace, recorded, "not in the one that recorded it");
-        let operator = listened.traced.named("operator");
-        let operator = operator.iter().find(|step| step.trace == tried.trace);
-        let operator = operator.expect("it stands under the act");
-        assert_eq!(operator.field(ACT), crate::log::PUT_BACK);
-        match listened.traced.named("caller").first() {
-            Some(caller) => assert_eq!(operator.under, Some(caller.id)),
-            None => assert_eq!((operator.under, operator.links.len()), (None, 0)),
-        }
-    }
+    let events = listened.events(PROJECTOR);
+    let tried = events.last().expect("tried again");
+    assert_eq!(tried.field(OUTCOME), "handled");
+    assert_ne!(tried.trace, recorded, "not in the one that recorded it");
+    let operator = listened.traced.named("operator");
+    let operator = operator.iter().find(|step| step.trace == tried.trace);
+    let operator = operator.expect("it stands under the act");
+    assert_eq!(operator.field(ACT), crate::log::PUT_BACK);
+    assert_eq!(operator.under, Some(listened.traced.named("caller")[0].id));
 }
 
 /// Why (C-2408, ruling 627): a trace goes to a system that many people read and that

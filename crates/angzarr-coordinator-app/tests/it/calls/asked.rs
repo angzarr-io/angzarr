@@ -23,8 +23,8 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     event_stream_service_client::EventStreamServiceClient,
     ingest_service_client::IngestServiceClient,
     readiness_admin_service_client::ReadinessAdminServiceClient, replay_dead_letters_request,
-    replayed_dead_letter, stream_admin_service_client::StreamAdminServiceClient, subscribe_request,
-    subscribe_response, suspension_admin_service_client::SuspensionAdminServiceClient,
+    stream_admin_service_client::StreamAdminServiceClient, subscribe_request, subscribe_response,
+    suspension_admin_service_client::SuspensionAdminServiceClient,
 };
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
@@ -310,16 +310,13 @@ async fn a_handler_that_fails(world: &mut World, asked: &mut Asked) {
     a_letter_thrown_out(&queue, order(broken.start + 1), asked).await;
 }
 
-/// The dead letter `id` is handled as an operator puts it back.
+/// An operator puts the dead letter `id` back.
 async fn replayed(queue: &DeadLetterQueueServiceClient<Channel>, id: i64) {
     let which = Some(replay_dead_letters_request::Which::Id(id));
     let mut queue = queue.clone();
     let replayed = queue.replay_dead_letters(ReplayDeadLettersRequest { which });
-    let mut replayed = replayed.await.expect("begun").into_inner();
-    let answer = replayed.message().await.expect("tried").expect("one");
-    let outcome = answer.outcome;
-    let done = matches!(outcome, Some(replayed_dead_letter::Outcome::Handled(_)));
-    assert!(done, "{outcome:?}");
+    let answer = replayed.await.expect("answered").into_inner();
+    assert_eq!((answer.put_back, answer.not_put_back), (vec![id], vec![]));
 }
 
 /// The dead letters of `stream`.

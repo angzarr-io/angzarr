@@ -143,11 +143,23 @@ impl angzarr_ports::DeadLetterStore for Closable {
         self.store.letters(handler, stream, after, limit).await
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(angzarr_ports::Timestamp, angzarr_ports::LetterId)>,
-    ) -> Result<Option<(angzarr_ports::Timestamp, angzarr_ports::LetterId)>, StoreError> {
-        self.store.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<angzarr_ports::LetterId>,
+        limit: usize,
+    ) -> Result<Vec<angzarr_ports::Letter>, StoreError> {
+        let given = (self.store).letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(
+        &self,
+        id: angzarr_ports::LetterId,
+        at: angzarr_ports::Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.store.give_again(id, at).await
     }
 
     async fn discard(

@@ -82,6 +82,8 @@ fn main() {
         // well-known types stay prost-types'.
         .extern_path(GOOGLE_PROTOBUF_ANY, "crate::Any")
         .enable_type_names()
+        // The rare arm of a dead letter, and by far the larger.
+        .boxed(".io.angzarr.v1.AngzarrDeadLetter.what.fact")
         // For a reflection server: the files and their imports, encoded.
         .file_descriptor_set_path(out.join("file_descriptor_set.bin"))
         // Every proto `bytes` field is a `bytes::Bytes`: cheap to clone, and

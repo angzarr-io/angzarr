@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use angzarr_embedded::{Letter, Why};
+use angzarr_embedded::Letter;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, then, Binding, Captures as _};
@@ -244,8 +244,8 @@ fn dead_lettered(w: &mut Coordinator, text: String) {
 
 /// Why a dead letter's event last failed, if it is one reason (decision 14.101).
 pub(crate) fn reason_of(letter: &Letter) -> Option<&angzarr_embedded::v1::Diagnostic> {
-    match &letter.latest.why {
-        Why::Reasons(reasons) if reasons.items.len() == 1 => reasons.items.first(),
+    match &letter.failure.reasons.items[..] {
+        [one] => Some(one),
         _ => None,
     }
 }

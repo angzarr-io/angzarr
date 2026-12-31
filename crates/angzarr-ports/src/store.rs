@@ -24,10 +24,9 @@ use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
-    dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
-    DiagnosticList, EventBook, EventMeta, EventPage, Snapshot,
+    angzarr_dead_letter::What, AngzarrDeadLetter, ComponentKind, Cover, DiagnosticList, EventBook,
+    EventMeta, EventPage, Snapshot,
 };
-use angzarr_proto::Any;
 
 use crate::error::StoreError;
 use crate::outbox::{Backlog, Hearer, Waiting};
@@ -65,7 +64,7 @@ pub struct Write<'a> {
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
     pub marks: &'a [Mark<'a>],
-    /// The event the step failed on, its few tries spent: the dead letter of
+    /// The event the step failed on for good: the dead letter of
     /// it, kept ([`Letter`]). It is the opposite of a mark: the owner's
     /// position stays where it is, at that event. A store that keeps no dead
     /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
@@ -93,9 +92,10 @@ pub enum Pending {
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
-/// stands and stays: the event is its dead letter there from now on, or, one
-/// being kept already, that dead letter counts these tries and says why it failed
-/// latest ([`Letter`]).
+/// stands and stays: the event is its dead letter there from now on ([`Letter`]), in the
+/// place of the one that was given again ([`DeadLetterStore::give_again`]). One that rests
+/// there already, another copy's, stays as it is, and nothing is kept
+/// ([`Written::dead_letter`]).
 ///
 /// Landed only while the owner stands at `position`, the write's own marks
 /// made ([`StoreError::PositionMoved`] otherwise): another copy of it may have
@@ -105,10 +105,10 @@ pub enum Pending {
 /// and brings no byte of the event back.
 ///
 /// One that its owner goes on from ([`FailedEvent::behind`]) lands only while the
-/// owner stands past the event, the write's own marks made. A dead letter that held
-/// the owner at that event becomes this one, under its id. One whose write moves the
-/// owner past nothing is of an event that it went on from before, given again: it counts
-/// on the dead letter that is there, and is refused the same way where none is, for
+/// owner stands past the event, the write's own marks made. A dead letter that rests and
+/// held the owner at that event becomes this one, under its id. One whose write moves the
+/// owner past nothing is of an event that it went on from before, given again: it is
+/// refused the same way where no dead letter of it is there, for
 /// somebody threw it out or handled its event.
 #[derive(Clone, Copy, Debug)]
 pub struct FailedEvent<'a> {
@@ -122,24 +122,18 @@ pub struct FailedEvent<'a> {
     pub handler_kind: ComponentKind,
     /// The event as the store has it, whichever page the cause is about.
     pub event: &'a EventPage,
-    /// How often it was tried in this step.
-    pub tries: NonZeroU32,
-    /// Why the first of these tries failed; kept only by a new dead letter.
-    pub first: &'a LetterFailure,
-    /// Why the last of them did.
-    pub latest: &'a LetterFailure,
+    /// When it failed, and why.
+    pub failure: &'a LetterFailure,
     /// The stream counts towards suspending the whole handler
     /// ([`Letter::counts`]), which happens at this many: a store that keeps the
     /// runtime's operational state ([`RuntimeStore`](crate::RuntimeStore))
     /// counts the owner's dead letters that count, this one among them, and at that
     /// number or above puts [`Suspension::of_handler`] in place, since
-    /// `latest`, in this same write ([`Written::suspended`]). None: this
-    /// failure does not count. A dead letter that counts already goes on counting.
+    /// `failure`, in this same write ([`Written::suspended`]). None: this
+    /// failure does not count.
     ///
     /// [`Suspension::of_handler`]: crate::Suspension::of_handler
     pub counts: Option<NonZeroU32>,
-    /// Whether the latest failure can pass by itself, as [`Letter::passes`].
-    pub passes: bool,
 }
 
 /// One stream's pages at the length the writer expects it to have, and its
@@ -233,6 +227,8 @@ impl<'a> Write<'a> {
 pub struct Written {
     /// The written stream's new length; `None` when the write named none.
     pub next_sequence: Option<u64>,
+    /// Whether its failure left a dead letter: not where one of the event rests already.
+    pub dead_letter: bool,
     /// Whether its failure suspended the owner ([`FailedEvent::counts`]): said
     /// by the one write that did, and by none that found it suspended.
     pub suspended: bool,
@@ -852,47 +848,22 @@ pub trait Processed: MaybeSend + MaybeSync {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LetterId(pub u64);
 
-/// Why a try of an event failed, and when.
+/// When an event failed, and why, never text (decision 14.37): each reason a key and its
+/// args, one at least, and each by itself: no place in the list says anything.
 #[derive(Clone, PartialEq, Debug)]
 pub struct LetterFailure {
     pub at: Timestamp,
-    pub why: Why,
-}
-
-/// The cause of a failure, never text (decision 14.37): exactly one of the
-/// two.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Why {
-    /// Each a key and its args, one at least, and each by itself: no place in the list
-    /// says anything.
-    Reasons(DiagnosticList),
-    /// A transport's own why, packed, its key implied by its type.
-    Transport(Any),
-}
-
-impl Why {
-    /// How a store spells which of the two it is.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Why::Reasons(_) => "reasons",
-            Why::Transport(_) => "transport",
-        }
-    }
-}
-
-/// The one reason.
-impl From<Diagnostic> for Why {
-    fn from(reason: Diagnostic) -> Why {
-        Why::Reasons(DiagnosticList {
-            items: vec![reason],
-        })
-    }
+    pub reasons: DiagnosticList,
 }
 
 /// A dead letter: the event a handler failed on and stands at. There is one
-/// for a handler and a stream at most, for the handler goes no further there:
-/// what fails again is the same event. It goes with the event handled
-/// ([`Mark`]), or deleted ([`Delete`]).
+/// for a handler and a stream at most, for the handler goes no further there. It goes with
+/// the event handled ([`Mark`]), or deleted ([`Delete`]).
+///
+/// It **rests** until its event is given again ([`DeadLetterStore::give_again`]). From then
+/// on it is no dead letter to anybody but the store, which keeps it so that a crash does not
+/// lose the event: it is not among those that are [listed](DeadLetterStore::letters), counts
+/// towards no suspension, and is measured with what waits ([`Backlog`]).
 ///
 /// One [`behind`](Letter::behind) its handler holds nothing up: there is one for an
 /// event and a handler at most, and it goes only by its id
@@ -909,55 +880,34 @@ pub struct Letter {
     pub event: EventPage,
     /// The handler has gone on past the event.
     pub behind: bool,
-    /// How many tries failed, over every step that did.
-    pub failures: u32,
-    pub first: LetterFailure,
-    pub latest: LetterFailure,
-    /// Whether its stream counts towards suspending the whole handler: a
-    /// failure of it did ([`FailedEvent::counts`]), whatever its later ones
-    /// were, and the handler has not been resumed since.
+    pub failure: LetterFailure,
+    /// Whether its stream counts towards suspending the whole handler: its failure did
+    /// ([`FailedEvent::counts`]), it rests, and the handler has not been resumed since.
     pub counts: bool,
-    /// Whether the latest failure can pass by itself, so that its event may be
-    /// handled when it is given again; false of one that is permanent, and of
-    /// one of which nobody said.
-    pub passes: bool,
-}
-
-impl From<LetterFailure> for DeadLetterFailure {
-    fn from(LetterFailure { at, why }: LetterFailure) -> Self {
-        let why = match why {
-            Why::Reasons(reasons) => dead_letter_failure::Why::Reasons(reasons),
-            Why::Transport(transport) => dead_letter_failure::Why::Transport(transport),
-        };
-        DeadLetterFailure {
-            at: Some(WireTime::of(at)),
-            why: Some(why),
-        }
-    }
+    /// Since when its event is given again; none, it rests.
+    pub again: Option<Timestamp>,
 }
 
 /// The dead letter as the wire has it.
 impl From<Letter> for AngzarrDeadLetter {
     fn from(letter: Letter) -> Self {
         // An ingester's holds no event: the line that it stands on is no stream.
-        let of_ingester = letter.handler_kind == ComponentKind::Ingester;
-        let rejected_fact = of_ingester
-            .then(|| crate::buffer::fact_of(&letter.event))
-            .flatten();
-        let rejected_events = (!of_ingester).then(|| EventBook {
-            cover: Some(letter.stream),
-            pages: vec![letter.event],
-        });
+        let what = match letter.handler_kind {
+            ComponentKind::Ingester => {
+                crate::buffer::fact_of(&letter.event).map(|fact| What::Fact(Box::new(fact)))
+            }
+            _ => Some(What::Event(EventBook {
+                cover: Some(letter.stream),
+                pages: vec![letter.event],
+            })),
+        };
         AngzarrDeadLetter {
             // A store numbers its dead letters from 1, in an int64.
             id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
             handler: letter.handler,
-            handler_kind: letter.handler_kind.into(),
-            rejected_events,
-            failures: letter.failures,
-            first: Some(letter.first.into()),
-            latest: Some(letter.latest.into()),
-            rejected_fact,
+            what,
+            at: Some(WireTime::of(letter.failure.at)),
+            reasons: Some(letter.failure.reasons),
         }
     }
 }
@@ -967,7 +917,7 @@ impl From<Letter> for AngzarrDeadLetter {
 /// ends them ([`Letter`]) or by their id.
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// The dead letters of `handler` (of every one, with none) on `stream` (on
-    /// every one, with none), by id, ascending: those after `after` (from the
+    /// every one, with none) that rest, by id, ascending: those after `after` (from the
     /// first with none), at most `limit`.
     fn letters(
         &self,
@@ -977,13 +927,22 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend;
 
-    /// Of the dead letters whose latest failure can pass ([`Letter::passes`]),
-    /// the one that failed the longest ago: when that was, and its id. After
-    /// `after`, the next one, by when and then by id. None where there is none.
-    fn next_passing(
+    /// As [`letters`](DeadLetterStore::letters), those whose events are given again.
+    fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend;
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend;
+
+    /// The event of the dead letter `id` is given again since `at` ([`Letter::again`]):
+    /// whether it was there and rested until now. It is saved before the event is tried.
+    fn give_again(
+        &self,
+        id: LetterId,
+        at: Timestamp,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
 
     /// Remove the dead letter `id`, whatever it holds up, and nothing else: whether
     /// it was there. Of an ingester's, where it `forgets`, the id of its fact goes with it,
@@ -1355,13 +1314,22 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         (**self).letters(handler, stream, after, limit)
     }
 
-    fn next_passing(
+    fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend {
-        (**self).next_passing(after)
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend {
+        (**self).letters_given_again(handler, stream, after, limit)
     }
-
+    fn give_again(
+        &self,
+        id: LetterId,
+        at: Timestamp,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
+        (**self).give_again(id, at)
+    }
     fn discard(
         &self,
         id: LetterId,

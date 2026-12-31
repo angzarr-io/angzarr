@@ -139,7 +139,7 @@ pub use store::{
     Append, Begun, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow,
     FailedEvent, Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark,
     Pending, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SeenFact, SnapshotStore,
-    Standing, Start, Started, Store, Watch, Why, Write, Written, UNNAMED_STORE,
+    Standing, Start, Started, Store, Watch, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};

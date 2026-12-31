@@ -298,7 +298,7 @@ async fn a_command_sent_again_has_all_that_followed_its_event_handled() {
 }
 
 /// Why (C-1485): the caller's commit tells the projector of the event too, and
-/// the two are one round: three tries, one letter that counts them, one alert.
+/// the two are one round: three tries, one letter, one alert.
 /// Two rounds tell a person of two failures where there was one.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
@@ -320,8 +320,7 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
     crate::toys::why_failed(&answered.results[0]);
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 0, 0]);
-    let counted: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
-    assert_eq!(counted, [3]);
+    assert_eq!(world.letters().len(), 1);
     assert_eq!(*alerts.lock().unwrap(), 1);
 }
 

@@ -38,8 +38,8 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     CatchUpRequest, DeleteStreamResponse, DiscardDeadLetterRequest, DiscardDeadLetterResponse,
     EndStreamRequest, EndStreamResponse, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
     ListComponentReadinessRequest, ListComponentReadinessResponse, ListDeadLettersRequest,
-    ListDeadLettersResponse, ReplayDeadLettersRequest, ReplayedDeadLetter, ResumeSuspensionRequest,
-    StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
+    ListDeadLettersResponse, ReplayDeadLettersRequest, ReplayDeadLettersResponse,
+    ResumeSuspensionRequest, StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
 };
 use angzarr_embedded::{v1, CatchUpError, CodedError, DeadLetterStore};
 use angzarr_embedded_host::{App, Stores};
@@ -153,19 +153,12 @@ where
         listed.map(Response::new).map_err(|error| to_status(&error))
     }
 
-    type ReplayDeadLettersStream = Answers<ReplayedDeadLetter>;
-
     async fn replay_dead_letters(
         &self,
         request: Request<ReplayDeadLettersRequest>,
-    ) -> Result<Response<Answers<ReplayedDeadLetter>>, Status> {
-        let letters = self.0.put_back(request.into_inner().which).await;
-        let letters = letters.map_err(|error| to_status(&error))?;
-        let answers = stream::unfold(letters, |mut letters| async {
-            let answer = letters.next().await?;
-            Some((answer.map_err(|error| to_status(&error)), letters))
-        });
-        Ok(Response::new(Box::pin(answers)))
+    ) -> Result<Response<ReplayDeadLettersResponse>, Status> {
+        let answer = self.0.put_back(request.into_inner().which).await;
+        (answer.map(Response::new)).map_err(|error| to_status(&error))
     }
 
     async fn discard_dead_letter(

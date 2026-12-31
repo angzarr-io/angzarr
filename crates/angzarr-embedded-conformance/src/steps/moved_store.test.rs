@@ -281,7 +281,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the dead letter is listed under the same id, with the same event, causes and number of failures$",
+        r"^the dead letter is listed under the same id, with the same event, reason and time of the failure$",
         |w, _| {
             let before = std::mem::take(&mut w.apps.moved.letters);
             assert_eq!(before.len(), 1);

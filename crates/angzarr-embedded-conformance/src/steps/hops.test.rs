@@ -54,7 +54,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 panic!("one: {letters:?}");
             };
             let (order, last) = last_link(w);
-            assert_eq!((&letter.stream, letter.failures), (&order, 1));
+            assert_eq!(letter.stream, order);
             assert_eq!(letter.event.sequence, last.sequence);
             let why = reason_of(letter).expect("a reason");
             assert_eq!(why.code, c.text(0));

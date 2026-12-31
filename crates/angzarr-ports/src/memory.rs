@@ -245,26 +245,39 @@ impl Data {
     /// What `hearer` has yet to do, `entries` saying of each that waits for it when its event
     /// was recorded.
     fn backlog(&self, hearer: &str, entries: impl Iterator<Item = Option<Timestamp>>) -> Backlog {
-        let entries: Vec<_> = entries.collect();
-        let letters = self.dead_letters.values();
-        let letters: Vec<&Letter> = letters.filter(|one| one.handler == hearer).collect();
-        let first = letters.iter().min_by_key(|one| one.id);
+        let own = |one: &&Letter| one.handler == hearer;
+        let (given, rest): (Vec<_>, Vec<&Letter>) =
+            (self.dead_letters.values().filter(own)).partition(|one| one.again.is_some());
+        let given = given.iter().map(|one| one.again);
+        let entries: Vec<_> = entries.chain(given).collect();
+        let first = rest.iter().min_by_key(|one| one.id);
         Backlog {
             hearer: hearer.to_string(),
             entries: entries.len() as u64,
             oldest: entries.into_iter().flatten().min(),
-            dead_letters: letters.len() as u64,
-            oldest_dead_letter: first.map(|one| one.first.at),
+            dead_letters: rest.len() as u64,
+            oldest_dead_letter: first.map(|one| one.failure.at),
         }
     }
 
     /// `write`'s marks and its failure, where its owner keeps them: a position
     /// moved takes the dead letter that held it, unless its event is the one that
-    /// the owner now goes on from. Whether the failure suspended the owner.
-    fn land_step(&mut self, write: &Write<'_>) -> bool {
+    /// the owner now goes on from. Whether the failure left a dead letter, and whether it
+    /// suspended the owner.
+    fn land_step(&mut self, write: &Write<'_>) -> (bool, bool) {
         let place = |stream| (key(stream), write.owner.to_string());
-        if let Some(failure) = write.failure.filter(|failure| failure.behind) {
-            self.leave_behind(&place(failure.stream), failure.position);
+        if let Some(failure) = &write.failure {
+            let (k, handler) = place(failure.stream);
+            for behind in [None, Some(failure.position)] {
+                let at = (k.clone(), handler.clone(), behind);
+                let given = |one: &Letter| one.again.is_some();
+                if self.dead_letters.get(&at).is_some_and(given) {
+                    Arc::make_mut(&mut self.dead_letters).remove(&at);
+                }
+            }
+            if failure.behind {
+                self.leave_behind(&(k, handler), failure.position);
+            }
         }
         for mark in write.marks {
             let at = place(mark.stream);
@@ -286,13 +299,16 @@ impl Data {
             };
         }
         let Some(failure) = write.failure else {
-            return false;
+            return (false, false);
         };
-        self.land_failure(place(failure.stream), failure);
-        failure.counts.is_some_and(|limit| {
-            let since = failure.latest.at;
+        if !self.land_failure(place(failure.stream), failure) {
+            return (false, false);
+        }
+        let suspended = failure.counts.is_some_and(|limit| {
+            let since = failure.failure.at;
             self.suspend_at(limit, write.owner, since)
-        })
+        });
+        (true, suspended)
     }
 
     /// `start` as [`PositionStore::start`] has it.
@@ -381,17 +397,12 @@ impl Data {
         }
     }
 
-    /// `failure`, counted on the dead letter that `at`'s handler has of it, or its first.
-    fn land_failure(&mut self, at: PositionPlace, failure: FailedEvent<'_>) {
+    /// The dead letter of `failure` at `at`, unless one rests there: whether it is.
+    fn land_failure(&mut self, at: PositionPlace, failure: FailedEvent<'_>) -> bool {
         let letters = Arc::make_mut(&mut self.dead_letters);
         let at = (at.0, at.1, failure.behind.then_some(failure.position));
-        let tries = failure.tries.get();
-        if let Some(letter) = letters.get_mut(&at) {
-            letter.failures = letter.failures.saturating_add(tries);
-            letter.latest = failure.latest.clone();
-            letter.counts |= failure.counts.is_some();
-            letter.passes = failure.passes;
-            return;
+        if letters.contains_key(&at) {
+            return false;
         }
         self.last_letter += 1;
         let letter = Letter {
@@ -401,13 +412,12 @@ impl Data {
             stream: failure.stream.to_cover(),
             event: as_bytes(failure.event),
             behind: failure.behind,
-            failures: tries,
-            first: failure.first.clone(),
-            latest: failure.latest.clone(),
+            failure: failure.failure.clone(),
             counts: failure.counts.is_some(),
-            passes: failure.passes,
+            again: None,
         };
         letters.insert(at, letter);
+        true
     }
 
     /// Where `write`'s owner is on `stream` once `marks`, its own, are made.
@@ -844,12 +854,13 @@ impl EventStore for MemoryStore {
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        let suspended = data.land_step(&write);
+        let (dead_letter, suspended) = data.land_step(&write);
         let waiting = data.keep_outbox(&write);
         Touched::within(&mut state.touched, write.trace);
         self.committed(state);
         Ok(Written {
             next_sequence,
+            dead_letter,
             suspended,
             waiting,
         })
@@ -1287,6 +1298,28 @@ impl Processed for MemoryStore {
     }
 }
 
+impl MemoryStore {
+    /// The dead letters that rest, or those `given` again, as [`DeadLetterStore`] has them.
+    fn letters_of(
+        &self,
+        given: bool,
+        (handler, stream): (Option<&str>, Option<StreamRef<'_>>),
+        (after, limit): (Option<LetterId>, usize),
+    ) -> Vec<Letter> {
+        let on = stream.map(key);
+        let state = self.lock();
+        let mut kept: Vec<&Letter> = (state.data.dead_letters.iter())
+            .filter(|((k, ..), _)| on.as_ref().is_none_or(|on| on == k))
+            .map(|(_, letter)| letter)
+            .filter(|letter| handler.is_none_or(|handler| letter.handler == handler))
+            .filter(|letter| after.is_none_or(|after| letter.id > after))
+            .filter(|letter| letter.again.is_some() == given)
+            .collect();
+        kept.sort_by_key(|letter| letter.id);
+        kept.into_iter().take(limit).cloned().collect()
+    }
+}
+
 impl DeadLetterStore for MemoryStore {
     async fn letters(
         &self,
@@ -1295,30 +1328,31 @@ impl DeadLetterStore for MemoryStore {
         after: Option<LetterId>,
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
-        let on = stream.map(key);
-        let state = self.lock();
-        let mut kept: Vec<&Letter> = (state.data.dead_letters.iter())
-            .filter(|((k, ..), _)| on.as_ref().is_none_or(|on| on == k))
-            .map(|(_, letter)| letter)
-            .filter(|letter| handler.is_none_or(|handler| letter.handler == handler))
-            .filter(|letter| after.is_none_or(|after| letter.id > after))
-            .collect();
-        kept.sort_by_key(|letter| letter.id);
-        Ok(kept.into_iter().take(limit).cloned().collect())
+        Ok(self.letters_of(false, (handler, stream), (after, limit)))
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        let state = self.lock();
-        let letters = state.data.dead_letters.values();
-        let passing = letters.filter(|letter| letter.passes);
-        let passing =
-            passing.map(|letter| (letter.latest.at.max(Timestamp::UNIX_EPOCH), letter.id));
-        Ok(passing
-            .filter(|next| after.is_none_or(|after| *next > after))
-            .min())
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        Ok(self.letters_of(true, (handler, stream), (after, limit)))
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let rests = |letter: &Letter| letter.id == id && letter.again.is_none();
+        if !state.data.dead_letters.values().any(rests) {
+            return Ok(false);
+        }
+        let letters = Arc::make_mut(&mut Arc::make_mut(&mut state.data).dead_letters);
+        for letter in letters.values_mut().filter(|letter| rests(letter)) {
+            (letter.again, letter.counts) = (Some(at.max(Timestamp::UNIX_EPOCH)), false);
+        }
+        self.committed(state);
+        Ok(true)
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {

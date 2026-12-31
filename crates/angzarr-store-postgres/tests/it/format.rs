@@ -66,7 +66,7 @@ async fn every_row_that_holds_a_message_names_its_serialization() {
     put_snapshot(&store, s, &snapshot(0, "v1"))
         .await
         .expect("kept");
-    let failure = fails(s, 0, 1, 1);
+    let failure = fails(s, 0, 1);
     put_failure(&store, "h", &failure).await.expect("kept");
     let named = "SELECT count(*) FROM (\
          SELECT payload_format FROM events UNION ALL SELECT payload_format FROM snapshots \

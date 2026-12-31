@@ -184,7 +184,7 @@ const UNBOUND_OVER_POSTGRES: Tag = Tag {
 /// Copies of a program over one shared database, where one is gone for good.
 const UNBOUND_STANDING_COPY: Tag = Tag {
     name: "unbound_standing_copy",
-    why: "this tier's stores are a file and memory, which no other copy uses: angzarr-embedded's left_by_another.test.rs and starts.test.rs hold it over a store that says it is shared, and angzarr-scheduler-pod's tests/it/alarms.rs over Postgres, its copies killed",
+    why: "this tier's stores are a file and memory, which no other copy uses: angzarr-embedded's given_again.test.rs, left_by_another.test.rs and starts.test.rs hold it over a store that says it is shared, and angzarr-scheduler-pod's tests/it/alarms.rs over Postgres, its copies killed",
 };
 
 /// What the coordinator's own program sends to a collector, and says of its broker and of
@@ -313,6 +313,24 @@ const UNBOUND_TRACE_PLATFORMS: Tag = Tag {
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
+/// What unit 3 of this branch builds.
+const PENDING_UNIT_3: Tag = Tag {
+    name: "pending_retry_unit_3",
+    why: "built in unit 3 of this branch",
+};
+
+/// What unit 4 of this branch builds.
+const PENDING_UNIT_4: Tag = Tag {
+    name: "pending_retry_unit_4",
+    why: "built in unit 4 of this branch",
+};
+
+/// What unit 5 of this branch builds.
+const PENDING_UNIT_5: Tag = Tag {
+    name: "pending_retry_unit_5",
+    why: "built in unit 5 of this branch",
+};
+
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
     ("C-1222", UNBUILT_ADMIN_APPLICATION),
@@ -369,10 +387,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2441#3", PARKED),
     ("C-2441#4", PARKED),
     ("C-2442#2", PARKED),
-    ("C-2443#3", PARKED),
-    ("C-2443#4", PARKED),
-    ("C-2444#3", PARKED),
-    ("C-2444#4", PARKED),
+    ("C-2444#2", PARKED),
     ("C-2445#1", UNBOUND_COPIES_OF_LOGIC),
     ("C-2445#2", UNBOUND_COPIES_OF_LOGIC),
     ("C-2445#3", UNBOUND_COPIES_OF_LOGIC),
@@ -381,6 +396,26 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2445#6", PARKED),
     ("C-2446#2", PARKED),
     ("C-2447#2", PARKED),
+    ("C-2362#1", PENDING_UNIT_4),
+    ("C-2362#2", PENDING_UNIT_4),
+    ("C-2362#3", PENDING_UNIT_4),
+    ("C-2378#1", PENDING_UNIT_4),
+    ("C-2378#2", PENDING_UNIT_4),
+    ("C-2378#3", PENDING_UNIT_4),
+    ("C-2382#1", PENDING_UNIT_4),
+    ("C-2439#1", PENDING_UNIT_4),
+    ("C-2439#2", PENDING_UNIT_4),
+    ("C-2439#3", PENDING_UNIT_4),
+    ("C-2440#1", PENDING_UNIT_4),
+    ("C-2440#2", PENDING_UNIT_4),
+    ("C-2440#3", PENDING_UNIT_4),
+    ("C-2632#1", PENDING_UNIT_4),
+    ("C-2632#2", PARKED),
+    ("C-2441#1", PENDING_UNIT_4),
+    ("C-2441#2", PENDING_UNIT_4),
+    ("C-2442#1", PENDING_UNIT_4),
+    ("C-2444#1", PENDING_UNIT_4),
+    ("C-2447#1", PENDING_UNIT_4),
     // catch_up.feature
     ("C-2530", PARKED),
     ("C-1215#2", UNBOUND_HANDLER_KIND),
@@ -401,6 +436,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2433", PARKED),
     ("C-2434", PARKED),
     ("C-2435", PARKED),
+    ("C-2631", PARKED),
     // component_admission.feature
     ("C-2114", PARKED),
     // component_discovery.feature
@@ -415,6 +451,11 @@ const TAGGED: &[(&str, Tag)] = &[
     // concurrency.feature
     ("C-2390", PARKED),
     // dead_letter_queue.feature
+    ("C-2621", PENDING_UNIT_4),
+    ("C-1477#1", PENDING_UNIT_4),
+    ("C-1477#3", PENDING_UNIT_4),
+    ("C-1477#4", PENDING_UNIT_4),
+    ("C-2633#5", PARKED),
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
@@ -466,6 +507,38 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#9", PARKED),
     ("C-1600#9", PARKED),
     // handler_failure.feature
+    ("C-2251", PENDING_UNIT_4),
+    ("C-1485#1", PENDING_UNIT_4),
+    ("C-1485#2", PENDING_UNIT_4),
+    ("C-1485#3", PENDING_UNIT_4),
+    ("C-1485#4", PENDING_UNIT_4),
+    ("C-1485#5", PENDING_UNIT_4),
+    ("C-1485#6", PARKED),
+    ("C-1485#7", PARKED),
+    ("C-1485#8", PARKED),
+    ("C-2610", PENDING_UNIT_4),
+    ("C-2611#1", PENDING_UNIT_4),
+    ("C-2611#2", PARKED),
+    ("C-2635", PENDING_UNIT_3),
+    ("C-2612", PENDING_UNIT_4),
+    ("C-2256", PENDING_UNIT_4),
+    ("C-2616", PENDING_UNIT_4),
+    ("C-2617", PENDING_UNIT_5),
+    ("C-1538", PENDING_UNIT_4),
+    ("C-1166#1", PENDING_UNIT_4),
+    ("C-1166#2", PENDING_UNIT_4),
+    ("C-1166#3", PENDING_UNIT_4),
+    ("C-1166#4", PENDING_UNIT_4),
+    ("C-1166#5", PARKED),
+    ("C-2613", PENDING_UNIT_4),
+    ("C-2634#1", PENDING_UNIT_4),
+    ("C-2634#2", PENDING_UNIT_4),
+    ("C-2634#3", PENDING_UNIT_4),
+    ("C-2634#4", PARKED),
+    ("C-2634#5", PARKED),
+    ("C-2618", PENDING_UNIT_4),
+    ("C-2614", PENDING_UNIT_4),
+    ("C-1716#2", PENDING_UNIT_4),
     ("C-2500", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
@@ -489,10 +562,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1159#5", UNBOUND_HANDLER_KIND),
     ("C-1160#2", UNBOUND_HANDLER_KIND),
     ("C-1160#3", UNBOUND_HANDLER_KIND),
-    ("C-1485#3", PARKED),
-    ("C-1485#4", PARKED),
-    ("C-2256#3", UNBOUND_HANDLER_KIND),
-    ("C-2256#4", UNBOUND_HANDLER_KIND),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
     ("C-1717#7", PARKED),
@@ -535,6 +604,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
+    ("C-2626#1", PENDING_UNIT_4),
+    ("C-2506", PENDING_UNIT_4),
     // policy_refusal.feature
     ("C-2449", PARKED),
     ("C-2381", PARKED),
@@ -550,8 +621,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2421", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2422", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2437", UNBOUND_COPIES_OF_A_REACTOR),
-    ("C-2438#3", RUN_OVER_RABBITMQ),
-    ("C-2438#4", RUN_OVER_RABBITMQ),
+    ("C-1291#4", PENDING_UNIT_4),
+    ("C-2438", PENDING_UNIT_4),
     ("C-2423", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2424", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2425", UNBOUND_COPIES_OF_A_REACTOR),
@@ -563,6 +634,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2487", PARKED),
     ("C-2488", PARKED),
     ("C-1523", PENDING_HOLDS),
+    ("C-1138#1", PENDING_UNIT_4),
+    ("C-1138#6", PENDING_UNIT_4),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
@@ -578,10 +651,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2563", UNBOUND_COORDINATOR_PROGRAM),
     ("C-1541#5", RUN_OVER_RABBITMQ),
     ("C-2469", PARKED),
+    ("C-2637", PENDING_UNIT_3),
+    ("C-2636", UNBOUND_STANDING_COPY),
     // scheduler.feature
+    ("C-2615", PENDING_UNIT_4),
     ("C-2467#4", PARKED),
     ("C-2467#5", PARKED),
     // store_failure.feature
+    ("C-2602", PENDING_UNIT_4),
     ("C-1187#2", PARKED),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
@@ -603,6 +680,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // sync_modes.feature
     ("C-1522#1", UNBOUND_ONE_STREAM),
     ("C-1522#2", PARKED),
+    ("C-0677#1", PENDING_UNIT_4),
     ("C-1458#2", PARKED),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature

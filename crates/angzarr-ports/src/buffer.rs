@@ -26,7 +26,7 @@ use angzarr_proto::ids::{compute_root, UuidError};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::Sequence;
 use angzarr_proto::v1::{event_page, Cover, DeliveryOutcome, EventMeta, EventPage};
-use angzarr_proto::v1::{ReferenceBook, RejectedFact};
+use angzarr_proto::v1::{FeedFact, ReferenceBook};
 use angzarr_proto::Any;
 use prost::{Message as _, Name as _};
 
@@ -222,15 +222,15 @@ fn line(ingester: &str, key: &str) -> Result<Cover, UuidError> {
 
 /// `fact`, of `feed` (empty: of none), as a line holds it, under `meta`: when it was taken
 /// in, and its correlation. The bytes are those of a dead letter's
-/// [`RejectedFact`], which it is if its target refuses it.
+/// [`FeedFact`], which it is if its target refuses it.
 pub fn fact_page(feed: &str, fact: ReferenceBook, meta: EventMeta) -> EventPage {
-    let kept = RejectedFact {
+    let kept = FeedFact {
         feed: feed.to_string(),
         fact: Some(fact),
     };
     EventPage {
         body: Some(event_page::Body::Event(Any {
-            type_url: RejectedFact::type_url(),
+            type_url: FeedFact::type_url(),
             value: kept.encode_to_vec().into(),
         })),
         meta: Some(meta),
@@ -239,14 +239,14 @@ pub fn fact_page(feed: &str, fact: ReferenceBook, meta: EventMeta) -> EventPage 
 }
 
 /// The fact in a page that [`fact_page`] made; none in any other.
-pub fn fact_of(page: &EventPage) -> Option<RejectedFact> {
+pub fn fact_of(page: &EventPage) -> Option<FeedFact> {
     let Some(event_page::Body::Event(event)) = &page.body else {
         return None;
     };
-    if event.type_url != RejectedFact::type_url() {
+    if event.type_url != FeedFact::type_url() {
         return None;
     }
-    RejectedFact::decode(&event.value[..]).ok()
+    FeedFact::decode(&event.value[..]).ok()
 }
 
 /// The id of the fact in `page`; none, if it has none.

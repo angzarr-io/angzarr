@@ -100,8 +100,8 @@ enum Bug {
     BacklogOmitsTheUntimed,
     /// The backlog counts a dead letter's event among those that wait too.
     BacklogCountsTheDeadTwice,
-    /// The backlog's dead letter is as old as its latest failure.
-    BacklogOfTheLatestFailure,
+    /// The backlog leaves out the events that are given again.
+    BacklogOmitsGivenAgain,
     /// The backlog's oldest dead letter is the one that failed the longest ago.
     BacklogOfTheEarliestFailure,
     /// The backlog's dead letters are everybody's.
@@ -442,12 +442,15 @@ impl Leaky {
             false => 0,
         };
         let oldest_dead_letter = match self.bug {
-            Bug::BacklogOfTheLatestFailure => letters.first().map(|one| one.latest.at),
-            Bug::BacklogOfTheEarliestFailure => letters.iter().map(|one| one.first.at).min(),
-            _ => letters.first().map(|one| one.first.at),
+            Bug::BacklogOfTheEarliestFailure => letters.iter().map(|one| one.failure.at).min(),
+            _ => letters.first().map(|one| one.failure.at),
         };
+        let mut given = self.letters_given_again(of, None, None, usize::MAX).await?;
+        given.retain(|_| !self.is(Bug::BacklogOmitsGivenAgain));
+        let since = given.iter().filter_map(|one| one.again);
         Ok(Backlog {
-            entries: backlog.entries + twice,
+            entries: backlog.entries + twice + given.len() as u64,
+            oldest: backlog.oldest.into_iter().chain(since).min(),
             dead_letters: letters.len() as u64,
             oldest_dead_letter,
             ..backlog
@@ -507,11 +510,21 @@ impl DeadLetterStore for Leaky {
         self.inner.letters(handler, stream, after, limit).await
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        self.inner.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let given = self
+            .inner
+            .letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        self.inner.give_again(id, at).await
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
@@ -763,7 +776,7 @@ fn the_checks_of_what_is_read_catch_an_answer_of_something_else() {
         the_backlog_has_an_event_waiting_or_dead_and_never_both,
         leaky,
         BacklogCountsTheDeadTwice,
-        BacklogOfTheLatestFailure,
+        BacklogOmitsGivenAgain,
         BacklogOfTheEarliestFailure,
         BacklogOfEveryonesLetters
     );

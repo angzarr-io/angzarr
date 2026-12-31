@@ -474,10 +474,7 @@ pub(super) async fn letters<S: Kept>(store: &FaultyStore<S>) -> Vec<angzarr_port
 /// Have an operator put back what the policy of `kernel` left, all of it.
 pub(super) async fn put_back<S: Kept>(kernel: &Kernel, store: &FaultyStore<S>) {
     let which = wire::replay_dead_letters_request::Which::Handler(POLICY.to_string());
-    let mut back = (kernel.put_back(store, Some(which)).await).expect("put back");
-    while let Some(one) = back.next().await {
-        one.expect("told of");
-    }
+    (kernel.put_back(store, Some(which)).await).expect("put back");
 }
 
 /// Why (C-2252, second row): the event of a command that was refused and compensated is

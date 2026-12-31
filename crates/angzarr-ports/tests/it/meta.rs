@@ -247,10 +247,14 @@ enum Bug {
     #[cfg(feature = "delete")]
     /// A failure on an event that was deleted lands.
     DeletedFailureLands,
-    /// Each failure is a letter of its own.
-    FailureAgainIsAnother,
-    /// A letter's event failing again replaces what the letter said.
-    FailureAgainReplaces,
+    /// A letter whose event is given again is gone.
+    GivenAgainIsForgotten,
+    /// A letter whose event is given again rests, whatever is said.
+    GivenAgainRests,
+    /// A letter whose event is given again is listed with those that rest.
+    GivenAgainIsListed,
+    /// It says of every failure that a letter of it was kept.
+    EveryFailureIsNew,
     /// A mark that moves nothing takes its handler's letter.
     StillMarkTakesTheLetter,
     /// A mark that moves takes every handler's letter on its stream.
@@ -279,19 +283,8 @@ enum Bug {
     ListingIgnoresAfter,
     /// The listing gives more letters than asked for.
     ListingIgnoresLimit,
-    /// A letter whose failure is permanent is among those that can pass.
-    PermanentPasses,
-    /// Whether a letter's first failure could pass decides, whatever its later
-    /// ones are.
-    FirstFailurePasses,
-    /// The letters that can pass are given by when they first failed.
-    PassingByFirst,
-    /// The letters that can pass are given by id.
-    PassingById,
-    /// Of two that failed at one moment, only one is given.
-    PassingOncePerInstant,
-    /// An imported letter can pass no more.
-    ImportForgetsPasses,
+    /// An imported letter rests, whatever it did.
+    ImportForgetsGivenAgain,
     #[cfg(feature = "delete")]
     /// A delete keeps the stream's letters.
     DeleteKeepsLetters,
@@ -387,8 +380,6 @@ struct Shared {
     /// Every stream ever deleted.
     #[cfg(feature = "delete")]
     deleted_ever: Mutex<Vec<Cover>>,
-    /// What each failure landed, as a letter of its own.
-    failures: Mutex<Vec<Letter>>,
     /// Letters listed though the store underneath let them go.
     left: Mutex<Vec<Letter>>,
     /// Whose letter on which stream is not listed though it is kept; every
@@ -486,26 +477,16 @@ impl Broken {
     /// Every letter kept, as the bug bends the store's keeping of them.
     async fn listed(&self) -> Result<Vec<Letter>, StoreError> {
         let mut kept = self.inner.letters(None, None, None, usize::MAX).await?;
-        let failures = self.shared.failures.lock().unwrap();
-        match self.bug {
-            Bug::FailureAgainIsAnother => kept = failures.clone(),
-            Bug::FailureAgainReplaces => {
-                for letter in &mut kept {
-                    let last = (failures.iter().rev())
-                        .find(|f| (&f.handler, &f.stream) == (&letter.handler, &letter.stream));
-                    let last = last.expect("a letter is of a failure").clone();
-                    *letter = Letter {
-                        id: letter.id,
-                        ..last
-                    };
-                }
+        if self.is(Bug::GivenAgainIsListed) {
+            kept.extend(
+                self.letters_given_again(None, None, None, usize::MAX)
+                    .await?,
+            );
+        }
+        if self.is(Bug::IdsArePositions) {
+            for (id, letter) in (1..).zip(&mut kept) {
+                letter.id = LetterId(id);
             }
-            Bug::IdsArePositions => {
-                for (id, letter) in (1..).zip(&mut kept) {
-                    letter.id = LetterId(id);
-                }
-            }
-            _ => {}
         }
         for left in self.shared.left.lock().unwrap().iter() {
             if !kept.iter().any(|letter| letter.id == left.id) {
@@ -588,26 +569,6 @@ impl Broken {
             }
         }
         Ok(())
-    }
-
-    /// A failure landed, remembered as a letter of its own.
-    fn failure_landed(&self, bent: &Bent<'_>) {
-        let Some(failed) = bent.failure else { return };
-        let mut failures = self.shared.failures.lock().unwrap();
-        let id = LetterId(failures.len() as u64 + 1);
-        failures.push(Letter {
-            id,
-            handler: bent.owner.to_string(),
-            handler_kind: failed.handler_kind,
-            stream: failed.stream.to_cover(),
-            event: failed.event.clone(),
-            failures: failed.tries.get(),
-            first: failed.first.clone(),
-            latest: failed.latest.clone(),
-            counts: failed.counts.is_some(),
-            passes: failed.passes,
-            behind: failed.behind,
-        });
     }
 }
 
@@ -1018,7 +979,7 @@ impl EventStore for Broken {
         }
         let letters = self.listed().await?;
         self.letters_gone(&bent).await?;
-        let written = match self.inner.write(bent.write()).await {
+        let mut written = match self.inner.write(bent.write()).await {
             Ok(written) => written,
             Err(refused) if self.is(Bug::PushesRefusals) => {
                 self.local.signal.notify();
@@ -1033,7 +994,7 @@ impl EventStore for Broken {
         self.landed(&bent).await;
         self.starts_left(&bent).await?;
         self.notes_left(&bent).await?;
-        self.failure_landed(&bent);
+        written.dead_letter |= bent.failure.is_some() && self.is(Bug::EveryFailureIsNew);
         self.letters_marked(&bent, &letters);
         self.rows_after(&bent).await?;
         if self.is(Bug::PushPerHandle) || self.is(Bug::PushesRefusals) {
@@ -1609,36 +1570,25 @@ impl DeadLetterStore for Broken {
             .collect())
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        let failed = |letter: &Letter| match self.bug {
-            Bug::PassingByFirst => letter.first.at,
-            _ => letter.latest.at,
-        };
-        let past = |next: &(Timestamp, LetterId)| match (self.bug, after) {
-            (_, None) => true,
-            (Bug::PassingById, Some(after)) => next.1 > after.1,
-            (Bug::PassingOncePerInstant, Some(after)) => next.0 > after.0,
-            (_, Some(after)) => *next > after,
-        };
-        let listed = self.listed().await?;
-        let failures = self.shared.failures.lock().unwrap();
-        let passes = |letter: &&Letter| match self.bug {
-            Bug::PermanentPasses => true,
-            Bug::FirstFailurePasses => failures
-                .iter()
-                .find(|first| (&first.handler, &first.stream) == (&letter.handler, &letter.stream))
-                .is_some_and(|first| first.passes),
-            _ => letter.passes,
-        };
-        let passing = listed.iter().filter(passes);
-        let passing = passing.map(|letter| (failed(letter), letter.id));
-        Ok(match self.is(Bug::PassingById) {
-            true => passing.filter(past).min_by_key(|next| next.1),
-            false => passing.filter(past).min(),
-        })
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let given = self
+            .inner
+            .letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        match self.bug {
+            Bug::GivenAgainIsForgotten => self.inner.discard(id, true).await,
+            Bug::GivenAgainRests => Ok(true),
+            _ => self.inner.give_again(id, at).await,
+        }
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
@@ -1964,10 +1914,10 @@ impl Broken {
                     letter.id = LetterId(id);
                 }
             }
-            Bug::ImportForgetsPasses => {
+            Bug::ImportForgetsGivenAgain => {
                 for row in &mut rows {
                     if let ImportRow::DeadLetter(letter) = row {
-                        letter.passes = false;
+                        letter.again = None;
                     }
                 }
             }
@@ -2837,16 +2787,16 @@ fn an_honest_broken_store_passes_every_check() {
 fn an_honest_broken_store_passes_every_dead_letter_check() {
     passes!(broken;
         a_failed_event_is_kept_where_its_handler_stays,
-        a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest,
+        an_event_given_again_that_fails_leaves_a_new_letter,
+        a_letter_that_rests_is_left_alone_by_another_copys_failure,
         a_position_moved_takes_its_letter_and_no_other,
         a_failure_where_its_handler_no_longer_stands_is_refused,
         a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
         letters_are_listed_by_id_of_a_handler_and_of_a_stream,
         a_failure_is_handed_to_nobody,
-        a_letter_kept_counted_and_gone_change_the_change_token,
+        a_letter_kept_given_again_and_gone_change_the_change_token,
         an_import_keeps_each_letters_id_and_new_ids_are_above_them,
-        the_letters_that_can_pass_are_given_from_the_longest_failed,
-        an_imported_letter_can_pass_as_it_did,
+        an_imported_letters_event_is_given_again_still,
     );
 }
 
@@ -3681,20 +3631,28 @@ mod migrations {
 // ------------------------------------------- dead letters: each check catches
 
 /// Why: a dead letter is there exactly as long as its event is unhandled: a
-/// store that loses one, keeps one too long or tells one's tries wrongly
+/// store that loses one, keeps one too long or forgets one that is given again
 /// hides an unhandled event or invents one.
 #[test]
-fn the_dead_letter_checks_catch_a_letter_lost_kept_too_long_or_miscounted() {
+fn the_dead_letter_checks_catch_a_letter_lost_kept_too_long_or_forgotten() {
     catches!(
         a_failed_event_is_kept_where_its_handler_stays,
         broken,
         FailureDropped,
     );
     catches!(
-        a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest,
+        an_event_given_again_that_fails_leaves_a_new_letter,
         broken,
-        FailureAgainIsAnother,
-        FailureAgainReplaces,
+        GivenAgainIsForgotten,
+        GivenAgainRests,
+        GivenAgainIsListed,
+        FailureDropped,
+    );
+    catches!(
+        a_letter_that_rests_is_left_alone_by_another_copys_failure,
+        broken,
+        HeldLetterIsAnother,
+        EveryFailureIsNew,
     );
     catches!(
         a_position_moved_takes_its_letter_and_no_other,
@@ -3732,20 +3690,10 @@ fn the_dead_letter_checks_catch_a_letter_lost_kept_too_long_or_miscounted() {
         IdsArePositions,
     );
     catches!(
-        the_letters_that_can_pass_are_given_from_the_longest_failed,
+        an_imported_letters_event_is_given_again_still,
         broken,
-        PermanentPasses,
-        FirstFailurePasses,
-        PassingByFirst,
-        PassingById,
-        PassingOncePerInstant,
-        MoveLeavesTheLetter,
-    );
-    catches!(
-        an_imported_letter_can_pass_as_it_did,
-        broken,
-        ImportForgetsPasses,
-        PermanentPasses,
+        ImportForgetsGivenAgain,
+        GivenAgainIsListed,
     );
     catches!(
         an_import_keeps_each_letters_id_and_new_ids_are_above_them,
@@ -3773,8 +3721,9 @@ fn the_checks_of_letters_behind_catch_one_lost_or_holding_its_handler() {
         HeldLetterIsAnother,
     );
     catches!(
-        a_failure_behind_counts_on_its_own_letter,
+        a_failure_behind_replaces_its_own_letter_alone,
         broken,
+        GivenAgainRests,
         HeldLetterIsAnother,
         BehindIsHeld,
         FailureDropped,
@@ -3840,7 +3789,7 @@ fn the_deleted_letter_checks_catch_deleted_bytes_kept_or_brought_back() {
 #[test]
 fn the_letters_change_token_check_catches_letters_unwatched() {
     catches!(
-        a_letter_kept_counted_and_gone_change_the_change_token,
+        a_letter_kept_given_again_and_gone_change_the_change_token,
         broken,
         LettersUnwatched,
     );
@@ -4041,6 +3990,7 @@ const SUITE_HELPERS: &[&str] = &[
     "put_snapshot",
     "put_failure",
     "every_letter",
+    "given_again",
 ];
 
 /// Why: a check no broken store fails proves nothing, and nothing else

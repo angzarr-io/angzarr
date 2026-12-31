@@ -400,7 +400,7 @@ async fn every_write_is_recorded_as_it_was_made() {
         expected: 0,
         next: 4,
     }];
-    let failure = fails(other(), 4, 1, 1);
+    let failure = fails(other(), 4, 1);
     store.fail([Fault::Sound, Fault::Unavailable]);
     let write = Write {
         marks: &positions,
@@ -477,7 +477,7 @@ async fn clones_share_one_store_and_one_script() {
 async fn every_other_port_is_the_inner_stores() {
     let store: FaultyStore<MemoryStore> = FaultyStore::default();
     let pages = [page(0, 6)];
-    let failure = fails(stream(), 4, 1, 2);
+    let failure = fails(stream(), 4, 2);
     let key = PositionKey {
         handler: "balances",
         stream: stream(),

@@ -136,7 +136,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             let held = (letter.stream.clone(), event_of(letter));
             assert!(handed.iter().all(|one| *one == held), "{handed:?}");
-            assert_eq!(letter.failures as usize, tries, "{letter:?}");
             done()
         },
     ),
@@ -216,7 +215,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one dead letter holds that event, naming the projector "(\w+)" and counting two failures, an alert raised each time$"#,
+        r#"^exactly one dead letter holds that event, the second, naming the projector "(\w+)", and an alert was raised for each of the two$"#,
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
@@ -225,7 +224,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let failing = inline_named(w, c.text(0)).expect("the projector");
             let failing = failing.fails_on.lock().unwrap().clone();
             assert_eq!(failing, Some((letter.stream.clone(), event_of(letter))));
-            assert_eq!((letter.handler.as_str(), letter.failures), (c.text(0), 2));
+            assert_eq!(letter.handler, c.text(0));
             assert_eq!(w.alerts().len(), 2, "{:?}", w.alerts());
             done()
         },
@@ -267,13 +266,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one dead letter holds the (\w+) event, its reason (\w+)(?: with arg kind "(\w+)")?, counting one failure, and an alert is raised once$"#,
+        r#"^exactly one dead letter holds the (\w+) event, with reason (\w+)(?: with arg kind "(\w+)")?, and an alert is raised once$"#,
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
                 panic!("one letter: {letters:?}");
             };
-            assert_eq!((event_of(letter).as_str(), letter.failures), (c.text(0), 1));
+            assert_eq!(event_of(letter), c.text(0));
             assert!(gives(letter, c.text(1)), "{letter:?}");
             if !c.text(2).is_empty() {
                 let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
@@ -511,9 +510,6 @@ fn still_hangs(w: &mut Coordinator, name: &str) {
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
     };
-    assert_eq!(
-        (event_of(letter).as_str(), letter.failures),
-        ("OrderPlaced", 1)
-    );
+    assert_eq!(event_of(letter), "OrderPlaced");
     assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
 }

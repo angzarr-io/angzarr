@@ -291,10 +291,21 @@ impl angzarr_ports::DeadLetterStore for Broken {
         Err((self.0)())
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        _after: Option<(crate::Timestamp, crate::LetterId)>,
-    ) -> Result<Option<(crate::Timestamp, crate::LetterId)>, crate::StoreError> {
+        _handler: Option<&str>,
+        _stream: Option<crate::StreamRef<'_>>,
+        _after: Option<crate::LetterId>,
+        _limit: usize,
+    ) -> Result<Vec<crate::Letter>, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn give_again(
+        &self,
+        _id: crate::LetterId,
+        _at: crate::Timestamp,
+    ) -> Result<bool, crate::StoreError> {
         Err((self.0)())
     }
 

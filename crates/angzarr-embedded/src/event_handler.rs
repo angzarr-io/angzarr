@@ -71,7 +71,7 @@ use super::buffered::OfLines;
 use super::dead_letters;
 use super::deliveries::Deliveries;
 use super::disk_waits::{DiskWaits, Found};
-use super::error::{ended_by, fault_of_kernel, on_write, unreadable, KernelError};
+use super::error::{ended_at, fault_of_kernel, on_write, unreadable, KernelError};
 use super::handle::{Kernel, Known, Reacted};
 use super::hatch::Projector;
 use super::log;
@@ -624,21 +624,30 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     /// The step on `book`'s event as its calls know it, which reads why the event
     /// has its dead letter, if it may have one.
     async fn step(&self, book: &Book) -> Result<Step, StoreError> {
-        let ended_it = match book.may_be_again() {
-            true => {
-                let letter = match book.is_behind() {
-                    true => self.letter_behind(&book.stream, sequence_of(book)).await?,
-                    false => {
-                        let on = (self.name(), book.stream.at());
-                        dead_letters::on(&*self.store, on, |one| !one.behind).await?
-                    }
-                };
-                letter.as_ref().is_some_and(ended_by)
-            }
-            false => false,
+        let letter = match book.may_be_again() {
+            true => self.letter_given_again(book).await?,
+            false => None,
         };
+        let ended_it = letter.is_some_and(|letter| ended_at(&letter.failure));
         let calls = self.kernel.registry().catalog().open_calls();
         Ok(calls.step((self.name(), book.stream.cover()), ended_it))
+    }
+
+    /// The dead letter that `book`'s event has, if it has one: its event is given again from
+    /// now on.
+    async fn letter_given_again(&self, book: &Book) -> Result<Option<Letter>, StoreError> {
+        let letter = match book.is_behind() {
+            true => self.letter_behind(&book.stream, sequence_of(book)).await?,
+            false => {
+                let on = (self.name(), book.stream.at());
+                dead_letters::on(&*self.store, on, |one| !one.behind).await?
+            }
+        };
+        if let Some(rests) = letter.as_ref().filter(|letter| letter.again.is_none()) {
+            let now = self.kernel.time().now();
+            self.store.give_again(rests.id, now).await?;
+        }
+        Ok(letter)
     }
 
     /// The step on `page`, once, and where it is a suspect ([`Step::is_suspect`]) or
@@ -894,11 +903,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             position,
             handler_kind: self.receives.kind(),
             event: stored,
-            tries: tried.tries,
-            first: &tried.first,
-            latest: &tried.latest,
+            failure: &tried.failure,
             counts: counts.then(|| self.kernel.settings().suspended_after()),
-            passes: tried.passes,
             behind: false,
         };
         let write = Write {
@@ -913,7 +919,9 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 }
                 let memory = self.kernel.memory();
                 memory.alerts().forget(self.name(), attempts.stream);
-                attempts.tell(&tried.error, Outcome::DeadLettered { behind: false });
+                if written.dead_letter {
+                    attempts.tell(&tried.error, Outcome::DeadLettered { behind: false });
+                }
                 if written.suspended {
                     self.kernel.measured_by().suspended(self.name(), true);
                 }
@@ -930,8 +938,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
 
     /// The event `stored`, `book`'s, for which `tried` says that its messages met streams
     /// that are over: its dead letter, and in the same write the position past it. Or,
-    /// where it was left behind before, how it failed now, counted on that dead letter,
-    /// which holds nothing and counts to no suspension.
+    /// where it was left behind before, a new one in the place of that. It holds nothing and
+    /// counts to no suspension.
     // @spec BUS-STUCK-008
     async fn left(
         &self,
@@ -950,11 +958,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             position: attempts.sequence,
             handler_kind: self.receives.kind(),
             event: stored,
-            tries: tried.tries,
-            first: &tried.first,
-            latest: &tried.latest,
+            failure: &tried.failure,
             counts: None,
-            passes: false,
             behind: true,
         };
         let write = Write {
@@ -964,8 +969,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             ..Write::by(self.name())
         };
         match on_heap(|| self.store.write(write)).await {
-            Ok(_) => {
-                attempts.tell(&tried.error, Outcome::DeadLettered { behind: true });
+            Ok(written) => {
+                if written.dead_letter {
+                    attempts.tell(&tried.error, Outcome::DeadLettered { behind: true });
+                }
                 match book.is_behind() {
                     true => Handled::Stopped(coded(&tried.error)),
                     false => gone_past(book, stored, Answered::NotHandled),
@@ -1235,8 +1242,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
                 return Ok(None);
             }
             let on = (self.name(), stream.at());
-            let held = dead_letters::on(&*self.store, on, |one| !one.behind).await?;
-            match held {
+            let rests = |one: &Letter| !one.behind && one.again.is_none();
+            match dead_letters::on(&*self.store, on, rests).await? {
                 Some(_) => Ok(None),
                 None => self.positions.position(stream).await.map(Some),
             }

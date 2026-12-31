@@ -8,12 +8,12 @@ use std::hash::Hash;
 
 use angzarr_proto::ids::{external_fact_id, reaction_id, Placed};
 use angzarr_proto::v1::{
-    command_cause, command_page, component_descriptor, dead_letter_failure, event_meta, event_page,
-    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
-    ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
-    ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeadLetterFailure, DeliveryOutcome,
+    angzarr_dead_letter::What, command_cause, command_page, component_descriptor, event_meta,
+    event_page, fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter,
+    ClientCause, ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions,
+    CommandPage, ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome,
     Diagnostic, DiagnosticList, EventBook, EventDescriptor, EventMeta, EventPage, EventRef,
-    FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent,
+    FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, FeedFact, Handling, MetaEvent,
     PolicyDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
     StateDescriptor, StreamDeleted, StreamEnded, Uuid,
 };
@@ -484,44 +484,43 @@ fn a_component_descriptor_names_its_kind_by_arm() {
     }
 }
 
-/// A letter holds the event itself, with its stream, and how often and why the
-/// handler failed on it, first and last, so whoever reads it needs no log. A
-/// failure's why is a reason or a transport's own, exactly one.
+/// A dead letter holds what failed whole, an event with its stream or a feed's fact, and when
+/// and why, so whoever reads it needs no log.
 #[test]
-fn a_dead_letter_holds_its_event_its_handler_and_its_first_and_latest_failure() {
-    let reason = Diagnostic::with_text_args(
-        "ANGZARR_REASON_HANDLER_UNAVAILABLE",
-        [("aggregate".to_string(), "draws".to_string())],
-    );
-    let failure = |why| DeadLetterFailure {
-        at: Some(prost_types::Timestamp::default()),
-        why: Some(why),
+fn a_dead_letter_holds_what_failed_its_handler_and_why() {
+    let reasons = DiagnosticList {
+        items: vec![Diagnostic::with_text_args(
+            "ANGZARR_REASON_HANDLER_UNAVAILABLE",
+            [("aggregate".to_string(), "draws".to_string())],
+        )],
     };
-    let first = failure(dead_letter_failure::Why::Reasons(DiagnosticList {
-        items: vec![reason],
-    }));
-    let latest = failure(dead_letter_failure::Why::Transport(any("/t.v1.Lost", &[])));
-    // DeadLetterFailure: at 1, reason 2, transport 3.
-    assert_eq!(tags(&first), [ld(1), ld(2)]);
-    assert_eq!(tags(&latest), [ld(1), ld(3)]);
-    let letter = AngzarrDeadLetter {
+    let of = |what| AngzarrDeadLetter {
         handler: "list-to-draw".into(),
-        rejected_events: Some(angzarr_proto::v1::EventBook::default()),
-        first: Some(first),
-        latest: Some(latest),
+        what: Some(what),
+        at: Some(prost_types::Timestamp::default()),
+        reasons: Some(reasons.clone()),
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(round_trip(&letter), letter);
-    // handler 2, rejected_events 4, first 6, latest 7.
-    assert_eq!(tags(&letter), [ld(2), ld(4), ld(6), ld(7)]);
-    let counted = AngzarrDeadLetter {
+    let fact = FeedFact {
+        feed: "payments".into(),
+        fact: Some(ReferenceBook::default()),
+    };
+    // FeedFact: feed 1, fact 2.
+    assert_eq!(tags(&fact), [ld(1), ld(2)]);
+    // handler 2, event 3 or fact 4, at 5, reasons 6.
+    for (what, tag) in [
+        (What::Event(EventBook::default()), 3),
+        (What::Fact(Box::new(fact)), 4),
+    ] {
+        let letter = of(what);
+        assert_eq!(round_trip(&letter), letter);
+        assert_eq!(tags(&letter), [ld(2), ld(tag), ld(5), ld(6)]);
+    }
+    let numbered = AngzarrDeadLetter {
         id: 9,
-        handler_kind: ComponentKind::Projector as i32,
-        failures: 3,
         ..AngzarrDeadLetter::default()
     };
-    // id 1, handler_kind 3, failures 5: varints.
-    assert_eq!(counted.encode_to_vec(), [1 << 3, 9, 3 << 3, 3, 5 << 3, 3]);
+    assert_eq!(numbered.encode_to_vec(), [1 << 3, 9]);
 }
 
 /// Main is unset, not a magic name: an unset edition is absent from the wire

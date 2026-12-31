@@ -84,8 +84,8 @@ enum Bug {
     SuspendsLate,
     /// Each failure at or past the limit says it suspended.
     SaysAgain,
-    /// It is suspended since the first try's failure, not the latest's.
-    SinceTheFirst,
+    /// It is suspended since the epoch, not since its failure.
+    SinceTheEpoch,
     /// A failure said not to count does.
     CountsEveryFailure,
     /// Every handler's letters count for each.
@@ -247,8 +247,8 @@ impl Kept {
             return Ok(self.is(Bug::SaysAgain));
         }
         let since = match self.bug {
-            Bug::SinceTheFirst => failure.first.at,
-            _ => failure.latest.at,
+            Bug::SinceTheEpoch => Timestamp::UNIX_EPOCH,
+            _ => failure.failure.at,
         };
         held.push(Suspended { suspension, since });
         Ok(true)
@@ -324,11 +324,21 @@ impl DeadLetterStore for Kept {
         self.events.letters(handler, stream, after, limit).await
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        self.events.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let given = self
+            .events
+            .letters_given_again(handler, stream, after, limit);
+        given.await
+    }
+
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        self.events.give_again(id, at).await
     }
 
     async fn discard(&self, id: LetterId, forgets: bool) -> Result<bool, StoreError> {
@@ -386,7 +396,7 @@ impl EventStore for Kept {
         if !counts && self.is(Bug::LatestDecides) {
             self.clear_counts(write.owner).await?;
         }
-        let suspended = self.suspended_by(write.owner, &failure).await?;
+        let suspended = written.dead_letter && self.suspended_by(write.owner, &failure).await?;
         Ok(Written {
             suspended,
             ..written
@@ -740,7 +750,7 @@ fn the_limit_check_catches_a_suspension_early_late_or_said_again() {
         SuspendsEarly,
         SuspendsLate,
         SaysAgain,
-        SinceTheFirst,
+        SinceTheEpoch,
         CountsEveryFailure,
         CountsOthers,
     );
@@ -750,7 +760,7 @@ fn the_limit_check_catches_a_suspension_early_late_or_said_again() {
 fn the_counting_checks_catch_failures_counted_and_not_the_streams_stopped() {
     catches_runtime!(a_stream_that_fails_again_counts_once, kept, CountsFailures);
     catches_runtime!(
-        a_letter_counts_until_its_event_is_handled,
+        a_letter_counts_while_it_rests,
         kept,
         CountsEveryFailure,
         CountsFailures,

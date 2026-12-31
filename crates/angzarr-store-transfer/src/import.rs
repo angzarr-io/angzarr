@@ -11,7 +11,7 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::{
     Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, SeenFact,
-    StoredInstant, StreamRef, Suspended, Suspension, Timestamp, Why,
+    StoredInstant, StreamRef, Suspended, Suspension, Timestamp,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, MessageDescriptor};
@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 use crate::error::ImportError;
 use crate::export::{differing, TIMESTAMP};
 use crate::raw::{json_bytes, read as read_message, Unread};
-use crate::record::{Count, DeadLetterRecord, FailureRecord, Record, SuspensionRecord, WhyRecord};
+use crate::record::{Count, DeadLetterRecord, Record, SuspensionRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
 /// A file read and checked, landing nothing: what it says of its source,
@@ -381,12 +381,15 @@ impl<'p> Decoder<'p> {
             handler_kind: kind,
             stream: self.stream(&d.cover, line)?,
             event: self.message(&self.page, &d.event, line)?,
-            failures: d.failures,
-            first: self.failure(&d.first, line)?,
-            latest: self.failure(&d.latest, line)?,
+            failure: LetterFailure {
+                at: self.instant(&d.at, line)?,
+                reasons: self.message(&self.reasons, &d.reasons, line)?,
+            },
             counts: d.counts,
-            passes: d.passes,
             behind: d.behind,
+            again: (d.again.as_ref())
+                .map(|again| self.instant(again, line))
+                .transpose()?,
         })
     }
 
@@ -394,16 +397,6 @@ impl<'p> Decoder<'p> {
     fn instant(&self, text: &serde_json::Value, line: u64) -> Result<Timestamp, ImportError> {
         let at: prost_types::Timestamp = self.message(&self.timestamp, text, line)?;
         Ok(at.nearest())
-    }
-
-    fn failure(&self, f: &FailureRecord, line: u64) -> Result<LetterFailure, ImportError> {
-        Ok(LetterFailure {
-            at: self.instant(&f.at, line)?,
-            why: match &f.why {
-                WhyRecord::Reasons(why) => Why::Reasons(self.message(&self.reasons, why, line)?),
-                WhyRecord::Transport(why) => Why::Transport(self.any(why, line)?),
-            },
-        })
     }
 
     /// A suspension of a whole aggregate, or of the whole handler where that is

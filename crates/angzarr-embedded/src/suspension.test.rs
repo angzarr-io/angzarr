@@ -465,7 +465,6 @@ async fn one_target_that_fails_for_good_is_enough_beside_one_that_is_away() {
         shop.quiet().await;
         let letters = shop.letters();
         assert_eq!(letters.len(), 1, "{cents:?}");
-        assert_eq!(letters[0].failures, 2, "{cents:?}: each was sent");
         assert_eq!(shop.is_suspended(POLICY).await, counts, "{cents:?}");
     }
 }
@@ -552,34 +551,6 @@ async fn a_failure_that_may_pass_does_not_count() {
     shop.quiet().await;
     assert_eq!(shop.letters().len(), 3, "its letter is kept");
     goes_on(&shop, &summary).await;
-}
-
-/// Why (C-1717, BUS-STUCK-006): an outage that a stopped stream's next try
-/// meets mends nothing of what stopped it: a stream counts until its failed
-/// event is handled. Taken out by the outage, the streams it touches would keep
-/// a broken handler going.
-#[tokio::test(start_paused = true)]
-async fn a_stopped_stream_counts_on_though_its_next_try_meets_an_outage() {
-    let summary = Summary::broken();
-    let shop = one_before_the_limit(&summary).await;
-    let takes = Summary::taking(|_, _| Err(away()))
-        .0
-        .lock()
-        .unwrap()
-        .takes
-        .clone();
-    let broken = std::mem::replace(&mut summary.0.lock().unwrap().takes, takes);
-    shop.world.deposit(1, 1).await;
-    shop.quiet().await;
-    let letters = shop.letters();
-    let first = letters.iter().find(|one| one.stream == cover("account", 1));
-    assert_eq!(first.unwrap().failures, 2, "tried again, and away");
-    assert!(!shop.is_suspended(PROJECTOR).await, "2 of 3");
-    summary.0.lock().unwrap().takes = broken;
-    shop.world.open(3).await;
-    shop.quiet().await;
-    assert!(shop.is_suspended(PROJECTOR).await, "3 of 3");
-    assert_eq!(shop.alerts.suspended(), [PROJECTOR]);
 }
 
 /// Why (C-1717, ruling 431b): a deleted stream stops nothing any more.
@@ -904,7 +875,6 @@ async fn two_copies_at_the_last_stream_suspend_the_handler_once() {
     assert_eq!(shop.alerts.suspended(), [PROJECTOR], "of the two copies");
     let letters = shop.letters();
     assert_eq!(letters.len(), 3);
-    assert_eq!(letters[2].failures, 2, "each copy's try");
 }
 
 // --------------------------------------------------------------- a resume
@@ -932,8 +902,7 @@ async fn after_a_resume_a_stream_goes_on_where_it_stopped_with_its_next_event() 
 }
 
 /// Why (C-1718, ruling 429): the operator was wrong and the handler is still
-/// broken. Its first failure after the resume alerts and counts on the letter
-/// it has; suspending it at once, for streams that stopped it before, would let
+/// broken. Its first failure after the resume alerts and counts; suspending it at once, for streams that stopped it before, would let
 /// no handler ever be tried on one stream.
 #[tokio::test(start_paused = true)]
 async fn a_handler_still_broken_after_its_resume_is_suspended_by_new_stops_alone() {
@@ -945,8 +914,8 @@ async fn a_handler_still_broken_after_its_resume_is_suspended_by_new_stops_alone
     shop.world.deposit(1, 1).await;
     shop.quiet().await;
     assert_eq!(summary.handed(), of_account(1, [0]), "that one alone");
-    let counted: Vec<_> = shop.letters().iter().map(|one| one.failures).collect();
-    assert_eq!(counted, [2, 1, 1]);
+    let counted: Vec<_> = shop.letters().iter().map(|one| one.counts).collect();
+    assert_eq!(counted, [false, false, true], "the new one");
     assert_eq!(shop.alerts.letters(), alerted + 1, "an alert");
     assert!(!shop.is_suspended(PROJECTOR).await, "1 of 3 since");
 

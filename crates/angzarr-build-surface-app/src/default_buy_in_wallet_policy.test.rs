@@ -503,7 +503,7 @@ fn a_retryable_bug_fails_the_step_at_the_cap() {
     let given_up = angzarr_bus::Outcome::DeadLettered { behind: false };
     let tried = angzarr_bus::Outcome::Tried;
     assert_eq!(outcomes, [tried, tried, tried, given_up], "given up once");
-    assert_eq!(letters[0].failures, 3, "{letters:?}");
+    assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert!(
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
@@ -527,6 +527,5 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     assert_eq!(policy.tries(), 1, "reacted once");
     assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].failures, 1);
     assert!(!held(&store));
 }

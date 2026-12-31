@@ -13,9 +13,10 @@ use angzarr_ports::buffer::{fact_of, Buffer};
 use angzarr_ports::{DeadLetterStore, PositionKey, Store, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventPage};
 
+use super::dead_letters::{self, Kept};
 use super::handle::Kernel;
+use super::log;
 use super::payload::type_name;
-use super::{dead_letters, log};
 
 /// How many lines, dead letters or facts of one line are read at once.
 const PAGE: usize = 100;
@@ -55,19 +56,8 @@ struct Waiting<'a, S> {
 
 impl<S: Store + DeadLetterStore + Buffer> Waiting<'_, S> {
     async fn count(&mut self) -> Result<(), StoreError> {
-        let mut after = None;
-        loop {
-            let letters = self.store.letters(Some(self.ingester), None, after, PAGE);
-            let Ok(letters) = letters.await else {
-                break;
-            };
-            after = letters.last().map(|last| last.id);
-            // One that its ingester went on past waits for nothing.
-            let held = letters.iter().filter(|letter| !letter.behind);
-            held.for_each(|letter| self.add(&letter.event));
-            if letters.len() < PAGE {
-                break;
-            }
+        for kept in [Kept::Resting, Kept::GivenAgain] {
+            self.count_kept(kept).await;
         }
         let mut last: Option<Cover> = None;
         loop {
@@ -81,6 +71,20 @@ impl<S: Store + DeadLetterStore + Buffer> Waiting<'_, S> {
             last = open.into_iter().next_back().map(|(line, _)| line);
             if is_last {
                 return Ok(());
+            }
+        }
+    }
+
+    /// The dead letters that are `kept` so.
+    async fn count_kept(&mut self, kept: Kept) {
+        let mut after = None;
+        while let Ok(letters) = (kept.page(self.store, (Some(self.ingester), None), after)).await {
+            // One that its ingester went on past waits for nothing.
+            let held = letters.iter().filter(|letter| !letter.behind);
+            held.for_each(|letter| self.add(&letter.event));
+            after = letters.last().map(|last| last.id);
+            if after.is_none() {
+                return;
             }
         }
     }

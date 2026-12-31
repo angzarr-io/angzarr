@@ -588,7 +588,7 @@ async fn a_stopped_stream_holds_up_no_other_of_the_feed() {
     banks.quiet().await;
     tokio::time::sleep(Duration::from_millis(1)).await;
     live.quiet().await;
-    assert_eq!(here.letter(), (0, "BROKEN".to_string(), 1));
+    assert_eq!(here.letter(), (0, "BROKEN".to_string()));
     for n in 4..=6 {
         there.records("bank", n, n as u64).await;
     }
@@ -660,8 +660,8 @@ async fn an_event_that_its_process_cannot_give_is_the_handlers_failure_at_it() {
     let caught = crate::testing::to_end(caught).await.expect("answered");
     let caught: Vec<_> = caught.iter().map(|one| one.outcome()).collect();
     assert_eq!(caught, [CatchUpOutcome::Failed, CatchUpOutcome::CaughtUp]);
-    let (sequence, code, failures) = here.letter();
-    assert_eq!((sequence, failures), (0, 1));
+    let (sequence, code) = here.letter();
+    assert_eq!(sequence, 0);
     assert_eq!(code, "angzarr-embedded-unreadable");
     assert_eq!(
         here.asked(POLICY),
@@ -883,7 +883,7 @@ async fn a_dead_letter_written_as_the_stream_is_deleted_elsewhere_goes_too() {
     tokio::time::sleep(Duration::from_millis(1)).await;
     live.quiet().await;
     assert_eq!(kept.load(Ordering::SeqCst), 1, "one was written");
-    let (sequence, ..) = here.letter();
+    let (sequence, _) = here.letter();
     assert_eq!(sequence, 1, "of the delete, and none of the event");
     assert_eq!(stands_at(&here, 3), 1);
 }

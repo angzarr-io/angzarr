@@ -22,6 +22,7 @@ use angzarr_proto_transport_distributed::v1::{DeleteStreamResponse, StreamCatchU
 
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
+use crate::dead_letters::{every, Kept};
 use crate::event_handlers::{Hears, Runs};
 use crate::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook};
 use crate::{
@@ -159,6 +160,15 @@ impl Attended {
             |kept| kept,
             async |handlers| {
                 let mut commits = store.follow();
+                // An unreadable store has nothing given: its next start does.
+                let marked = every(store, Kept::GivenAgain, (None, None)).await;
+                for letter in marked.unwrap_or_default() {
+                    let runs = handlers.running.running.iter();
+                    for (name, runs) in runs.filter(|(name, _)| *name == letter.handler) {
+                        let past = (&letter.stream, letter.sequence + 1);
+                        handlers.given((name, &**runs), past, None).await;
+                    }
+                }
                 handlers.settled(&mut commits).await;
             },
         )
@@ -561,6 +571,7 @@ impl Handlers {
     /// that was put back runs in turns of its own. One with a stream that is held is
     /// never done, and is not waited for.
     async fn quiet(&self) {
+        self.running.started().await;
         for (name, runs) in &self.running.running {
             let held = self.holds.once(|holds| holds.owes(name));
             either(runs.quiet(), held).await;

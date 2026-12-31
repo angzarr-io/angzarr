@@ -8,7 +8,7 @@ use angzarr_embedded::markup::Sends;
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::diagnostic_arg::Value;
 use angzarr_embedded::v1::{AngzarrReason, Uuid};
-use angzarr_embedded::{Letter, Registry, Why};
+use angzarr_embedded::{Letter, Registry};
 
 use crate::adapters;
 use crate::domain::surface::alarms::v1::{RecordAlarm, RecordAlarmOutputs as _};
@@ -109,10 +109,7 @@ fn named(letters: &[Letter]) -> (String, Vec<(String, String)>) {
     let [letter] = letters else {
         panic!("one dead letter: {letters:?}");
     };
-    let Why::Reasons(reasons) = &letter.latest.why else {
-        panic!("an answer: {letter:?}");
-    };
-    let reason = &reasons.items[0];
+    let reason = &letter.failure.reasons.items[0];
     let args = reason.typed_args.iter().map(|arg| match &arg.value {
         Some(Value::Text(text)) => (arg.name.clone(), text.clone()),
         other => panic!("a text: {other:?}"),
@@ -175,7 +172,6 @@ fn a_field_that_a_policy_forgets_is_the_events_dead_letter() {
     for one in wanted {
         assert!(args.contains(&one), "{one:?}: {args:?}");
     }
-    assert_eq!(letters[0].failures, 1, "no wait mends it");
     let wallet = crate::fixtures::pages(&store, &WalletRoot::of(root()).stream());
     assert_eq!(wallet.unwrap().len(), 2, "opened, and nothing held");
 }

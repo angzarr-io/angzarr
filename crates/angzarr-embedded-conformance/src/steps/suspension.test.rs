@@ -13,7 +13,6 @@ use angzarr_embedded::v1::Cover;
 use angzarr_embedded::Letter;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
-use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, ResumeSuspensionRequest};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -210,7 +209,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^it is handed the OrderPlaced event of "([\w-]+)" first, and (projects it and then (\w+), and that dead letter has left the DLQ|fails, with an alert, that dead letter counting one failure more, and is not suspended)$"#,
+        r#"^it is handed the OrderPlaced event of "([\w-]+)" first, and (projects it and then (\w+), and that dead letter has left the DLQ|fails, with an alert, a new dead letter holding the event, and is not suspended)$"#,
         |w, c| {
             let order = w.cover("order", c.text(0));
             let name = w.projecting[0].name.clone();
@@ -223,7 +222,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 return done();
             }
             assert_eq!(handed(w, &name, &order), [placed]);
-            assert_eq!(letters[0].failures, 2);
+            assert_eq!(letters.len(), 1, "a new one: {letters:?}");
             let alerts = w.alerts();
             assert_eq!(alerts.len(), 128 + 1, "each failure's");
             assert!(!is_suspended(w, &name));
@@ -449,18 +448,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the operator is told (that the event was handled|that it is gone|that it has none|that it goes on|that it is not suspended)$",
+        r"^the operator is told (that it is put back|that it is gone|that it has none|that it goes on|that it is not suspended)$",
         |w, c| {
             match c.text(0) {
-                "that the event was handled" => {
-                    assert!(matches!(told(w)[..], [Outcome::Handled(_)]));
+                "that it is put back" => {
+                    assert_eq!(w.dlq.told().put_back, [w.dlq.id(8)]);
                 }
                 "that it is gone" => {
                     assert_eq!(w.dlq.thrown_out, Some(Ok(())));
                     let id = w.dlq.id(8);
                     assert!(w.letters().iter().all(|one| id_of(one) != id));
                 }
-                "that it has none" => assert_eq!(told(w), []),
+                "that it has none" => assert_eq!(*w.dlq.told(), Default::default()),
                 "that it goes on" => assert_eq!(w.resumed, Some(Ok(()))),
                 _ => {
                     let refused = w.resumed.clone().expect("asked").expect_err("refused");
@@ -487,7 +486,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     "OrderSummary",
                     "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
                 ),
-                "puts back dead letter 8" => ("put_back", &*id, "handled: 1"),
+                "puts back dead letter 8" => ("put_back", &*id, "put_back: 1"),
                 "throws out dead letter 8" => ("throw_out", &*id, "gone: 1"),
                 _ => ("put_back", "every one of OrderTotals", "none"),
             };
@@ -500,13 +499,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 /// What the log says dead letter 8 was asked for as: by its id in the store.
 fn letter_id(w: &Coordinator) -> String {
     format!("dead letter {}", w.dlq.id(8))
-}
-
-/// How each dead letter put back ended.
-fn told(w: &Coordinator) -> Vec<Outcome> {
-    let told = w.dlq.told().iter();
-    told.map(|one| one.outcome.clone().expect("an outcome"))
-        .collect()
 }
 
 // ------------------------------------------------------- a handler that breaks

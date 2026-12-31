@@ -9,7 +9,9 @@ use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, MetaEvent, Str
 
 #[cfg(feature = "delete")]
 use super::deleting;
-use super::{at, export_of, fails, key, main_stream, mark, page, page_rows, Exported, Fails};
+use super::{
+    at, every_letter, export_of, fails, key, main_stream, mark, page, page_rows, Exported, Fails,
+};
 use crate::error::StoreError;
 use crate::outbox::{Backlog, Hearer, Waiting, WAITING_PAGE};
 use crate::runtime_store::{RuntimeStore as _, Suspended, Suspension};
@@ -327,7 +329,7 @@ where
     recorded(&store, s, (0, 6), &[A, B, C]).await.unwrap();
     passes(&store, "a", s, (0, 6)).await.unwrap();
     passes(&store, "b", s, (0, 5)).await.unwrap();
-    failed(&store, "b", &fails(s, 5, 1, 1)).await;
+    failed(&store, "b", &fails(s, 5, 1)).await;
     passes(&store, "c", s, (0, 5)).await.unwrap();
     assert_eq!(open(&store, "a").await, []);
     assert_eq!(open(&store, "b").await, []);
@@ -353,7 +355,7 @@ where
             store.runtime_store().suspend(&suspended).await.unwrap();
         }
         assert_eq!(open(&store, "a").await, to(s, 1), "a suspension takes none");
-        failed(&store, "a", &fails(s, 0, 1, 1)).await;
+        failed(&store, "a", &fails(s, 0, 1)).await;
         store.runtime_store().suspend(&suspended).await.unwrap();
         let first = format!("suspended first: {before}");
         assert_eq!(open(&store, "a").await, [], "{first}");
@@ -376,7 +378,7 @@ where
     recorded(&store, s, (0, 8), &[A]).await.unwrap();
     assert_eq!(left(&store, s, "a").await, [0, 1, 2, 3, 4, 5, 6, 7]);
     passes(&store, "a", s, (0, 5)).await.unwrap();
-    failed(&store, "a", &fails(s, 5, 1, 1)).await;
+    failed(&store, "a", &fails(s, 5, 1)).await;
     assert_eq!(left(&store, s, "a").await, [6, 7]);
     assert_eq!(open(&store, "a").await, to(s, 8));
 }
@@ -390,10 +392,10 @@ where
     let s = main_stream(ACCOUNT, 1);
     recorded(&store, s, (0, 8), &[A]).await.unwrap();
     passes(&store, "a", s, (0, 5)).await.unwrap();
-    failed(&store, "a", &fails(s, 5, 1, 1)).await;
+    failed(&store, "a", &fails(s, 5, 1)).await;
     passes(&store, "a", s, (5, 6)).await.unwrap();
     assert_eq!(left(&store, s, "a").await, [6, 7], "5 is handled");
-    failed(&store, "a", &fails(s, 6, 1, 1)).await;
+    failed(&store, "a", &fails(s, 6, 1)).await;
     assert_eq!(left(&store, s, "a").await, [7]);
 }
 
@@ -459,7 +461,7 @@ where
     recorded(&store, other, (0, 3), &[A, B]).await.unwrap();
     recorded(&store, s, (0, 6), &[A, B]).await.unwrap();
     passes(&store, "a", s, (0, 5)).await.unwrap();
-    failed(&store, "a", &fails(s, 5, 1, 1)).await;
+    failed(&store, "a", &fails(s, 5, 1)).await;
     let moved = passes(&store, "b", s, (0, 6)).await.unwrap();
     assert_eq!(moved.waiting, [], "no event was saved");
     let written = recorded(&store, s, (6, 1), &[A, B]).await.unwrap();
@@ -592,9 +594,9 @@ pub async fn an_event_without_a_time_counts_and_has_no_age<S: Store>(store: S) {
 }
 
 /// Why (C-2484, C-2250): what waits goes on by itself, and a dead letter needs a person.
-/// Counted in both, one failure would look like two troubles; in neither, like none. A
-/// dead letter is as old as its first failure: one that is put back every hour would
-/// otherwise look new for ever.
+/// Counted in both, one failure would look like two troubles; in neither, like none. An
+/// event that is given again waits, since it was given: it is no dead letter until it
+/// fails for good again.
 pub async fn the_backlog_has_an_event_waiting_or_dead_and_never_both<S>(store: S)
 where
     S: Store + DeadLetterStore,
@@ -606,26 +608,45 @@ where
         entries,
         oldest,
         dead_letters,
-        oldest_dead_letter: Some(first.first.at),
+        oldest_dead_letter: Some(first.failure.at),
         hearer: "a".to_string(),
     };
-    let (first, second) = (fails(one, 0, 1, 5), fails(two, 0, 1, 2));
+    let (first, second) = (fails(one, 0, 5), fails(two, 0, 2));
     failed(&store, "a", &first).await;
-    assert_eq!(backlog(&store, "a").await, dead(3, Some(at(0)), 1, &first));
+    is_owed(&store, &dead(3, Some(at(0)), 1, &first)).await;
     assert_eq!(backlog(&store, "b").await, owes("b", 3, 0));
     failed(&store, "a", &second).await;
     let both = dead(2, Some(at(1)), 2, &first);
-    assert_eq!(backlog(&store, "a").await, both);
-    failed(&store, "a", &fails(one, 0, 1, 8)).await;
-    assert_eq!(backlog(&store, "a").await, both, "it failed again");
+    is_owed(&store, &both).await;
+    let ids = every_letter(&store).await;
+    assert_eq!(store.give_again(ids[0].id, at(9)).await, Ok(true));
+    let one_given = dead(3, Some(at(1)), 1, &second);
+    is_owed(&store, &one_given).await;
+    assert_eq!(store.give_again(ids[1].id, at(8)).await, Ok(true));
+    let both_given = Backlog {
+        dead_letters: 0,
+        oldest_dead_letter: None,
+        ..dead(4, Some(at(1)), 0, &second)
+    };
+    is_owed(&store, &both_given).await;
+    let again = fails(one, 0, 8);
+    failed(&store, "a", &again).await;
+    failed(&store, "a", &second).await;
+    let both = dead(2, Some(at(1)), 2, &again);
+    is_owed(&store, &both).await;
     passes(&store, "a", one, (0, 3)).await.unwrap();
-    assert_eq!(backlog(&store, "a").await, dead(0, None, 1, &second));
+    is_owed(&store, &dead(0, None, 1, &second)).await;
     passes(&store, "a", two, (0, 1)).await.unwrap();
     let nothing = Backlog {
         hearer: "a".to_string(),
         ..Backlog::default()
     };
-    assert_eq!(backlog(&store, "a").await, nothing);
+    is_owed(&store, &nothing).await;
+}
+
+/// What handler "a" has yet to handle is `expected`.
+async fn is_owed(store: &impl Store, expected: &Backlog) {
+    assert_eq!(backlog(store, "a").await, *expected);
 }
 
 // ----------------------------------------------------------------- a store moved

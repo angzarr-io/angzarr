@@ -140,17 +140,21 @@ mod rows_list_streams_delete {
     angzarr_ports::store_contract!(rows_list_streams_delete, #[tokio::test], Files);
 }
 
-/// Why: a fraction is a number to SQLite, and read as a whole one it would be a count
-/// of failures that nobody had.
+/// Why: a fraction is a number to SQLite, and read as a whole one it would say of a dead
+/// letter what nobody wrote.
 #[tokio::test]
-async fn a_fraction_for_a_dead_letters_count_is_damage() {
+async fn a_fraction_in_a_dead_letter_is_damage() {
     use angzarr_ports::contract::{fails, main_stream, put_failure};
     use angzarr_ports::DeadLetterStore as _;
     let (path, store) = Files.store().await;
-    let failure = fails(main_stream("tasks", 1), 0, 1, 1);
+    let failure = fails(main_stream("tasks", 1), 0, 1);
     put_failure(&store, "wallet", &failure).await.unwrap();
-    changed(&path, "UPDATE dead_letters SET failures = 2.5".to_string()).await;
-    let read = store.letters(None, None, None, 9).await;
+    changed(
+        &path,
+        "UPDATE dead_letters SET passing_at = 2.5".to_string(),
+    )
+    .await;
+    let read = store.letters_given_again(None, None, None, 9).await;
     assert!(
         matches!(read, Err(StoreError::DeadLetterUnreadable { .. })),
         "{read:?}"

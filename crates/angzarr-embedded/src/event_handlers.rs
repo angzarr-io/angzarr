@@ -17,10 +17,10 @@
 //! **At a start** each handler is handed what was saved for it and it has not had: what a
 //! crash, a stop or a suspension left ([`Hub`]). Over a store that other copies use
 //! ([`Store::is_shared`]) what waits is looked for every ten seconds too, for a copy that is
-//! gone for good starts no more. Nothing is compared, and nothing else is caught up or tried again: a handler that is new hears of a stream when something is
-//! recorded on it, or when a person asks ([`Kernel::catch_up`]), and what is a dead
-//! letter waits likewise. The one exception is a host's to make: angzarr-embedded-host's
-//! `put_back_after` puts dead letters back by their age.
+//! gone for good starts no more. So is the event of a dead letter that was given again
+//! ([`super::given_again`]). Nothing is compared, and nothing else is caught up or tried again:
+//! a handler that is new hears of a stream when something is recorded on it, or when a person
+//! asks ([`Kernel::catch_up`]), and what is a dead letter waits likewise.
 //!
 //! **At a stop** nothing more is taken of a broker, and what it brought that no step has
 //! begun goes back, for another copy of the handler. What is pending otherwise is handed
@@ -54,6 +54,7 @@ use futures_util::FutureExt as _;
 use super::buffered::Buffered;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::feeds::Keeping;
+use super::given_again::Giving;
 use super::handle::Kernel;
 use super::log;
 use super::misconfigured::Misconfigured;
@@ -68,7 +69,7 @@ use super::trace_steps;
 pub(crate) type Asked = Option<Answering>;
 
 /// What a hub is to answer.
-type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
+pub(crate) type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
@@ -370,6 +371,8 @@ pub struct EventHandlers {
     disconnect: StopHandle,
     /// Once every one of those has ended.
     disconnected: Shared<BoxFuture<'static, ()>>,
+    /// Once what was given again before the start is handed out.
+    started: Shared<BoxFuture<'static, ()>>,
     /// What they have yet to do, for a collection of measures.
     measured: Option<Measured>,
     time: Arc<dyn Time>,
@@ -480,6 +483,13 @@ impl EventHandlers {
             let tells = first(Box::pin(tells), Box::pin(stop.fired()));
             beside.push(spawned(on.spawn, Box::pin(tells)));
         }
+        let (gives, started) = futures_channel::oneshot::channel();
+        if !running.is_empty() {
+            let giving = Giving::new(kernel, store, (on.retry, &starting.time));
+            let giving = first(Box::pin(giving.runs(gives)), Box::pin(stop.fired()));
+            beside.push(spawned(on.spawn, Box::pin(giving)));
+        }
+        let started: BoxFuture<'static, ()> = Box::pin(started.map(drop));
         let disconnected = join_all(beside).map(drop);
         let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
         let disconnected = disconnected.shared();
@@ -503,16 +513,23 @@ impl EventHandlers {
             running,
             disconnect,
             disconnected,
+            started: started.shared(),
             time,
             store: store.name().to_string(),
             told: AtomicBool::new(false),
         }
     }
 
+    /// Wait until each was handed what waited at the start.
+    pub(crate) async fn started(&self) {
+        self.started.clone().await;
+    }
+
     /// Wait until no handler owes anything, nor the publisher: every event is handled, and every
     /// event that led to. One that is held is waited for, for as long as it
     /// fails; one whose event was given up is not.
     pub async fn quiet(&self) {
+        self.started().await;
         let mut before = Vec::new();
         loop {
             let mut turns = Vec::with_capacity(self.running.len());
@@ -559,6 +576,12 @@ impl EventHandlers {
         if let Some(measured) = &self.measured {
             measured.ended().await;
         }
+    }
+}
+
+impl Drop for EventHandlers {
+    fn drop(&mut self) {
+        self.disconnect.fire();
     }
 }
 

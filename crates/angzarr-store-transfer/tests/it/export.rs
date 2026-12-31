@@ -14,7 +14,7 @@ use angzarr_ports::contract::{fails, put_failure, put_snapshot};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, ExportRow, Mark, Migration, Migrations, StoreError,
-    StreamRef, Timestamp, Uuid, Watch, Why, WireTime, Write,
+    StreamRef, Timestamp, Uuid, Watch, WireTime, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use coded_diagnostic::{Arg, Diagnostic as _};
@@ -77,10 +77,8 @@ async fn store() -> MemoryStore {
         expected: 0,
         next: 2,
     }];
-    let mut failure = fails(stream(), 2, 3, 6).counting(2).passing();
+    let mut failure = fails(stream(), 2, 6).counting(2);
     failure.event = page(2);
-    failure.first = failure.latest.clone();
-    failure.latest.why = Why::Transport(origin("cut off"));
     store
         .write(Write {
             marks: &positions,
@@ -129,8 +127,8 @@ fn kind(record: &Value) -> &str {
     object.keys().next().unwrap()
 }
 
-/// The seventh record is the letter [`store`] keeps: its event expanded, its
-/// failures counted, the first and the latest of them each with its why.
+/// The seventh record is the letter [`store`] keeps: its event expanded, and when it
+/// failed and why.
 fn the_letter_is_written_whole(records: &[Value]) {
     let mut event = records[2]["page"]["page"].clone();
     event["event"]["externalId"] = "event-2".into();
@@ -148,24 +146,12 @@ fn the_letter_is_written_whole(records: &[Value]) {
             "handler": "projector",
             "handlerKind": ComponentKind::Projector.as_str_name(),
             "event": null,
-            "failures": 3,
-            "first": {
-                "at": "1970-01-01T00:00:07Z",
-                "why": {"reasons": {"items": [{
-                    "code": "shop-refused",
-                    "typedArgs": [{"name": "n", "text": "7"}],
-                }]}},
-            },
-            "latest": {
-                "at": "1970-01-01T00:00:07Z",
-                "why": {"transport": {
-                    "@type": "/io.angzarr.v1.FactOrigin",
-                    "externalId": "cut off",
-                    "description": "test",
-                }},
-            },
+            "at": "1970-01-01T00:00:06Z",
+            "reasons": {"items": [{
+                "code": "shop-refused",
+                "typedArgs": [{"name": "n", "text": "6"}],
+            }]},
             "counts": true,
-            "passes": true,
             "behind": false,
         })
     );
@@ -193,8 +179,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 15,
-        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass and whether it is behind, and who has yet to have which event"
+        SCHEMA_VERSION, 16,
+        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether it is behind and since when it is given again, and who has yet to have which event"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -561,7 +547,7 @@ async fn every_line_reads_back_as_its_record() {
 #[tokio::test]
 async fn a_refused_dead_letter_is_named_by_its_handler() {
     let store = MemoryStore::new();
-    let mut failure = fails(stream(), 0, 1, 1);
+    let mut failure = fails(stream(), 0, 1);
     let gone = Any {
         type_url: "/nowhere.v1.Gone".to_string(),
         value: Default::default(),

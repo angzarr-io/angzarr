@@ -3,20 +3,21 @@
 //! HANDLER-FAILURE-001; dead_letter_queue.feature): what it says, that it holds
 //! nothing up, and what an operator can do with it.
 
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::log;
-use angzarr_embedded::v1::dead_letter_failure;
 use angzarr_embedded::v1::Diagnostic;
-use angzarr_embedded::{Letter, Why};
+use angzarr_embedded::Letter;
 
+use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::dead_letter_queue::{id_of, letter, numbered, puts_back};
+use crate::tests::dead_letter_queue::{id_of, numbered, puts_back};
 use crate::tests::deletes::deletes;
 use crate::tests::ended_streams::ends;
 use crate::tests::failed_messages::{from_orders, goes_on, waits};
 use crate::tests::handler_deletes::was_handed;
 use crate::tests::policies::{arm_of, last_policy, of_its_rows_kind, quoted, reaction, reacts};
-use crate::tests::policy::{bare, locked, Reaction, Root};
+use crate::tests::policy::{bare, internal, locked, Reaction, Root};
 use crate::tests::policy_facts::reached;
 use crate::tests::world::{root, Coordinator};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
@@ -28,10 +29,9 @@ const RESERVE: &str = "ReserveStock";
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-1487
     given(
-        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order", set to three tries, and the "inventory" stream "([\w-]+)", which was (ended|deleted)$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order", and the "inventory" stream "([\w-]+)", which was (ended|deleted)$"#,
         |w, c| {
             Box::pin(async move {
-                w.retry.max_retries = 2;
                 w.policy(c.text(0), "order", "inventory");
                 of_its_rows_kind(w);
                 is_over(w, c.text(1), c.text(2)).await;
@@ -71,7 +71,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let told = w.logged.of(sent);
             assert_eq!(told.len(), 1, "sent once: {told:?}");
             let letter = the_letter(w, c.text(1), c.text(2));
-            assert_eq!(letter.failures, 1);
             let over = (c.text(3), c.text(4), c.text(5));
             names_each(&letter, &[over]);
             assert_eq!(w.alerts(), [c.text(3)]);
@@ -130,10 +129,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2504, C-2505
     given(
-        r#"^(?:dead letter (\d+)|a dead letter) of the policy "(\w+)" holds the (\w+) event of order "([\w-]+)", for which it had sent a (\w+) command to "inventory" "([\w-]+)", which was ended$"#,
+        r#"^(?:dead letter (\d+)|a dead letter) of the policy "(\w+)" holds the (\w+) event of order "([\w-]+)", for which it had sent a (\w+) command to (?:"inventory" "([\w-]+)", which|a stream that) was ended$"#,
         |w, c| {
             Box::pin(async move {
-                let message = (c.text(4), c.text(5));
+                let stock = Some(c.text(5)).filter(|stock| !stock.is_empty());
+                let message = (c.text(4), stock.unwrap_or("inv-7"));
                 leaves_a_letter(w, c.text(1), (c.text(3), c.text(2)), message).await;
                 let order = w.cover("order", c.text(3));
                 if !c.text(0).is_empty() {
@@ -171,31 +171,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the operator is told that it failed again, with reason (\w+), and dead letter (\d+) says that it failed twice, and an alert is raised$",
+        r"^dead letter (\d+) is gone, and a new dead letter holds the event, with reason (\w+), and an alert is raised$",
         |w, c| {
-            use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
-            let [one] = w.dlq.told() else {
-                panic!("one: {:?}", w.dlq.told());
+            let [letter] = &w.letters()[..] else {
+                panic!("one: {:?}", w.letters());
             };
-            let Some(Outcome::FailedAgain(failure)) = &one.outcome else {
-                panic!("failed again: {one:?}");
-            };
-            let Some(dead_letter_failure::Why::Reasons(why)) = &failure.why else {
-                panic!("reasons: {failure:?}");
-            };
-            assert_eq!(why.items[0].code, c.text(0));
-            assert_eq!(letter(w, c.arg(1)).failures, 2);
-            assert_eq!(w.alerts(), [c.text(0), c.text(0)], "one for each");
+            assert_ne!(id_of(letter), w.dlq.id(c.arg(0)));
+            assert_eq!(letter.failure.reasons.items[0].code, c.text(1));
+            assert_eq!(w.alerts(), [c.text(1), c.text(1)], "one for each");
             done()
         },
     ),
     then(
-        r#"^the operator is told that it was handled, and "inventory" "([\w-]+)" records the reservation, and dead letter \d+ has left the DLQ$"#,
+        r#"^dead letter \d+ is gone, and "inventory" "([\w-]+)" records the reservation, and no dead letter holds the event$"#,
         |w, c| {
-            use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
-            let told = w.dlq.told();
-            let handled = |one: &Outcome| matches!(one, Outcome::Handled(_));
-            assert!(told.len() == 1 && told[0].outcome.as_ref().is_some_and(handled));
             let stock = w.cover("inventory", c.text(0));
             assert_eq!(w.pages(&stock).len(), 1);
             assert_eq!(w.letters(), []);
@@ -229,6 +218,66 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(w.letters(), w.dlq.before);
             assert_eq!(w.alerts().len(), 1, "the one it had: {:?}", w.alerts());
             done()
+        },
+    ),
+    // C-2626
+    given(
+        r#"^a corrected release of "(\w+)" answers (\w+) with a command for "inventory" "([\w-]+)", which <what happens>$"#,
+        |w, c| {
+            let sent = reaction(c.text(1), "inventory", RESERVE, Root::Named(c.arg(2)));
+            locked(&w.policy(c.text(0), "order", "inventory")).reactions = vec![sent];
+            let why = internal("LEDGER_CLOSED");
+            let why = match &*w.row["what happens"] {
+                "fails INTERNAL" => why,
+                "answers UNAVAILABLE" => CodedError {
+                    code: status("UNAVAILABLE"),
+                    ..why
+                },
+                other => panic!("nothing so: {other}"),
+            };
+            let fails = (root(c.text(2)), why);
+            w.business("inventory").turns_away(Some(fails));
+            done()
+        },
+    ),
+    when(
+        r#"^the operator puts back dead letter (\d+), and order "([\w-]+)" records (\w+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let which = Which::Id(w.dlq.id(c.arg(0)));
+                puts_back(w, Some(which)).await;
+                let order = w.cover("order", c.text(1));
+                w.record(&order, c.text(2), None).await;
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" handles (\w+), and OrderPlaced <what becomes of it>$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.order();
+                let last = w.pages(&order).pop().expect("its events");
+                assert_eq!(page_event(&last).map(bare).as_deref(), Some(c.text(1)));
+                let past = last.plain_sequence() + 1;
+                assert_eq!(w.position(c.text(0), &order), past);
+                let put_back = w.dlq.before[0].id;
+                w.business("inventory").turns_away(None);
+                match &*w.row["what becomes of it"].clone() {
+                    "waits by itself, until \"inv-8\" records the reservation" => {
+                        assert_eq!(w.letters(), []);
+                        w.restarted().await;
+                        let stock = w.cover("inventory", "inv-8");
+                        assert_eq!(w.pages(&stock).len(), 1);
+                    }
+                    "is on a new dead letter, which only an operator puts back" => {
+                        let new = the_letter(w, c.text(0), PLACED);
+                        assert!(new.behind && new.id != put_back, "{new:?}");
+                        w.restarted().await;
+                        assert_eq!(w.letters(), [new], "by an operator alone");
+                    }
+                    other => panic!("nothing so: {other}"),
+                }
+            })
         },
     ),
     // C-2506
@@ -397,10 +446,7 @@ fn letters_of(w: &Coordinator, handler: &str) -> Vec<Letter> {
 /// aggregate and the root that it names.
 #[track_caller]
 pub(crate) fn names_each(letter: &Letter, over: &[(&str, &str, &str)]) {
-    let Why::Reasons(reasons) = &letter.latest.why else {
-        panic!("reasons: {letter:?}");
-    };
-    let reasons = &reasons.items;
+    let reasons = &letter.failure.reasons.items;
     assert_eq!(reasons.len(), over.len(), "{reasons:?}");
     for (code, aggregate, name) in over {
         let stream = root(name).to_string();

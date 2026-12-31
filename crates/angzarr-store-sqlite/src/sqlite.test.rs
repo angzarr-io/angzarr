@@ -1169,34 +1169,23 @@ async fn the_next_stream_is_found_by_the_key_of_the_last() {
 async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() {
     let database = database();
     drop(open(&database).await.unwrap());
-    let listed = crate::statements::letters(Some("order-ledger"), None, None, 9);
+    let listed = crate::statements::letters(Some(false), (Some("order-ledger"), None), (None, 9));
     let plan = plan_of(&database, &listed).await;
     let index = "SEARCH dead_letters USING INDEX dead_letters_by_handler (handler=?)";
     assert_eq!(plan, [index], "no sort beside it");
 }
 
-/// Why (BUS-STUCK-005): the dead letter to put back next is looked for beside
-/// each open store, whose dead letters after a long outage are many, each with
-/// its event whole: the first is found by the index alone, and so is each after
-/// it, with no letter read.
+/// Why (C-2633): the copies of a program look at a shared store every few seconds for the
+/// events that are given again. That reads none of the dead letters that rest, whose number
+/// is large after a long failure, each with its event whole.
 #[tokio::test]
-async fn the_next_letter_that_can_pass_is_found_by_its_index_alone() {
+async fn the_events_given_again_are_found_without_reading_a_letter_that_rests() {
     let database = database();
     drop(open(&database).await.unwrap());
-    let after = (
-        angzarr_ports::Timestamp::UNIX_EPOCH,
-        angzarr_ports::LetterId(3),
-    );
-    for after in [None, Some(after)] {
-        let next = crate::statements::next_passing(after);
-        let plan = plan_of(&database, &next).await;
-        let index = "SEARCH dead_letters USING COVERING INDEX dead_letters_that_can_pass";
-        assert_eq!(
-            plan,
-            [format!("{index} (passing_at>?)")],
-            "no sort beside it"
-        );
-    }
+    let given = crate::statements::letters(Some(true), (None, None), (None, 9));
+    let plan = plan_of(&database, &given).await;
+    let found = plan[0].contains("USING INDEX dead_letters_that_can_pass");
+    assert!(found, "{plan:?}");
 }
 
 /// Why: whether a handler is suspended is read at its every turn, and
@@ -2874,38 +2863,39 @@ async fn a_read_to_the_end_of_an_empty_stream_knows_no_last_event() {
 
 // ------------------------------------------------- dead letters, durable
 
-/// Why (Q5, C-1155): an operator finds an unhandled event, and how often it
-/// was tried, after the process that failed on it is gone.
+/// Why (Q5, C-1155, C-2633): an operator finds an unhandled event after the process that
+/// failed on it is gone, and a start finds one that was given again and not tried yet.
 #[tokio::test]
-async fn a_dead_letter_is_kept_and_counted_on_across_a_reopen() {
-    use angzarr_ports::contract::{every_letter, fails, put_failure};
+async fn a_dead_letter_is_kept_across_a_reopen_and_so_is_that_it_is_given_again() {
+    use angzarr_ports::contract::{every_letter, fails, given_again, put_failure};
+    use angzarr_ports::DeadLetterStore;
     let path = database();
-    let failure = fails(stream(1), 0, 3, 1);
-    for tries in [3, 6] {
-        let store = open(&path).await.unwrap();
-        put_failure(&store, "wallet", &failure).await.unwrap();
-        store.close().await.unwrap();
-        let store = open(&path).await.unwrap();
-        let mut letter = failure.letter("wallet", 1);
-        letter.failures = tries;
-        assert_eq!(every_letter(&store).await, [letter]);
-        store.close().await.unwrap();
-    }
+    let failure = fails(stream(1), 0, 1);
+    let store = open(&path).await.unwrap();
+    put_failure(&store, "wallet", &failure).await.unwrap();
+    store.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+    let letter = failure.letter("wallet", 1);
+    assert_eq!(every_letter(&store).await, std::slice::from_ref(&letter));
+    let again = angzarr_ports::contract::at(7);
+    assert_eq!(store.give_again(letter.id, again).await, Ok(true));
+    store.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+    assert_eq!(given_again(&store).await, [1]);
 }
 
-/// Why (C-1159, C-1477): a letter with no count, or a count with no letter,
-/// is an event reported wrongly for good. A write that dies between its
-/// statements and its commit leaves neither its letter nor its tries, and
-/// leaves the letter of a position it was moving.
+/// Why (C-1159, C-2633): a write that dies between its statements and its commit leaves no
+/// letter of its failure, and leaves the one whose event it tried again, or that event
+/// would be nobody's. It leaves the letter of a position that it was moving.
 #[tokio::test]
-async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
+async fn a_failure_dropped_inside_its_write_leaves_the_letters_as_they_were() {
     use crate::sqlite::stall::{Point, Then};
-    use angzarr_ports::contract::{every_letter, fails, put, put_failure};
+    use angzarr_ports::contract::{at, every_letter, fails, given_again, put, put_failure};
+    use angzarr_ports::DeadLetterStore;
     let (store, stall) = open_in_memory().await.unwrap().stalled();
     let s = stream(1);
-    let failure = fails(s, 0, 3, 1);
-    let mut kept = vec![];
-    for _ in 0..2 {
+    let failure = fails(s, 0, 1);
+    for given in [vec![], vec![1]] {
         let held = stall.arm(Point::Write, Then::Continue);
         let mut write = Box::pin(put_failure(&store, "wallet", &failure));
         tokio::select! {
@@ -2913,11 +2903,14 @@ async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
             () = held.reached.notified() => {}
         }
         drop(write);
-        assert_eq!(every_letter(&store).await, kept);
+        assert_eq!(every_letter(&store).await, []);
+        assert_eq!(given_again(&store).await, given);
         put_failure(&store, "wallet", &failure).await.unwrap();
-        kept = every_letter(&store).await;
+        let id = every_letter(&store).await[0].id;
+        assert_eq!(store.give_again(id, at(7)).await, Ok(true));
     }
-    assert_eq!(kept[0].failures, 6, "the two that landed");
+    put_failure(&store, "wallet", &failure).await.unwrap();
+    let kept = every_letter(&store).await;
     let held = stall.arm(Point::Write, Then::Continue);
     let key = PositionKey {
         handler: "wallet",

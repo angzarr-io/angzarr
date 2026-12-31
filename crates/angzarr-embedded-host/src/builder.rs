@@ -11,14 +11,13 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::trace::Traces;
 use angzarr_embedded::{
-    Backoff, DeadLetterStore, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
-    SnapshotPolicy, Spawn, StateCache, TimeLimit, Timestamp, WriteWatches,
+    Backoff, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn,
+    StateCache, TimeLimit, Timestamp, WriteWatches,
 };
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition};
 use coded_diagnostic::Report;
 
 use crate::app::App;
-use crate::by_age::PutBackAfter;
 use crate::door::Door;
 use crate::error::HostError;
 use crate::host::Host;
@@ -69,9 +68,6 @@ pub struct AppBuilder<R: Stores> {
     /// How many streams each handler that was given a number works on at once
     /// ([`AppBuilder::component_streams_at_once`]).
     pub(crate) streams_at_once: BTreeMap<String, u16>,
-    /// The age that dead letters are put back at
-    /// ([`AppBuilder::put_back_after`]).
-    pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
     /// How many calls each aggregate has room for
     /// ([`AppBuilder::calls_at_once`]).
     pub(crate) room: NonZeroUsize,
@@ -322,35 +318,6 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Puts each dead letter back by itself once its latest failure is `age` old
-    /// (BUS-STUCK-005), as an operator does ([`App::put_back`]), again and again
-    /// until its event is handled, which has the stream go on with what waits behind
-    /// it; that of a permanent failure never. Off until
-    /// given; an age of zero is refused at start
-    /// ([`HostError::Register`]).
-    ///
-    /// It takes one task for each open store, on the host's spawner, which sleeps
-    /// on the host's time until the first is due. A dead letter that came due while
-    /// the application was down is put back as its store opens, and those due
-    /// together one after the other: after a long outage they are many. One kept
-    /// by a build that did not say yet whether its failure can pass counts as
-    /// permanent. Setting the computer's clock loses none: it may have one put back
-    /// early, or, set back, at most one age late.
-    ///
-    /// One after the other means that one whose handler, or the target of its
-    /// handler's command, hangs holds up every other dead letter of that store, other
-    /// handlers' too: for as long as the handler's limit is
-    /// ([`AppBuilder::logic_within`], [`AppBuilder::component_within`]), again at each
-    /// age, and as many times over as there are such dead letters. Without a limit
-    /// it holds them up for good.
-    pub fn put_back_after(mut self, age: impl Into<TimeLimit>) -> AppBuilder<R>
-    where
-        R::Store: DeadLetterStore,
-    {
-        self.put_back_after = Some(PutBackAfter::new(age.into().into()));
-        self
-    }
-
     /// Whether the application's business code (an aggregate's decide, a
     /// policy) may block its thread: true until told otherwise. While it
     /// may, each poll of a call on a multi-threaded runtime hands the
@@ -433,8 +400,7 @@ impl<R: Stores> AppBuilder<R> {
     /// A time limit of zero, a limit for a component that is not there
     /// ([`AppBuilder::component_within`]), a start time for what is no policy or
     /// reactor ([`AppBuilder::component_handles_from`]), a number of streams at once for
-    /// what handles no events ([`AppBuilder::component_streams_at_once`]), an age of zero
-    /// ([`AppBuilder::put_back_after`]), and a handler that cannot be fed (one with no aggregate to handle, or of
+    /// what handles no events ([`AppBuilder::component_streams_at_once`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
     /// fails the start with why, a handler's a [`Misconfigured`]
     /// ([`HostError::Register`]): no application runs with half its
@@ -498,7 +464,6 @@ impl<R: Stores> AppBuilder<R> {
                 may_block: self.may_block,
             },
             stores: self.stores,
-            put_back_after: self.put_back_after,
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
             door: Door::new(self.room),
@@ -629,9 +594,6 @@ impl<R: Stores> App<R> {
     fn admitted(&self, wrong: Option<Misconfigured>) -> Result<(), Report> {
         if let Some(refused) = wrong {
             return Err(Report::of(&refused));
-        }
-        if let Some(after) = &self.put_back_after {
-            after.admitted().map_err(|refused| Report::of(&refused))?;
         }
         EventHandlers::admitted(&self.opening.settings).map_err(|refused| Report::of(&refused))
     }

@@ -377,7 +377,7 @@ fn a_delete_or_an_end_that_no_author_answered_is_its_dead_letter() {
         let store = over(DefaultShipmentBooker::default(), how);
         let letters = letters(&store);
         assert_eq!(letters.len(), 1, "{how:?}: {letters:?}");
-        is_unwritten(&format!("{:?}", letters[0].latest), name);
+        is_unwritten(&format!("{:?}", letters[0].failure), name);
     }
 }
 

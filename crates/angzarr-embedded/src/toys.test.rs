@@ -2069,8 +2069,10 @@ pub fn wire(code: &str, args: &[(&str, &str)]) -> crate::v1::Diagnostic {
 }
 
 /// A letter's why: the reason `code` with `args` (decision 14.101).
-pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::Why {
-    wire(code, args).into()
+pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::v1::DiagnosticList {
+    crate::v1::DiagnosticList {
+        items: vec![wire(code, args)],
+    }
 }
 
 /// Account deposits → the ledger, but a deposit of 13 cents cannot happen:
@@ -2256,36 +2258,32 @@ pub fn why_failed(result: &crate::v1::HandlerResult) -> std::collections::BTreeM
     args
 }
 
-/// The one reason that `letter`'s event last failed for.
+/// The one reason that `letter`'s event failed for.
 #[track_caller]
 pub fn last_reason(letter: &crate::Letter) -> &crate::v1::Diagnostic {
-    let crate::Why::Reasons(reasons) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
-    let [reason] = &reasons.items[..] else {
-        panic!("one reason: {reasons:?}");
+    let [reason] = &letter.failure.reasons.items[..] else {
+        panic!("one reason: {letter:?}");
     };
     reason
 }
 
-/// The key of the one reason that `letter`'s event last failed for.
+/// The key of the one reason that `letter`'s event failed for.
 #[track_caller]
 pub fn last_code(letter: &crate::Letter) -> &str {
     &last_reason(letter).code
 }
 
-/// `letter` is `handler`'s of the event `sequence` of `stream`, for `why`, the
-/// last time it failed.
+/// `letter` is `handler`'s of the event `sequence` of `stream`, for `why`.
 #[track_caller]
 pub fn assert_letter(
     letter: &crate::Letter,
     (handler, stream, sequence): (&str, &Cover, u64),
-    why: &crate::Why,
+    why: &crate::v1::DiagnosticList,
 ) {
     assert_eq!(letter.handler, handler, "{letter:?}");
     assert_eq!(&letter.stream, stream, "{letter:?}");
     assert_eq!(letter.event.plain_sequence(), sequence, "{letter:?}");
-    assert_eq!(&letter.latest.why, why, "{letter:?}");
+    assert_eq!(&letter.failure.reasons, why, "{letter:?}");
 }
 
 /// What every kernel test over a store uses: the store, the helpers that

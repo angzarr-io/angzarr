@@ -8,7 +8,6 @@ AppBuilder.suspend_after	Missing: a handler is suspended at 128 streams that fai
 AppBuilder.ingested_ids_within	Missing: an ingester's ids are known for 30 days; in one program its host sets it.
 AppBuilder.ingested_ids_for_ever	As AppBuilder.ingested_ids_within.
 AppBuilder.snapshot_policy	Missing: a snapshot is kept every 100 events; in one program angzarr.yaml sets it.
-AppBuilder.put_back_after	Missing: an operator puts each dead letter back himself.
 AppBuilder.state_cache	Missing: each command reads its stream's snapshot, and the events after it, from Postgres.
 AppBuilder.calls_at_once	Missing: 256 calls at once for the aggregate, whatever its process can take.
 AppBuilder.max_hops	Missing: a chain of messages ends after 100, the core's own limit.

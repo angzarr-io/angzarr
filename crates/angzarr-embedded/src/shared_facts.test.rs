@@ -208,7 +208,7 @@ async fn any_other_wrong_message_is_still_the_handlers_error() {
         let live = world.started().await;
         world.records("order", 1, 10).await;
         live.quiet().await;
-        let (at, last, _) = world.letter();
+        let (at, last) = world.letter();
         assert_eq!((at, &*last), (0, reason.as_str_name()), "{what}");
         assert_eq!(world.stands_at(1), 0, "{what}");
     }

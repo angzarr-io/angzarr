@@ -153,7 +153,7 @@ fn a_projector_that_answers_a_message_to_publish_has_failed() {
         (&*letter.handler, &letter.stream),
         ("summary", &cover("account", 1))
     );
-    let said = format!("{:?}", letter.latest);
+    let said = format!("{:?}", letter.failure);
     assert!(said.contains("ANGZARR_REASON_UNDECLARED_OUTPUT"), "{said}");
     assert!(said.contains("Deposited"), "{said}");
 }
@@ -165,7 +165,7 @@ fn registry_without() -> Registry {
 }
 
 /// C-1158 (ruling 422): a projector's bug on one stream keeps it at the event
-/// it failed on, one letter counting both times it was looked at, and the
+/// it failed on, with one letter however often it is looked at, and the
 /// stream's later events wait behind it while its other streams flow. Guards
 /// a projector that moves past a failure, and a second letter of one event.
 #[test]
@@ -181,7 +181,6 @@ fn a_projectors_failure_keeps_its_stream_alone() {
             &[("cause", "toy-view-down")],
         ),
     );
-    assert_eq!(letter.failures, 2, "looked at with each of its events");
     assert_eq!(letter.handler_kind, crate::v1::ComponentKind::Projector);
     assert_eq!(position(&store, "summary", &account), 0);
     assert!(projector.seen_on(&account).is_empty());
@@ -203,8 +202,7 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
         .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
-    let letter = one_letter(&store);
-    assert_eq!((letter.event.plain_sequence(), letter.failures), (0, 3));
+    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
 
     projector.mended();
@@ -285,7 +283,6 @@ fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
         assert!(handled.is_ok(), "{handled:?}");
         assert_eq!(calls.load(Ordering::Relaxed), times);
         let letter = one_letter(&store);
-        assert_eq!(letter.failures, times);
         let why = [("cause", "toy-view-away")];
         assert_letter(
             &letter,

@@ -1040,10 +1040,7 @@ fn a_policys_unparseable_input_and_its_own_bug_stop_alike() {
         let failed = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(failed.status, Some(error.code), "as answered: {failed:?}");
         let letter = crate::toys::one_letter(&store);
-        assert_eq!(
-            (crate::toys::last_code(&letter), letter.failures),
-            (error.key.as_str(), 1)
-        );
+        assert_eq!(crate::toys::last_code(&letter), error.key);
         let trigger = 1;
         let held = crate::toys::position(&store, "account-ledger", &cover("account", 1));
         assert_eq!(held, trigger, "{}: still at it", error.key);
@@ -1162,7 +1159,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_fails_the_event() {
 
 /// A refusal fact its source fails on with a retryable bug is retried to
 /// the cap, then the event is dead-lettered for the source's failure as last
-/// answered; tried again and failed again, it is the same letter (C-1158).
+/// answered; tried again and failed again, it is a new letter, and the only one (C-1158).
 #[test]
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     let (registry, store) = refused_into(CodedError {
@@ -1186,7 +1183,6 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     let failed = failed.last().expect("the source still cannot take it");
     assert_eq!(code_of(failed), "TOY_ACCOUNT_BUSY", "as last answered");
     let letter = crate::toys::one_letter(&store);
-    assert_eq!(letter.failures, 4);
     let handled = || crate::toys::position(&store, "account-ledger", &cover("account", 1));
     assert_eq!(handled(), 0, "the refusal is not answered");
 
@@ -1198,7 +1194,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     told.ready().expect("tried again");
     assert_eq!(handled(), 0, "nor is it still");
     let again = crate::toys::one_letter(&store);
-    assert_eq!((again.id, again.failures), (letter.id, 7));
+    assert_ne!(again.id, letter.id);
 }
 
 // ---------------------------------------------------------------- the account's own handlers

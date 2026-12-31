@@ -148,7 +148,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             assert_eq!(event_of(letter), "OrderPlaced");
             assert_eq!(letter.stream, w.cover("order", "order-1"));
-            assert_eq!(letter.failures, 3);
             let reason = match w.row["fault"].starts_with("crashes") {
                 true => "ANGZARR_REASON_HANDLER_PANICKED",
                 false => "LEDGER_OFFLINE",

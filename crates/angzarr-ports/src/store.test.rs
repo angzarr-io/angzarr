@@ -2,28 +2,27 @@ use angzarr_proto::v1::Sequence;
 
 use super::*;
 use crate::time::WireTime;
-use angzarr_proto::v1::ReferenceBook;
+use angzarr_proto::v1::{Diagnostic, FeedFact, ReferenceBook};
 
-fn failed(seconds: i64, why: Why) -> LetterFailure {
+fn failed(reasons: &[&str]) -> LetterFailure {
+    let reason = |code: &&str| Diagnostic {
+        code: code.to_string(),
+        typed_args: Vec::new(),
+    };
     LetterFailure {
-        at: Timestamp::constant(seconds, 0),
-        why,
+        at: Timestamp::constant(1, 0),
+        reasons: DiagnosticList {
+            items: reasons.iter().map(reason).collect(),
+        },
     }
 }
 
 /// WHY: an operator reads a dead letter over the wire: what a handler failed
-/// on, where, how often, and why first and last. A field left behind here is
+/// on, where, when and why. A field left behind here is
 /// one nobody is told.
 #[test]
 fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
-    let reason = Diagnostic {
-        code: "OUT_OF_STOCK".to_string(),
-        typed_args: Vec::new(),
-    };
-    let transport = Any {
-        type_url: "/x.Why".to_string(),
-        value: Default::default(),
-    };
+    let failure = failed(&["OUT_OF_STOCK", "SHOP_CLOSED"]);
     let stream = Cover {
         aggregate: "order".to_string(),
         root: Some([1; 16].into()),
@@ -39,36 +38,20 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
         handler_kind: ComponentKind::Reactor,
         stream: stream.clone(),
         event: event.clone(),
-        failures: 5,
+        failure: failure.clone(),
         counts: false,
-        passes: false,
+        again: None,
         behind: false,
-        first: failed(1, reason.clone().into()),
-        latest: failed(2, Why::Transport(transport.clone())),
-    };
-    let told = |seconds, why| {
-        Some(DeadLetterFailure {
-            at: Some(WireTime::of(Timestamp::constant(seconds, 0))),
-            why: Some(why),
-        })
     };
     let wire = AngzarrDeadLetter {
         id: 3,
         handler: "mailer".to_string(),
-        handler_kind: ComponentKind::Reactor.into(),
-        rejected_events: Some(EventBook {
+        what: Some(What::Event(EventBook {
             cover: Some(stream),
             pages: vec![event],
-        }),
-        failures: 5,
-        first: told(
-            1,
-            dead_letter_failure::Why::Reasons(DiagnosticList {
-                items: vec![reason],
-            }),
-        ),
-        latest: told(2, dead_letter_failure::Why::Transport(transport)),
-        rejected_fact: None,
+        })),
+        at: Some(WireTime::of(failure.at)),
+        reasons: Some(failure.reasons),
     };
     assert_eq!(AngzarrDeadLetter::from(letter), wire);
 }
@@ -88,25 +71,21 @@ fn an_ingesters_dead_letter_has_its_fact_and_names_no_stream() {
         ..ReferenceBook::default()
     };
     let line = crate::buffer::feed_line("ledger-feed", "orders").expect("a line");
-    let why = Diagnostic::default();
     let letter = Letter {
         id: LetterId(4),
         handler: "ledger-feed".to_string(),
         handler_kind: ComponentKind::Ingester,
         stream: line,
         event: crate::buffer::fact_page("orders", fact.clone(), EventMeta::default()),
-        failures: 1,
+        failure: failed(&["CLOSED"]),
         counts: false,
-        passes: false,
+        again: None,
         behind: false,
-        first: failed(1, why.clone().into()),
-        latest: failed(1, why.into()),
+    };
+    let kept = FeedFact {
+        feed: "orders".to_string(),
+        fact: Some(fact),
     };
     let shown = AngzarrDeadLetter::from(letter);
-    let rejected = shown.rejected_fact.expect("its fact");
-    assert_eq!(
-        (rejected.feed.as_str(), rejected.fact),
-        ("orders", Some(fact))
-    );
-    assert_eq!(shown.rejected_events, None);
+    assert_eq!(shown.what, Some(What::Fact(Box::new(kept))));
 }

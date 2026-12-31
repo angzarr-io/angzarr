@@ -16,11 +16,11 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 15, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 16, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure, "counts": b, "passes": b, "behind": b}}`, a `Failure` being `{"at": Timestamp, "why": {"reasons": DiagnosticList} or {"transport": Any}}` | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "at": Timestamp, "reasons": DiagnosticList, "counts": b, "behind": b, "again": Timestamp or absent}}` | dead letter |
 //! | `outbox` | `{"outbox": {"cover": Cover, "hearer": "...", "sequence": "N"}}` | event that a hearer has yet to have |
 //! | `feed` | `{"feed": {"cover": Cover, "next": "N", "place": bytes}}`, `place` absent for a line that has none | line of an ingester |
 //! | `fact` | `{"fact": {"cover": Cover, "fact": EventPage}}` | fact that an ingester has yet to send |
@@ -124,7 +124,7 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes and reads: a header's
 /// `schema_version`.
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

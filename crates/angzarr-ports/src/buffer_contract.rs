@@ -210,7 +210,7 @@ fn fails_at(line: StreamRef<'static>, sequence: u64, n: u8) -> Fails {
     };
     Fails {
         event: event.clone(),
-        ..fails(line, sequence, 1, n)
+        ..fails(line, sequence, n)
     }
 }
 
@@ -640,7 +640,7 @@ where
     assert_eq!(told(&store, s, &facts, IDS).await, "AA");
     let failed = Fails {
         event: numbered(&facts, 0)[0].clone(),
-        ..fails(s, 0, 1, 1)
+        ..fails(s, 0, 1)
     };
     for (forgets, then) in [(false, "DD"), (true, "AD")] {
         refused(&store, FEED, &failed).await;

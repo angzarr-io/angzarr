@@ -1113,15 +1113,28 @@ impl DeadLetterStore for SqliteStore {
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
         let mut ex = self.conn.exec().await?;
-        ex.letters(handler, stream, after, limit).await
+        ex.letters(Some(false), (handler, stream), (after, limit))
+            .await
     }
 
     /// One statement, by the index of migration 0025.
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(Timestamp, LetterId)>,
-    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        self.conn.exec().await?.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.letters(Some(true), (handler, stream), (after, limit))
+            .await
+    }
+
+    /// One update, by the key.
+    async fn give_again(&self, id: LetterId, at: Timestamp) -> Result<bool, StoreError> {
+        self.conn
+            .written(async |ex| ex.give_again(id, at).await)
+            .await
     }
 
     /// One delete, by the key.

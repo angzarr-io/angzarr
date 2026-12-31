@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 
 use angzarr_proto::payload;
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{CommandCause, ComponentKind, Diagnostic};
+use angzarr_proto::v1::{CommandCause, ComponentKind, DiagnosticList};
 
 use super::*;
 use crate::contract::{command, edition_stream, main_stream, page};
@@ -422,7 +422,7 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
     assert_eq!(put(&store, s, 0, std::slice::from_ref(&written)), 1);
     let why = crate::LetterFailure {
         at: Timestamp::default(),
-        why: Diagnostic::default().into(),
+        reasons: DiagnosticList::default(),
     };
     let write = Write {
         failure: Some(FailedEvent {
@@ -430,11 +430,8 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
             position: 0,
             handler_kind: ComponentKind::Projector,
             event: &written,
-            tries: NonZeroU32::MIN,
-            first: &why,
-            latest: &why,
+            failure: &why,
             counts: None,
-            passes: false,
             behind: false,
         }),
         ..Write::by("view")

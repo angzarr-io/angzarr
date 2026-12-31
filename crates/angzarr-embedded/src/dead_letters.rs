@@ -3,32 +3,17 @@
 //!
 //! [`list_dead_letters`] answers them by pages, as the store has them.
 //!
-//! [`Kernel::put_back`] has the handler of each dead letter it is asked for given
-//! that event, through the running handler
-//! ([`EventHandlers`](crate::EventHandlers)). Once it is handled, what the stream
-//! recorded since follows, in order and to the stream's end (C-1159), as the bus's
-//! ordinary work: no part of the call, which answers before it, and cut off by a stop
-//! like any other. One of those that fails is a dead letter of its own. The call
-//! answers a [`PutBack`], which tells of
-//! each dead letter as its event ends ([`PutBack::next`]): handled, failed again and
-//! why, or suspended. What became of it is read from the store: the handler's
-//! position is past the event, or the dead letter is still there. One whose event
-//! was deleted meanwhile is told as failed again, for a dead letter that is not
-//! found. So is one that somebody threw out meanwhile. An ingester's fact that is gone
-//! without this try having handled it may have been recorded by another copy, or lost, and
-//! nothing says which: that is told as failed again too. It writes nothing of its own: the
-//! handler's own step moves the
-//! position, and takes the dead letter off with it.
+//! [`Kernel::put_back`] has the event of each dead letter that it is asked for given to its
+//! handler again, once that is saved ([`DeadLetterStore::give_again`]), and answers then: it
+//! waits for no try. From there on the event is work like any other. Handled, it is gone, and
+//! what the stream recorded since follows, in order and to the stream's end (C-1159); failed,
+//! it is a new dead letter; and cut off by a stop, it is given again at the next start
+//! ([`super::given_again`]). A dead letter whose handler runs nowhere or is suspended stays
+//! as it is, and the answer says why, once for each handler. It is an operator's act: one
+//! line of the log says what it came to ([`crate::log::ACTS`]).
 //!
 //! One whose handler went on past its event ([`Letter::behind`]) has that event given
-//! alone: nothing waits behind it, and what followed is not given again. It is off the
-//! queue once its event is handled.
-//!
-//! The dead letters are those kept as the call begins, in the order they were first
-//! kept: one that a stream has only since is not put back. A caller that
-//! leaves, dropping the [`PutBack`], has no further dead letter put back; the event in
-//! hand is finished, and what waits behind it follows. It is an operator's act: one line of the log says what it came
-//! to ([`crate::log::ACTS`]).
+//! alone: nothing waits behind it, and what followed is not given again.
 //!
 //! [`Kernel::discard_dead_letter`] throws one out, whatever it says and holds up:
 //! nothing else changes and nothing is handed on, so a stream that waited at its event
@@ -44,44 +29,34 @@
 //! ingester is past the fact; what waits behind that is sent once the dead letter is thrown out
 //! again or put back, or at the look for what waits.
 //!
-//! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
-//! and no operator's act.
-//!
 //! [dead letters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#dead-letter-queue
 
-use std::collections::VecDeque;
-use std::num::NonZeroU32;
-use std::ops::Deref;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_coordinator_base::Refusal;
-use angzarr_proto::v1::{
-    dead_letter_failure::Why, reason_args as args, AngzarrReason, ComponentKind, Cover,
-    DeadLetterFailure, DiagnosticList, ReferenceBook, RejectedFact,
-};
+use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Cover};
+use angzarr_proto::v1::{FeedFact, ReferenceBook};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
-use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    DiscardDeadLetterRequest, Handled, ListDeadLettersRequest, ListDeadLettersResponse,
-    ReplayedDeadLetter, Suspended,
+    DiscardDeadLetterRequest, ListDeadLettersRequest, ListDeadLettersResponse,
+    ReplayDeadLettersResponse,
 };
 
 use crate::error::cover_text;
-use crate::event_handler::Answered;
 use crate::event_handlers::Runs;
+use crate::given_again::{begun, GivenAgain};
 use crate::handle::catch_up::{ended, stopped};
 use crate::log;
 use crate::payload::type_name;
 use crate::route::spec_coded;
-use crate::trace_steps;
 use crate::{
-    CodedError, DeadLetterStore, EventStore, Kernel, Letter, LetterId, Store, StoreError,
-    StreamRef, WireTime,
+    suspension, CodedError, DeadLetterStore, Kernel, Letter, LetterId, Store, StoreError, StreamRef,
 };
 use angzarr_ports::buffer::fact_of;
 use angzarr_ports::trace::Untraced;
 use angzarr_ports::{FailedEvent, Mark, Pending, Touched, Write};
-use tracing::Instrument as _;
 
 /// How many dead letters a page holds unless fewer are asked for, and at most: each
 /// holds its event whole.
@@ -146,13 +121,13 @@ pub async fn list_dead_letters(
 
 /// One dead letter without its event: where that is, and whose.
 pub(crate) struct Named {
-    /// Its handler went on past the event as it was named.
-    behind: bool,
-    id: LetterId,
-    handler: String,
+    /// Its handler went on past the event.
+    pub(crate) behind: bool,
+    pub(crate) id: LetterId,
+    pub(crate) handler: String,
     kind: ComponentKind,
     pub(crate) stream: Cover,
-    sequence: u64,
+    pub(crate) sequence: u64,
 }
 
 impl From<Letter> for Named {
@@ -168,6 +143,30 @@ impl From<Letter> for Named {
     }
 }
 
+/// Which of the dead letters that a store has are read.
+#[derive(Clone, Copy)]
+pub(crate) enum Kept {
+    /// Those that rest: what is on the queue.
+    Resting,
+    /// Those whose events are given again.
+    GivenAgain,
+}
+
+impl Kept {
+    /// A page of them, as [`DeadLetterStore::letters`].
+    pub(crate) async fn page(
+        self,
+        store: &impl DeadLetterStore,
+        (handler, stream): (Option<&str>, Option<StreamRef<'_>>),
+        after: Option<LetterId>,
+    ) -> Result<Vec<Letter>, StoreError> {
+        match self {
+            Kept::Resting => store.letters(handler, stream, after, PAGE).await,
+            Kept::GivenAgain => (store.letters_given_again(handler, stream, after, PAGE)).await,
+        }
+    }
+}
+
 /// The dead letters of `store` that `which` names, by id.
 async fn all_named(
     store: &impl DeadLetterStore,
@@ -179,20 +178,22 @@ async fn all_named(
         Some(Which::Stream(stream)) => (None, Some(named(stream)?)),
         _ => return Err(invalid("which")),
     };
-    every(store, handler, stream).await.map_err(unavailable)
+    let resting = every(store, Kept::Resting, (handler, stream)).await;
+    resting.map_err(unavailable)
 }
 
-/// Every dead letter of `store`, of `handler` and on `stream` where they are given, by id.
+/// Every dead letter of `store` that is `kept` so, `of` a handler and on a stream where they
+/// are given, by id.
 pub(crate) async fn every(
     store: &impl DeadLetterStore,
-    handler: Option<&str>,
-    stream: Option<StreamRef<'_>>,
+    kept: Kept,
+    of: (Option<&str>, Option<StreamRef<'_>>),
 ) -> Result<VecDeque<Named>, StoreError> {
     // By pages, so that no more than one page's events are held.
     let mut all = VecDeque::new();
     loop {
         let after = all.back().map(|last: &Named| last.id);
-        let letters = store.letters(handler, stream, after, PAGE).await?;
+        let letters = kept.page(store, of, after).await?;
         if letters.is_empty() {
             return Ok(all);
         }
@@ -215,7 +216,7 @@ async fn one_named(store: &impl DeadLetterStore, id: i64) -> Result<Named, Coded
     found.map(Named::from).ok_or_else(|| not_found(id))
 }
 
-/// The dead letter `id`, if `store` has it.
+/// The dead letter `id`, if `store` has it and it rests.
 async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Letter>, CodedError> {
     let Some(before) = id.0.checked_sub(1) else {
         return Ok(None);
@@ -234,8 +235,8 @@ pub(crate) struct FactNamed {
     pub(crate) id: String,
 }
 
-impl From<RejectedFact> for FactNamed {
-    fn from(RejectedFact { feed, fact }: RejectedFact) -> FactNamed {
+impl From<FeedFact> for FactNamed {
+    fn from(FeedFact { feed, fact }: FeedFact) -> FactNamed {
         let ReferenceBook { cover, page } = fact.unwrap_or_default();
         let page = page.unwrap_or_default();
         let payload = page.payload.unwrap_or_default();
@@ -291,11 +292,8 @@ where
         behind: true,
         handler_kind: letter.handler_kind,
         event: &letter.event,
-        tries: NonZeroU32::MIN,
-        first: &letter.first,
-        latest: &letter.latest,
+        failure: &letter.failure,
         counts: None,
-        passes: false,
     };
     let write = Write {
         pending: Pending::Buffer,
@@ -315,6 +313,10 @@ pub(crate) async fn given_up<S>(store: &S, letter: &Letter) -> Result<bool, Code
 where
     S: Store + DeadLetterStore,
 {
+    // It has been thrown out, or its event is given again.
+    if kept(store, letter.id).await?.is_none() {
+        return Ok(false);
+    }
     // First past it and then gone, two writes: cut off between them, the dead letter is there
     // still, to be thrown out again or put back, and holds nothing.
     if holds_a_fact(letter) && !gone_past(store, letter).await.map_err(unavailable)? {
@@ -337,22 +339,39 @@ fn goes_on(runs: &dyn Runs, stream: &Cover) {
     runs.told(Touched::at(stream.clone(), 0));
 }
 
-/// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
+/// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one: of those
+/// that rest, and then of those given again.
 pub(crate) async fn on(
     store: &impl DeadLetterStore,
     (handler, stream): (&str, StreamRef<'_>),
     is_it: impl Fn(&Letter) -> bool,
 ) -> Result<Option<Letter>, StoreError> {
-    let mut after = None;
-    loop {
-        let letters = (store.letters(Some(handler), Some(stream), after, PAGE)).await?;
-        let is_last = letters.len() < PAGE;
-        after = letters.last().map(|last| last.id);
-        let found = letters.into_iter().find(|letter| is_it(letter));
-        if found.is_some() || is_last {
-            return Ok(found);
+    let of = (Some(handler), Some(stream));
+    for kept in [Kept::Resting, Kept::GivenAgain] {
+        let mut after = None;
+        loop {
+            let letters = kept.page(store, of, after).await?;
+            let is_last = letters.len() < PAGE;
+            after = letters.last().map(|last| last.id);
+            let found = letters.into_iter().find(|letter| is_it(letter));
+            if found.is_some() {
+                return Ok(found);
+            }
+            if is_last {
+                break;
+            }
         }
     }
+    Ok(None)
+}
+
+/// Why the dead letters of a handler stay as they are.
+fn not_put_back(letter: &Named, reason: AngzarrReason) -> CodedError {
+    let component = (args::COMPONENT.to_string(), letter.handler.clone());
+    let kind = letter.kind.as_str_name().to_string();
+    let kind = (args::COMPONENT_KIND.to_string(), kind);
+    let kind = (reason == AngzarrReason::DeadLetterReceiverUnknown).then_some(kind);
+    spec_coded(reason, [component].into_iter().chain(kind))
 }
 
 /// What the log says a call to put back `which` was asked for.
@@ -366,45 +385,116 @@ fn asked_for(which: Option<&Which>) -> String {
 }
 
 impl Kernel {
-    /// The dead letters of `store` that `which` names, put back (see the
-    /// module). Every refusal is answered here, before anything is handed.
+    /// The dead letters of `store` that `which` names, put back (see the module): the ids of
+    /// those that were, and why others were not, once for each handler.
     ///
     /// # Errors
     ///
     /// `ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID` where nothing is named,
     /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` for an id that no dead letter has,
-    /// else the store's.
-    pub async fn put_back<P>(
+    /// `ANGZARR_REASON_COMPONENT_STOPPED` where a handler stops or has stopped, else the
+    /// store's. What was put back before it is.
+    pub async fn put_back<S>(
         &self,
-        store: P,
+        store: &S,
         which: Option<Which>,
-    ) -> Result<PutBack<P>, CodedError>
+    ) -> Result<ReplayDeadLettersResponse, CodedError>
     where
-        P: Deref,
-        P::Target: Store + DeadLetterStore + Sized,
+        S: Store + DeadLetterStore,
     {
-        let mut act = log::Act::asked(
-            &**self.settings().traced_by(),
-            log::PUT_BACK,
-            asked_for(which.as_ref()),
-        );
-        match all_named(&*store, which.as_ref()).await {
-            Ok(letters) => {
-                act.of(letters.len());
-                Ok(PutBack {
-                    trying: Trying {
-                        kernel: self.clone(),
-                        store,
-                    },
-                    letters,
-                    act,
-                })
-            }
-            Err(refused) => {
-                act.failed(&refused.key);
-                Err(refused)
+        let traces = &**self.settings().traced_by();
+        let mut act = log::Act::asked(traces, log::PUT_BACK, asked_for(which.as_ref()));
+        let answer = self.all_put_back(store, which.as_ref(), &mut act).await;
+        match &answer {
+            Ok(_) => act.end(),
+            Err(refused) => act.failed(&refused.key),
+        }
+        answer
+    }
+
+    async fn all_put_back<S>(
+        &self,
+        store: &S,
+        which: Option<&Which>,
+        act: &mut log::Act,
+    ) -> Result<ReplayDeadLettersResponse, CodedError>
+    where
+        S: Store + DeadLetterStore,
+    {
+        let letters = all_named(store, which).await?;
+        act.of(letters.len());
+        let (mut put_back, mut left) = (Vec::new(), BTreeMap::new());
+        for letter in letters {
+            let runs = match self.receiver(store, &letter).await? {
+                Ok(runs) => runs,
+                Err(why) => {
+                    let why = || not_put_back(&letter, why).diagnostic();
+                    left.entry(letter.handler.clone()).or_insert_with(why);
+                    act.one("not_put_back");
+                    continue;
+                }
+            };
+            let given = store.give_again(letter.id, self.time().now()).await;
+            let id = i64::try_from(letter.id.0).unwrap_or(i64::MAX);
+            if given.map_err(unavailable)? {
+                self.hand(&*runs, letter, act).await?;
+                put_back.push(id);
+                act.one("put_back");
+            } else if let Some(Which::Id(id)) = which {
+                return Err(not_found(id));
             }
         }
+        Ok(ReplayDeadLettersResponse {
+            put_back,
+            not_put_back: left.into_values().collect(),
+        })
+    }
+
+    /// What gives `letter`'s handler its event, or why nothing does.
+    async fn receiver<S: Store>(
+        &self,
+        store: &S,
+        letter: &Named,
+    ) -> Result<Result<Arc<dyn Runs>, AngzarrReason>, CodedError> {
+        let (name, aggregate) = (&*letter.handler, &letter.stream.aggregate);
+        if self.handler_named(name).is_err() {
+            return Ok(Err(AngzarrReason::DeadLetterReceiverUnknown));
+        }
+        // An ingester's is on a line of its own, which no aggregate has.
+        let is_followed = letter.kind == ComponentKind::Ingester
+            || self.registry().sources_of(name).contains(aggregate);
+        if !is_followed {
+            return Ok(Err(AngzarrReason::DeadLetterReceiverUnknown));
+        }
+        let runs = self.memory().on_tasks(name).ok_or_else(|| stopped(name))?;
+        let stream = StreamRef::try_from(&letter.stream).map_err(unavailable)?;
+        let is_suspended = suspension::holds(store, name, stream).await;
+        Ok(match is_suspended.map_err(unavailable)? {
+            true => Err(AngzarrReason::DeadLetterHandlerSuspended),
+            false => Ok(runs),
+        })
+    }
+
+    /// `letter`'s event, given again as its store says, asked of what `runs` its handler, in
+    /// the trace of `act`. Once a stop is under way the next start gives it.
+    async fn hand(&self, runs: &dyn Runs, letter: Named, act: &log::Act) -> Result<(), CodedError> {
+        let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
+        if letter.behind && letter.kind == ComponentKind::Ingester {
+            goes_on(runs, &letter.stream);
+        }
+        let asked = act
+            .step()
+            .in_scope(|| runs.put_back(&stream, letter.sequence));
+        if let Some(asked) = asked {
+            let asked = begun(asked).await;
+            if !letter.behind {
+                // It is that stream's work from here on: a try that is not to be made yet
+                // answers the call, and the stream waits for the next.
+                runs.told(Touched::at(letter.stream.clone(), letter.sequence + 1));
+            }
+            self.memory().give(GivenAgain { letter, asked });
+        }
+        Ok(())
     }
 
     /// The dead letter of `store` that `request` names thrown out (see the module). An
@@ -492,58 +582,6 @@ impl Kernel {
             }
         }
     }
-
-    /// The dead letter `id` of `store` put back because it is old enough, and what
-    /// became of it: for a host's timer, where [`Kernel::put_back`] is an operator's
-    /// act. The log says so in one line ([`crate::log::BUS`]), and nothing of one
-    /// that was not handed out: its handler is suspended or runs no more, or what it
-    /// needs is away.
-    ///
-    /// # Errors
-    ///
-    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where it is there no more, else as of
-    /// [`PutBack::next`].
-    pub async fn put_back_by_age<S>(&self, store: &S, id: LetterId) -> Result<Outcome, CodedError>
-    where
-        S: Store + DeadLetterStore,
-    {
-        let id = i64::try_from(id.0).unwrap_or(i64::MAX);
-        let letter = one_named(store, id).await?;
-        let trying = Trying {
-            kernel: self.clone(),
-            store,
-        };
-        // Nobody asked: a trace begins here.
-        let traces = &**self.settings().traced_by();
-        let of = (&*letter.handler, &letter.stream);
-        let step = trace_steps::apart(traces, log::PUT_BACK, of, None);
-        let outcome = trying.tried(&letter).instrument(step).await?;
-        if let Some(outcome) = handed_out(&outcome) {
-            log::put_back_by_age(&letter.handler, &letter.stream, letter.sequence, outcome);
-        }
-        Ok(outcome)
-    }
-}
-
-/// How the log names what became of an event that was handed out; none, it was not.
-fn handed_out(outcome: &Outcome) -> Option<&'static str> {
-    match outcome {
-        Outcome::Handled(_) => Some("handled"),
-        Outcome::Suspended(_) => None,
-        Outcome::FailedAgain(failure) => {
-            let nobody = [
-                AngzarrReason::DeadLetterReceiverUnknown,
-                AngzarrReason::DeadLetterNotFound,
-            ];
-            let reasons = match &failure.why {
-                Some(Why::Reasons(reasons)) => &reasons.items[..],
-                _ => &[],
-            };
-            let is_nobodys = |one: &str| nobody.iter().any(|none| none.as_str_name() == one);
-            let handed = !reasons.iter().any(|reason| is_nobodys(&reason.code));
-            handed.then_some("failed_again")
-        }
-    }
 }
 
 /// A call to put back `which`, refused before a kernel was asked, `cause` the
@@ -560,197 +598,6 @@ pub fn discard_unopened(id: i64, cause: StoreError) -> CodedError {
     let asked = asked_for(Some(&Which::Id(id)));
     log::Act::asked(&Untraced, log::THROW_OUT, asked).failed(&refused.key);
     refused
-}
-
-/// Dead letters being put back ([`Kernel::put_back`]), one by one. No task runs
-/// it: a dead letter is put back while [`PutBack::next`] is polled. Dropped, no
-/// further dead letter is; the event in hand is finished, and its stream goes on.
-#[must_use = "a dead letter is put back only while `next` is polled"]
-pub struct PutBack<P> {
-    trying: Trying<P>,
-    /// What is left, the first the one in hand.
-    letters: VecDeque<Named>,
-    act: log::Act,
-}
-
-impl<P> PutBack<P>
-where
-    P: Deref,
-    P::Target: Store + DeadLetterStore + Sized,
-{
-    /// What became of the next dead letter, once its event has ended; none, once each
-    /// has. An error is the call's, and ends it: what the handler needs is away, or
-    /// its process stops or has stopped.
-    pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
-        let Some(letter) = self.letters.front() else {
-            self.act.end();
-            return None;
-        };
-        let id = letter.id.0;
-        let tried = self.trying.tried(letter).instrument(self.act.step());
-        let outcome = match tried.await {
-            Ok(outcome) => outcome,
-            Err(error) => return Some(Err(self.ends(error))),
-        };
-        self.letters.pop_front();
-        self.act.one(match outcome {
-            Outcome::Handled(_) => "handled",
-            Outcome::FailedAgain(_) => "failed_again",
-            Outcome::Suspended(_) => "suspended",
-        });
-        Some(Ok(ReplayedDeadLetter {
-            id: i64::try_from(id).unwrap_or(i64::MAX),
-            outcome: Some(outcome),
-        }))
-    }
-
-    /// The call ends for `error`.
-    fn ends(&mut self, error: CodedError) -> CodedError {
-        self.act.failed(&error.key);
-        self.letters.clear();
-        error
-    }
-}
-
-/// Whether the event of `letter`, which is gone, was handled, its handler past it: `answer`
-/// is what the try answered, if that is what moved it. Moved by another, an ingester may
-/// have had the fact thrown out, and a handler that was past the event already has had no
-/// more than its dead letter taken away: who asks is not told that it was handled, though
-/// it may have been.
-fn is_handled(letter: &Named, answer: Option<&Answered>) -> bool {
-    match answer {
-        Some(Answered::NotHandled) => false,
-        Some(_) => true,
-        None => !letter.behind && letter.kind != ComponentKind::Ingester,
-    }
-}
-
-/// A handler given a dead letter's event, and what became of it.
-struct Trying<P> {
-    kernel: Kernel,
-    store: P,
-}
-
-impl<P> Trying<P>
-where
-    P: Deref,
-    P::Target: Store + DeadLetterStore + Sized,
-{
-    /// `letter`'s handler given the event: what became of it.
-    async fn tried(&self, letter: &Named) -> Result<Outcome, CodedError> {
-        let name = &letter.handler;
-        let Some(runs) = self.kernel.memory().on_tasks(name) else {
-            return match self.kernel.handler_named(name) {
-                Ok(()) => Err(stopped(name)),
-                Err(_) => Ok(self.unknown(letter)),
-            };
-        };
-        let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
-        if letter.behind && letter.kind == ComponentKind::Ingester {
-            goes_on(&*runs, &letter.stream);
-        }
-        let past = letter.sequence + 1;
-        let turned = loop {
-            let Some(asked) = runs.put_back(&stream, letter.sequence) else {
-                return Err(stopped(name));
-            };
-            let called = asked.await?;
-            let answer = called.answer;
-            match ended(called.turned)? {
-                Turned::To { next } if next >= past => {
-                    let turned = Turned::To { next };
-                    return match kept(&*self.store, letter.id).await? {
-                        Some(behind) if behind.behind => {
-                            Ok(self.stood(letter, &turned, Some(behind)))
-                        }
-                        // It went with its event, or another act was before this one.
-                        None if !is_handled(letter, answer.as_ref()) => Ok(self.gone(letter)),
-                        _ => self.passed(letter, &stream, next).await,
-                    };
-                }
-                Turned::To { .. } => {}
-                turned => break turned,
-            }
-        };
-        // A dead letter that is gone by the write that moved the position finds it
-        // moved.
-        let kept = kept(&*self.store, letter.id).await?;
-        let mut port = self.kernel.port(&*self.store);
-        let position = port.position(name, &letter.stream).await;
-        // It may have been left behind since it was named.
-        let behind = letter.behind || kept.as_ref().is_some_and(|kept| kept.behind);
-        let position = position.map_err(unavailable)?;
-        if position < past || behind {
-            return Ok(self.stood(letter, &turned, kept));
-        }
-        // Another try or act may have come between the two reads.
-        match self::kept(&*self.store, letter.id).await? {
-            None if is_handled(letter, None) => self.passed(letter, &stream, position).await,
-            kept => Ok(self.stood(letter, &turned, kept)),
-        }
-    }
-
-    /// What became of `letter`, `kept` or not, its handler not past its event
-    /// once a turn ended so, or gone on without having handled it.
-    fn stood(&self, letter: &Named, turned: &Turned, kept: Option<Letter>) -> Outcome {
-        match (kept, turned) {
-            // It went with its event, which was deleted meanwhile.
-            (None, _) => self.gone(letter),
-            (Some(_), Turned::Paused) => Outcome::Suspended(Suspended {}),
-            (Some(_), Turned::Unread) => self.unknown(letter),
-            (Some(kept), _) => Outcome::FailedAgain(kept.latest.into()),
-        }
-    }
-
-    /// What became of `letter`, its handler at `reached`, past its event: it
-    /// was handled, unless it was deleted and the handler given the delete.
-    async fn passed(
-        &self,
-        letter: &Named,
-        stream: &StreamKey,
-        reached: u64,
-    ) -> Result<Outcome, CodedError> {
-        let past = letter.sequence + 1;
-        // A delete takes every event before its own.
-        let deleted = !self.has(stream, letter.sequence, past).await?
-            && self.has(stream, past, reached).await?;
-        Ok(match deleted {
-            true => self.gone(letter),
-            false => Outcome::Handled(Handled {}),
-        })
-    }
-
-    /// Whether `stream` has an event from `from` on, before `to`.
-    async fn has(&self, stream: &StreamKey, from: u64, to: u64) -> Result<bool, CodedError> {
-        let read = EventStore::read(&*self.store, stream.at(), from, Some(to)).await;
-        Ok(!read.map_err(unavailable)?.pages.is_empty())
-    }
-
-    /// The store has no such dead letter as `letter` any more, and its event was
-    /// not handled.
-    fn gone(&self, letter: &Named) -> Outcome {
-        self.failed(&not_found(letter.id.0))
-    }
-
-    /// No running handler takes `letter`'s event.
-    fn unknown(&self, letter: &Named) -> Outcome {
-        let kind = letter.kind.as_str_name().to_string();
-        let args = [
-            (args::COMPONENT.to_string(), letter.handler.clone()),
-            (args::COMPONENT_KIND.to_string(), kind),
-        ];
-        self.failed(&spec_coded(AngzarrReason::DeadLetterReceiverUnknown, args))
-    }
-
-    /// It failed again, now, for `error`.
-    fn failed(&self, error: &CodedError) -> Outcome {
-        Outcome::FailedAgain(DeadLetterFailure {
-            at: Some(WireTime::of(self.kernel.time().now())),
-            why: Some(Why::Reasons(DiagnosticList {
-                items: vec![error.diagnostic()],
-            })),
-        })
-    }
 }
 
 #[cfg(test)]

@@ -467,10 +467,7 @@ fn puts_back_the_first(w: &mut Coordinator) {
     let app = app(w);
     let asked = async {
         let asked = app.put_back(Some(Which::Stream(order))).await;
-        let mut asked = asked.expect("answered");
-        while let Some(one) = asked.next().await {
-            one.expect("put back");
-        }
+        assert_eq!(asked.expect("answered").put_back.len(), 1);
     };
     block_on(w, "the putting back", asked);
     quiet(w);

@@ -174,8 +174,8 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
         }
     };
     let letter = tokio::time::timeout(Duration::from_secs(60), letter).await;
-    let failures = letter.expect("its sender gives it up").failures;
-    assert_eq!((failures, calls.load(Ordering::SeqCst)), (3, 3));
+    letter.expect("its sender gives it up");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 /// Why (C-2252, ruling 528): what a coordinator across the network refused is

@@ -353,11 +353,25 @@ impl angzarr_ports::DeadLetterStore for Faulted {
         self.inner.letters(handler, stream, after, limit).await
     }
 
-    async fn next_passing(
+    async fn letters_given_again(
         &self,
-        after: Option<(crate::Timestamp, crate::LetterId)>,
-    ) -> Result<Option<(crate::Timestamp, crate::LetterId)>, StoreError> {
-        self.inner.next_passing(after).await
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<crate::LetterId>,
+        limit: usize,
+    ) -> Result<Vec<crate::Letter>, StoreError> {
+        (self
+            .inner
+            .letters_given_again(handler, stream, after, limit))
+        .await
+    }
+
+    async fn give_again(
+        &self,
+        id: crate::LetterId,
+        at: crate::Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.inner.give_again(id, at).await
     }
 
     async fn discard(&self, id: crate::LetterId, forgets: bool) -> Result<bool, StoreError> {
@@ -571,7 +585,7 @@ fn a_retryable_failure_leaves_the_book_owed() {
         failure.iter().any(|failed| failed.subscription == SEEN),
         "the projection's failure reported: {failure:?}"
     );
-    assert_eq!(one_letter(store.memory()).failures, 1);
+    one_letter(store.memory());
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 
@@ -785,7 +799,7 @@ fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     let ours = Arc::new(projecting(&seen));
     let answered = synced(&store, &ours, nth(1), 1).expect("accepted");
     crate::toys::why_failed(&answered.results[0]);
-    assert_eq!(one_letter(store.memory()).failures, 1);
+    one_letter(store.memory());
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 

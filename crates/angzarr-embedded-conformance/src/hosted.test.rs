@@ -69,19 +69,19 @@ const HOSTED: &[&str] = &[
     "C-1191", "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450",
     "C-1265", "C-1266", "C-1452", "C-1475", "C-1474#2", "C-1485", "C-1494#2", "C-1503", "C-1504",
     "C-1506", "C-1518", "C-1519", "C-1520", "C-1532", "C-1530", "C-1531", "C-1535", "C-1536",
-    "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803",
-    "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816", "C-1920",
-    "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928", "C-1929",
-    "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1", "C-2104",
-    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123",
-    "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294", "C-2300",
-    "C-2401", "C-2404#4", "C-2405", "C-2301", "C-2303", "C-2306", "C-2307", "C-2308", "C-2309",
-    "C-2311", "C-2426", "C-2314", "C-2459", "C-1541#2", "C-1541#3", "C-1541#4", "C-1541#5",
-    "C-2466", "C-2467", "C-2474", "C-2479#1", "C-2479#2", "C-2493#1", "C-2438", "C-2494#1",
-    "C-2494#2", "C-2494#3", "C-2495#1", "C-2495#2", "C-2375#1", "C-2375#2", "C-2509", "C-2510",
-    "C-2511#1", "C-2511#3", "C-2512", "C-1297", "C-1298", "C-2590", "C-2591", "C-2594#1",
-    "C-2594#2", "C-2595", "C-2592", "C-1299", "C-2513", "C-2514", "C-2515", "C-2516#1", "C-1300",
-    "C-2517", "C-2520", "C-2599", "C-2593", "C-2518", "C-2604", "C-2605",
+    "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805",
+    "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816", "C-1920", "C-1921", "C-1922",
+    "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928", "C-1929", "C-1930", "C-1931",
+    "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
+    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251", "C-2264",
+    "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294", "C-2300", "C-2401", "C-2405",
+    "C-2301", "C-2303", "C-2306", "C-2307", "C-2308", "C-2309", "C-2311", "C-2426", "C-2314",
+    "C-2459", "C-1541#2", "C-1541#3", "C-1541#4", "C-1541#5", "C-2466", "C-2467", "C-2474",
+    "C-2479#1", "C-2479#2", "C-2493#1", "C-2438", "C-2494#1", "C-2494#2", "C-2494#3", "C-2495#1",
+    "C-2495#2", "C-2375#1", "C-2375#2", "C-2509", "C-2510", "C-2511#1", "C-2511#3", "C-2512",
+    "C-1297", "C-1298", "C-2590", "C-2591", "C-2594#1", "C-2594#2", "C-2595", "C-2592", "C-1299",
+    "C-2513", "C-2514", "C-2515", "C-2516#1", "C-1300", "C-2517", "C-2520", "C-2599", "C-2593",
+    "C-2518", "C-2604", "C-2605",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -134,8 +134,6 @@ pub(crate) struct Hosted {
     pub(crate) start_time: Option<(String, Timestamp)>,
     /// How many streams at once the platform sets for a component, by its name.
     pub(crate) streams_at_once: Option<(String, u16)>,
-    /// The age that the platform has dead letters put back at, if a Given says.
-    pub(crate) put_back_after: Option<Duration>,
     /// Whether a step that is tried again waits first, as its platform says, in
     /// place of being tried at once.
     pub(crate) waits_between_tries: bool,
@@ -427,7 +425,6 @@ impl Hosted {
             component_within: None,
             start_time: None,
             streams_at_once: None,
-            put_back_after: None,
             waits_between_tries: false,
             elsewhere_within: None,
             publishes_to: None,
@@ -880,6 +877,11 @@ impl Coordinator {
         self.hosted = hosted.then(|| Box::new(Hosted::new()));
     }
 
+    /// What follows is on an App, over a file of its own.
+    pub(crate) fn goes_on_hosted(&mut self) {
+        self.hosted = Some(Box::new(Hosted::new()));
+    }
+
     /// The scenario's application.
     pub(crate) fn hosted(&mut self) -> &mut Hosted {
         self.hosted.as_mut().expect("a scenario on an App")
@@ -964,10 +966,6 @@ impl Coordinator {
         };
         let builder = match hosted.logic_within {
             Some(limit) => builder.logic_within(limit),
-            None => builder,
-        };
-        let builder = match hosted.put_back_after {
-            Some(age) => builder.put_back_after(age),
             None => builder,
         };
         let builder = match &source {

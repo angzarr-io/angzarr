@@ -227,8 +227,7 @@ fn a_projector_failing_retryably_to_its_cap_leaves_one_letter() {
         [Duration::from_millis(10), Duration::from_millis(20)],
         "a backoff before each retry"
     );
-    let failures: Vec<u32> = letters.iter().map(|letter| letter.failures).collect();
-    assert_eq!(failures, [3]);
+    assert_eq!(letters.len(), 1);
 }
 
 /// Retrying off is a retry budget of zero (the owner's
@@ -245,8 +244,7 @@ fn a_projector_failing_retryably_with_retrying_off_is_run_once() {
         angzarr_bus::Outcome::DeadLettered { behind: false }
     );
     assert_eq!(calls, 1, "never run again");
-    let failures: Vec<u32> = letters.iter().map(|letter| letter.failures).collect();
-    assert_eq!(failures, [1]);
+    assert_eq!(letters.len(), 1);
 }
 
 /// A policy answering a deposit with a record for the ledger, after
@@ -543,10 +541,7 @@ fn a_policys_fact_its_destination_crashes_on_leaves_its_event_unhandled() {
     let given_up = angzarr_bus::Outcome::DeadLettered { behind: false };
     assert_eq!(failed[0].outcome, given_up, "{failed:?}");
     let letter = crate::toys::one_letter(&store);
-    assert_eq!(
-        (letter.event.plain_sequence(), letter.failures),
-        (trigger, 3)
-    );
+    assert_eq!(letter.event.plain_sequence(), trigger);
     assert_eq!(
         crate::toys::position(&store, "negative-payment", &account),
         trigger,
@@ -631,7 +626,7 @@ fn a_policys_fact_its_unreachable_destination_fails_leaves_its_event_unhandled()
         )
         .ready();
     assert_eq!(waits.waited().len(), 2, "retried");
-    assert_eq!(crate::toys::one_letter(&store).failures, 3);
+    crate::toys::one_letter(&store);
     assert_eq!(
         crate::toys::position(&store, "fact-to-ledger", &account),
         0,
@@ -737,7 +732,7 @@ fn a_destinations_retryable_failure_run_to_its_cap_fails_the_event() {
         reported[0].outcome,
         angzarr_bus::Outcome::DeadLettered { behind: false }
     );
-    assert_eq!(letters[0].failures, 3, "{letters:?}");
+    assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(position, 2, "not past the deposit");
 }
 
@@ -768,7 +763,6 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
             args.contains(&("cause".to_string(), "toy-moved".to_string())),
             "{args:?}"
         );
-        assert_eq!(letter.failures, 1, "never run again");
         assert_eq!(position, 2, "not past the deposit");
     }
 }
@@ -885,7 +879,7 @@ fn a_refusal_callback_failing_retryably_to_its_cap_fails_the_event() {
     let (calls, waited, letters, answered) = through_refusal(usize::MAX, two_retries());
     assert_eq!(calls, 3);
     assert_eq!(waited.len(), 2);
-    assert_eq!(letters[0].failures, 3, "{letters:?}");
+    assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(answered, 0);
 }
 

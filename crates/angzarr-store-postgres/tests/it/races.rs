@@ -288,7 +288,7 @@ async fn a_delete_and_a_handler_with_a_dead_letter_wait_in_one_order() {
     told(held.database.open().await, s, 0, 2)
         .await
         .expect("saved");
-    let failed = put_failure(&store, "a", &fails(s, 0, 1, 1)).await;
+    let failed = put_failure(&store, "a", &fails(s, 0, 1)).await;
     failed.expect("a dead letter");
     let mut entry = held.database.connect().await;
     sqlx::raw_sql("BEGIN; SELECT FROM outbox WHERE hearer = 'a' AND sequence = 1 FOR UPDATE")
@@ -447,7 +447,7 @@ async fn two_marks_from_one_position_land_one() {
 #[tokio::test]
 async fn a_failure_and_a_mark_at_one_position_leave_no_dead_letter() {
     let mut held = Held::new().await;
-    let fail = |s| move |store| async move { put_failure(&store, "h", &fails(s, 0, 1, 1)).await };
+    let fail = |s| move |store| async move { put_failure(&store, "h", &fails(s, 0, 1)).await };
     let mark = |s| move |store| marked(store, s, 0);
     let (failed, handled) = held.race(fail(stream(1)), mark(stream(1))).await;
     assert!(failed.is_ok() && handled.is_ok(), "{failed:?} {handled:?}");
@@ -470,7 +470,7 @@ async fn two_failures_at_the_limit_suspend_the_handler() {
     let mut held = Held::new().await;
     let fail = |n| {
         move |store| async move {
-            let failure = fails(stream(n), 0, 1, 1).counting(2);
+            let failure = fails(stream(n), 0, 1).counting(2);
             put_failure(&store, "h", &failure).await
         }
     };
@@ -515,7 +515,7 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
         .expect("lands");
     let delete =
         move |store: PostgresStore| async move { store.delete(s, 1, &deleting(), &[]).await };
-    let fail = move |store| async move { put_failure(&store, "h", &fails(s, 0, 1, 1)).await };
+    let fail = move |store| async move { put_failure(&store, "h", &fails(s, 0, 1)).await };
     let (deleted, failed) = held.race(delete, fail).await;
     assert_eq!(deleted, Ok(1));
     assert!(

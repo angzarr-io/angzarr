@@ -634,7 +634,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
             assert_eq!(at, Ok(next), "{handler} from {level}");
         }
         assert_eq!(every_letter(&store).await, [], "from {level}");
-        let failure = fails(stream, 1, 3, 1);
+        let failure = fails(stream, 1, 1);
         put_failure(&store, LEDGER, &failure).await.unwrap();
         assert_eq!(every_letter(&store).await, [failure.letter(LEDGER, 1)]);
         let handler = LEDGER;
@@ -843,15 +843,16 @@ async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
 
 /// Why (ruling 429): a letter kept before a letter said whether it counts may
 /// be of a target that was away. Counted, an upgrade would bring a handler to
-/// its limit by letters nobody judged; so none counts until its event fails
-/// again.
+/// its limit by letters nobody judged; so none counts until its event is given
+/// again and fails again.
 #[tokio::test]
 async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
-    use angzarr_ports::contract::{every_letter, fails, put_failure};
+    use angzarr_ports::contract::{at, every_letter, fails, put_failure};
+    use angzarr_ports::{DeadLetterStore, LetterId};
     use sqlx::Connection;
     let path = database();
     let mut conn = shipped_to(&path, 23).await;
-    let failure = fails(root("order", 1), 0, 1, 1).counting(2);
+    let failure = fails(root("order", 1), 0, 1).counting(2);
     for n in [1u8, 2] {
         let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
                    failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
@@ -868,22 +869,21 @@ async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
         letters.iter().map(|l| l.counts).collect::<Vec<_>>()
     };
     assert_eq!(counting().await, [false, false]);
+    assert_eq!(store.give_again(LetterId(1), at(7)).await, Ok(true));
     let written = put_failure(&store, LEDGER, &failure).await.unwrap();
     assert!(!written.suspended, "1 of 2");
-    assert_eq!(counting().await, [true, false]);
+    assert_eq!(counting().await, [false, true]);
 }
 
-/// Why (BUS-STUCK-005): of a letter kept before a letter said whether its
-/// failure can pass, nobody judged it. It counts as permanent, so an upgrade has
-/// none put back by its age; from its next failure on, that one says.
+/// Why (BUS-STUCK-004): nobody gave the event of a letter again that was kept before a
+/// letter could say so. It rests: an upgrade tries none by itself.
 #[tokio::test]
-async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
-    use angzarr_ports::contract::{every_letter, fails, put_failure};
-    use angzarr_ports::{DeadLetterStore, LetterId};
+async fn an_upgraded_stores_letters_rest() {
+    use angzarr_ports::contract::{every_letter, fails, given_again};
     use sqlx::Connection;
     let path = database();
     let mut conn = shipped_to(&path, 24).await;
-    let failure = fails(root("order", 1), 0, 1, 1).passing();
+    let failure = fails(root("order", 1), 0, 1);
     let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
                failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
                latest_why) \
@@ -896,62 +896,56 @@ async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
     row.execute(&mut conn).await.unwrap();
     conn.close().await.unwrap();
     let store = crate::test_database::open(&path).await.unwrap();
-    assert!(!every_letter(&store).await[0].passes);
-    assert_eq!(store.next_passing(None).await, Ok(None));
-    put_failure(&store, LEDGER, &failure).await.unwrap();
-    assert!(every_letter(&store).await[0].passes);
-    let failed = failure.latest.at;
-    let found = store.next_passing(None).await;
-    assert_eq!(found, Ok(Some((failed, LetterId(1)))));
+    assert_eq!(every_letter(&store).await.len(), 1);
+    assert!(given_again(&store).await.is_empty());
 }
 
 /// The last migration before a dead letter could be behind its handler (0028).
 const BEFORE_LETTERS_BEHIND: u64 = 27;
 
 /// A store at `path` of a build before 0028, with a dead letter of each kind there was,
-/// as they are to read back: one that counts, one that can pass, one of a transport, in
-/// an edition, whose first reason is long, one of a delete. Why one failed was one reason
+/// as they are to read back: one that counts, one whose event is given again, one in
+/// an edition whose reason is long, one of a delete. Why one failed was one reason
 /// and no list. A fifth was kept after them, under the id 9, and is gone.
 /// The handler of the first stands at its event.
 async fn with_letters_of_each_kind(path: &std::path::Path) -> Vec<angzarr_ports::Letter> {
     use angzarr_ports::angzarr_proto::v1::Diagnostic;
     use angzarr_ports::contract::{edition_stream, fails, main_stream};
-    use angzarr_ports::{tombstone, Letter, LetterFailure, Why, WireTime as _};
+    use angzarr_ports::{tombstone, Letter, LetterFailure, Timestamp, WireTime as _};
     use prost::Message;
     use sqlx::Connection;
     let on = |n| main_stream("order", n);
-    let mut transport = fails(edition_stream("order", 1, "early"), 4, 2, 5);
-    transport.latest.why = Why::Transport(angzarr_ports::angzarr_proto::Any {
-        type_url: "type.example/away".to_string(),
-        value: vec![1, 2].into(),
-    });
+    let mut what_if = fails(edition_stream("order", 1, "early"), 4, 5);
     let long = "why ".repeat(5_000);
-    transport.first.why = Diagnostic::with_text_args("shop-refused", [("why".into(), long)]).into();
-    let mut delete = fails(on(3), 6, 1, 1);
+    what_if.failure.reasons.items = vec![Diagnostic::with_text_args(
+        "shop-refused",
+        [("why".into(), long)],
+    )];
+    let mut delete = fails(on(3), 6, 1);
     delete.event = tombstone::page(6, Default::default());
     let kept: Vec<Letter> = vec![
-        fails(on(1), 1, 3, 1).counting(9).letter(LEDGER, 2),
-        fails(on(1), 0, 1, 7).passing().letter(WALLET, 3),
-        transport.letter(LEDGER, 5),
+        fails(on(1), 1, 1).counting(9).letter(LEDGER, 2),
+        Letter {
+            again: Some(Timestamp::constant(7, 5)),
+            ..fails(on(1), 0, 7).letter(WALLET, 3)
+        },
+        what_if.letter(LEDGER, 5),
         delete.letter(WALLET, 7),
-        fails(on(4), 0, 1, 1).letter(LEDGER, 9),
+        fails(on(4), 0, 1).letter(LEDGER, 9),
     ];
     let mut conn = shipped_to(path, BEFORE_LETTERS_BEHIND).await;
     let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
                VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
     put_row(&mut conn, sql, on(1), 1, LEDGER.into()).await;
-    let packed = |failure: &LetterFailure| match &failure.why {
-        Why::Reasons(reasons) => ("reason", reasons.items[0].encode_to_vec()),
-        Why::Transport(any) => ("transport", any.encode_to_vec()),
-    };
+    let packed = |failure: &LetterFailure| failure.reasons.items[0].encode_to_vec();
     let when = |failure: &LetterFailure| prost_types::Timestamp::of(failure.at).encode_to_vec();
     for letter in &kept {
         let stream = angzarr_ports::StreamRef::try_from(&letter.stream).unwrap();
         let sql = "INSERT INTO dead_letters (id, handler, handler_kind, domain, edition, root, \
                    event, failures, first_at, first_why_kind, first_why, latest_at, \
                    latest_why_kind, latest_why, counts, passing_at) \
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-        let passing = letter.passes.then(|| letter.latest.at.as_nanosecond());
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 3, ?, 'reason', ?, ?, 'reason', ?, ?, ?)";
+        let again = letter.again.map(|again| again.as_nanosecond());
         sqlx::query(sql)
             .bind(letter.id.0 as i64)
             .bind(letter.handler.clone())
@@ -960,15 +954,12 @@ async fn with_letters_of_each_kind(path: &std::path::Path) -> Vec<angzarr_ports:
             .bind(stream.edition.unwrap_or_default().to_string())
             .bind(stream.root.as_bytes().to_vec())
             .bind(letter.event.encode_to_vec())
-            .bind(letter.failures)
-            .bind(when(&letter.first))
-            .bind(packed(&letter.first).0)
-            .bind(packed(&letter.first).1)
-            .bind(when(&letter.latest))
-            .bind(packed(&letter.latest).0)
-            .bind(packed(&letter.latest).1)
+            .bind(when(&letter.failure))
+            .bind(packed(&letter.failure))
+            .bind(when(&letter.failure))
+            .bind(packed(&letter.failure))
             .bind(letter.counts)
-            .bind(passing.map(|nanos| nanos as i64))
+            .bind(again.map(|nanos| nanos as i64))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -979,20 +970,28 @@ async fn with_letters_of_each_kind(path: &std::path::Path) -> Vec<angzarr_ports:
     kept[..4].to_vec()
 }
 
+/// Every dead letter of `store`, those that rest and those that are given again, by id.
+async fn both_kinds(store: &crate::SqliteStore) -> Vec<angzarr_ports::Letter> {
+    use angzarr_ports::DeadLetterStore;
+    let given = store.letters_given_again(None, None, None, 9).await;
+    let mut both = angzarr_ports::contract::every_letter(store).await;
+    both.extend(given.unwrap());
+    both.sort_by_key(|one| one.id);
+    both
+}
+
 /// Why (BUS-STUCK-008): an operator holds a dead letter by its id, and each still says
 /// what is unhandled. So an upgrade that makes the table anew leaves each as it was,
 /// holding its handler up, and gives no id again, not that of one which is gone.
 #[tokio::test]
 async fn an_upgrade_keeps_each_dead_letter_and_gives_no_id_again() {
     use angzarr_ports::contract::{every_letter, fails, main_stream, put, put_failure};
-    use angzarr_ports::{DeadLetterStore, LetterId, PositionKey};
+    use angzarr_ports::PositionKey;
     let path = database();
     let kept = with_letters_of_each_kind(&path).await;
     let store = crate::test_database::open(&path).await.unwrap();
-    assert_eq!(every_letter(&store).await, kept);
-    let passing = store.next_passing(None).await.unwrap();
-    assert_eq!(passing, Some((kept[1].latest.at, LetterId(3))));
-    let one_more = fails(main_stream("order", 5), 0, 1, 1).counting(2);
+    assert_eq!(both_kinds(&store).await, kept);
+    let one_more = fails(main_stream("order", 5), 0, 1).counting(2);
     let written = put_failure(&store, LEDGER, &one_more).await.unwrap();
     assert!(written.suspended, "the first one counts on");
     let ids = every_letter(&store)
@@ -1000,13 +999,13 @@ async fn an_upgrade_keeps_each_dead_letter_and_gives_no_id_again() {
         .iter()
         .map(|one| one.id.0)
         .collect::<Vec<_>>();
-    assert_eq!(ids, [2, 3, 5, 7, 10]);
+    assert_eq!(ids, [2, 5, 7, 10]);
     let first = PositionKey {
         handler: LEDGER,
         stream: main_stream("order", 1),
     };
     put(&store, first, 2).await.unwrap();
-    assert_eq!(every_letter(&store).await[..3], kept[1..]);
+    assert_eq!(both_kinds(&store).await[..3], kept[1..]);
 }
 
 /// Why: a power cut may come at any statement of a migration. This one drops the table
@@ -1014,7 +1013,6 @@ async fn an_upgrade_keeps_each_dead_letter_and_gives_no_id_again() {
 /// and the next open brings it up to date.
 #[tokio::test]
 async fn an_upgrade_cut_off_leaves_the_dead_letters_where_they_were() {
-    use angzarr_ports::contract::every_letter;
     use sqlx::{ConnectOptions, Connection};
     let path = database();
     let kept = with_letters_of_each_kind(&path).await;
@@ -1055,7 +1053,7 @@ async fn an_upgrade_cut_off_leaves_the_dead_letters_where_they_were() {
         assert_eq!(schema().await, before, "cut off at {end}");
     }
     let store = crate::test_database::open(&path).await.unwrap();
-    assert_eq!(every_letter(&store).await, kept);
+    assert_eq!(both_kinds(&store).await, kept);
 }
 
 /// Why: an upgrade holds the write lock, so its cost is the time no command

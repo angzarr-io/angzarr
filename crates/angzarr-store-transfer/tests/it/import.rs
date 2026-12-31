@@ -14,7 +14,7 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, ExportRow, Import, ImportRow, Imported, Mark, Migration,
     Migrations, RuntimeStore, SeenFact, StoreError, StreamRef, Suspended, Suspension, Timestamp,
-    Uuid, Why, WireTime, Write,
+    Uuid, WireTime, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -640,12 +640,10 @@ async fn a_file_that_names_an_edition_is_refused() {
     }
 }
 
-/// A failure on the event at `sequence` of `stream`, first for a reason, then
-/// for a transport's.
+/// A failure on the event at `sequence` of `stream`.
 fn letter_on(stream: StreamRef<'static>, sequence: u64) -> Fails {
-    let mut failure = fails(stream, sequence, 3, 1);
+    let mut failure = fails(stream, sequence, 1);
     failure.event = page(sequence);
-    failure.latest.why = Why::Transport(origin("cut off"));
     failure
 }
 

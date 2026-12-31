@@ -14,7 +14,6 @@ use angzarr_embedded::{
 };
 use tokio::sync::Mutex;
 
-use crate::by_age::{News, PutBackAfter};
 use crate::spawn::OffWorker;
 use crate::wedged::{self, Watching};
 
@@ -60,18 +59,9 @@ pub(crate) struct Open<S> {
     pub(crate) store: Arc<Observed<S>>,
     /// Its event handlers, fed by its commits.
     pub(crate) handlers: EventHandlers,
-    /// Its dead letters put back by their age, where the host set one.
-    by_age: Option<ByAge>,
     /// Until it is stopped: the watch's ticking, while the store has a write lock
     /// of this process's; and the tests of its medium while it refuses writes.
     beside: Mutex<Vec<Watching>>,
-}
-
-/// The task that puts dead letters back by their age ([`crate::by_age`]), and what
-/// it is told.
-struct ByAge {
-    putting: Mutex<Watching>,
-    news: Arc<News>,
 }
 
 impl Opening {
@@ -84,15 +74,8 @@ impl Opening {
     ///   ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
     ///   `None`) never ticks: nothing of it can wedge;
     /// - the tests of its medium while it refuses writes
-    ///   ([`wedged::recovering`]);
-    /// - where the host set an age, `put_back_after`, its dead letters put back by
-    ///   it ([`crate::by_age`]).
-    pub(crate) fn open<S>(
-        &self,
-        name: &str,
-        (kernel, store): (Kernel, S),
-        put_back_after: Option<&PutBackAfter<S>>,
-    ) -> Open<S>
+    ///   ([`wedged::recovering`]).
+    pub(crate) fn open<S>(&self, name: &str, (kernel, store): (Kernel, S)) -> Open<S>
     where
         S: Store
             + Delete
@@ -118,54 +101,27 @@ impl Opening {
             spawn: Arc::clone(&self.spawn),
             may_block: self.may_block,
         };
-        let told = crate::report::telling(&self.report, name);
-        let news = put_back_after.map(|_| Arc::<News>::default());
         let on = OnTasks {
             spawn: &spawn,
             retry: self.backoff,
             conditions: &self.conditions,
-            told: match &news {
-                Some(news) => news.hearing(told),
-                None => told,
-            },
+            told: crate::report::telling(&self.report, name),
         };
         let handlers = EventHandlers::start(&kernel, &store, &on);
-        let by_age = put_back_after.zip(news).map(|(after, news)| {
-            let of = (kernel.clone(), Arc::clone(&store));
-            let putting = Watching::begun(&*self.spawn, |stopped| {
-                after.looks_after(of, (time(), self.backoff), Arc::clone(&news), stopped)
-            });
-            ByAge {
-                putting: Mutex::new(putting),
-                news,
-            }
-        });
         Open {
             kernel,
             store,
             handlers,
-            by_age,
             beside: Mutex::new(ticking.into_iter().chain([recovering]).collect()),
         }
     }
 }
 
 impl<S> Open<S> {
-    /// A handler of it was resumed: its dead letters may be put back again.
-    pub(crate) fn resumed(&self) {
-        if let Some(by_age) = &self.by_age {
-            by_age.news.resumed();
-        }
-    }
-
-    /// What runs beside it stopped, each awaited: first the putting back of dead
-    /// letters, so that none is begun any more, then its handlers, handed
+    /// What runs beside it stopped, each awaited: first its handlers, handed
     /// what is pending for no longer than `within`. Dropped before its end, it is
     /// finished by the next.
     pub(crate) async fn stopped(&self, within: Duration) {
-        if let Some(by_age) = &self.by_age {
-            by_age.putting.lock().await.stopped().await;
-        }
         self.handlers.shutdown(within).await;
         let mut beside = self.beside.lock().await;
         while let Some(watching) = beside.last_mut() {

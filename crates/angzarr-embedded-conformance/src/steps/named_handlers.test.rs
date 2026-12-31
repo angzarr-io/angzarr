@@ -355,8 +355,8 @@ fn does(w: &mut Coordinator, name: &str, says: &str, script: &Mutex<Script>) {
             });
         }
         "sends nothing" => {}
-        "books a shipment and sends the order a ShipmentBooked fact" => {
-            let booked = fact_for_the_order(w, "OrderCreated", "ShipmentBooked");
+        "books a shipment and sends the order a RecordShipmentBooked fact" => {
+            let booked = fact_for_the_order(w, "OrderCreated", "RecordShipmentBooked");
             answers(w, name, booked);
         }
         "finds the shipment already booked" => locked(script).done = true,
@@ -388,7 +388,7 @@ fn holds(w: &Coordinator, answer: &HandlerAnswer, says: &str) {
             assert_eq!(one.refused.as_ref().map(bare).as_deref(), Some("NotPaid"));
         }
         "that it acted, and the fact with the event it recorded" => {
-            let one = sent("ShipmentBooked");
+            let one = sent("RecordShipmentBooked");
             assert_eq!(one.cover, Some(w.order()));
             assert_eq!(one.recorded, w.pages(&w.order())[1..]);
             assert_eq!(names_of(w)[1], recorded("ShipmentBooked"));

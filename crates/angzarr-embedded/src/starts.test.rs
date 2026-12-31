@@ -7,7 +7,7 @@
 //! meanwhile.
 
 use std::collections::VecDeque;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -789,13 +789,13 @@ async fn the_last_try_without_an_answer_leaves_the_dead_letter_at_once() {
     assert_eq!(letters(&world.store), []);
     one.brought_for(0, secs(15)).await;
     assert_eq!(world.outside.asked().len(), 3);
-    let kept = letters(&world.store);
-    assert_eq!(kept[0].failures, NonZeroU32::new(3).unwrap().get());
+    let kept = Outcome::DeadLettered { behind: false };
+    assert_eq!(one.told().last(), Some(&kept));
 }
 
 /// Why (C-2438): the dead letter came sooner than the effect can be known to be over.
-/// Whoever has it tried again before that is not asked to wait and to try once more: the
-/// broker brings the events that wait, and one of them has it tried in its time.
+/// Whoever has it tried again before that is not asked to wait and to try once more: its
+/// event waits as any other does, off the queue, and is tried in its time.
 #[tokio::test(start_paused = true)]
 async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
     for put_back in [true, false] {
@@ -804,8 +804,7 @@ async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
         world.outside.next_acts([unheard]);
         let one = world.copy(1, |set| set.on_retryable(crate::toys::no_retries()));
         one.brought(0).await;
-        let kept = letters(&world.store);
-        assert_eq!(kept.len(), 1);
+        assert_eq!(letters(&world.store).len(), 1);
         let told = one.told();
         let latest = match put_back {
             true => {
@@ -820,7 +819,7 @@ async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
         };
         one.brought_for(latest, HOLDS - secs(5)).await;
         assert_eq!(world.outside.asked(), [1], "nothing is asked");
-        assert_eq!(letters(&world.store), kept, "it stays as it is");
+        assert_eq!(letters(&world.store), [], "its event is given again");
         assert_eq!(one.told(), told, "and no try is counted");
 
         one.brought_for(latest, secs(15)).await;

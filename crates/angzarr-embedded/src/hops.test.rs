@@ -73,7 +73,7 @@ async fn nothing_of_an_answer_past_the_limit_is_sent_whatever_it_holds() {
             for n in [8, 9] {
                 assert_eq!(world.desk.reached(&cover("stock", n)), [], "past it");
             }
-            assert_eq!(world.letter(), (0, EXCEEDED.to_string(), 1), "no retry");
+            assert_eq!(world.letter(), (0, EXCEEDED.to_string()), "no retry");
             assert_eq!(world.letters()[0].stream, cover("stock", 7));
             assert_eq!(world.alerts(), 1);
             assert_eq!(world.stands_at(1), 1, "the order's own is handled");
@@ -104,7 +104,7 @@ async fn a_ring_that_goes_through_refusals_is_stopped() {
         live.quiet().await;
         assert_eq!(world.recorded("order", 1), [10, 11, 12, 13]);
         assert_eq!(world.desk.reached(&stock).len(), 3);
-        assert_eq!(world.letter(), (3, EXCEEDED.to_string(), 1));
+        assert_eq!(world.letter(), (3, EXCEEDED.to_string()));
         assert_eq!(world.stands_at(1), 3);
     }
 }
@@ -183,5 +183,5 @@ async fn a_chain_is_counted_on_through_a_delete_in_another_process() {
     live_there.quiet().await;
     let past = there.desk.reached(&cover("stock", 7));
     assert_eq!(past, [], "what answers it is past the limit");
-    assert_eq!(there.letter(), (1, EXCEEDED.to_string(), 1));
+    assert_eq!(there.letter(), (1, EXCEEDED.to_string()));
 }

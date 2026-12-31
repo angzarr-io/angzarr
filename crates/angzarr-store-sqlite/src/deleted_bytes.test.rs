@@ -60,7 +60,7 @@ async fn filled(store: &SqliteStore) {
     put_snapshot(store, stream(1), &snapshot(1, SNAPSHOT))
         .await
         .unwrap();
-    let mut failure = fails(stream(1), 0, 1, 1);
+    let mut failure = fails(stream(1), 0, 1);
     failure.event = fact_page(0, LETTER);
     put_failure(store, "mailer", &failure).await.unwrap();
 }

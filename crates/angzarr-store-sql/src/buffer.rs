@@ -405,7 +405,7 @@ pub async fn buffered_facts<S: Session + ?Sized>(
 ) -> Result<LineFacts, StoreError> {
     let next = number(on, feed(line)).await?.unwrap_or_default();
     let mut facts = on.pages(line, facts_of(line, from, to)).await?;
-    let letters = on.letters(Some(line.aggregate), Some(line), None, usize::MAX);
+    let letters = on.letters(None, (Some(line.aggregate), Some(line)), (None, usize::MAX));
     facts.extend(letters.await?.into_iter().map(|letter| letter.event));
     Ok(of_line(facts, (from, to), next))
 }

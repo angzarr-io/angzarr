@@ -368,7 +368,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             if !w.row["target"].contains("race") {
                 assert_eq!(ids.len(), 3);
             }
-            assert_eq!(w.letters()[0].failures, 3, "each try's");
             let script = locked(&w.policies.last().expect("a policy").script);
             assert_eq!((script.sources.len(), script.refusals.len()), (1, 0));
             drop(script);

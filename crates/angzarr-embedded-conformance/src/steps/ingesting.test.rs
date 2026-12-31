@@ -19,9 +19,10 @@ use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::markup::{HandIn, IngestClient, IngesterClient};
 use angzarr_embedded::testing::Fault;
+use angzarr_embedded::v1::angzarr_dead_letter::What;
 use angzarr_embedded::v1::{
     component_descriptor, AngzarrDeadLetter, AngzarrReason, ComponentDescriptor, DeliveryOutcome,
-    IngesterDescriptor, ReferenceBook, RejectedFact,
+    FeedFact, IngesterDescriptor, ReferenceBook,
 };
 use angzarr_embedded::{log, Kernel, Registry, Settings, StoreError, Which};
 use angzarr_proto_transport_distributed::v1::{
@@ -283,8 +284,11 @@ fn the_lost(w: &Coordinator) -> [String; 3] {
 }
 
 #[track_caller]
-fn the_fact(letter: &AngzarrDeadLetter) -> &RejectedFact {
-    letter.rejected_fact.as_ref().expect("it holds the fact")
+fn the_fact(letter: &AngzarrDeadLetter) -> &FeedFact {
+    match &letter.what {
+        Some(What::Fact(fact)) => fact,
+        other => panic!("it holds the fact: {other:?}"),
+    }
 }
 
 /// The fact in `letter` is that of the payment `id`, of `account`.
@@ -1100,9 +1104,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let letter = the_letter(w);
             assert_eq!(letter.handler, c.text(0));
             holds(w, &letter, ("inventory", "inv-7"));
-            assert_eq!(letter.failures, 1);
-            let latest = letter.latest.expect("a failure");
-            assert_eq!(why(&latest).code, c.text(1));
+            assert_eq!(why(&letter).code, c.text(1));
             assert_eq!(w.alerts(), [c.text(1)]);
             done()
         },
@@ -1151,10 +1153,8 @@ fn puts_back(w: &mut Coordinator, which: Which) {
     let running = w.started();
     let app = Arc::clone(&running.app);
     let put_back = async move {
-        let mut back = app.put_back(Some(which)).await.expect("put back");
-        while let Some(tried) = back.next().await {
-            tried.expect("tried");
-        }
+        app.put_back(Some(which)).await.expect("put back");
+        app.quiet().await;
     };
     running.block_on("the dead letter", put_back);
 }
@@ -1168,6 +1168,26 @@ fn passes_until_recorded(w: &mut Coordinator, ids: &[String]) {
     });
     w.quiet();
     once_for(w, ids);
+}
+
+/// The ingester that the scenarios speak of runs, on a feed that begins at "pi_3".
+pub(crate) fn has_the_feed(w: &mut Coordinator) {
+    has_ingester(w, "PaymentFeed", ("payment", SETTLED));
+    w.apps.ingesting.records = vec![("pi_3".to_string(), true)];
+}
+
+/// "PaymentFeed" has the fact of "pi_3" in the dead letter `n`, which "payment" takes now.
+pub(crate) fn left_a_letter(w: &mut Coordinator, n: i64) {
+    fails_on(w, "acc-3");
+    confirmed(w, &["pi_3"]);
+    w.dlq.numbered(n, the_letter(w).id);
+    w.business("payment").turns_away(None);
+}
+
+/// That fact is recorded, once, and is in no dead letter.
+pub(crate) fn the_letters_fact_is_recorded(w: &Coordinator) {
+    once_for(w, &named(3, 3));
+    assert_eq!(w.letters(), []);
 }
 
 fn stands_after(w: &mut Coordinator, id: &str) {

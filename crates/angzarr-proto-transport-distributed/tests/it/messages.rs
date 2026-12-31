@@ -1,18 +1,18 @@
 //! The distributed transport's messages (decision 14.64), as the spec shapes
 //! them: its envelopes wrap core's messages unchanged; one result per
 //! command RPC, a business answer accepted or refused (decisions 14.105 and
-//! 14.124), and accepted only for a fact (decision 14.121); how a letter that
-//! was put back ended; minimal envelopes (decision 14.107). Field numbers are contiguous from 1 (decision 14.100).
+//! 14.124), and accepted only for a fact (decision 14.121); what came of
+//! letters that were put back; minimal envelopes (decision 14.107). Field numbers are contiguous from 1 (decision 14.100).
 
 use angzarr_proto::v1::{
-    dead_letter_failure, handler_result, AlreadyHandled, CommandBook, Cover, DeadLetterFailure,
-    DeliveryOutcome, Diagnostic, DiagnosticList, EventBook, HandlerResult, ReferenceBook, Uuid,
+    handler_result, AlreadyHandled, CommandBook, Cover, DeliveryOutcome, Diagnostic, EventBook,
+    HandlerResult, ReferenceBook, Uuid,
 };
 use angzarr_proto_transport_distributed::v1::{
-    command_result, command_sync_result, replayed_dead_letter, subscribe_request, Accepted,
-    AcceptedSync, AggregateFrom, BusEnvelope, ClaimCheck, CommandResult, CommandSyncResult,
-    HandleSyncRequest, Handled, ListStreamsRequest, PayloadReference, RecordSyncRequest,
-    ReplayedDeadLetter, StreamFrom, SubscribeRequest, Suspended,
+    command_result, command_sync_result, subscribe_request, Accepted, AcceptedSync, AggregateFrom,
+    BusEnvelope, ClaimCheck, CommandResult, CommandSyncResult, HandleSyncRequest,
+    ListStreamsRequest, PayloadReference, RecordSyncRequest, ReplayDeadLettersResponse, StreamFrom,
+    SubscribeRequest,
 };
 use prost::{Message, Name};
 
@@ -77,8 +77,8 @@ fn the_messages_are_the_transports_by_name() {
         "/io.angzarr.transport.distributed.v1.SubscribeRequest"
     );
     assert_eq!(
-        ReplayedDeadLetter::full_name(),
-        "io.angzarr.transport.distributed.v1.ReplayedDeadLetter"
+        ReplayDeadLettersResponse::full_name(),
+        "io.angzarr.transport.distributed.v1.ReplayDeadLettersResponse"
     );
 }
 
@@ -202,30 +202,13 @@ fn list_streams_takes_an_optional_aggregate() {
     assert_eq!(tags(&lists), [ld(1)]);
 }
 
-/// A letter that is put back is handled, fails again with why, or was not
-/// tried because its handler is suspended, so the caller can tell the three
-/// apart without reading the queue again.
+/// An operator who puts many back is told of each that is, and why the others are not.
 #[test]
-fn a_replayed_letter_is_handled_failed_again_or_suspended() {
-    let failure = DeadLetterFailure {
-        at: None,
-        why: Some(dead_letter_failure::Why::Reasons(DiagnosticList {
-            items: vec![diagnostic("ORDER_GONE")],
-        })),
+fn what_was_put_back_is_told_by_id_and_what_was_not_by_its_reason() {
+    let answer = ReplayDeadLettersResponse {
+        put_back: vec![9, 10],
+        not_put_back: vec![diagnostic("ANGZARR_REASON_DEAD_LETTER_HANDLER_SUSPENDED")],
     };
-    for (outcome, tag) in [
-        (replayed_dead_letter::Outcome::Handled(Handled {}), ld(2)),
-        (replayed_dead_letter::Outcome::FailedAgain(failure), ld(3)),
-        (
-            replayed_dead_letter::Outcome::Suspended(Suspended {}),
-            ld(4),
-        ),
-    ] {
-        let replayed = ReplayedDeadLetter {
-            id: 9,
-            outcome: Some(outcome),
-        };
-        round_trip(&replayed);
-        assert_eq!(tags(&replayed), [varint(1), tag]);
-    }
+    round_trip(&answer);
+    assert_eq!(tags(&answer), [ld(1), ld(2)]);
 }

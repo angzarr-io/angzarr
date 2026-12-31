@@ -11,6 +11,7 @@ use angzarr_embedded::angzarr_router::cpb::{
     RecordResponse,
 };
 use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::angzarr_dead_letter::What;
 use angzarr_embedded::v1::{event_page, EventBook};
 use angzarr_embedded::{Any, BoxFuture, Registry};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
@@ -174,6 +175,8 @@ async fn ten_mebibytes_cross_every_call_of_a_coordinator() {
         ..Default::default()
     });
     let listed = listed.await.expect("listed").into_inner().dead_letters;
-    let event = listed[0].rejected_events.as_ref().expect("its event");
+    let Some(What::Event(event)) = &listed[0].what else {
+        panic!("its event");
+    };
     assert!(is_of(event, &large(SEATED)), "a dead letter's event");
 }

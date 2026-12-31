@@ -69,7 +69,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^one dead letter holds the OrderPlaced event at once, with the reason that "inventory" gave, and an alert is raised$"#,
         |w, _| {
             the_events_letter(w, PLACED, "STOCK_MISCOUNTED");
-            assert_eq!(w.letters()[0].failures, 1, "at once");
             assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             done()
         },

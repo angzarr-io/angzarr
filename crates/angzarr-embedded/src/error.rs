@@ -704,18 +704,10 @@ pub(crate) fn broke_off(error: &KernelError) -> bool {
     unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF)
 }
 
-/// Whether `letter`'s latest failure was that a program ended with its call open, an
-/// upcaster's cause being told within its own.
-pub(crate) fn ended_by(letter: &angzarr_ports::Letter) -> bool {
-    ended_at(&letter.latest)
-}
-
-/// [`ended_by`], of one failure.
+/// Whether `failure` was that a program ended with its call open, an upcaster's cause being
+/// told within its own.
 pub(crate) fn ended_at(failure: &angzarr_ports::LetterFailure) -> bool {
-    match &failure.why {
-        angzarr_ports::Why::Reasons(reasons) => reasons.items.iter().any(says_ended),
-        angzarr_ports::Why::Transport(_) => false,
-    }
+    failure.reasons.items.iter().any(says_ended)
 }
 
 /// Whether `reason` says that a program ended with its call open.

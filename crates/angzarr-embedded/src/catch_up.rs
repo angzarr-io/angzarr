@@ -51,7 +51,7 @@ use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
-use crate::dead_letters;
+use crate::dead_letters::{every, Kept};
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
 use crate::sources::Sources;
@@ -222,9 +222,11 @@ async fn known(
 ) -> Result<BTreeMap<Key, (Cover, u64)>, StoreError> {
     let processed = store.processed(handler).await?.into_iter();
     let mut known: BTreeMap<_, _> = processed.map(|one| (key(&one.0), one)).collect();
-    for letter in dead_letters::every(store, Some(handler), None).await? {
-        let on = letter.stream;
-        known.entry(key(&on)).or_insert((on, 0));
+    for kept in [Kept::Resting, Kept::GivenAgain] {
+        for letter in every(store, kept, (Some(handler), None)).await? {
+            let on = letter.stream;
+            known.entry(key(&on)).or_insert((on, 0));
+        }
     }
     Ok(known)
 }

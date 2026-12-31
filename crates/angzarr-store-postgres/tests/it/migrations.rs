@@ -3,7 +3,7 @@
 
 use angzarr_ports::angzarr_proto::v1::Diagnostic;
 use angzarr_ports::contract::{edition_stream, every_letter, fails, main_stream, put, put_failure};
-use angzarr_ports::{Import, Letter, LetterId, Migrations, PositionKey, StoreError, Why};
+use angzarr_ports::{Import, Letter, LetterId, Migrations, PositionKey, StoreError};
 use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{query, query_as};
 use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
@@ -129,14 +129,14 @@ async fn an_import_never_gives_an_id_again() {
     let database = Database::new().await;
     let store = database.open().await;
     for n in 1..=3 {
-        put_failure(&store, "h", &fails(main_stream("task", n), 0, 1, 1))
+        put_failure(&store, "h", &fails(main_stream("task", n), 0, 1))
             .await
             .expect("kept");
     }
     let last = every_letter(&store).await.last().expect("three").id;
     database.run("DELETE FROM dead_letters").await;
     store.import(&[]).await.expect("into a store that is empty");
-    put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1, 1))
+    put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1))
         .await
         .expect("kept");
     let LetterId(next) = every_letter(&store).await[0].id;
@@ -204,13 +204,15 @@ fn as_before((at, kind, why): (Vec<u8>, String, Vec<u8>)) -> (Vec<u8>, String, V
 async fn with_letters_of_each_kind() -> (Database, Vec<Letter>) {
     let written = Database::new().await;
     let store = written.open().await;
-    let mut other = fails(edition_stream("task", 1, "early"), 0, 1, 1);
+    let mut other = fails(edition_stream("task", 1, "early"), 0, 1);
     let long = "why ".repeat(5_000);
-    other.first.why = Diagnostic::with_text_args("shop-refused", [("why".into(), long)]).into();
-    other.latest.why = Why::Transport(Default::default());
+    other.failure.reasons.items = vec![Diagnostic::with_text_args(
+        "shop-refused",
+        [("why".into(), long)],
+    )];
     let each = [
-        ("h", fails(main_stream("task", 1), 0, 3, 1).counting(9)),
-        ("p", fails(main_stream("task", 1), 0, 1, 5).passing()),
+        ("h", fails(main_stream("task", 1), 0, 1).counting(9)),
+        ("p", fails(main_stream("task", 1), 0, 5)),
         ("h", other),
     ];
     for (handler, fails) in &each {
@@ -259,7 +261,7 @@ async fn an_upgrade_keeps_each_dead_letter_and_gives_no_id_again() {
     assert_eq!(schema.run().await.expect("the upgrade").len(), 4);
     let store = database.open().await;
     assert_eq!(every_letter(&store).await, letters);
-    put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1, 1))
+    put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1))
         .await
         .expect("kept");
     assert_eq!(every_letter(&store).await[3].id, LetterId(5));

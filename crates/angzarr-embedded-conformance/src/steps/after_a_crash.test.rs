@@ -36,9 +36,7 @@ const AHEAD: usize = 256;
 /// What a scenario of a start keeps between its steps.
 #[derive(Default)]
 pub(crate) struct AfterACrash {
-    /// How often its handler had failed on the event, and how many alerts there
-    /// were.
-    failures: u32,
+    /// How many alerts there were.
     alerts: usize,
     /// How many orders wait for the projector.
     waiting: usize,
@@ -51,7 +49,7 @@ pub(crate) struct AfterACrash {
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-2468
     given(
-        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order" failed on the event at sequence 5 of order "([\w-]+)", which is a dead letter, and the events at sequences 6 and 7 wait behind it$"#,
+        r#"^an earlier run in which the (projector|policy|reactor) "(\w+)" of aggregate "order" failed on the event at sequence 5 of order "([\w-]+)", which is a dead letter, and the events at sequences 6 and 7 wait behind it$"#,
         |w, c| {
             follows(w, c.text(0), c.text(1));
             let order = w.cover("order", c.text(2));
@@ -64,7 +62,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 quiet(w);
             }
             crash(w);
-            w.apps.after_a_crash.failures = failures(w);
+            w.dlq.before = vec![the_letter(w)];
             w.apps.after_a_crash.alerts = w.alerts().len();
             done()
         },
@@ -94,8 +92,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             match &*w.row["dead letter"] {
                 "has left the DLQ" => assert_eq!(w.letters(), []),
-                "counts one try more, and an alert is raised" => {
-                    assert_eq!(failures(w), w.apps.after_a_crash.failures + 1);
+                "is gone, a new one holds it, with an alert" => {
+                    assert_ne!(the_letter(w).id, w.dlq.before[0].id);
                     assert_eq!(w.alerts().len(), w.apps.after_a_crash.alerts + 1);
                 }
                 other => panic!("the dead letter: {other}"),
@@ -370,22 +368,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 pub(crate) fn nothing_since_the_resume(w: &Coordinator, name: &str) {
     assert_eq!(handed_to(w, name), []);
     let of = |letters: &[angzarr_embedded::Letter]| -> Vec<_> {
-        letters.iter().map(|one| (one.id, one.failures)).collect()
+        letters.iter().map(|one| one.id).collect()
     };
     let letters = of(&w.letters());
     assert_eq!(letters.len(), 1);
     assert_eq!(letters, of(&w.dlq.before));
 }
 
-/// How often the handler failed on the one event of the order that is a dead
-/// letter, the one at sequence 5.
-fn failures(w: &Coordinator) -> u32 {
-    let letters = of_the_stream(w);
-    let [letter] = &letters[..] else {
-        panic!("one: {letters:?}");
-    };
+/// The dead letter of the event of the order at sequence 5.
+fn the_letter(w: &Coordinator) -> angzarr_embedded::Letter {
+    let mut letters = of_the_stream(w);
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    let letter = letters.remove(0);
     assert_eq!(letter.event.plain_sequence(), 5);
-    letter.failures
+    letter
 }
 
 fn the_order(w: &Coordinator) -> Cover {

@@ -12,8 +12,8 @@ use angzarr_ports::angzarr_proto::v1::{EventPage, Snapshot};
 use angzarr_ports::outbox::{Entries, WAITING_PAGE};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, Start, Started, StoredInstant as _,
-    StreamRef, Suspension, Timestamp, Uuid, Why, WireTime as _, WireVersion,
+    FailedEvent, Letter, LetterFailure, LetterId, Mark, PositionKey, Start, Started,
+    StoredInstant as _, StreamRef, Suspension, Timestamp, Uuid, WireTime as _, WireVersion,
 };
 use prost::{Message, Name};
 use sea_query::{
@@ -378,7 +378,7 @@ pub fn export_positions() -> SelectStatement {
 }
 
 /// A dead letter's columns, its stream's first.
-const LETTER: [DeadLetters; 17] = [
+const LETTER: [DeadLetters; 13] = [
     DeadLetters::Domain,
     DeadLetters::Edition,
     DeadLetters::Root,
@@ -386,10 +386,6 @@ const LETTER: [DeadLetters; 17] = [
     DeadLetters::Handler,
     DeadLetters::HandlerKind,
     DeadLetters::Event,
-    DeadLetters::Failures,
-    DeadLetters::FirstAt,
-    DeadLetters::FirstWhyKind,
-    DeadLetters::FirstWhy,
     DeadLetters::LatestAt,
     DeadLetters::LatestWhyKind,
     DeadLetters::LatestWhy,
@@ -410,14 +406,22 @@ pub fn export_dead_letters() -> SelectStatement {
 }
 
 /// Rows of [`LETTER`]: the dead letters of `handler` on `stream`, each of any
-/// where it is none, after `after`, at most `count`, by id.
+/// where it is none, after `after`, at most `count`, by id: those `given` again, those
+/// that are not, or, where it is none, both. Those given again are few among many: their order
+/// is no column, so that a database reads them by their own index and sorts.
 pub fn letters(
-    handler: Option<&str>,
-    stream: Option<StreamRef<'_>>,
-    after: Option<LetterId>,
-    count: usize,
+    given: Option<bool>,
+    (handler, stream): (Option<&str>, Option<StreamRef<'_>>),
+    (after, count): (Option<LetterId>, usize),
 ) -> SelectStatement {
     let mut of = Cond::all();
+    let mut id = SimpleExpr::from(Expr::col(DeadLetters::Id));
+    if let Some(given) = given {
+        of = of.add(rests(!given));
+    }
+    if given == Some(true) {
+        id = id.add(0);
+    }
     if let Some(handler) = handler {
         of = of.add(Expr::col(DeadLetters::Handler).eq(handler));
     }
@@ -431,30 +435,8 @@ pub fn letters(
         .columns(LETTER)
         .from(DeadLetters::Table)
         .cond_where(of)
-        .order_by(DeadLetters::Id, Order::Asc)
+        .order_by_expr(id, Order::Asc)
         .limit(limit(count))
-        .to_owned()
-}
-
-/// One `(passing_at, id)` row at most: the first of the dead letters whose latest
-/// failure can pass, in that order, after `after`.
-pub fn next_passing(after: Option<(Timestamp, LetterId)>) -> SelectStatement {
-    let place = || {
-        let columns = [DeadLetters::PassingAt, DeadLetters::Id];
-        Expr::tuple(columns.map(Expr::col))
-    };
-    let mut passing = Cond::all().add(Expr::col(DeadLetters::PassingAt).is_not_null());
-    if let Some((at, id)) = after {
-        let after = [rows::nanos(at), stored_id(id)].map(SimpleExpr::from);
-        passing = passing.add(place().gt(Expr::tuple(after)));
-    }
-    Query::select()
-        .columns([DeadLetters::PassingAt, DeadLetters::Id])
-        .from(DeadLetters::Table)
-        .cond_where(passing)
-        .order_by(DeadLetters::PassingAt, Order::Asc)
-        .order_by(DeadLetters::Id, Order::Asc)
-        .limit(1)
         .to_owned()
 }
 
@@ -523,45 +505,56 @@ fn letters_on(stream: StreamRef<'_>) -> Condition {
     keyed::<DeadLetters>(stream_key(stream))
 }
 
+/// Whether a `dead_letters` row rests, or, where it is not to, its event is given again.
+fn rests(rests: bool) -> SimpleExpr {
+    let since = Expr::col(DeadLetters::PassingAt);
+    match rests {
+        true => since.is_null(),
+        false => since.is_not_null(),
+    }
+}
+
 /// `failure`'s when, why's kind and why, as their columns hold them.
-fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3] {
-    let packed = match why {
-        Why::Reasons(reasons) => reasons.encode_to_vec(),
-        Why::Transport(why) => why.encode_to_vec(),
-    };
+fn failure_columns(LetterFailure { at, reasons }: &LetterFailure) -> [SimpleExpr; 3] {
     [
         prost_types::Timestamp::of(*at).encode_to_vec().into(),
-        why.kind().into(),
-        packed.into(),
+        rows::REASONS.into(),
+        reasons.encode_to_vec().into(),
     ]
 }
 
-/// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
-/// next. Kept already, the dead letter counts these tries, says why the latest
-/// failed and whether that can pass, counts from now on if this failure does,
-/// and is otherwise as it was.
+/// A dead letter of `failed` of `owner`'s, where none is there: one that `was` in another
+/// store, under its id and given again since as it was, or a new one, which rests. The
+/// table's columns of a first failure and of a count of them take the one failure, unread.
 pub fn put_letter<D: Dialect>(
     owner: &str,
     failed: &FailedEvent<'_>,
-    id: Option<LetterId>,
+    was: Option<&Letter>,
 ) -> Built {
+    let again = was.and_then(|was| was.again).map(rows::nanos);
     let (aggregate, edition, root) = stream_key(failed.stream);
     let mut values: Vec<SimpleExpr> = vec![
         aggregate.into(),
         edition.into(),
         root.into(),
-        id.map_or_else(D::next_id, |id| stored_id(id).into()),
+        was.map_or_else(D::next_id, |was| stored_id(was.id).into()),
         owner.into(),
         i32::from(failed.handler_kind).into(),
         failed.event.encode_to_vec().into(),
-        i64::from(failed.tries.get()).into(),
     ];
-    values.extend(failure_columns(failed.first));
-    values.extend(failure_columns(failed.latest));
+    values.extend(failure_columns(failed.failure));
     values.push(i32::from(failed.counts.is_some()).into());
-    values.push(passing(failed).into());
+    values.push(again.into());
     values.push(behind(failed).into());
+    values.push(1.into());
+    values.extend(failure_columns(failed.failure));
     values.extend(D::PAYLOAD_FORMAT.map(SimpleExpr::from));
+    let unread = [
+        DeadLetters::Failures,
+        DeadLetters::FirstAt,
+        DeadLetters::FirstWhyKind,
+        DeadLetters::FirstWhy,
+    ];
     let format = D::PAYLOAD_FORMAT.map(|_| DeadLetters::PayloadFormat);
     let [domain, edition, root] = DeadLetters::KEY;
     let one = [
@@ -571,56 +564,51 @@ pub fn put_letter<D: Dialect>(
         DeadLetters::Handler,
         DeadLetters::Behind,
     ];
-    let mut again = OnConflict::columns(one);
-    let counted = Expr::col((DeadLetters::Table, DeadLetters::Failures));
-    again.update_columns([
-        DeadLetters::LatestAt,
-        DeadLetters::LatestWhyKind,
-        DeadLetters::LatestWhy,
-        DeadLetters::PassingAt,
-    ]);
-    if failed.counts.is_some() {
-        again.update_column(DeadLetters::Counts);
-    }
-    again.value(
-        DeadLetters::Failures,
-        counted.add(i64::from(failed.tries.get())),
-    );
     Ok(Query::insert()
         .into_table(DeadLetters::Table)
-        .columns(LETTER.into_iter().chain(format))
+        .columns(LETTER.into_iter().chain(unread).chain(format))
         .values(values)?
-        .on_conflict(again)
+        .on_conflict(OnConflict::columns(one).do_nothing().to_owned())
         .to_owned())
 }
 
-/// The dead letter behind `owner` of the event of `failed`, if it is there, counts these
-/// tries, and says why the latest failed and whether that can pass, and counts from now on
-/// if this failure does.
-pub fn count_again(owner: &str, failed: &FailedEvent<'_>) -> UpdateStatement {
-    let own = letters_on(failed.stream)
+/// The dead letters of `owner` that a write of `failed` may meet: the one that holds it on
+/// the stream, and the one of that event which it is past.
+fn letters_met(owner: &str, failed: &FailedEvent<'_>) -> Condition {
+    letters_on(failed.stream)
         .add(Expr::col(DeadLetters::Handler).eq(owner))
-        .add(Expr::col(DeadLetters::Behind).eq(behind(failed)));
-    let latest = [
-        DeadLetters::LatestAt,
-        DeadLetters::LatestWhyKind,
-        DeadLetters::LatestWhy,
-    ];
-    let counted = Expr::col(DeadLetters::Failures).add(i64::from(failed.tries.get()));
-    let counts = (failed.counts).map(|_| (DeadLetters::Counts, 1.into()));
-    Query::update()
-        .table(DeadLetters::Table)
-        .values(latest.into_iter().zip(failure_columns(failed.latest)))
-        .values(counts)
-        .value(DeadLetters::PassingAt, passing(failed))
-        .value(DeadLetters::Failures, counted)
+        .add(Expr::col(DeadLetters::Behind).is_in([rows::HELD, behind(failed)]))
+}
+
+/// Delete `owner`'s dead letters on the stream of `failed` whose events were given again:
+/// its event has now failed.
+pub fn delete_given_again(owner: &str, failed: &FailedEvent<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(letters_met(owner, failed).add(rests(false)))
+        .to_owned()
+}
+
+/// One row if a dead letter of `failed` rests behind `owner`.
+pub fn rests_behind(owner: &str, failed: &FailedEvent<'_>) -> SelectStatement {
+    let own = letters_met(owner, failed).add(Expr::col(DeadLetters::Behind).ne(rows::HELD));
+    Query::select()
+        .column(DeadLetters::Id)
+        .from(DeadLetters::Table)
         .cond_where(own)
         .to_owned()
 }
 
-/// What `dead_letters.passing_at` holds of `failed`.
-fn passing(failed: &FailedEvent<'_>) -> Option<i64> {
-    (failed.passes).then(|| rows::nanos(failed.latest.at))
+/// The event of the dead letter `id`, if it rests, is given again since `at`, and the
+/// dead letter counts no more.
+pub fn give_again(id: LetterId, at: Timestamp) -> UpdateStatement {
+    Query::update()
+        .table(DeadLetters::Table)
+        .value(DeadLetters::PassingAt, rows::nanos(at))
+        .value(DeadLetters::Counts, 0)
+        .and_where(Expr::col(DeadLetters::Id).eq(stored_id(id)))
+        .and_where(rests(true))
+        .to_owned()
 }
 
 /// What `dead_letters.behind` holds of `failed`.
@@ -833,9 +821,10 @@ pub fn open_streams<T: EntryTable>(
         .to_owned()
 }
 
-/// Rows `(hearer, entries, oldest, dead letters, first_at of the oldest dead letter)`: what
+/// Rows `(hearer, entries, oldest, dead letters, when the oldest dead letter failed)`: what
 /// each of `hearers` has yet to do, in one statement, so as of one moment. One row of its
-/// entries in `T` and one of its dead letters, what the other says being NULL; none of nothing.
+/// entries in `T`, one of the dead letters that rest and one of its events that are given
+/// again, what the others say being NULL; none of nothing.
 pub fn backlog<T: EntryTable>(hearers: &[&str]) -> SelectStatement {
     let hearers = || hearers.iter().copied();
     let null = || SimpleExpr::Keyword(Keyword::Null);
@@ -849,6 +838,17 @@ pub fn backlog<T: EntryTable>(hearers: &[&str]) -> SelectStatement {
         .expr_as(Func::min(Expr::col(DeadLetters::Id)), first.clone())
         .from(DeadLetters::Table)
         .and_where(Expr::col(DeadLetters::Handler).is_in(hearers()))
+        .and_where(rests(true))
+        .group_by_col(DeadLetters::Handler)
+        .to_owned();
+    let given_again = Query::select()
+        .column(DeadLetters::Handler)
+        .expr(Func::count(Expr::col(DeadLetters::Id)))
+        .expr(Func::min(Expr::col(DeadLetters::PassingAt)))
+        .exprs([null(), null()])
+        .from(DeadLetters::Table)
+        .and_where(Expr::col(DeadLetters::Handler).is_in(hearers()))
+        .and_where(rests(false))
         .group_by_col(DeadLetters::Handler)
         .to_owned();
     let oldest = Expr::col((DeadLetters::Table, DeadLetters::Id));
@@ -856,7 +856,7 @@ pub fn backlog<T: EntryTable>(hearers: &[&str]) -> SelectStatement {
         .column((counted.clone(), DeadLetters::Handler))
         .exprs([null(), null()])
         .column((counted.clone(), dead_letters))
-        .column((DeadLetters::Table, DeadLetters::FirstAt))
+        .column((DeadLetters::Table, DeadLetters::LatestAt))
         .from_subquery(letters, counted.clone())
         .inner_join(DeadLetters::Table, oldest.equals((counted, first)))
         .to_owned();
@@ -868,7 +868,9 @@ pub fn backlog<T: EntryTable>(hearers: &[&str]) -> SelectStatement {
         .from(T::TABLE)
         .and_where(Expr::col(T::HEARER).is_in(hearers()))
         .group_by_col(T::HEARER)
+        // Second: Postgres takes a column's type from the first two.
         .union(UnionType::All, letters)
+        .union(UnionType::All, given_again)
         .to_owned()
 }
 

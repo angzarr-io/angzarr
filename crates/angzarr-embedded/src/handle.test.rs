@@ -311,7 +311,6 @@ impl Chain {
             ],
         );
         assert_letter(&letter, ("deeper", &deeper_ledger(cents), 0), &why);
-        assert_eq!(letter.failures, 1, "never tried again");
         assert_eq!(position(&self.store, "deeper", &deeper_ledger(cents)), 0);
     }
 }
@@ -720,8 +719,7 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
     assert_eq!(deposits.seen(), [25], "the projector after it ran");
     let tries = panicked.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(tries, 3, "the default");
-    let letter = one_letter(&store);
-    assert_eq!((&*letter.handler, letter.failures), ("boom", 3));
+    assert_eq!(one_letter(&store).handler, "boom");
 }
 
 /// A projector that counts the tombstones it is handed.
@@ -1826,7 +1824,7 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
         before,
         "the next event waits"
     );
-    assert_eq!(one_letter(&store).failures, 2, "tried again with it");
+    one_letter(&store);
 }
 
 /// A crash between a command's commit and its policy steps (here the
@@ -2419,7 +2417,7 @@ fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> R
     assert_letter(
         &letter,
         ("unchecked", &cover("account", 1), 0),
-        &letter.latest.why,
+        &letter.failure.reasons,
     );
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
@@ -2834,7 +2832,7 @@ fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
         "the destination's bug: {failed:?}"
     );
     let letter = one_letter(&store);
-    let why = format!("{:?}", letter.latest.why);
+    let why = format!("{:?}", letter.failure.reasons);
     assert!(
         why.contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
         "{why}"

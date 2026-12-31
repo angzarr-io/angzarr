@@ -207,7 +207,7 @@ fn a_retryable_bug_is_dead_lettered_at_the_cap() {
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
         "{waited:?}"
     );
-    assert_eq!(letters[0].failures, 3, "{letters:?}");
+    assert_eq!(letters.len(), 1, "{letters:?}");
 }
 
 /// Why: a plain `Bug` keeps its meaning, a defect: with retrying on it
@@ -226,7 +226,6 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert_eq!(failures.len(), 2, "its try and its letter: {failures:?}");
     assert_eq!(port.tries.load(Ordering::SeqCst), 1, "tried once");
     assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].failures, 1);
 }
 
 /// Why (ruling 676): two seats, two regions or two prices are one component with

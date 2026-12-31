@@ -23,7 +23,7 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
         next: 1,
     };
     let marks = [from_start(t), from_start(s)];
-    let failure = fails(s, 0, 1, 1);
+    let failure = fails(s, 0, 1);
     let pages = [page(0, 1)];
     let write = Write {
         taken: &[],

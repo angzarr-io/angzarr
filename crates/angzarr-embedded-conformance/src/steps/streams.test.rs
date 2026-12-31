@@ -302,7 +302,6 @@ fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {
         panic!("one letter: {letters:?}");
     };
     assert_eq!(letter.stream, w.order());
-    assert_eq!(letter.failures, 1, "never retried: {letter:?}");
     let why = reason_of(letter).expect("a reason");
     assert_eq!(why.code, reason, "{letter:?}");
     let held: std::collections::BTreeMap<String, String> = why.flat_args().into_iter().collect();

@@ -423,7 +423,7 @@ async fn an_event_for_a_handler_that_has_all_before_it_is_not_read_from_the_stor
 }
 
 /// B9 (C-2468, BUS-STUCK-003). Why: a failure that may pass is tried as often at a
-/// start as at any other time, so that its dead letter counts each of these tries;
+/// start as at any other time;
 /// what waits behind it stays there, and a person is told once.
 #[tokio::test(start_paused = true)]
 async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_rest_back() {
@@ -435,14 +435,13 @@ async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_
     world.commit(1).await;
     handlers.quiet().await;
     handlers.shutdown(Duration::ZERO).await;
-    assert_eq!(world.letters()[0].failures, 3);
+    assert_eq!(world.letters().len(), 1);
     left(&world, &account(), 2, &[PROJECTOR]).await;
 
     let handlers = world.running().await;
     handlers.quiet().await;
     assert_eq!(view.handed(), [0; 6]);
-    let failures: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
-    assert_eq!(failures, [6], "one dead letter, three tries more");
+    assert_eq!(world.letters().len(), 1);
 }
 
 fn key_of(stream: &Cover) -> StreamRef<'_> {

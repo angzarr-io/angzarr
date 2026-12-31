@@ -129,6 +129,7 @@ mod event_handlers;
 mod failures;
 mod feeds;
 mod fixture;
+mod given_again;
 mod handle;
 mod hatch;
 mod hearers;
@@ -295,7 +296,7 @@ pub use client::{Accepted, SendOptions};
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
-pub use dead_letters::{discard_unopened, list_dead_letters, put_back_unopened, PutBack};
+pub use dead_letters::{discard_unopened, list_dead_letters, put_back_unopened};
 pub use digest::Folded;
 pub use error::{
     class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, UpcastError,
@@ -328,7 +329,7 @@ pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, Delete, EventStore,
     FailedEvent, Head, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey,
     PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
-    StoreError, StreamRef, Suspension, Watch, Why, Write, Written,
+    StoreError, StreamRef, Suspension, Watch, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;

@@ -9,6 +9,7 @@ use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
 use angzarr_embedded::angzarr_router::cpb::{EventCall, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::angzarr_dead_letter::What;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventRef, Uuid};
 use angzarr_embedded::{Registry, Remote, Timestamp};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
@@ -23,14 +24,13 @@ use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome as 
 use angzarr_proto_transport_distributed::v1::end_stream_response::Outcome as EndOutcome;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
-use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::{
     CatchUpBehind, CatchUpOutcome, CatchUpRequest, DiscardDeadLetterRequest, EndStreamRequest,
-    GetComponentReadinessRequest, GetRuntimeReadinessRequest, Handled,
-    ListComponentReadinessRequest, ListDeadLettersRequest, ReplayDeadLettersRequest,
-    ResumeSuspensionRequest, StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
+    GetComponentReadinessRequest, GetRuntimeReadinessRequest, ListComponentReadinessRequest,
+    ListDeadLettersRequest, ReplayDeadLettersRequest, ResumeSuspensionRequest, StreamCatchUp,
+    SuspendAggregateRequest, SuspendStreamRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -386,7 +386,7 @@ async fn a_dead_letter_is_thrown_out_over_the_wire() {
 }
 
 /// Why (C-1900, C-1029, C-1030): what an operator reads on the wire is all he
-/// has to decide by: the letter whole, what became of it, and why a call did
+/// has to decide by: the letter whole, that it was put back, and why a call did
 /// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn dead_letters_are_listed_and_put_back_over_the_wire() {
@@ -407,18 +407,20 @@ async fn dead_letters_are_listed_and_put_back_over_the_wire() {
     let [letter] = &listed.dead_letters[..] else {
         panic!("one: {listed:?}");
     };
-    assert_eq!((&*letter.handler, letter.failures), (SUMMARY, 1));
-    let event = letter.rejected_events.as_ref().expect("its event");
+    assert_eq!(letter.handler, SUMMARY);
+    let Some(What::Event(event)) = &letter.what else {
+        panic!("its event: {letter:?}");
+    };
     assert_eq!(event.cover, Some(cover(1)));
 
     mended.store(true, SeqCst);
     let asks = |which| ReplayDeadLettersRequest { which };
     let told = admin.replay_dead_letters(asks(Some(Which::Id(letter.id))));
-    let mut told = told.await.expect("answered").into_inner();
-    let one = told.message().await.expect("one").expect("one");
-    assert_eq!(one.id, letter.id);
-    assert_eq!(one.outcome, Some(Outcome::Handled(Handled {})));
-    assert_eq!(told.message().await.expect("its end"), None);
+    let told = told.await.expect("answered").into_inner();
+    assert_eq!(
+        (told.put_back, told.not_put_back),
+        (vec![letter.id], vec![])
+    );
 
     for (which, code) in [
         (Some(Which::Id(letter.id)), Code::NotFound),
