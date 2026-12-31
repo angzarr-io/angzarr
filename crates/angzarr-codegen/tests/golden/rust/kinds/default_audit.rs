@@ -6,8 +6,10 @@
 
 use crate::domain::*;
 
+/// The state the `apply_` methods fold: a field for each thing that a decision
+/// asks of it.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultAudit;
+pub struct DefaultAudit {}
 
 impl Audit for DefaultAudit {
     fn run_audit(

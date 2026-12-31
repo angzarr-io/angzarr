@@ -7,6 +7,7 @@
 members = [
     "crates/angzarr-app",
     "crates/angzarr-build",
+    "crates/angzarr-build-alarms-app",
     "crates/angzarr-build-buyin-app",
     "crates/angzarr-build-kinds-app",
     "crates/angzarr-build-reactors-app",

@@ -6,8 +6,10 @@
 
 use crate::domain::*;
 
+/// The state the `apply_` methods fold: a field for each thing that a decision
+/// asks of it.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultLedger;
+pub struct DefaultLedger {}
 
 impl Ledger for DefaultLedger {
     fn post(&self, _cmd: &Post, _ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>> {

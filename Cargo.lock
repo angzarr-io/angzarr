@@ -120,6 +120,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-build-alarms-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-app",
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-proto",
+ "angzarr-scheduler",
+ "prost",
+ "prost-types",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
 name = "angzarr-build-buyin-app"
 version = "0.0.0"
 dependencies = [

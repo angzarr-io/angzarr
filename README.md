@@ -90,6 +90,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build` | build.rs helpers |
 | `angzarr-codegen` | the generator core |
 | `angzarr-cli` | the `angzarr` command: starts a project, checks it, and probes a component served by a child process |
+| `angzarr-build-alarms-app` | test-only: the alarms fixture app, a policy that sets alarms beside its aggregate, started as an author's is |
 | `angzarr-build-buyin-app` | test-only: the buy-in fixture app, generated and run by angzarr-app |
 | `angzarr-build-kinds-app` | test-only: the kinds fixture app, generated and run, with components written by hand |
 | `angzarr-build-surface-app` | test-only: the authoring surface, components declared in the app's own protos |

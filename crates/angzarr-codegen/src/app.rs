@@ -53,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins:
+// not-at-the-pins: angzarr_scheduler::package
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -188,7 +188,13 @@ pub fn app(
     let host = host.transpose()?;
     // The manifest as this CLI writes it: created when there is none, and
     // what an existing one's pins are judged against.
-    let manifest_text = crate::headed("Cargo.toml", self::manifest(seed));
+    let served: Vec<&Component> = in_this_process(&components, host.as_ref()).collect();
+    let uses = Uses {
+        alarms: sets_alarms(&served),
+        googles: imports_googles(descriptor_set, files)?,
+    };
+    let manifest_text = self::manifest(seed, &uses);
+    let manifest_text = crate::headed("Cargo.toml", manifest_text);
     let domain = match manifest {
         Some(text) => manifest_domain(text)?,
         None => seed.domain.clone(),
@@ -787,16 +793,51 @@ fn package_name(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
+/// What only some applications depend on.
+struct Uses {
+    /// The scheduler, where a component sets alarms.
+    alarms: bool,
+    /// prost's own types, where a message holds one of Google's, such as a time.
+    googles: bool,
+}
+
+/// Whether one of `files` imports Google's types.
+fn imports_googles(descriptor_set: &[u8], files: &[&str]) -> Result<bool, CodegenError> {
+    let read = crate::files_read(descriptor_set)?;
+    let mut own = read
+        .iter()
+        .filter(|file| files.contains(&file.name.as_str()));
+    Ok(own.any(|file| (file.imports.iter()).any(|name| name.starts_with("google/protobuf/"))))
+}
+
 /// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
 /// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
-/// script, and [`PROFILES`].
-fn manifest(seed: &AppSeed) -> String {
+/// script, and [`PROFILES`]; and what else the application `uses`.
+fn manifest(seed: &AppSeed, uses: &Uses) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
+    let tested = format!(
+        "{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\", \
+         features = [\"test-support\"] }}"
+    );
     let build = seed.angzarr_build.clone().unwrap_or_else(|| {
         format!("{{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}")
     });
+    let scheduler = match uses.alarms {
+        true => format!(
+            "# The alarms that a policy sets, and the clock that they go off by.\n\
+             angzarr-scheduler = {embedded}\n"
+        ),
+        false => String::new(),
+    };
+    let googles = match uses.googles {
+        true => {
+            "# google.protobuf's types, which the wire types hold as prost's.\n\
+                 prost-types = \"0.14\"\n"
+        }
+        false => "",
+    };
     format!(
         "# The manifest of {name} on angzarr-embedded. Written once by `angzarr\n\
          # scaffold app` and yours from then on: add your logic's dependencies.\n\
@@ -812,9 +853,15 @@ fn manifest(seed: &AppSeed) -> String {
          angzarr-embedded = {embedded}\n\
          # The wire types name io.angzarr.v1's messages as this crate's.\n\
          angzarr-proto = {embedded}\n\
+         {scheduler}\
          prost = \"0.14\"\n\
+         {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
+         \n\
+         # For the tests of your logic: `angzarr_embedded::testing`.\n\
+         [dev-dependencies]\n\
+         angzarr-embedded = {tested}\n\
          \n\
          [build-dependencies]\n\
          angzarr-build = {build}\n\
@@ -939,6 +986,11 @@ fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> 
     )
 }
 
+/// Whether one of `served` sets alarms, which go off by the scheduler alone.
+fn sets_alarms(served: &[&Component]) -> bool {
+    served.iter().any(|component| !component.alarms.is_empty())
+}
+
 /// The user's main, written once: the application's generated code, included by
 /// `angzarr_embedded::include_generated!()`, a module per in-process component's
 /// implementation (each that no child serves), and an async `main`, by the host config
@@ -952,14 +1004,25 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
     let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
     let given = served.iter().map(|c| {
         let field = snake(&c.name);
-        // As the scaffold wrote it: without a state it is a unit.
-        let made = c.state.as_ref().map_or("", |_| "::default()");
+        // An aggregate's is its state, which gets fields; as the scaffold wrote any
+        // other, it is a unit.
+        let made = match c.kind {
+            ComponentKind::Aggregate => "::default()",
+            _ => "",
+        };
         let value = format!("{}::{}{made}", c.default_module(), c.default_impl());
         format!("            {field}: {value},\n")
     });
     let given = match given.collect::<String>() {
         none if none.is_empty() => none,
         given => format!("\n{given}        "),
+    };
+    let package = match sets_alarms(&served) {
+        true => {
+            "        // The alarms that a policy sets go off by it.\n        \
+                 .with_package(angzarr_scheduler::package)\n"
+        }
+        false => "",
     };
     let on = match seed.in_memory && config.is_none() {
         true => "angzarr_app::in_memory()",
@@ -994,7 +1057,8 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
              let app = {on}\n        \
                  .env(std::env::vars_os())\n        \
-                 .with(Components {{{given}}})\n        \
+                 .with(Components {{{given}}})\n\
+         {package}        \
                  .start()\n        \
                  .await?;\n    \
              let done = {call}.await;\n    \

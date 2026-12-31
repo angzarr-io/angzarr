@@ -41,7 +41,7 @@ Every error is a stable code with named arguments (rust-support's
 | [`angzarr-embedded-serve`](../../crates/angzarr-embedded-serve) | serves an embedded kernel over the coordinator edges |
 | [`sqlite-store-opener`](../../crates/sqlite-store-opener) | places a project's SQLite store and makes its connections |
 | [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: a feed of the event hub over `Subscribe`, `EventRead` over `GetEvents` |
-| [`angzarr-scheduler`](../../crates/angzarr-scheduler) | alarms, for an application that wants them: an aggregate, its list, its clock and its delivery |
+| [`angzarr-scheduler`](../../crates/angzarr-scheduler) | alarms, for an application that wants them: an aggregate, its list, its clock and its delivery. `angzarr scaffold app` starts it where a policy sets one |
 | [`angzarr-embedded-catalog-check`](../../crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
 | [`angzarr-embedded-conformance`](../../crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (its `.feature` files read through the `angzarr-project` package) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
 

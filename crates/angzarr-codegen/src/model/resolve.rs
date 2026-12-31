@@ -11,7 +11,7 @@ use prost_reflect::MessageDescriptor;
 use super::declared::{
     COMMUTES_WITH, EMITS, Marker, Markup, REFUSES, fact_events, only_words, unresolved, used, word,
 };
-use super::{Component, ComponentKind, DELETE_STREAM, ENDS, Input};
+use super::{Component, ComponentKind, DELETE_STREAM, ENDS, Input, SCHEDULER};
 use crate::error::MarkupError;
 
 /// The declarations of a whole descriptor set.
@@ -243,8 +243,19 @@ impl Declarations<'_> {
                 .filter(|sent| self.any_may_take(sent))
                 .cloned()
                 .collect(),
+            alarms: (marker.sends.iter())
+                .filter(|sent| self.is_the_schedulers(sent))
+                .map(|sent| sent.full_name().to_string())
+                .collect(),
             commutes: BTreeMap::new(),
         }
+    }
+
+    /// Whether the scheduler takes `message`.
+    fn is_the_schedulers(&self, message: &MessageDescriptor) -> bool {
+        message.package_name() == SCHEDULER
+            && (self.markers.iter()).any(|marker| marker.takes.contains(message))
+            && !self.any_may_take(message)
     }
 
     /// Whether `message` is a fact that any aggregate may take: one with no

@@ -22,6 +22,10 @@ prost = "0.14"
 # The App is async, on the caller's runtime: tokio's.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
+# For the tests of your logic: `angzarr_embedded::testing`.
+[dev-dependencies]
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69", features = ["test-support"] }
+
 [build-dependencies]
 angzarr-build = { git = "https://github.com/angzarr-io/angzarr", rev = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69" }
 

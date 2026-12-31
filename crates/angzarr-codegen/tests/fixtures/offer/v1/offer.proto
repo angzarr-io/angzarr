@@ -1,0 +1,69 @@
+// An application whose policy sets alarms, whole in one package: an offer lapses if
+// nobody accepts it in time.
+syntax = "proto3";
+package offer.v1;
+
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/scheduler/v1/scheduler.proto";
+import "io/angzarr/v1/options.proto";
+
+message Offer {
+  option (io.angzarr.v1.component) = {
+    component_name: "offer"
+    aggregate: {aggregate: "offer"}
+  };
+  message Takes {
+    MakeOffer make_offer = 1;
+    AcceptOffer accept_offer = 2;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 3;
+  }
+  message RecordAlarm {
+    message Emits {
+      OfferLapsed offer_lapsed = 1;
+    }
+  }
+}
+
+message MakeOffer {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OfferMade offer_made = 1;
+  }
+  google.protobuf.Timestamp open_until = 1;
+}
+
+message AcceptOffer {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OfferAccepted offer_accepted = 1;
+  }
+  message Refuses {
+    OfferNotOpen offer_not_open = 1;
+  }
+}
+
+message OfferMade {
+  google.protobuf.Timestamp open_until = 1;
+}
+
+message OfferAccepted {}
+
+message OfferLapsed {}
+
+message OfferNotOpen {}
+
+// Sets the alarm for the end of an offer, and takes it back once the offer is accepted.
+message OfferDeadline {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-offer-deadline"
+    policy: {}
+  };
+  message Follows {
+    OfferMade offer_made = 1;
+    OfferAccepted offer_accepted = 2;
+  }
+  message Sends {
+    io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1;
+    io.angzarr.scheduler.v1.CancelAlarm cancel_alarm = 2;
+  }
+}

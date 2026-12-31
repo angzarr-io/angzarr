@@ -27,6 +27,10 @@ pub(crate) const ENDS: [(&str, &str); 2] = [
     ("io.angzarr.v1.StreamDeleted", "stream_deleted"),
     ("io.angzarr.v1.StreamEnded", "stream_ended"),
 ];
+/// The package of the scheduler, which has the alarms of an application: the one
+/// aggregate that a crate's policies send to without its crate, for the application takes
+/// it whole (angzarr-scheduler).
+const SCHEDULER: &str = "io.angzarr.scheduler.v1";
 /// The well-known types the domain layer maps: held as jiff's `Timestamp` and
 /// `SignedDuration`, and prost's own on the wire.
 pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
@@ -180,6 +184,8 @@ pub(crate) struct Component {
     /// Those of its `sends` that any aggregate may take: facts whose sender
     /// names the aggregate as well as the root.
     pub shared: Vec<MessageDescriptor>,
+    /// Those of its `sends` that the scheduler takes, by full name.
+    pub alarms: Vec<String>,
     /// The events each of an aggregate's events commutes with, by the event's
     /// full name, each pair on both (decision 14.122); an event of none is
     /// absent.
@@ -274,19 +280,45 @@ impl Component {
 
     /// A component an application of `components` runs: one that sends each of
     /// whose events an aggregate of them emits, and each of whose `sends` an
-    /// aggregate of them takes, but for a delete and a fact that any may take
-    /// (its adapter names each source), and any other.
+    /// aggregate of them takes, or the scheduler, but for a delete and a fact that any
+    /// may take (its adapter names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
         if !self.is_wired() {
             return true;
         }
+        let elsewhere = (crate::common::sent(self, components))
+            .filter(|(_, input)| self.sets_alarm(input))
+            .count();
         let sent = crate::common::sent(self, components).count();
         let unaddressed = self.shared.len() + usize::from(self.deletes());
         self.elsewhere.is_empty()
             && self.sources.iter().all(owned)
-            && sent + unaddressed == self.sends.len()
+            && sent - elsewhere + self.alarms.len() + unaddressed == self.sends.len()
     }
+
+    /// Whether `input` is one that it sends to the scheduler.
+    pub fn sets_alarm(&self, input: &Input) -> bool {
+        (self.alarms.iter()).any(|alarm| alarm == input.message.full_name())
+    }
+}
+
+/// `components`, those that a crate declares, and after them the scheduler where another
+/// has it: all that one of them may send to.
+pub(crate) fn reach(
+    mut components: Vec<Component>,
+    descriptor_set: &[u8],
+) -> Result<Vec<Component>, CodegenError> {
+    let scheduler =
+        |c: &Component| c.kind == ComponentKind::Aggregate && c.marker.package_name() == SCHEDULER;
+    if !components.iter().any(scheduler) {
+        components.extend(
+            pool_components(descriptor_set)?
+                .into_iter()
+                .filter(scheduler),
+        );
+    }
+    Ok(components)
 }
 
 /// The aggregate of `components` owning `aggregate`.

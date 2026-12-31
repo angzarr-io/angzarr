@@ -6,8 +6,10 @@
 
 use crate::domain::catalog::*;
 
+/// The state the `apply_` methods fold: a field for each thing that a decision
+/// asks of it.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultCatalog;
+pub struct DefaultCatalog {}
 
 impl Catalog for DefaultCatalog {
     fn list_item(

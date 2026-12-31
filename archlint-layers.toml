@@ -26,6 +26,7 @@ why = "angzarr-app makes an application's choices and hands them to the core: on
 from = ["**"]
 except = [
     "angzarr_app::**",
+    "angzarr_build_alarms_app::**",
     "angzarr_build_buyin_app::**",
     "angzarr_build_kinds_app::**",
     "angzarr_build_reactors_app::**",

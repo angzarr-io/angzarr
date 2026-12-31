@@ -828,8 +828,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
 /// declared state, its domain type at its package's layer where that type has a
 /// `Default`, so its `snapshot` and `restore` clone and assign it; else that
 /// message's wire type, and their bodies are `todo!()`. Every other is [`unwritten`]. A
-/// component that declares no state, and a handler, holds nothing the scaffold
-/// knows of.
+/// An aggregate that declares no state has no field yet; a handler is a unit.
 fn impl_source(
     component: &Component,
     home: Home,
@@ -850,6 +849,11 @@ fn impl_source(
     );
     out.push_str(&format!("use {}::*;\n\n", home.path(domain)));
     out.push_str(&match state {
+        None if component.kind == ComponentKind::Aggregate => format!(
+            "/// The state the `apply_` methods fold: a field for each thing that a decision\n\
+             /// asks of it.\n\
+             #[derive(Clone, Debug, Default)]\npub struct {name} {{}}\n\n"
+        ),
         None => format!("#[derive(Clone, Debug, Default)]\npub struct {name};\n\n"),
         Some((state, true)) => {
             let package = state.package_name();
@@ -1132,7 +1136,11 @@ pub(crate) fn pin_drift(fresh: &str, existing: &str) -> Vec<PinDrift> {
             .collect()
     };
     let mine = pins(existing);
-    pins(fresh)
+    let mut fresh = pins(fresh);
+    // One that is a dependency and a dev-dependency is told of once.
+    let mut told = std::collections::BTreeSet::new();
+    fresh.retain(|(name, _)| told.insert(name.clone()));
+    fresh
         .into_iter()
         .filter_map(|(dependency, cli)| {
             let (_, pinned) = mine.iter().find(|(name, _)| *name == dependency)?;
@@ -1374,8 +1382,11 @@ pub fn adapters_with(
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files)?;
+    let own = components.len();
+    let reach = model::reach(components, descriptor_set)?;
+    let components = &reach[..own];
     let paths = crate::Paths::of(&[], domain)?;
-    let generated = application(&components);
+    let generated = application(components);
     one_component_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
@@ -1394,13 +1405,13 @@ pub fn adapters_with(
             }
             ComponentKind::Policy | ComponentKind::Reactor => {
                 markup.extend(["Commands", "IntoBug", contexts(component).0, "Report"]);
-                let home = home(component, &components, Generation::Ordinary);
-                let methods = policy_methods(component, &components, home, &paths)?;
+                let home = home(component, components, Generation::Ordinary);
+                let methods = policy_methods(component, &reach, home, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
                 if refused {
                     markup.push("Refused");
                 }
-                policy_adapter(component, &components, refused, home, (&paths, domain))?
+                policy_adapter(component, &reach, refused, home, (&paths, domain))?
             }
             // Its author's program calls: nothing calls it.
             ComponentKind::Ingester => continue,
@@ -1419,7 +1430,7 @@ pub fn adapters_with(
                 aggregate_adapter(component, domain)
             }
         };
-        let package = home(component, &components, Generation::Ordinary)
+        let package = home(component, components, Generation::Ordinary)
             .package()
             .unwrap_or_default();
         match packages.iter_mut().find(|(p, _)| p == package) {
@@ -1427,8 +1438,8 @@ pub fn adapters_with(
             None => packages.push((package.to_string(), tokens)),
         }
     }
-    for component in application(&components) {
-        shadows_none(component, &components, &markup)?;
+    for component in application(components) {
+        shadows_none(component, components, &markup)?;
     }
     let layers = adapter_layers(packages, domain);
     Ok(adapters_module(markup, layers, files))
@@ -1614,8 +1625,9 @@ impl<'a> Home<'a> {
 /// asks: in a generation of policies alone, that of one that sends is the
 /// wiring layer; else a policy's is the package of the aggregate the first of its
 /// `sends` goes to (beside the outputs it names, whatever package declares
-/// the policy; its own when it sends nothing), and any other component's
-/// its own.
+/// the policy; its own when it sends nothing), or, of one that sends to the scheduler
+/// alone, which another crate has, of the aggregate that it follows; and any other
+/// component's its own.
 pub(crate) fn home<'a>(
     component: &'a Component,
     components: &'a [Component],
@@ -1624,13 +1636,15 @@ pub(crate) fn home<'a>(
     match (component.kind, generation) {
         (_, Generation::PoliciesAlone) if component.is_wired() => Home::Wiring,
         (ComponentKind::Policy, Generation::Ordinary) => {
-            let first = crate::common::sent(component, components).next();
-            Home::Package(
-                first
-                    .map_or(component, |(target, _)| target)
-                    .marker
-                    .package_name(),
-            )
+            let mut sent = crate::common::sent(component, components);
+            let target = sent.find(|(_, input)| !component.sets_alarm(input));
+            let followed = || {
+                let source = component.sources.first();
+                let source = source.filter(|_| !component.alarms.is_empty());
+                source.and_then(|source| owner(components, source))
+            };
+            let of = target.map(|(target, _)| target).or_else(followed);
+            Home::Package(of.unwrap_or(component).marker.package_name())
         }
         _ => Home::Package(component.marker.package_name()),
     }
@@ -2311,20 +2325,23 @@ pub fn markup_domain_with(
 ) -> Result<Vec<Generated>, CodegenError> {
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files)?;
+    let own = components.len();
+    let reach = model::reach(components, descriptor_set)?;
+    let components = &reach[..own];
     let paths = crate::Paths::of(wire, domain)?;
-    let generated = application(&components);
+    let generated = application(components);
     one_component_of_each_name(&generated)?;
     for component in generated {
-        let home = home(component, &components, Generation::Ordinary);
+        let home = home(component, components, Generation::Ordinary);
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
             .or_default();
         let mut declares = Vec::new();
         if component.is_wired() {
-            let choices = crate::rust::sender_choices(component, home, &components, &paths)?;
+            let choices = crate::rust::sender_choices(component, home, &reach, &paths)?;
             declares.push(choices);
         }
-        declares.extend(interface(component, &components, home, &paths)?);
+        declares.extend(interface(component, &reach, home, &paths)?);
         let marker = component.marker.full_name().to_string();
         layer.interfaces.push((marker, declares.join("\n")));
     }

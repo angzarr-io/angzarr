@@ -1,0 +1,160 @@
+//! A policy that sets alarms, in the crate of the aggregate that it follows: the scheduler
+//! is the one aggregate that an application has and does not declare.
+
+use angzarr_codegen::{
+    AppSeed, RetrySeed, ScaffoldFile, Warning, adapters_with, app, in_process_components,
+    markup_domain_with, register_only, scaffold_with, skipped,
+};
+
+use crate::common::{descriptors, descriptors_of, squash};
+
+const OFFER: &str = "offer/v1/offer.proto";
+const WIRE: &[(&str, &str)] = &[
+    ("offer.v1", "crate::wire"),
+    ("io.angzarr.scheduler.v1", "::angzarr_scheduler::wire"),
+];
+/// Where a build that depends on angzarr-scheduler has the types of both.
+const DOMAIN: &[(&str, &str)] = &[
+    ("offer.v1", "crate::domain"),
+    ("io.angzarr.scheduler.v1", "::angzarr_scheduler::domain"),
+];
+const POLICY: &str = "policy-offer-deadline";
+
+fn seed() -> AppSeed {
+    AppSeed {
+        name: "offers".to_string(),
+        includes: Vec::new(),
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: false,
+        angzarr_build: None,
+        domain: None,
+    }
+}
+
+fn source<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a str {
+    let found = files.iter().find(|file| file.path == path);
+    &found.unwrap_or_else(|| panic!("no {path}")).source
+}
+
+/// Why: an author who writes only his logic has one crate. Left out of it, his policy never
+/// runs, and no alarm is ever set.
+#[test]
+fn a_policy_that_sets_alarms_is_generated_beside_the_aggregate_it_follows() {
+    let set = descriptors(&[OFFER]);
+    assert_eq!(skipped(&set, &[OFFER]).unwrap(), Vec::<Warning>::new());
+    let here = in_process_components(None, &set, &[OFFER]).unwrap();
+    assert_eq!(here, ["offer", POLICY]);
+
+    let layers = markup_domain_with(&set, &[OFFER], WIRE, DOMAIN).unwrap();
+    let layer = layers.iter().find(|layer| layer.package == "offer.v1");
+    let layer = squash(&layer.expect("its layer").source);
+    assert!(layer.contains("traitOfferDeadline"), "{layer}");
+    let arm = "Sends<::angzarr_scheduler::domain::ArmAlarm>forOfferDeadlineSends";
+    assert!(layer.contains(arm), "{layer}");
+    let adapters = adapters_with(&set, &[OFFER], &[], DOMAIN).unwrap();
+    assert!(adapters.contains("OfferDeadline"), "{adapters}");
+    let register = register_only(&set, &[OFFER], &[POLICY], "1.0.0", DOMAIN).unwrap();
+    let register = squash(&register);
+    assert!(
+        register.contains("I:crate::domain::OfferDeadline"),
+        "{register}"
+    );
+}
+
+/// Why: what he starts from imports the one layer that he has: his own, not that of the
+/// first aggregate that the policy sends to, which is the scheduler's.
+#[test]
+fn the_first_implementation_of_one_imports_the_applications_own_layer() {
+    let set = descriptors(&[OFFER]);
+    let files = scaffold_with(&set, &[OFFER], &WIRE[..1], &DOMAIN[..1]).unwrap();
+    let policy = source(&files, "default_offer_deadline.rs");
+    assert!(policy.contains("use crate::domain::*;"), "{policy}");
+}
+
+/// Why: an alarm that is set goes off by the scheduler alone. The lines that an application
+/// takes it by, and the crate that has it, are written, or the first thing that an author
+/// learns of alarms is what he forgot.
+#[test]
+fn an_application_with_such_a_policy_takes_the_scheduler() {
+    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed(), None, None).unwrap();
+    let main = source(&files, "src/main.rs");
+    assert!(
+        main.contains("        .with_package(angzarr_scheduler::package)\n"),
+        "{main}"
+    );
+    // An aggregate is its state, whose fields its author adds: `main` goes on compiling.
+    assert!(
+        main.contains("offer: default_offer::DefaultOffer::default(),"),
+        "{main}"
+    );
+    let manifest = source(&files, "Cargo.toml");
+    assert!(manifest.contains("\nangzarr-scheduler = {"), "{manifest}");
+    // The time in its messages, which the generated code names as prost's.
+    assert!(manifest.contains("\nprost-types = "), "{manifest}");
+
+    // Of an application that sets none, neither.
+    let wallet = "buyin/v1/wallet.proto";
+    let files = app(&descriptors(&[wallet]), &[wallet], &seed(), None, None).unwrap();
+    for path in ["src/main.rs", "Cargo.toml"] {
+        let written = source(&files, path);
+        assert!(!written.contains("scheduler"), "{written}");
+        assert!(!written.contains("prost-types"), "{written}");
+    }
+}
+
+/// Why: the main of an application with alarms is compiled in this workspace, which a
+/// scaffolded one is not before its commits are on main (angzarr-build-alarms-app).
+#[test]
+fn the_main_with_alarms_is_code_this_workspace_compiles() {
+    let of = |main: &str| {
+        let from = main.find("/// Starts the application").expect("its main");
+        main[from..].to_string()
+    };
+    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed(), None, None).unwrap();
+    let main = source(&files, "src/main.rs");
+    let compiled = include_str!("../../../angzarr-build-alarms-app/src/main.rs");
+    assert_eq!(of(main), of(compiled));
+}
+
+/// Why: the scheduler is the one exception. A policy that sends to any other aggregate that
+/// the crate does not have is still left out, and named with what it is missing, and that
+/// is not the scheduler.
+#[test]
+fn another_aggregate_that_is_elsewhere_still_leaves_the_policy_out() {
+    let text = crate::common::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/offer/v1/offer.proto"
+    ));
+    let text = text
+        .unwrap()
+        .replace(
+            "import \"io/angzarr/v1/options.proto\";",
+            "import \"io/angzarr/v1/options.proto\";\nimport \"desk/v1/desk.proto\";",
+        )
+        .replace(
+            "    io.angzarr.scheduler.v1.CancelAlarm cancel_alarm = 2;",
+            "    io.angzarr.scheduler.v1.CancelAlarm cancel_alarm = 2;\n    desk.v1.Tell tell = 3;",
+        );
+    let desk = r#"syntax = "proto3";
+package desk.v1;
+import "io/angzarr/v1/options.proto";
+message Desk {
+  option (io.angzarr.v1.component) = {component_name: "desk" aggregate: {aggregate: "desk"}};
+  message Takes { Tell tell = 1; }
+}
+message Tell {
+  option (io.angzarr.v1.command) = {};
+  message Emits { Told told = 1; }
+}
+message Told {}
+"#;
+    let sources = [(OFFER, text.as_str()), ("desk/v1/desk.proto", desk)];
+    let set = descriptors_of(&sources, &[OFFER, "desk/v1/desk.proto"]);
+    let left_out = Warning::PolicySkipped {
+        policy: "offer.v1.OfferDeadline".to_string(),
+        aggregate: "desk".to_string(),
+    };
+    assert_eq!(skipped(&set, &[OFFER]).unwrap(), [left_out]);
+}

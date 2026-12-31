@@ -1,0 +1,38 @@
+# A test-only member: an application whose policy sets alarms, all of it in one crate, as
+# somebody has it who writes only its logic. Its `main` is what `angzarr scaffold app`
+# writes, to the letter; everything it needs is a path dependency, where a scaffolded one
+# names a commit. Its tests (tests/it) start it as that `main` does.
+[package]
+name = "angzarr-build-alarms-app"
+version = "0.0.0"
+description = "Test-only: the alarms fixture app, a policy that sets alarms beside its aggregate, started as an author's is."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-app = { path = "../angzarr-app" }
+angzarr-embedded = { path = "../angzarr-embedded" }
+# The wire types name io.angzarr.v1's messages as this crate's.
+angzarr-proto = { path = "../angzarr-proto" }
+# The alarms that a policy sets, and the clock that they go off by.
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+prost.workspace = true
+# google.protobuf.Timestamp, which the wire types hold as prost's type.
+prost-types.workspace = true
+# The App is async, on the caller's runtime: tokio's.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+# Its `test-support`: a time that a test moves.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+test-dir.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

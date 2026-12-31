@@ -30,7 +30,7 @@ pub enum Warning {
     /// since a game loop is a legitimate cycle).
     Cycle { cycle: String },
     /// A policy or a reactor that sends to an aggregate, or follows one (`aggregate`), that
-    /// no component of this generation owns: it is left out of the generated
+    /// no component of this generation owns, and that is not the scheduler: it is left out of the generated
     /// layer, a reference to protos generated elsewhere (decision 14.50), and
     /// the build warns of it ([`skipped`]).
     PolicySkipped { policy: String, aggregate: String },
@@ -143,7 +143,9 @@ fn missing(policy: &Component, components: &[Component], pool: &[Component]) -> 
     if policy.is_connected(components) {
         return Vec::new();
     }
-    let targets = crate::common::sent(policy, pool).map(|(target, _)| &target.aggregate);
+    let targets = crate::common::sent(policy, pool)
+        .filter(|(_, input)| !policy.sets_alarm(input))
+        .map(|(target, _)| &target.aggregate);
     let mut missing: Vec<&String> = Vec::new();
     for aggregate in policy.sources.iter().chain(targets) {
         if model::owner(components, aggregate).is_none() && !missing.contains(&aggregate) {
