@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+// Half of two packages whose files have one name, and that of a function of the
+// generated dispatch: a projector over both reads each event from its own.
+package pymodules.east.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message EastGate {
+  option (io.angzarr.v1.component) = {
+    component_name: "east-gate"
+    aggregate: {aggregate: "east-gate"}
+  };
+  message Takes {
+    OpenEast open_east = 1;
+  }
+}
+
+message OpenEast {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    EastOpened east_opened = 1;
+  }
+}
+
+message EastOpened {}

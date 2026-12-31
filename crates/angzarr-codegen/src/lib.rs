@@ -115,7 +115,7 @@ pub const EN_US: (&str, &str) = (
 );
 pub use python::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_protos, python_reroots,
-    reroot_python, scaffold_python,
+    python_warnings, reroot_python, scaffold_python,
 };
 pub use register::{register, register_only, register_with};
 pub use scaffold::{

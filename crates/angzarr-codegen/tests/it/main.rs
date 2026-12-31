@@ -29,6 +29,7 @@ mod projectors;
 mod public_api;
 mod python;
 mod python_components;
+mod python_names;
 mod reactors;
 mod reference_ends;
 mod refusals;

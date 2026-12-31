@@ -110,7 +110,7 @@ fn whoever_opens_a_port_reads_the_warning_in_the_terminal() {
     let program = Program::started(("ANGZARR_STORE_PATH", "offers.db"));
     let said = program.says();
     assert!(said.trim_start().starts_with("WARN angzarr"), "{said}");
-    assert!(said.contains("nobody is asked who he is"), "{said}");
+    assert!(said.contains("nobody is asked who they are"), "{said}");
     assert!(said.contains("listen=127.0.0.1:"), "{said}");
 }
 
@@ -120,7 +120,7 @@ fn whoever_opens_a_port_reads_the_warning_in_the_terminal() {
 fn an_empty_level_is_none_that_is_said() {
     let program = Program::started(("ANGZARR_LOG", ""));
     let said = program.says();
-    assert!(said.contains("nobody is asked who he is"), "{said}");
+    assert!(said.contains("nobody is asked who they are"), "{said}");
 }
 
 /// Why: a level that is misspelt would hide what it was set to show, for as long as nobody

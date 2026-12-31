@@ -12,8 +12,8 @@ use super::convert::{converter_pair, converters, pb2_class, table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::{
-    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, pb2_module,
-    reached, relative, relative_module,
+    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, own_class,
+    pb2_module, reached, relative, relative_module,
 };
 
 /// The dispatch's table type, by kind: the client's public dispatch.
@@ -102,6 +102,20 @@ const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on
     # started with the first: every call shares it, so what the logic opens on\n\
     # it (a connection, a client) stays usable from one event to the next.\n\
     _LOOP = None\n_LOOP_LOCK = threading.Lock()\n\n\n\
+    def _serve(loop):\n    \
+    \"\"\"``loop`` run for good: an exit in a task that the logic started ends a run.\"\"\"\n    \
+    while True:\n        \
+    try:\n            \
+    loop.run_forever()\n        \
+    except (SystemExit, KeyboardInterrupt):\n            \
+    continue\n\n\n\
+    async def _kept_in(coroutine):\n    \
+    \"\"\"What ``coroutine`` returns. An exit, an interrupt or a cancellation in it is\n    \
+    its crash, and not the end of the loop that every event is handled on.\"\"\"\n    \
+    try:\n        \
+    return await coroutine\n    \
+    except (SystemExit, KeyboardInterrupt, asyncio.CancelledError) as left:\n        \
+    raise RuntimeError(f\"the logic left its event loop: {left!r}\") from left\n\n\n\
     def _run(coroutine):\n    \
     \"\"\"``coroutine`` run to its end on the dispatch's event loop.\"\"\"\n    \
     global _LOOP\n    \
@@ -109,9 +123,9 @@ const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on
     if _LOOP is None:\n            \
     _LOOP = asyncio.new_event_loop()\n            \
     threading.Thread(\n                \
-    target=_LOOP.run_forever, name=\"angzarr-logic\", daemon=True\n            \
+    target=_serve, args=(_LOOP,), name=\"angzarr-logic\", daemon=True\n            \
     ).start()\n    \
-    return asyncio.run_coroutine_threadsafe(coroutine, _LOOP).result()\n";
+    return asyncio.run_coroutine_threadsafe(_kept_in(coroutine), _LOOP).result()\n";
 
 pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
@@ -121,7 +135,8 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let (messages, _) = reached(unit);
     let here = dispatch_package(unit);
     let mut modules = BTreeSet::new();
-    for m in messages.iter().filter(|m| !is_the_clients(m)) {
+    let used = messages.iter().chain(own_class(component));
+    for m in used.filter(|m| !is_the_clients(m)) {
         modules.insert((relative(&here, &pb2_module(m)), alias(m)));
     }
     let stdlib = match unit.kind() {

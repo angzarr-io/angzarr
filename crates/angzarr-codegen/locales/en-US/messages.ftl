@@ -12,6 +12,7 @@ unparsable-path = the Rust path { $path } given for package { $package } does no
 no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold components` (--package { $package }=::the_crate)
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
+python-type-unwritten = the field { $field } of { $message } is a { $type_name }, which the generated Python has no form for yet: write this component in Rust, or give the field another type
 python-unsendable = { $component } sends { $sends }, which the Python client cannot carry: it has no output that names the aggregate; write this policy in Rust
 app-manifest = the manifest does not read as one: { $ext_err_txt }
 app-no-such-component = no component is called { $name }; there are: { $known }
@@ -27,3 +28,4 @@ idle-component = { $component } takes nothing
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a game loop is a legitimate cycle, but check it is meant
 policy-skipped = the policy or reactor { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was left out; generate their protos together, or generate it in a crate of its own, of policies and reactors alone
+python-stateless = { $component } declares no state, so in Python it has none: its commands are decided without what was recorded before; if one has to know that, declare the state as a message, and name it in Keeps

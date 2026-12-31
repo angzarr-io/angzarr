@@ -11,7 +11,7 @@ use shop::{Components, default_cart};
 ///
 /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another
 /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.
-/// **Warning:** nothing there is encrypted, and nobody is asked who he is: whoever
+/// **Warning:** nothing there is encrypted, and nobody is asked who they are: whoever
 /// reaches it sends commands, and facts too, which nothing refuses.
 ///
 /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.

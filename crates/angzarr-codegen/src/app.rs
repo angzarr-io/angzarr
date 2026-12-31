@@ -55,11 +55,11 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_scheduler::package
+// not-at-the-pins:
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "f8085305fc7b13416be04cda1f11c0ca11d7fd47";
+pub const ANGZARR_EMBEDDED_REV: &str = "6666e4649d6990879b05716a9e049afe50edc948";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -70,7 +70,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "f8085305fc7b13416be04cda1f11c0ca11d7fd47";
+pub const ANGZARR_BUILD_REV: &str = "6666e4649d6990879b05716a9e049afe50edc948";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`). An aggregate that says none is reached as far as the
@@ -185,6 +185,7 @@ pub fn app(
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     are_there(&components, seed)?;
+    in_python(descriptor_set, files, seed)?;
     let seeded = || crate::headed(FILE_NAME, seeded_config(&components, seed));
     let config_text = match config {
         Some(text) => Some(text.to_string()),
@@ -271,6 +272,21 @@ fn are_there(components: &[Component], seed: &AppSeed) -> Result<(), AppError> {
         name: name.clone(),
         known: known.collect::<Vec<_>>().join(", "),
     })
+}
+
+/// Refused: a component that `seed` has in Python and that no Python project can serve
+/// ([`crate::scaffold_python`]), before a file of the application is written around it.
+fn in_python(descriptor_set: &[u8], files: &[&str], seed: &AppSeed) -> Result<(), CodegenError> {
+    let python = |(_, language): &&(String, String)| language == "python";
+    for (name, _) in seed.languages.iter().filter(python) {
+        let app = crate::PythonApp {
+            aggregate: name.clone(),
+            protos: crate::ProtoInput::Includes,
+            program_version: String::new(),
+        };
+        crate::python::servable(descriptor_set, files, &app)?;
+    }
+    Ok(())
 }
 
 /// The host config `text`, refused where it has lints.
@@ -1232,7 +1248,7 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
          ///\n\
          /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another\n\
          /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.\n\
-         /// **Warning:** nothing there is encrypted, and nobody is asked who he is: whoever\n\
+         /// **Warning:** nothing there is encrypted, and nobody is asked who they are: whoever\n\
          /// reaches it sends commands, and facts too, which {facts}\n\
          ///\n\
          /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
