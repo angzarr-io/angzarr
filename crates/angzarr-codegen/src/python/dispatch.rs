@@ -12,8 +12,8 @@ use super::convert::{converter_pair, converters, pb2_class, table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::{
-    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, pb2_module,
-    reached, relative, relative_module,
+    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, own_class,
+    pb2_module, reached, relative, relative_module,
 };
 
 /// The dispatch's table type, by kind: the client's public dispatch.
@@ -121,7 +121,8 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let (messages, _) = reached(unit);
     let here = dispatch_package(unit);
     let mut modules = BTreeSet::new();
-    for m in messages.iter().filter(|m| !is_the_clients(m)) {
+    let used = messages.iter().chain(own_class(component));
+    for m in used.filter(|m| !is_the_clients(m)) {
         modules.insert((relative(&here, &pb2_module(m)), alias(m)));
     }
     let stdlib = match unit.kind() {

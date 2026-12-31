@@ -660,19 +660,24 @@ fn is_the_clients(message: &MessageDescriptor) -> bool {
     FRAMEWORK_PACKAGES.contains(&message.package_name())
 }
 
-/// The pb2 alias the dispatch imports a message's module as: `_<stem>`, and `_t`
-/// for the client's own types.
+/// The pb2 alias the dispatch imports a message's module as, and `_t` for the client's
+/// own types: its whole path, as two packages may each have a file of one name.
 fn alias(message: &MessageDescriptor) -> String {
     if is_the_clients(message) {
         return "_t".to_string();
     }
-    let name = message.parent_file().name().to_string();
-    let stem = name
-        .rsplit('/')
-        .next()
-        .unwrap_or(&name)
-        .trim_end_matches(".proto");
-    format!("_{stem}")
+    format!("_{}", pb2_module(message).join("_"))
+}
+
+/// The component's own message where its dispatch hands the client that one's class: a
+/// projector's, and an aggregate's that declares no state.
+fn own_class(component: &Component) -> Option<&MessageDescriptor> {
+    let used = match component.kind {
+        ComponentKind::Projector => true,
+        ComponentKind::Aggregate => component.state.is_none(),
+        _ => false,
+    };
+    used.then_some(&component.marker)
 }
 
 /// The messages the plain types start from: an aggregate's state, inputs,

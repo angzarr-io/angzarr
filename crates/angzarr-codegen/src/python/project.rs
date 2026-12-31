@@ -13,7 +13,7 @@ use super::layout::{head, wrap};
 use super::logic::logic_name;
 use super::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, ProtoInput, PythonApp,
-    Unit, capital, is_foreign, module_dir, roots,
+    Unit, capital, is_foreign, module_dir, own_class, roots,
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
@@ -219,14 +219,18 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
     )
 }
 
-/// Every proto file declaring a unit's root, and every file those import
+/// Every proto file declaring a unit's root or its component where the dispatch uses that
+/// one's class, and every file those import
 /// (a pb2 module imports each of its file's imports, used or not; a field's
 /// type is always among them), angzarr's own and google's excepted.
 pub(super) fn proto_paths(units: &[Unit]) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
     let mut reached: Vec<_> = units
         .iter()
-        .flat_map(roots)
+        .flat_map(|unit| {
+            let own = own_class(&unit.component).cloned();
+            roots(unit).into_iter().chain(own)
+        })
         .map(|m| m.parent_file())
         .collect();
     while let Some(file) = reached.pop() {
