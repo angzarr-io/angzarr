@@ -34,25 +34,32 @@ pub async fn database() -> String {
     database
 }
 
-/// Waits until `many` alarms are on the list in `database`.
-pub async fn lists(database: &str, many: i64) {
+/// How many alarms are on the list in `database`.
+pub async fn listed(database: &str) -> i64 {
     let pool = server::pool(database).await;
     let count = "SELECT count(*) FROM \"projector-scheduler-list\"";
+    let listed = sqlx::query_scalar(count).fetch_one(&pool).await;
+    pool.close().await;
+    listed.expect("read")
+}
+
+/// Waits until `many` alarms are on the list in `database`.
+pub async fn lists(database: &str, many: i64) {
     until(&format!("{many} alarms are on the list"), async || {
-        let listed = sqlx::query_scalar::<_, i64>(count).fetch_one(&pool).await;
-        (listed.expect("read") == many).then_some(())
+        (listed(database).await == many).then_some(())
     })
     .await;
 }
 
-/// Waits until the list has saved that it had the first `many` events of the one schedule in
-/// `database`.
-pub async fn list_stands_at(database: &str, many: i64) {
+/// Waits until the list and Delivery have each saved that they had the first `many` events of
+/// the one schedule in `database`.
+pub async fn both_stand_at(database: &str, many: i64) {
     let pool = server::pool(database).await;
-    let stands = "SELECT next FROM positions WHERE handler = 'projector-scheduler-list'";
-    until(&format!("the list stands at {many}"), async || {
-        let stands = sqlx::query_scalar::<_, i64>(stands).fetch_optional(&pool);
-        (stands.await.expect("read") == Some(many)).then_some(())
+    let stand = "SELECT count(*) FROM positions WHERE next = $1 \
+                 AND handler IN ('projector-scheduler-list', 'policy-scheduler-delivery')";
+    until(&format!("both stand at {many}"), async || {
+        let stand = sqlx::query_scalar::<_, i64>(stand).bind(many);
+        (stand.fetch_one(&pool).await.expect("read") == 2).then_some(())
     })
     .await;
 }
@@ -105,6 +112,52 @@ impl Unwritten {
     }
 }
 
+/// The looks that a copy takes as it starts at what waits in the outbox: the list's,
+/// Delivery's, and the publisher's.
+const START_LOOKS: usize = 3;
+
+/// The outbox of a database, which nobody can even read while this is there.
+struct Unread {
+    held: sqlx::Transaction<'static, sqlx::Postgres>,
+    asks: sqlx::PgPool,
+}
+
+/// The outbox of `database`, held so.
+async fn unread(database: &str) -> Unread {
+    let asks = server::pool(database).await;
+    let mut held = asks.begin().await.expect("begun");
+    let locked = sqlx::raw_sql("LOCK TABLE outbox").execute(&mut *held);
+    locked.await.expect("held");
+    Unread { held, asks }
+}
+
+impl Unread {
+    /// Once `many` wait to read there it is let go, and this waits until each was answered.
+    async fn answered(self, many: usize) {
+        let waiting = "SELECT pid FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        let what = format!("{many} wait to read the outbox");
+        let readers = until(&what, async || {
+            let found = sqlx::query_scalar::<_, i32>(waiting).fetch_all(&self.asks);
+            Some(found.await.expect("asked")).filter(|found| found.len() == many)
+        })
+        .await;
+        let now = sqlx::query_scalar::<_, String>("SELECT clock_timestamp()::text");
+        let let_go = now.fetch_one(&self.asks).await.expect("asked");
+        self.held.rollback().await.expect("let go");
+        // What waited was the statement's preparation. It is run by a message of its own,
+        // which begins after the lock was let go; and one that is done with it is idle.
+        let unanswered = "SELECT count(*) FROM pg_stat_activity WHERE pid = ANY($1) \
+                          AND (state <> 'idle' OR query_start < $2::timestamptz)";
+        until("each was answered", async || {
+            let left = sqlx::query_scalar::<_, i64>(unanswered);
+            let left = left.bind(&readers).bind(&let_go).fetch_one(&self.asks);
+            (left.await.expect("asked") == 0).then_some(())
+        })
+        .await;
+    }
+}
+
 /// Where `database` is, and a broker that is nowhere.
 fn on(database: &str) -> BTreeMap<String, String> {
     let port = std::env::var("ANGZARR_TEST_POSTGRES_PORT").expect("`just test-postgres`");
@@ -125,6 +178,7 @@ pub struct Place {
     /// Where alarms are set.
     pub at: SocketAddr,
     management: SocketAddr,
+    database: String,
     told: BTreeMap<String, String>,
 }
 
@@ -143,6 +197,7 @@ impl Place {
         Place {
             at,
             management,
+            database: database.to_string(),
             told,
         }
     }
@@ -176,6 +231,16 @@ impl Place {
         });
         self.is_ready().await;
         Copy(alive)
+    }
+
+    /// [`Place::on_time`], once the copy has also looked at what waits as it starts, which
+    /// being ready does not say: whatever it takes up from here on, a later look found. No
+    /// other copy may run on the database yet, or its looks would be taken for this one's.
+    pub async fn that_has_looked(&self, shop: &Shop, time: Arc<dyn Time>) -> Copy {
+        let outbox = unread(&self.database).await;
+        let copy = self.on_time(shop, time).await;
+        outbox.answered(START_LOOKS).await;
+        copy
     }
 
     /// The environment of a copy here that finds no aggregate.
