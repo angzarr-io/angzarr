@@ -39,11 +39,11 @@ use crate::{
 ///
 /// An event's tries are waited out on the kernel's time, those too between which its
 /// stream is held: each pause passes, 1 s and then ever longer, until the host is told
-/// with an alert, after as many tries as the settings say
-/// ([`OnRetryable::max_retries`](crate::OnRetryable::max_retries)). So a call ends,
-/// however long the failure lasts. A stream held with an alert, or whose event was given
-/// up, has no other turn in the call: its next event, or [`Attended::told_of`], goes on
-/// with it. Every other method is the kernel's.
+/// with an alert. So a call ends, however long the failure lasts. A stream held with an
+/// alert, or whose event was given up, has no other turn in the call: its next event, or
+/// [`Attended::told_of`], goes on with it, and has as many tries again. What takes more
+/// tries than one call has, a test reaches with more calls, or with settings that ask for
+/// fewer. Every other method is the kernel's.
 pub struct Attended {
     kernel: Kernel,
     told: Telling,

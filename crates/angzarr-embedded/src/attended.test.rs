@@ -144,6 +144,33 @@ fn a_held_stream_is_tried_again_in_the_same_call_once_its_pause_has_passed() {
     assert_eq!(crate::toys::position(store.inner(), VIEW, &account), 1);
 }
 
+/// Why: what follows many failures of one event is reached by calling again: a call ends at
+/// the alert, and the next goes on with the stream, with as many tries.
+#[test]
+fn what_fails_longer_than_a_call_waits_goes_on_in_the_next() {
+    let (store, view) = (FaultyStore::new(MemoryStore::new()), View::default());
+    let settings = settings_with(&view).time_with(Arc::new(Waits::default()));
+    let reports = Reports::new();
+    let kernel = Attended::new(Kernel::new(settings)).told(reports.told());
+    let refusals = std::iter::repeat_n(Fault::Error(refused()), 16);
+    store.fail(std::iter::once(Fault::Sound).chain(refusals));
+    let handled = kernel.handle::<Account, _>(&store, nth(1), at(1));
+    handled.ready().expect("the call's own answer");
+    let account = cover("account", 1);
+    let is_handled = || crate::toys::position(store.inner(), VIEW, &account) == 1;
+    let mut gave_up = 0;
+    while !is_handled() {
+        gave_up += 1;
+        let failed = reports.failed();
+        let alerts = |one: &&Failed| one.outcome == Outcome::Held { alert: true };
+        assert_eq!(failed.iter().filter(alerts).count(), gave_up, "one a call");
+        let again = kernel.told_of(&store, std::slice::from_ref(&account));
+        again.ready().expect("its head read");
+    }
+    assert!(gave_up > 1, "{gave_up} calls ended at the alert");
+    assert_eq!(reports.failed().len(), 16, "each failure told once");
+}
+
 /// `VIEW` failed on the event at `sequence` of account `account`, and that became `outcome`.
 fn failed(account: u128, sequence: u64, outcome: Outcome) -> Failed {
     Failed {
