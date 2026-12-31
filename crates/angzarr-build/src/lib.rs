@@ -333,8 +333,9 @@ fn lines_lacked(fresh: &str, mine: &str) -> Vec<String> {
 }
 
 /// Whether the package at `root`, which need not be there yet, is in a Cargo workspace:
-/// that of the first folder above it whose manifest has one.
-fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
+/// that of the first folder above it whose manifest has one. There
+/// [`app_scaffold_into`] gives its manifest no profiles.
+pub fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
     let there = root.ancestors().find_map(|dir| {
         let named = match dir.as_os_str().is_empty() {
             true => Path::new("."),

@@ -209,6 +209,14 @@ pub(crate) fn kept_lacks(path: &str, main: &str, lines: &str) -> Report {
         .arg("lines", lines)
 }
 
+/// A word on the manifest at `path`, new in a Cargo workspace, whose root alone has
+/// profiles.
+pub(crate) fn profiles_left_out(path: &str) -> Report {
+    Report::new(code!("profiles-left-out"))
+        .with_severity(Severity::Info)
+        .arg("path", path)
+}
+
 impl From<CliError> for Failure {
     fn from(error: CliError) -> Failure {
         Failure::of(error)

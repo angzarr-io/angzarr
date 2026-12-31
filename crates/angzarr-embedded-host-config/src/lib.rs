@@ -113,7 +113,7 @@
 //! - **Ports.** `listen` and `management_listen` are opened by the application's program,
 //!   `angzarr-app`, and by no library crate: neither unless it is said. A host that reads
 //!   this file and is not `angzarr-app` opens what it names itself, or nothing is open.
-//!   **Warning:** nothing on them is encrypted, and nobody is asked who he is. Whoever
+//!   **Warning:** nothing on them is encrypted, and nobody is asked who they are. Whoever
 //!   reaches the one reads every stream that is exposed and sends its aggregate commands
 //!   as anybody, and facts, which nothing can refuse; whoever reaches the other does what an operator can, deleting included.
 //!   So name an address that only those reach who may: `127.0.0.1` is this machine's.
@@ -169,12 +169,12 @@ pub fn loader() -> Loader {
 pub struct HostConfig {
     /// The address and port that a client's calls are taken on; none is opened unless it
     /// is said. Port 0 takes a free one. **Warning:** nothing on it is encrypted, and
-    /// nobody is asked who he is.
+    /// nobody is asked who they are.
     #[serde(default, deserialize_with = "address")]
     pub listen: Option<SocketAddr>,
     /// The address and port that an operator's calls are taken on (its readiness, the dead
     /// letters, a stream's end); none is opened unless it is said. **Warning:** whoever
-    /// reaches it does what an operator can, and is not asked who he is.
+    /// reaches it does what an operator can, and is not asked who they are.
     #[serde(default, deserialize_with = "address")]
     pub management_listen: Option<SocketAddr>,
     /// Every component of the application, in-process and remote: the

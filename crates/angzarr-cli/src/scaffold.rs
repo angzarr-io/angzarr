@@ -154,6 +154,7 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
     let mut done = done.map_err(CliError::Build)?;
     let mut notes = without_effect(args, &done);
     notes.extend(kept_lacks(&args.dir, &done));
+    notes.extend(profiles_left_out(&args.dir, world, &done));
     for project in python_parts(args, &languages, world)? {
         let (files, warnings) = python_project(&project, world)?;
         done.extend(files);
@@ -221,6 +222,19 @@ fn kept_lacks(dir: &Path, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
         _ => None,
     };
     done.iter().filter_map(lacks).collect()
+}
+
+/// What the author is told of a manifest that `done` has new in the project `dir`, in a
+/// Cargo workspace: where the profiles go that it was not given.
+fn profiles_left_out(
+    dir: &Path,
+    world: &World<'_>,
+    done: &[Scaffolded],
+) -> Option<Box<dyn Diagnostic>> {
+    let manifest = dir.join("Cargo.toml");
+    let new = |file: &Scaffolded| matches!(file, Scaffolded::Created(path) if *path == manifest);
+    (done.iter().any(new) && angzarr_build::in_workspace(world.fs, dir))
+        .then(|| Box::new(crate::error::profiles_left_out(&shown(&manifest))) as _)
 }
 
 /// The options of `args` that are only ever written into a file that `done`

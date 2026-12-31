@@ -14,7 +14,7 @@ rust-version = "1.96"
 [dependencies]
 # The two ports, where the settings name them: the calls that a coordinator serves, over an
 # application (-serve); the server that they are put on (-grpc); and the gate that asks
-# nobody who he is.
+# nobody who they are.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false }
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }

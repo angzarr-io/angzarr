@@ -474,6 +474,37 @@ fn an_aggregate_in_python_that_declares_no_state_is_warned_of() {
     }
 }
 
+/// Why: Cargo reads a workspace's profiles at its root alone, so an application there gets
+/// none, and builds slowly for a reason that nothing says. The answer that writes its
+/// manifest does, once, with what to put where; one on its own has them, and is told
+/// nothing.
+#[test]
+fn an_application_in_a_workspace_is_told_of_the_profiles_that_it_did_not_get() {
+    let dir = workspace();
+    let run = || {
+        let mut command = over_protos(
+            dir.path(),
+            "scaffold app --lang rust --format text -I protos --dir shop",
+        );
+        let (exit, _, err) = ended(&mut command);
+        assert_eq!(exit, Some(0), "{err}");
+        err
+    };
+    let told = "the workspace's Cargo.toml: [profile.dev] with debug = 0 and strip = true, and \
+                [profile.dev.package.\"*\"] with opt-level = 2";
+    let alone = run();
+    assert!(!alone.contains("[profile"), "{alone}");
+    disk::real()
+        .remove_dir_all(&dir.path().join("shop"))
+        .unwrap();
+    let root = "[workspace]\nmembers = [\"shop\"]\n";
+    disk::write(&dir.path().join("Cargo.toml"), root);
+    let within = run();
+    assert_eq!(within.matches(told).count(), 1, "{within}");
+    let again = run();
+    assert!(!again.contains("[profile"), "{again}");
+}
+
 /// Why: the config is the author's, who moves a project where he wants it: a second one
 /// at the first place would be launched by nothing, and edited by somebody for nothing.
 #[test]
