@@ -415,17 +415,23 @@ fn a_store_in_memory_is_not_told_by_a_path() {
     assert_eq!(cause, error.to_string());
 }
 
-/// Why: the registry refuses an upcaster by the aggregate that it named, not by its entry;
+/// Why: the registry refuses an upcaster by the name that it upcasts for, not by its entry;
 /// and a refusal of something else that has that name is not the upcaster's.
 #[test]
 fn a_refusal_of_the_registry_is_told_by_the_variable_of_the_upcaster_it_is_about() {
     use angzarr_embedded::Misconfigured as M;
     let table = || "table".to_string();
     let unknown = M::UpcasterUnknownAggregate { aggregate: table() };
+    let another = M::UpcasterForAnotherAggregate {
+        aggregate: table(),
+        upcaster: "wallet".to_string(),
+    };
     let twice = M::DuplicateComponent { component: table() };
     for (upcasts, cause, about) in [
         ("table", &unknown, true),
         ("wallet", &unknown, false),
+        ("table", &another, true),
+        ("wallet", &another, false),
         ("table", &twice, false),
     ] {
         let refused = HostError::Register {

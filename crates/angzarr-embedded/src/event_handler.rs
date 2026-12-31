@@ -56,6 +56,7 @@ use angzarr_ports::{
     tombstone, Backoff, BoxFuture, DeadLetterStore, Delete, FailedEvent, Letter, Mark, Pending,
     SignedDuration, Time, Write,
 };
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::cpb::Delivery;
 use angzarr_router::error::{Code, CodedError};
@@ -789,14 +790,18 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         match self.positions.save(&[mark]).await {
             Ok(()) => Ok(true),
             Err(error) if self.moved(&error, book) => Ok(false),
-            Err(error) => Err(on_write(self.name(), book.stream.cover(), error)),
+            Err(error) => Err(on_write(
+                Logic::Component(self.name()),
+                book.stream.cover(),
+                error,
+            )),
         }
     }
 
     /// The dead letter of the event of `stream` at `sequence`, left behind and handled
     /// now, taken: false where it was gone.
     async fn forgiven(&self, stream: &StreamKey, sequence: u64) -> Result<bool, KernelError> {
-        let failed = |error| on_write(self.name(), stream.cover(), error);
+        let failed = |error| on_write(Logic::Component(self.name()), stream.cover(), error);
         match self.letter_behind(stream, sequence).await {
             Ok(Some(letter)) => self.store.discard(letter.id, false).await.map_err(failed),
             Ok(None) => Ok(false),

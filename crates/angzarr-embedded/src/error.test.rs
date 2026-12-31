@@ -66,6 +66,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             AngzarrReason::HandlerUnavailable.as_str_name().to_string(),
             extras(&[
                 ("stream", "shelf/"),
+                ("name", "shelf"),
                 ("aggregate", "shelf"),
                 ("cause", "timeout")
             ]),
@@ -134,23 +135,31 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
             Code::Unavailable
         )
     );
-    assert_eq!(
-        coded(KernelError::Upcast {
-            stream: Box::new(stream()),
-            error: UpcastError::Unavailable {
-                cause: Report::new("x-sidecar-down").arg("port", 50051u64),
-            },
-        }),
-        (
-            AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
-            extras(&[
-                ("component", "shelf"),
-                ("cause", "x-sidecar-down"),
-                ("cause.port", "50051")
-            ]),
-            Code::Unavailable
-        )
-    );
+    // The aggregate's by the name of its streams, a handler's own by the handler's.
+    for (handler, named) in [
+        (None, ("aggregate", "shelf")),
+        (Some("summary".to_string()), ("component", "summary")),
+    ] {
+        assert_eq!(
+            coded(KernelError::Upcast {
+                stream: Box::new(stream()),
+                error: UpcastError::Unavailable {
+                    handler,
+                    cause: Report::new("x-sidecar-down").arg("port", 50051u64),
+                },
+            }),
+            (
+                AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
+                extras(&[
+                    ("name", named.1),
+                    named,
+                    ("cause", "x-sidecar-down"),
+                    ("cause.port", "50051")
+                ]),
+                Code::Unavailable
+            )
+        );
+    }
     assert_eq!(
         status(angzarr_ports::StoreError::discontinuous(stream(), 3, 5)),
         (
@@ -543,7 +552,10 @@ fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away()
     };
     let kernels = |key: AngzarrReason, cause: &str| {
         let report = Report::new(key.as_str_name()).arg(args::CAUSE, cause);
-        let upcast = UpcastError::Unavailable { cause: report };
+        let upcast = UpcastError::Unavailable {
+            handler: None,
+            cause: report,
+        };
         [
             KernelError::Router(coded(key, cause)),
             KernelError::Upcast {
@@ -588,19 +600,18 @@ fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away()
             "{error:?}"
         );
     }
-    let undescribed = UpcasterUndescribed {
-        component: "shelf".to_string(),
+    let whose = UpcasterUndescribed {
+        name: "shelf".to_string(),
     };
     let undescribed = KernelError::Upcast {
         stream: Box::new(stream()),
         error: UpcastError::Unavailable {
-            cause: Report::of(&undescribed),
+            handler: None,
+            cause: Report::of(&whose),
         },
     };
-    assert_eq!(
-        (crashed(&undescribed), logic_away(&undescribed)),
-        (false, true)
-    );
+    let is_known = (crashed(&undescribed), logic_away(&undescribed));
+    assert_eq!(is_known, (false, true));
 }
 
 /// Why (C-2494): a label that a handler can fill makes a series of each order that failed,

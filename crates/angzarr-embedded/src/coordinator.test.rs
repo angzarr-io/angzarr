@@ -1190,6 +1190,7 @@ mod snapshot {
                 panic!("the aggregate's: {refused:?}");
             };
             assert_eq!(coded.key, "ANGZARR_REASON_WRITE_TOO_LARGE");
+            assert_eq!(coded.args["aggregate"], "account");
             assert_eq!(store.attempts() as usize, writes, "every {due_every}");
             let recorded = crate::toys::pages(store.inner(), &cover("account", 1));
             assert_eq!(recorded, []);
@@ -2042,7 +2043,7 @@ mod program_version {
                 Some(reported)
             );
             assert_eq!(
-                coded.args.get("component").map(String::as_str),
+                coded.args.get("aggregate").map(String::as_str),
                 Some("order")
             );
             assert!(

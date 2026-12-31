@@ -14,7 +14,7 @@ use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{self, PgPool};
 use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
 
-use crate::server::{self, options, Database};
+use crate::server::{self, options, Database, HANGS};
 
 /// How many server backends are connected to `database`, as the server
 /// counts them (from a connection to another database).
@@ -109,16 +109,16 @@ fn in_use(pool: &PgPool) -> u32 {
 /// others are done with them: a connection a call let go of returns once
 /// its release is done, a moment after the call answers.
 async fn settles_to(pool: &PgPool, held: u32) {
-    for _ in 0..200 {
-        if in_use(pool) == held {
-            return;
+    let settled = async {
+        while in_use(pool) != held {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        in_use(pool),
-        held,
-        "connections held once every other call ended"
+    };
+    let settled = tokio::time::timeout(HANGS, settled).await;
+    let in_use = in_use(pool);
+    assert!(
+        settled.is_ok(),
+        "{in_use} held, not {held}, once every other call ended"
     );
 }
 
@@ -164,21 +164,24 @@ fn told<T>(answered: Result<T, StoreError>) -> (Unavailability, String) {
 #[tokio::test]
 async fn a_server_away_is_unwritable_and_a_busy_pool_is_contention() {
     let database = Database::new().await;
-    let short = || {
-        let wait = Duration::from_millis(200);
+    let waiting = |wait| {
         PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(wait)
     };
-    let away = short().connect_lazy_with(options(&database.0).port(1));
+    let short = waiting(Duration::from_millis(200));
+    let away = short.connect_lazy_with(options(&database.0).port(1));
     let away = PostgresStore::open(server::over(away), Settings::default()).await;
     let refused = "angzarr-store-postgres-connect-refused".to_string();
     assert_eq!(told(away), (Unavailability::Unwritable, refused));
-    let busy = short().connect_lazy_with(options(&database.0));
+    let busy = waiting(HANGS).connect_lazy_with(options(&database.0));
     let store = over(&busy).await;
     let _first = busy.acquire().await.expect("the first connection");
     let _second = busy.acquire().await.expect("the second");
     let timed_out = "angzarr-store-postgres-pool-timed-out".to_string();
+    // The pool's wait passes by the clock alone, and only now: to connect and
+    // to migrate take what they take on a busy machine.
+    tokio::time::pause();
     let probed = told(store.probe().await);
     assert_eq!(probed, (Unavailability::Transient, timed_out));
 }

@@ -8,7 +8,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Time, TimeLimit, Timestamp, Touched};
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto::v1::{AngzarrReason, Cover};
 use angzarr_proto::{CodedError, Deadline};
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
@@ -42,8 +43,7 @@ pub(super) enum Message<Req, Resp> {
 
 /// The refusal `reason` of `component`, naming it.
 pub(super) fn refusal(component: &str, reason: AngzarrReason) -> CodedError {
-    let component = (reason_args::COMPONENT.to_string(), component.to_string());
-    CodedError::spec(reason, [component])
+    CodedError::spec(reason, Logic::Component(component).args())
 }
 
 /// What the clients of a component share.

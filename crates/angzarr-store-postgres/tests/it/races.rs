@@ -14,11 +14,13 @@ use angzarr_ports::{
     RuntimeStore, SignedDuration, Start, StoreError, StreamRef, Timestamp, Unavailability, Write,
     Written,
 };
+use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{self, PgConnection};
 use angzarr_store_postgres::{PostgresStore, Settings};
 use tokio::task::JoinHandle;
 
-use crate::server::{Database, HANGS};
+use crate::relay::Relay;
+use crate::server::{over, Database, HANGS};
 
 /// A database whose every commit waits while the test's own connection holds it.
 struct Held {
@@ -699,40 +701,44 @@ async fn a_commit_whose_caller_left_is_still_handed_over() {
 }
 
 /// A call dropped wherever it waits leaves its connection to the next call outside
-/// any transaction and holding no lock, and its events are all there or none: the
-/// write is dropped after one poll, then after two, and so on until one ends by
-/// itself, on one connection.
+/// any transaction and holding no lock, and its events are all there or none. Each
+/// place where a write can wait is forced: the server's messages are held one by one
+/// ([`Relay`]), and the write is dropped at its first, then at its second, and so on to
+/// its `COMMIT`, past which its caller's leaving stops nothing.
 #[tokio::test]
-async fn a_write_dropped_after_any_poll_leaves_the_connection_clean() {
+async fn a_write_dropped_wherever_it_waits_leaves_the_connection_clean() {
     let database = Database::new().await;
-    let store = database.open_with(1, Settings::default()).await;
     let s = stream(1);
-    let mut length = 0;
-    for polls in 1.. {
-        let pages = [page(length, 1), page(length + 1, 1)];
-        let mut write = Box::pin(store.write(Write::append("task", s, length, &pages)));
-        let mut left = polls;
-        let ended = std::future::poll_fn(|cx| {
-            left -= 1;
-            match write.as_mut().poll(cx) {
-                std::task::Poll::Ready(ended) => std::task::Poll::Ready(Some(ended)),
-                std::task::Poll::Pending if left == 0 => std::task::Poll::Ready(None),
-                std::task::Poll::Pending => std::task::Poll::Pending,
-            }
-        });
-        let ended = tokio::time::timeout(HANGS, ended).await.expect("no hang");
+    let pages = [page(0, 1), page(1, 1)];
+    for place in 0.. {
+        // A new connection each time: on a used one some statements are prepared
+        // already, so that it waits at fewer places.
+        let (relay, way) = Relay::before(&database).await;
+        let pool = PgPoolOptions::new().max_connections(1);
+        let pool = pool.connect_with(way).await.expect("connects");
+        let store = PostgresStore::open(over(pool.clone()), Settings::default()).await;
+        let store = store.expect("opens");
+        while pool.num_idle() == 0 {
+            tokio::task::yield_now().await;
+        }
+        relay.is_open(false);
+        let mut write = Box::pin(store.write(Write::append("task", s, 0, &pages)));
+        for _ in 0..place {
+            assert!(relay.stands(write.as_mut()).await.is_none(), "{place}");
+            assert!(relay.reads_one(write.as_mut()).await.is_none(), "{place}");
+        }
+        assert!(relay.stands(write.as_mut()).await.is_none(), "{place}");
+        let at_commit = relay.is_asked("COMMIT\0");
         drop(write);
+        relay.is_open(true);
         // The one connection, given back: whatever was left in it has ended.
         let head = tokio::time::timeout(HANGS, store.head(s)).await;
         let head = head.expect("no hang").expect("a head").next_sequence;
-        assert!(head == length || head == length + 2, "all or none: {head}");
+        assert_eq!(head, if at_commit { 2 } else { 0 }, "all or none: {place}");
         let open = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
                     AND state LIKE 'idle in transaction%'";
-        assert_eq!(database.number(open).await, 0, "after {polls} polls");
-        length = head;
-        if let Some(ended) = ended {
-            ended.expect("lands");
-            assert!(polls > 5, "a write waits for the server more than once");
+        assert_eq!(database.number(open).await, 0, "dropped at {place}");
+        if at_commit {
             return;
         }
     }

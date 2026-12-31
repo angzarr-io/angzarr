@@ -166,13 +166,12 @@ pub(crate) fn late(component: &str, stream: &Cover) -> CodedError {
 }
 
 fn unanswered(logic: Logic<'_>, stream: &Cover, cause: &str) -> CodedError {
-    let (arg, name) = logic.arg();
-    let args = [
+    let about = [
         (reason_args::STREAM, cover_text(stream)),
-        (arg, name.to_string()),
         (reason_args::CAUSE, cause.to_string()),
     ];
-    let args = args.map(|(name, value)| (name.to_string(), value));
+    let about = about.map(|(name, value)| (name.to_string(), value));
+    let args = logic.args().into_iter().chain(about);
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }
 

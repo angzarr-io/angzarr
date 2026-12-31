@@ -77,7 +77,7 @@ use std::time::Duration;
 use angzarr_coordinator::angzarr_coordinator_base::{Refusal, UpcastPages};
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{Arg, Cause};
+use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{
@@ -91,7 +91,8 @@ use angzarr_embedded::{
     TimeLimit, Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
-use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
     CatchUpOutcome, DeleteStreamResponse, DiscardDeadLetterRequest, EndStreamRequest,
     EndStreamResponse, IngestService, ListDeadLettersRequest, ListDeadLettersResponse,
@@ -101,7 +102,7 @@ use coded_diagnostic::Report;
 
 pub use crate::builder::AppBuilder;
 use crate::by_age::PutBackAfter;
-use crate::door::{AtDoor, Call, CutOff, Door};
+use crate::door::{self, AtDoor, Call, CutOff, Door};
 use crate::error::{HostError, NotCaughtUp};
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
@@ -215,7 +216,7 @@ impl<R: Stores> App<R> {
     /// open is the operator's to fix, as migrations pending are.
     pub(crate) async fn opened_at_start(&self) -> Result<(), HostError> {
         for key in self.stores.at_start() {
-            let opened = self.open_in(&key).await;
+            let opened = self.open_in(&key, None).await;
             opened.map_err(|refused| HostError::Store {
                 store: self.stores.named(&key),
                 cause: Report::of(&refused),
@@ -245,8 +246,13 @@ impl<R: Stores> App<R> {
     /// [`App::shutdown`]. An open refused is the call's failure, and the
     /// next call opens again. None is opened once the application has stopped:
     /// nobody waits for one that is being opened then, and it is let go; the call
-    /// that was opening it has the set close it ([`App::closed_late`]).
-    pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
+    /// that was opening it has the set close it ([`App::closed_late`]). `whose` is whom
+    /// the call asks for, if it names anybody.
+    pub(crate) async fn open_in(
+        &self,
+        key: &R::Key,
+        whose: Option<Logic<'_>>,
+    ) -> Result<Arc<Open<R::Store>>, StoreError> {
         let slot = self.slot(key);
         if let Some(open) = slot.open.get() {
             return Ok(Arc::clone(open));
@@ -254,8 +260,8 @@ impl<R: Stores> App<R> {
         let asked = AtomicBool::new(false);
         let opened = tokio::select! {
             biased;
-            () = self.door.cut() => Err(gone(&self.stores.named(key))),
-            opened = self.opened_in(key, &slot, &asked) => opened,
+            () = self.door.cut() => Err(gone(whose)),
+            opened = self.opened_in(key, whose, (&slot, &asked)) => opened,
         };
         if opened.is_err() && self.door.is_cut() && asked.into_inner() {
             self.closed_late().await;
@@ -279,8 +285,8 @@ impl<R: Stores> App<R> {
     async fn opened_in(
         &self,
         key: &R::Key,
-        slot: &Slot<R::Store>,
-        asked: &AtomicBool,
+        whose: Option<Logic<'_>>,
+        (slot, asked): (&Slot<R::Store>, &AtomicBool),
     ) -> Result<Arc<Open<R::Store>>, StoreError> {
         let _opening = slot.opening.lock().await;
         if let Some(open) = slot.open.get() {
@@ -293,7 +299,7 @@ impl<R: Stores> App<R> {
         // one, or this one finds that it is late.
         let _opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
         if self.door.is_cut() {
-            return Err(gone(&name));
+            return Err(gone(whose));
         }
         let after = self.put_back_after.as_ref();
         let open = || Arc::new(self.opening.open(&name, (kernel, store), after));
@@ -344,7 +350,8 @@ impl<R: Stores> App<R> {
         scope: impl Into<Option<Scope>>,
     ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
         let scope = scope.into();
-        let open = self.open_in(key).await;
+        let whose = Some(Logic::Component(component));
+        let open = self.open_in(key, whose).await;
         let open = open.map_err(|cause| catch_up_unopened(component, scope.as_ref(), cause))?;
         let store = Arc::clone(&open.store);
         open.kernel.catch_up(store, component, scope).await
@@ -360,7 +367,9 @@ impl<R: Stores> App<R> {
     where
         R::Store: DeadLetterStore,
     {
-        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        let whose = asked_for(&request.handler, request.stream.as_ref());
+        let open = self.open_in(key, whose).await;
+        let open = open.map_err(|cause| cause.coded())?;
         list_dead_letters(&*open.store, request).await
     }
 
@@ -377,7 +386,12 @@ impl<R: Stores> App<R> {
         R::Store: DeadLetterStore,
     {
         let which = which.into();
-        let open = self.open_in(key).await;
+        let whose = match &which {
+            Some(Which::Handler(handler)) => asked_for(handler, None),
+            Some(Which::Stream(stream)) => asked_for("", Some(stream)),
+            Some(Which::Id(_)) | None => None,
+        };
+        let open = self.open_in(key, whose).await;
         let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
         let store = Arc::clone(&open.store);
         open.kernel.put_back(store, which).await
@@ -393,7 +407,7 @@ impl<R: Stores> App<R> {
     where
         R::Store: DeadLetterStore,
     {
-        let open = self.open_in(key).await;
+        let open = self.open_in(key, None).await;
         let open = open.map_err(|cause| discard_unopened(request.id, cause))?;
         let store = &*open.store;
         open.kernel.discard_dead_letter(store, request).await
@@ -478,7 +492,8 @@ impl<R: Stores> App<R> {
     /// [`StoreError::SuspensionNotFound`] where it is not in place, and the
     /// store's own failure.
     pub async fn resume_in(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
-        let open = self.open_in(key).await?;
+        let whose = Some(Logic::Component(&suspension.component));
+        let open = self.open_in(key, whose).await?;
         open.kernel.resume(&*open.store, suspension).await?;
         open.resumed();
         Ok(())
@@ -495,7 +510,8 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         request: &ResumeSuspensionRequest,
     ) -> Result<(), CodedError> {
-        let open = self.open_in(key).await;
+        let whose = Some(Logic::Component(&request.component));
+        let open = self.open_in(key, whose).await;
         let open = open.map_err(|cause| resume_unopened(request, cause))?;
         (open.kernel.resume_suspension(&*open.store, request)).await?;
         open.resumed();
@@ -514,7 +530,9 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         component: &str,
     ) -> Result<ComponentReadiness, CodedError> {
-        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        let whose = Some(Logic::Component(component));
+        let open = self.open_in(key, whose).await;
+        let open = open.map_err(|cause| cause.coded())?;
         (open.kernel)
             .component_readiness(&*open.store, component)
             .await
@@ -559,17 +577,16 @@ impl<R: Stores> App<R> {
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
         let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
-        let component = self.registry().catalog().component_name(aggregate);
-        let component = component.unwrap_or_else(|| aggregate.to_string());
-        let passed = self.passed_to(key, (component, cover), call, (refused, stored));
+        let to = (Logic::Aggregate(aggregate), cover);
+        let passed = self.passed_to(key, to, call, (refused, stored));
         passed.await
     }
 
-    /// [`App::passed`], to the component of this name, of the stream if it is of one.
+    /// [`App::passed`], to `whose` logic, of the stream if it is of one.
     pub(crate) async fn passed_to<T, E, F>(
         &self,
         key: &R::Key,
-        (component, cover): (String, Option<&Cover>),
+        (whose, cover): (Logic<'_>, Option<&Cover>),
         call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
         (refused, stored): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
     ) -> Result<T, E>
@@ -578,8 +595,8 @@ impl<R: Stores> App<R> {
         E: Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
-        let place = self.door.enter(component).map_err(refused)?;
-        let open = match self.open_in(key).await {
+        let place = self.door.enter(whose).map_err(refused)?;
+        let open = match self.open_in(key, Some(whose)).await {
             Ok(open) => open,
             Err(_) if self.door.is_cut() => {
                 return Err(refused(place.stopped()));
@@ -713,7 +730,8 @@ impl<R: Stores> App<R> {
     ) -> Result<Vec<EventPage>, KernelError> {
         known_edition(cover).map_err(KernelError::Malformed)?;
         let stream = StreamRef::try_from(cover)?;
-        let open = self.open_in(key).await?;
+        let whose = Some(Logic::Aggregate(&cover.aggregate));
+        let open = self.open_in(key, whose).await?;
         let pages = open.store.inner().read(stream, from, None).await?.pages;
         let catalog = self.opening.settings.registry().catalog();
         off_worker(
@@ -824,11 +842,23 @@ fn turned_away(refused: CodedError) -> Failure<Infallible> {
     Failure::Kernel(KernelError::Router(refused))
 }
 
-/// The store named `name` is not opened, as the application has stopped.
-fn gone(name: &str) -> StoreError {
-    let named = Arg::Str(name.to_string());
-    let stopped = AngzarrReason::ComponentStopped.as_str_name();
-    StoreError::transient(Cause::new(stopped, [(reason_args::COMPONENT, named)]))
+/// A store is not opened for `whose` call, as the application has stopped: that it has,
+/// or, of a call that asks for nobody by a name, that the runtime stops.
+fn gone(whose: Option<Logic<'_>>) -> StoreError {
+    let named = whose.filter(|whose| !whose.name().is_empty());
+    named.map_or_else(
+        || StoreError::transient(Cause::new(RuntimeCondition::Stopping.as_str_name(), [])),
+        |whose| door::unanswered(whose.args()),
+    )
+}
+
+/// Whom a call about dead letters asks for: their `handler`, or the aggregate of
+/// `stream`.
+fn asked_for<'a>(handler: &'a str, stream: Option<&'a Cover>) -> Option<Logic<'a>> {
+    match handler {
+        "" => stream.map(|stream| Logic::Aggregate(&stream.aggregate)),
+        handler => Some(Logic::Component(handler)),
+    }
 }
 
 /// A store that could not be opened, as a call answers it.
@@ -1097,7 +1127,7 @@ mod handlers_tests;
 
 #[cfg(test)]
 #[path = "door.test.rs"]
-mod door_tests;
+pub(crate) mod door_tests;
 
 #[cfg(test)]
 #[path = "stops.test.rs"]

@@ -6,7 +6,8 @@
 //! it, so it handled nothing. Under the others the call was sent, and nobody can
 //! say how far the logic came (handler-contract.md section 9).
 //!
-//! [`Logic`] names the logic in such an answer.
+//! [`Logic`] names the logic in such an answer, and in every other that may be about
+//! an aggregate or another component.
 
 use crate::v1::reason_args;
 
@@ -24,7 +25,8 @@ pub const BROKEN_OFF: &str = "broken-off";
 /// The call was not answered within the platform's limit.
 pub const TIMEOUT: &str = "timeout";
 
-/// Whose business logic a call asks.
+/// Whose business logic a call asks, or that a reason is about: an aggregate, or
+/// another component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Logic<'a> {
     /// An aggregate's, by the name of its streams, as whoever sends to it knows it: its
@@ -42,13 +44,21 @@ impl<'a> Logic<'a> {
         }
     }
 
-    /// The argument that `ANGZARR_REASON_HANDLER_UNAVAILABLE` names it under, and the
-    /// name: each kind has its own, so nobody takes the one for the other.
+    /// The argument that a reason names it under, and the name: each kind has its own, so
+    /// nobody takes the one for the other (reason-keys.md section 4).
     pub fn arg(self) -> (&'static str, &'a str) {
         match self {
             Logic::Aggregate(name) => (reason_args::AGGREGATE, name),
             Logic::Component(name) => (reason_args::COMPONENT, name),
         }
+    }
+
+    /// The arguments of a reason that may be about either: [`Logic::arg`], and the same
+    /// name as `name`, which every answer has, for the reason's English [proposed]. As
+    /// whatever the caller's error keeps its arguments in.
+    pub fn args<N: From<&'static str>, V: From<&'a str>>(self) -> [(N, V); 2] {
+        let (arg, name) = self.arg();
+        [reason_args::NAME, arg].map(|arg| (arg.into(), name.into()))
     }
 }
 

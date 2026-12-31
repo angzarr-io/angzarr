@@ -15,9 +15,14 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::{page_event, Deadline};
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest};
 use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
+use angzarr_embedded::{CatchUpError, Scope, Suspension, Which};
 use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StoreError, StreamRef};
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{Arg, Cause, SignedDuration};
+use angzarr_proto::unreachable::Logic;
+use angzarr_proto_transport_distributed::v1::{
+    DiscardDeadLetterRequest, ListDeadLettersRequest, ResumeSuspensionRequest,
+};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 
@@ -154,23 +159,23 @@ where
     tokio::spawn(async move { app.handle(book).await })
 }
 
-/// The reason that `answered` failed for, which may pass, and the component it
-/// names.
+/// The reason that `answered` failed for, which may pass, and the aggregate it
+/// names, by its streams.
 pub(crate) fn turned_away<T>(
     answered: Result<T, Failure<std::convert::Infallible>>,
 ) -> (String, String) {
     match answered {
         Err(Failure::Kernel(KernelError::Router(refused))) => {
             assert_eq!(refused.code, Code::Unavailable);
-            (refused.key.clone(), refused.args["component"].clone())
+            (refused.key.clone(), refused.args["aggregate"].clone())
         }
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("accepted"),
     }
 }
 
-pub(crate) fn turned(reason: &str, component: &str) -> (String, String) {
-    (reason.to_string(), component.to_string())
+pub(crate) fn turned(reason: &str, aggregate: &str) -> (String, String) {
+    (reason.to_string(), aggregate.to_string())
 }
 
 pub(crate) fn applied(answered: Answered) {
@@ -308,6 +313,130 @@ async fn a_stop_closes_the_stores_while_a_call_is_held() {
     assert_eq!(stores.opened(), ["a"]);
     gate.let_go(usize::MAX);
     assert_eq!(held.await.unwrap(), turned(STOPPED, "order"));
+}
+
+/// `failure` of an application that has stopped, for whoever `named` was asked for.
+#[track_caller]
+pub(crate) fn stopped_for(failure: StoreError, named: &[(&'static str, &str)]) {
+    let args = named
+        .iter()
+        .map(|(arg, name)| (*arg, Arg::Str(name.to_string())));
+    let code = match named {
+        [] => "RUNTIME_CONDITION_STOPPING",
+        _ => STOPPED,
+    };
+    assert_eq!(failure, StoreError::transient(Cause::new(code, args)));
+}
+
+/// The store's failure that `failure` is.
+#[track_caller]
+pub(crate) fn of_the_store<T>(answered: Result<T, KernelError>) -> StoreError {
+    match answered.map(drop) {
+        Err(KernelError::Store(failure)) => failure,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whom `refused`, a store not opened, is about: its cause's arguments that say so.
+#[track_caller]
+fn about(refused: CodedError) -> Vec<(String, String)> {
+    assert_eq!(refused.key, "ANGZARR_REASON_STORE_UNAVAILABLE");
+    let named = ["cause.name", "cause.aggregate", "cause.component"];
+    let args = refused.args.into_iter();
+    args.filter(|(arg, _)| named.contains(&arg.as_str()))
+        .collect()
+}
+
+/// [`about`] this aggregate.
+fn aggregate(name: &str) -> Vec<(String, String)> {
+    ["cause.aggregate", "cause.name"]
+        .map(|arg| (arg.to_string(), name.to_string()))
+        .to_vec()
+}
+
+/// [`about`] this component, an event handler.
+fn component(name: &str) -> Vec<(String, String)> {
+    ["cause.component", "cause.name"]
+        .map(|arg| (arg.to_string(), name.to_string()))
+        .to_vec()
+}
+
+/// An application that has stopped, and that had opened store `a` of `stores`.
+async fn stopped_over(stores: &Opening) -> App<Opening> {
+    let registry = gated(&[("order", &open())]);
+    let app = over(stores.clone(), registry, &ManualClock::new());
+    let app = app.start().await.expect("the app starts");
+    app.shutdown(Duration::ZERO).await;
+    app
+}
+
+/// Why: a caller reads in an answer whom it was about, and takes what stands under
+/// `component` for a component's name, never the name of the store that was not
+/// opened. A call that asks for nobody is told that the runtime stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_not_opened_for_a_stop_names_whom_it_was_asked_for() {
+    let stores = Opening::starting_with(&["a"]);
+    let app = stopped_over(&stores).await;
+    let (key, stream) = (&"b".to_string(), cover("order", 1));
+    let order = [("name", "order"), ("aggregate", "order")];
+    let view = [("name", "view"), ("component", "view")];
+
+    stopped_for(of_the_store(app.events_in(key, &stream).await), &order);
+    let caught_up = app
+        .catch_up_in(key, "view", Scope::Stream(stream.clone()))
+        .await;
+    match caught_up.map(drop) {
+        Err(CatchUpError::StoreUnavailable { cause }) => stopped_for(cause, &view),
+        other => panic!("{other:?}"),
+    }
+    let resumed = app.resume_in(key, &Suspension::of_handler("view")).await;
+    stopped_for(resumed.expect_err("not opened"), &view);
+
+    let readiness = app.component_readiness_in(key, "view").await;
+    assert_eq!(about(readiness.expect_err("not opened")), component("view"));
+    let request = ResumeSuspensionRequest {
+        component: "view".to_string(),
+        ..Default::default()
+    };
+    let resumed = app.resume_suspension_in(key, &request).await;
+    assert_eq!(about(resumed.expect_err("not opened")), component("view"));
+
+    assert_eq!(stores.opened(), ["a"]);
+}
+
+/// Why: as above, of the calls about dead letters. One asked for by its id, or all of
+/// them, names nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_not_opened_for_dead_letters_names_whose_they_are() {
+    let app = stopped_over(&Opening::starting_with(&["a"])).await;
+    let (key, stream) = (&"b".to_string(), cover("order", 1));
+    let asked = |handler: &str, stream: Option<Cover>| ListDeadLettersRequest {
+        handler: handler.to_string(),
+        stream,
+        ..Default::default()
+    };
+    for (request, named) in [
+        (asked("view", Some(stream.clone())), component("view")),
+        (asked("", Some(stream.clone())), aggregate("order")),
+        (asked("", None), vec![]),
+    ] {
+        let listed = app.dead_letters_in(key, &request).await;
+        assert_eq!(about(listed.expect_err("not opened")), named);
+    }
+    for (which, named) in [
+        (Which::Handler("view".to_string()), component("view")),
+        (Which::Stream(stream.clone()), aggregate("order")),
+        (Which::Id(1), vec![]),
+    ] {
+        let put_back = app.put_back_in(key, which).await.map(drop);
+        assert_eq!(about(put_back.expect_err("not opened")), named);
+    }
+    let request = DiscardDeadLetterRequest {
+        id: 1,
+        ..Default::default()
+    };
+    let discarded = app.discard_dead_letter_in(key, &request).await;
+    assert_eq!(about(discarded.expect_err("not opened")), vec![]);
 }
 
 /// Why (C-2113): a policy at work when the stop begins has to end what it began:
@@ -458,7 +587,8 @@ async fn a_stop_cuts_off_a_write_that_does_not_end() {
     assert_eq!(soon(stop).await.stores, Ok(()));
     match soon(call).await.expect("answered") {
         Err(Failure::Kernel(KernelError::Store(unsure))) => {
-            let named = [("component", Arg::Str("order".to_string()))];
+            let named = [("name", "order"), ("aggregate", "order")];
+            let named = named.map(|(name, value)| (name, Arg::Str(value.to_string())));
             let stopped = StoreError::transient(Cause::new(STOPPED, named));
             assert_eq!(unsure, stopped);
         }
@@ -578,7 +708,7 @@ fn a_store_as_a_call_has_it_says_whether_other_copies_use_it() {
         let door = crate::door::Door::new(std::num::NonZeroUsize::MIN);
         let at_door = crate::door::AtDoor {
             store: Arc::new(angzarr_embedded::Observed::new(store, Default::default())),
-            place: door.enter("order".to_string()).expect("room"),
+            place: door.enter(Logic::Aggregate("order")).expect("room"),
         };
         assert_eq!(at_door.is_shared(), shared);
     }

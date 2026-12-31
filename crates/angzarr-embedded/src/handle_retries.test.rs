@@ -415,6 +415,7 @@ fn a_failure_is_tried_again_only_where_it_may_pass() {
         error,
     };
     let unreachable = crate::UpcastError::Unavailable {
+        handler: None,
         cause: coded_diagnostic::Report::new("toy-down"),
     };
     let newer = StoreError::NewerThanBuild {

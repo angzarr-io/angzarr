@@ -43,6 +43,7 @@ use std::ops::Deref;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_ports::{DeadLetterStore, EventRead, Processed, StreamRef};
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
@@ -190,8 +191,10 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
 
 /// The runtime stops, and with it `component`.
 pub(crate) fn stopped(component: &str) -> CodedError {
-    let component = (args::COMPONENT.to_string(), component.to_string());
-    CodedError::spec(AngzarrReason::ComponentStopped, [component])
+    CodedError::spec(
+        AngzarrReason::ComponentStopped,
+        Logic::Component(component).args(),
+    )
 }
 
 /// The store's failure, as the call answers it.

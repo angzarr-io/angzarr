@@ -810,7 +810,7 @@ fn an_unreachable_handler_carries_its_cause_as_a_key() {
         .any(|arg| matches!(arg, ("cause", Arg::Str(key)) if key == "not-running")));
     assert_eq!(
         unreachable.to_string(),
-        "ANGZARR_REASON_HANDLER_UNAVAILABLE stream=account/0a000000-0000-0000-0000-000000000001 aggregate=account cause=not-running"
+        "ANGZARR_REASON_HANDLER_UNAVAILABLE stream=account/0a000000-0000-0000-0000-000000000001 name=account aggregate=account cause=not-running"
     );
 }
 

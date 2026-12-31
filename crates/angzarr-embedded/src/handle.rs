@@ -57,6 +57,7 @@ use std::sync::Arc;
 
 use angzarr_bus::event_hub::StreamKey;
 use angzarr_coordinator_base::Written;
+use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
     Sequence, Uuid,
@@ -1193,7 +1194,7 @@ impl<'k> Run<'k> {
             let written = port.write(&cover, head, (&pages, state)).await;
             written.map_err(|error| {
                 self.unsure |= matches!(error.first(), StoreError::Unavailable { .. });
-                Failure::Kernel(on_write(&cover.aggregate, &cover, error))
+                Failure::Kernel(on_write(Logic::Aggregate(&cover.aggregate), &cover, error))
             })?;
         }
         self.recorded

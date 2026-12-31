@@ -371,7 +371,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     let refused = app.upcast_pages("player", pages).await;
     let refused = refused.expect_err("never described");
     assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
-    assert_eq!(refused.args["component"], "player");
+    assert_eq!(refused.args["aggregate"], "player");
     app.shutdown(std::time::Duration::ZERO).await;
 }
 

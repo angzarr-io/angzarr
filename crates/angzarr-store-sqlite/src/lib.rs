@@ -133,6 +133,10 @@ pub const EN_US: (&str, &str) = (
 mod tests;
 
 #[cfg(test)]
+#[path = "dropped.test.rs"]
+mod dropped;
+
+#[cfg(test)]
 #[path = "test_database.test.rs"]
 mod test_database;
 

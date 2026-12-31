@@ -59,7 +59,7 @@ use crate::warnings::Warning;
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69";
+pub const ANGZARR_EMBEDDED_REV: &str = "f8085305fc7b13416be04cda1f11c0ca11d7fd47";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -70,7 +70,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69";
+pub const ANGZARR_BUILD_REV: &str = "f8085305fc7b13416be04cda1f11c0ca11d7fd47";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`). An aggregate that says none is reached as far as the

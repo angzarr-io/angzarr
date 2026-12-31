@@ -486,8 +486,7 @@ impl RemoteUpcaster {
             };
             let (own, _) = self.inner.logic().arg();
             error.args.remove(own);
-            let (arg, name) = served.arg();
-            error.args.insert(arg.to_string(), name.to_string());
+            error.args.extend(served.args());
         }
         error
     }

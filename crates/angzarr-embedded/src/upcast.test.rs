@@ -802,7 +802,7 @@ fn a_rule_that_panics_is_the_upcasters_crash() {
     crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
     let old = page(0, pack(&account::v0::Credited { euros: 1 }));
     let met = ready(registry.catalog().upcast_pages("account", vec![old]));
-    let Err(crate::UpcastError::Unavailable { cause }) = met else {
+    let Err(crate::UpcastError::Unavailable { cause, .. }) = met else {
         panic!("{met:?}");
     };
     let panicked = CodedError::panicked();
