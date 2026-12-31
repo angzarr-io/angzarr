@@ -7,8 +7,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, Notes, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
-    UseError, complete, python_reroots, reroot_python, scaffold_python,
+    CodegenError, Completion, Existing, Notes, Owner, ProtoError, ProtoInput, PythonApp,
+    ScaffoldFile, UseError, complete, python_reroots, reroot_python, scaffold_python,
 };
 use common::*;
 
@@ -669,6 +669,19 @@ fn test_complete_adds_an_absent_method_that_is_not_the_classes_last() {
         .completed
         .expect("decide_move is absent");
     assert_eq!(completed, format!("{user}\n{decide}"));
+}
+
+/// A method is present by its own name, so one that leaves its input unannotated, or
+/// calls it `_`, is not added a second time.
+#[test]
+fn test_complete_takes_a_method_leaving_its_input_unannotated_as_present() {
+    let fresh = file(&player(), IMPL).clone();
+    let unnamed = fresh.source.replace("event: MoveDecided", "_");
+    assert_ne!(unnamed, fresh.source);
+    for mode in [Existing::Complete, Existing::Keep] {
+        let read = complete(&fresh, &unnamed, mode).unwrap();
+        assert_eq!(read, Completion::default(), "{mode:?}");
+    }
 }
 
 #[test]

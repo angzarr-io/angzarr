@@ -244,10 +244,11 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 ```
 
 ```bash
-# An application that builds: manifest, build script, main and components.
+# An application that builds: manifest, build script, library, main and components.
 angzarr scaffold app --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# A component that the protos gained later: its file, which you then declare in main.rs,
-# and list in angzarr.yaml if there is one. --missing adds the functions that a file lacks.
+# A component that the protos gained later: its file, which you then declare in lib.rs,
+# give to `Components` in main.rs, and list in angzarr.yaml if there is one. --missing adds
+# the functions that a file lacks.
 angzarr scaffold components --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A handler in a crate of its own, of another crate's events: say which crate has them.
 angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package shop.v1=::shop --dir tell tell/v1/board.proto
@@ -266,8 +267,9 @@ angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.
 angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
-An application's `main` starts it with [`angzarr-app`](crates/angzarr-app), which keeps
-the events in one file and makes the usual choices, each replaced by one call. Its
+An application's parts are a library (`lib.rs`), so that a second program and a test in
+`tests` use them too. Its `main` starts it with [`angzarr-app`](crates/angzarr-app),
+which keeps the events in one file and makes the usual choices, each replaced by one call. Its
 settings are environment variables, then those of `angzarr.yaml`, then the defaults
 ([Settings of an application](docs/embedded/configuration.md)). An application in Rust
 alone needs no `angzarr.yaml`. It runs until Ctrl-C or SIGTERM, and answers a client of another

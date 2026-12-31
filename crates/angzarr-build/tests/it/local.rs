@@ -329,6 +329,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
         in_memory: true,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     };
     let includes = Includes::vendored(&[], &spec);
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
@@ -375,7 +376,8 @@ fn builds_at_the_pins(retry: RetrySeed) {
 /// The same with every crate of this repository taken from this tree: what the
 /// generator writes today and what the runtime is today agree, whatever the pins
 /// name. A generator's change that the pins do not hold yet is seen here first. Both
-/// forms are built, with a host config and without one.
+/// forms are built, with a host config and without one, each with a second program and
+/// a test of its author's, which use its types and its components.
 #[test]
 #[ignore = "builds angzarr-app and angzarr-build: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
@@ -386,6 +388,13 @@ fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree()
 fn builds_on_this_tree(retry: RetrySeed) {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
     write_generated_app(&root, BLACKJACK, retry);
+    let second = "use blackjack::Components;\nuse blackjack::domain::*;\n\n\
+                  fn main() {\n    println!(\"{}\", std::any::type_name::<Components>());\n}\n";
+    for path in ["src/bin/second.rs", "tests/whole.rs"] {
+        let path = root.join(path);
+        crate::disk::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::disk::write(path, second).unwrap();
+    }
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let patches: Vec<String> = ["angzarr-build", "angzarr-embedded", "angzarr-embedded-host"]
         .into_iter()
@@ -395,7 +404,7 @@ fn builds_on_this_tree(retry: RetrySeed) {
             format!("patch.\"https://github.com/angzarr-io/angzarr\".{name}.path={path:?}")
         })
         .collect();
-    let mut args = vec!["build", "--quiet", "--bin", "blackjack"];
+    let mut args = vec!["build", "--quiet", "--bins", "--tests"];
     for patch in &patches {
         args.extend(["--config", patch]);
     }

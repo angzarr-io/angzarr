@@ -12,8 +12,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Notes, Owner, ScaffoldFile, UseError, adapters, complete,
-    markup_domain, scaffold,
+    CodegenError, Completion, Existing, MarkupError, Notes, Owner, ScaffoldFile, UseError,
+    adapters, complete, markup_domain, scaffold,
 };
 use common::*;
 
@@ -952,6 +952,11 @@ fn test_a_handlers_file_asks_about_a_delete_and_an_end() {
         ),
     ] {
         let source = &file_at(files, file).source;
+        // A policy only translates and keeps nothing: it is told of no copies to erase.
+        let deleted = match file {
+            "default_wallet_table_policy.rs" => deleted.split_once('\n').unwrap().1,
+            _ => deleted,
+        };
         for (name, marker) in [("stream_deleted", deleted), ("stream_ended", ended)] {
             let asked = format!(
                 "{} -> Result<{output}, Bug> {{ {marker} {nothing} }}",
@@ -1199,6 +1204,25 @@ fn test_complete_takes_a_method_naming_its_event_otherwise_as_present() {
             .completed,
         None
     );
+}
+
+/// A function that does not use its input may write it `_: &OrderPlaced`, which names
+/// nothing. It is there by its own name: told of as lacking and as no longer declared,
+/// it would be added a second time by `--missing`, and the file would not compile.
+#[test]
+fn a_function_that_leaves_its_input_unnamed_is_present() {
+    let booking = scaffold(&descriptors(BOOKING), BOOKING).unwrap();
+    let files = [buyin(), booking].concat();
+    for path in ["default_wallet.rs", "default_shipment_booker.rs"] {
+        let fresh = file_at(&files, path);
+        let unnamed = fresh.source.replace("_event: ", "_: ");
+        let unnamed = unnamed.replace("_cmd: ", "_: ").replace("_fact: ", "_: ");
+        assert_ne!(unnamed, fresh.source);
+        for mode in [Existing::Complete, Existing::Keep] {
+            let read = complete(fresh, &unnamed, mode).unwrap();
+            assert_eq!(read, Completion::default(), "{path}, {mode:?}");
+        }
+    }
 }
 
 /// A manifest is never completed: its pins that are not this CLI's are

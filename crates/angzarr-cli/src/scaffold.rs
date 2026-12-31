@@ -140,6 +140,7 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             path,
             wire: args.domain_wire.clone(),
         }),
+        in_workspace: false,
     };
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();

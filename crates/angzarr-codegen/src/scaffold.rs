@@ -915,13 +915,18 @@ fn unwritten(kind: ComponentKind, method: &Method) -> String {
                 "Ok(Verdict::Deliver)",
             )
         ),
-        ("stream_deleted", _) => format!(
-            "// Copies of a deleted stream are yours to erase.\n        {}",
-            marked(
+        ("stream_deleted", _) => {
+            // A policy only translates: it keeps no copies.
+            let copies = match kind {
+                ComponentKind::Policy => "",
+                _ => "// Copies of a deleted stream are yours to erase.\n        ",
+            };
+            let marked = marked(
                 "Nothing to do when a stream is deleted? Delete this line.",
                 nothing(returns),
-            )
-        ),
+            );
+            format!("{copies}{marked}")
+        }
         ("stream_ended", _) => marked(
             "Nothing to do when a stream ends? Delete this line.",
             nothing(returns),
@@ -968,8 +973,8 @@ pub enum Existing {
     Complete,
 }
 
-/// One method of a scaffold or of the user's file: its name, the message it
-/// takes first and the parameter it takes it as.
+/// One method of a scaffold or of the user's file: its name and, where it names one,
+/// the message it takes first and the parameter it takes it as (else both are empty).
 pub(crate) struct Found {
     pub name: String,
     pub ty: String,
@@ -979,8 +984,8 @@ pub(crate) struct Found {
 /// `existing`, the user's file for `fresh`'s component, against `fresh`: the
 /// required methods it lacks (added with `Existing::Complete`, else
 /// reported) and the obsolete ones it has (reported), and nothing else
-/// changed. A method is present when the user's has one taking
-/// the same message; one taking an input as `cmd` where the proto declares
+/// changed. A method is present when the user's has one of
+/// its name; one taking an input as `cmd` where the proto declares
 /// a fact (`fact`), or the reverse, is refused, the file left as it is. A
 /// file with nothing to complete (a manifest) is kept as it is.
 ///
@@ -1087,7 +1092,7 @@ pub(crate) fn judge(
     let mut adding = Vec::new();
     let mut completion = Completion::default();
     for (i, method) in fresh_methods.iter().enumerate() {
-        match user_methods.iter().find(|m| m.ty == method.ty) {
+        match user_methods.iter().find(|m| m.name == method.name) {
             Some(found)
                 if is_input(&found.param)
                     && is_input(&method.param)
@@ -1108,7 +1113,7 @@ pub(crate) fn judge(
     completion.notes.obsolete = user_methods
         .iter()
         .filter(|m| ours(m) && !over(m))
-        .filter(|m| !fresh_methods.iter().any(|f| f.ty == m.ty))
+        .filter(|m| !fresh_methods.iter().any(|f| f.name == m.name))
         .map(|m| m.name.clone())
         .collect();
     Ok((adding, completion))
@@ -1176,9 +1181,9 @@ struct Block {
 }
 
 /// One method of a [`Block`]: its name, the message it takes (the last
-/// segment of its first parameter's type that is not the source root; for
-/// a method taking none, its name and `()`) and the parameter it takes it as
-/// (a leading `_` dropped), and its first and last lines.
+/// segment of its first parameter's type that is not the source root) and the
+/// parameter it takes it as (a leading `_` dropped), both empty where it names none,
+/// and its first and last lines.
 struct BlockMethod {
     name: String,
     ty: String,
@@ -1238,15 +1243,7 @@ fn block(file: &syn::File, like: Option<&Block>) -> Option<Block> {
         let methods = sigs
             .into_iter()
             .map(|(sig, first, last)| {
-                // A method taking no message (an aggregate's `snapshot`, an answer
-                // to a delete) is keyed by its name, written so no message's name is
-                // it; and a verdict takes what the act takes that it is of.
-                let (param, ty) = first_message(sig)
-                    .unwrap_or_else(|| (String::new(), format!("{}()", sig.ident)));
-                let ty = match sig.ident.to_string().ends_with("_verdict") {
-                    true => verdict_of(&ty),
-                    false => ty,
-                };
+                let (param, ty) = first_message(sig).unwrap_or_default();
                 BlockMethod {
                     name: sig.ident.to_string(),
                     ty,
@@ -1279,9 +1276,6 @@ fn last_line(semi: Option<proc_macro2::Span>, body: Option<&syn::Block>) -> usiz
     }
 }
 
-/// The contexts that an answer to a delete or an end is handed, and nothing else.
-const CONTEXTS: [&str; 3] = ["PolicyContext", "ProjectionContext", "ReactorContext"];
-
 /// A signature's first parameter naming a message, as `(param, type)`:
 /// the source root (`&[u8]`) is passed over.
 fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
@@ -1302,9 +1296,8 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
         let last = path.path.segments.last()?;
         let name = last.ident.to_string();
         // `Option<Refusal>` and the like are not what a method takes first,
-        // nor is a fold's state (`state: &mut Self`), nor a context alone.
-        let context = CONTEXTS.contains(&name.as_str());
-        if !matches!(last.arguments, syn::PathArguments::None) || name == "Self" || context {
+        // nor is a fold's state (`state: &mut Self`).
+        if !matches!(last.arguments, syn::PathArguments::None) || name == "Self" {
             return None;
         }
         Some((

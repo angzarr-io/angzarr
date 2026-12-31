@@ -9,7 +9,7 @@ use angzarr_build_buyin_app::{
     default_wallet_table_policy,
 };
 
-pub mod driver;
+mod driver;
 
 /// Starts the application, does its [`work`], and stops it, however that ended. Each
 /// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or

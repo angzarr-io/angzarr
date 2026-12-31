@@ -22,7 +22,6 @@ impl WalletBuyInPolicy for DefaultWalletBuyInPolicy {
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<WalletBuyInPolicySends>, Bug> {
-        // Copies of a deleted stream are yours to erase.
         Ok(Outputs::new())
     }
 

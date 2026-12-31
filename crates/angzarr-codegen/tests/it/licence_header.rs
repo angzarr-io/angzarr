@@ -68,6 +68,7 @@ fn every_app_file_is_headed() {
         in_memory: false,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     };
     let shop = &["shop/v1/shop.proto"];
     assert_headed(&app(&descriptors(shop), shop, &seed, None, None).unwrap());
@@ -88,6 +89,7 @@ fn a_users_existing_file_is_headed_once() {
         in_memory: false,
         angzarr_build: None,
         domain: None,
+        in_workspace: false,
     };
     let shop = &["shop/v1/shop.proto"];
     let set = descriptors(shop);

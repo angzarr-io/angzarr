@@ -10,10 +10,11 @@
 //!   judged against it for drift) and the `dev` and `test` profiles of
 //!   this repository's root (the app's own crates at opt-level 0, its
 //!   dependencies at 2, no debug info), the app's to change, and no
-//!   `release` profile, the app's own choice; `src/main.rs` (the generated code,
-//!   included by `angzarr_embedded::include_generated!()`, a module per in-process
-//!   component's implementation, the driver's, and an async `main` running
-//!   the host with the generated `Components`, a value for each of the
+//!   `release` profile, the app's own choice; `src/lib.rs`, the application's parts,
+//!   for its main, its tests and any other program of it (the generated code,
+//!   included by `angzarr_embedded::include_generated!()`, and a module per in-process
+//!   component's implementation); `src/main.rs` (an async `main` running
+//!   the host with that library's `Components`, a value for each of the
 //!   in-process components); and, beside a config, `src/driver.rs`, what the
 //!   application does once it is up, which without one stands in `main` itself,
 //!   between `angzarr_app::on_file(..).with(..).start()` and `stop()`;
@@ -33,6 +34,7 @@
 //! descriptors and the config's text in, files out.
 
 use std::fmt;
+use std::path::Path;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
 use angzarr_embedded_host_config::{
@@ -126,6 +128,10 @@ pub struct AppSeed {
     /// into the manifest (`[package.metadata.angzarr.domain]`); `None`, the
     /// application generates its own.
     pub domain: Option<DomainCrate>,
+    /// The application lies in a Cargo workspace, whose root alone has profiles: its
+    /// manifest gets none, which Cargo would not read ([`workspace_member`]).
+    /// angzarr-build finds it out.
+    pub in_workspace: bool,
 }
 
 impl AppSeed {
@@ -160,7 +166,7 @@ pub struct DomainCrate {
 }
 
 /// The startup of the application declared in `files`, paths relative to
-/// the crate root: `Cargo.toml` and `src/main.rs` (the user's) and `build.rs` (the
+/// the crate root: `Cargo.toml`, `src/lib.rs` and `src/main.rs` (the user's) and `build.rs` (the
 /// CLI's), and, where it has a host config or the seed needs one, `angzarr.yaml` and
 /// `src/driver.rs` (the user's). `config` and
 /// `manifest` are the host config and the manifest on disk, when there are
@@ -207,6 +213,12 @@ pub fn app(
             }
         }
     }
+    let library = match manifest {
+        Some(text) => library_name(text)?,
+        None => None,
+    };
+    let library = library.unwrap_or_else(|| package_name(&seed.name));
+    let library = library.replace('-', "_");
     let user = |path: &str, source: String| {
         ScaffoldFile::new(String::new(), path.to_string(), source, Owner::User)
     };
@@ -222,8 +234,12 @@ pub fn app(
             crate::headed(".rs", build_script(files, seed, domain.as_ref())),
         ),
         user(
+            "src/lib.rs",
+            crate::headed(".rs", lib_rs(&seed.name, &served)),
+        ),
+        user(
             "src/main.rs",
-            crate::headed(".rs", main_rs(seed, &components, host.as_ref())),
+            crate::headed(".rs", main_rs(seed, &library, &served, host.is_some())),
         ),
     ];
     if let Some(config) = config_text {
@@ -282,6 +298,46 @@ fn manifest_domain(text: &str) -> Result<Option<DomainCrate>, AppError> {
     Ok(manifest_angzarr(text)?.and_then(|a| a.domain))
 }
 
+/// Whether a package at `path`, from the folder of `manifest`, is in that manifest's
+/// workspace: one that it does not leave out by its `exclude`. `None`, it is the
+/// manifest of no workspace, or does not read, and one further up may have it.
+pub fn workspace_member(manifest: &str, path: &Path) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        workspace: Option<Workspace>,
+    }
+    #[derive(Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        exclude: Vec<String>,
+    }
+    let workspace = manifest_as::<Manifest>(manifest).ok()?.workspace?;
+    Some(!workspace.exclude.iter().any(|left| path.starts_with(left)))
+}
+
+/// The name of the library in the manifest `text`: its own, or else its package's.
+fn library_name(text: &str) -> Result<Option<String>, AppError> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        package: Option<Named>,
+        lib: Option<Named>,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        name: Option<String>,
+    }
+    let manifest: Manifest = manifest_as(text)?;
+    let name = |named: Option<Named>| named.and_then(|named| named.name);
+    Ok(name(manifest.lib).or_else(|| name(manifest.package)))
+}
+
+/// `text`, a manifest, read for what `T` has of it.
+fn manifest_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, AppError> {
+    toml::from_str(text).map_err(|e| AppError::Manifest {
+        ext_err_txt: e.message().to_string(),
+    })
+}
+
 /// The manifest's `[package.metadata.angzarr]`: angzarr-build's own
 /// configuration, if it has any.
 #[derive(Deserialize)]
@@ -303,9 +359,7 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
     struct Metadata {
         angzarr: Option<Angzarr>,
     }
-    let manifest: Manifest = toml::from_str(text).map_err(|e| AppError::Manifest {
-        ext_err_txt: e.message().to_string(),
-    })?;
+    let manifest: Manifest = manifest_as(text)?;
     Ok(manifest
         .package
         .and_then(|p| p.metadata)
@@ -734,8 +788,8 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
          # launched. Written once by `angzarr scaffold app` and yours from then\n\
          # on: each run rewrites build.rs alone. `main` gives each component\n\
          # that no child process serves, a reactor too, which needs no entry here;\n\
-         # src/main.rs is written once and is yours. `angzarr lint app` checks\n\
-         # it against the protos. Its shape is versioned by `{KEY}`.\n",
+         # src/lib.rs and src/main.rs are written once and are yours. `angzarr lint app`\n\
+         # checks it against the protos. Its shape is versioned by `{KEY}`.\n",
         seed.name
     );
     let entries = seeded_entries(components, seed)
@@ -841,7 +895,7 @@ fn imports_googles(descriptor_set: &[u8], files: &[&str]) -> Result<bool, Codege
 /// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
 /// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
-/// script, and [`PROFILES`]; and what else the application `uses`.
+/// script, and, outside a workspace, [`PROFILES`]; and what else the application `uses`.
 fn manifest(seed: &AppSeed, uses: &Uses) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
@@ -895,10 +949,11 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          \n\
          [build-dependencies]\n\
          angzarr-build = {build}\n\
-         {PROFILES}",
+         {profiles}",
         name = seed.name,
         package = package_name(&seed.name),
         domain = seed.domain.as_ref().map(domain_table).unwrap_or_default(),
+        profiles = if seed.in_workspace { "" } else { PROFILES },
     )
 }
 
@@ -1022,17 +1077,65 @@ fn sets_alarms(served: &[&Component]) -> bool {
     served.iter().any(|component| !component.alarms.is_empty())
 }
 
-/// The user's main, written once: the application's generated code, included by
-/// `angzarr_embedded::include_generated!()`, a module per in-process component's
-/// implementation (each that no child serves), and an async `main`, by the host config
-/// that the application has, or without one.
-fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>) -> String {
-    let served: Vec<&Component> = in_this_process(components, config).collect();
+/// The user's library, written once: the application's generated code, included by
+/// `angzarr_embedded::include_generated!()`, and a module per implementation of a
+/// component that is `served` in process (each that no child serves).
+fn lib_rs(name: &str, served: &[&Component]) -> String {
+    let modules = modules(served).into_iter();
+    let modules: String = modules.map(|m| format!("pub mod {m};\n")).collect();
+    let modules = match modules.is_empty() {
+        true => modules,
+        false => format!("\n{modules}"),
+    };
+    format!(
+        "//! {name} on angzarr-embedded: its parts, which its program (main.rs) starts. A\n\
+         //! second program of yours and a test in `tests` use them from here too. Written\n\
+         //! once by `angzarr scaffold app` and yours from then on: add your modules here.\n\
+         //! The generated layer (the wire types, the domain layer, the adapters and\n\
+         //! `Components`, a value for each component) is one file that build.rs writes every\n\
+         //! build.\n\
+         \n\
+         angzarr_embedded::include_generated!();\n\
+         {modules}"
+    )
+}
+
+/// The modules of the implementations of `served`, in order.
+fn modules(served: &[&Component]) -> Vec<String> {
     let mut modules: Vec<String> = served.iter().map(|c| c.default_module()).collect();
-    modules.extend(config.map(|_| "driver".to_string()));
     modules.sort_unstable();
     modules.dedup();
-    let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
+    modules
+}
+
+/// The line, or lines, that take `names` from the crate `library`, as rustfmt has them.
+fn using(library: &str, names: &[String]) -> String {
+    const WIDTH: usize = 100;
+    let one = match names {
+        [name] => format!("use {library}::{name};\n"),
+        names => format!("use {library}::{{{}}};\n", names.join(", ")),
+    };
+    if one.trim_end().len() <= WIDTH {
+        return one;
+    }
+    let mut lines = vec!["   ".to_string()];
+    for name in names {
+        let last = lines.last_mut().expect("it starts with one");
+        match last.len() + name.len() + " ,".len() <= WIDTH {
+            true => *last += &format!(" {name},"),
+            false => lines.push(format!("    {name},")),
+        }
+    }
+    format!("use {library}::{{\n{}\n}};\n", lines.join("\n"))
+}
+
+/// The user's main, written once: an async `main` that starts the components `served`
+/// in process, which are `library`'s, by the host config that the application has where
+/// it is `configured`, or without one.
+fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: bool) -> String {
+    let mut taken = vec!["Components".to_string()];
+    taken.extend(modules(served));
+    let taken = using(library, &taken);
     let given = served.iter().map(|c| {
         let field = snake(&c.name);
         // An aggregate's is its state, which gets fields; as the scaffold wrote any
@@ -1048,38 +1151,40 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
         none if none.is_empty() => none,
         given => format!("\n{given}        "),
     };
-    let package = match sets_alarms(&served) {
+    let package = match sets_alarms(served) {
         true => {
             "        // The alarms that a policy sets go off by it.\n        \
                  .with_package(angzarr_scheduler::package)\n"
         }
         false => "",
     };
-    let on = match seed.in_memory && config.is_none() {
+    let on = match seed.in_memory && !configured {
         true => "angzarr_app::in_memory()",
         false => "angzarr_app::on_file(\"angzarr.yaml\")",
     };
-    let what = match config {
-        Some(_) => {
+    let what = match configured {
+        true => {
             "the Rust components in this process, every other one\n\
              //! that angzarr.yaml lists in a child process of its own"
         }
-        None => "one program in Rust",
+        false => "one program in Rust",
     };
-    let (does, call, work) = match config {
-        Some(_) => ("[`driver`]", "driver::drive(&app)", String::new()),
-        None => ("[`work`]", "work(&app)", work(&served)),
+    let (does, call, driver, work) = match configured {
+        true => (
+            "[`driver`]",
+            "driver::drive(&app)",
+            "mod driver;\n\n",
+            String::new(),
+        ),
+        false => ("[`work`]", "work(&app)", "", work(served)),
     };
     format!(
         "//! {name} on angzarr-embedded, {what}. Written once by `angzarr\n\
-         //! scaffold app` and yours from then on: add your modules here. The generated\n\
-         //! layer (the wire types, the domain layer, the adapters and `Components`, a\n\
-         //! value for each component) is one file that build.rs writes every build.\n\
+         //! scaffold app` and yours from then on. Its parts are the library's (lib.rs).\n\
          \n\
-         angzarr_embedded::include_generated!();\n\
+         {taken}\
          \n\
-         {modules}\
-         \n\
+         {driver}\
          /// Starts the application, does its {does}, and stops it, however that ended. Each\n\
          /// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or\n\
          /// what angzarr.yaml says, if there is one, or the default. What else can be said of\n\

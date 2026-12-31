@@ -72,10 +72,10 @@ fn handles(method: &Found) -> bool {
     .contains(&method.name)
 }
 
-/// The methods keyed by their names, not by the type of their input: a policy's one
+/// The methods read by their names alone, not by the type of their input: a policy's one
 /// refusal callback, handed a choice of the commands it sends, which a user may name
 /// with an alias of their own, and the answers to a delete and an end, handed no
-/// message.
+/// message. So each is told of ([`handles`]) once it is no longer declared.
 const NAMED: [&str; 3] = ["refused", crate::model::ENDS[0].1, crate::model::ENDS[1].1];
 
 /// A class of a Python module: its name, its methods and where its body
@@ -86,9 +86,9 @@ struct Class {
     end: usize,
 }
 
-/// One method: its name, the first parameter after `self`, its annotated
-/// type, and its text (from its `def` to the end of its body, newline
-/// included).
+/// One method: its name, the first parameter after `self` that is annotated and its
+/// type (both empty where none is), and its text (from its `def` to the end of its
+/// body, newline included).
 struct PyMethod {
     name: String,
     param: String,
@@ -152,9 +152,7 @@ fn class(source: &str, name: Option<&str>) -> Option<Class> {
         });
         let text: String = lines[i..=stop].iter().map(|(_, l)| *l).collect();
         let name = def_name(&text);
-        let Some((param, ty)) = first_param(&text) else {
-            continue;
-        };
+        let (param, ty) = first_param(&text).unwrap_or_default();
         let (param, ty) = if NAMED.contains(&name.as_str()) {
             (String::new(), name.clone())
         } else {

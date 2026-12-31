@@ -59,7 +59,8 @@ fn an_application_from_protos_alone_has_no_config() {
     let dir = workspace();
     scaffolded(dir.path(), "");
     let there = |path: &str| dir.path().join("shop").join(path).exists();
-    assert!(there("Cargo.toml") && there("build.rs") && there("src/main.rs"));
+    assert!(there("Cargo.toml") && there("build.rs"));
+    assert!(there("src/lib.rs") && there("src/main.rs"));
     assert!(!there("angzarr.yaml") && !there("src/driver.rs"));
 }
 
@@ -80,8 +81,8 @@ fn a_policy_that_sets_alarms_needs_no_include_for_the_schedulers_proto() {
         assert_eq!((exit, err.as_str()), (Some(0), ""));
     };
     ran("scaffold app --lang rust -I protos --dir offers --max-retries 7");
-    let main = disk::read(&dir.path().join("offers/src/main.rs"));
-    assert!(main.contains("default_offer_deadline"), "{main}");
+    let lib = disk::read(&dir.path().join("offers/src/lib.rs"));
+    assert!(lib.contains("default_offer_deadline"), "{lib}");
     let build = disk::read(&dir.path().join("offers/build.rs"));
     assert!(!build.contains("scheduler"), "{build}");
     ran("lint app -I protos --config offers/angzarr.yaml");

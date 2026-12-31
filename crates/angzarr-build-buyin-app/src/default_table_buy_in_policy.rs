@@ -28,7 +28,6 @@ impl TableBuyInPolicy for DefaultTableBuyInPolicy {
     }
 
     fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<TableBuyInPolicySends>, Bug> {
-        // Copies of a deleted stream are yours to erase.
         Ok(Outputs::new())
     }
 

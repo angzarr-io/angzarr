@@ -120,7 +120,9 @@ for answer, event in (
 ";
     run_logic(ending(&policy, "_gen/domain.py"), logic, script);
     let implementation = ending(&policy, "default_order_opening_policy.py");
-    let answers = "        # Copies of a deleted stream are yours to erase.\n        \
+    // A policy only translates and keeps nothing: it is told of no copies to erase.
+    assert!(!implementation.contains("Copies"), "{implementation}");
+    let answers = "        \
                    raise NotImplementedError(\"Nothing to do on a delete? Delete this line.\")\n        \
                    return []\n";
     assert!(implementation.contains(answers), "{implementation}");
