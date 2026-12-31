@@ -114,6 +114,11 @@ pub use angzarr_store_sqlite::SqliteTables;
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 
+/// The settings' page: its example of a client is compiled.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/embedded/configuration.md")]
+struct Settled;
+
 mod stop;
 pub use stop::terminated;
 mod beside;

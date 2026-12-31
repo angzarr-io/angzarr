@@ -5,9 +5,10 @@
 
 expose-malformed = --expose { $value } is not <name>=loopback or <name>=ip
 expose-malformed-fix = name an aggregate's component and how far it may be reached, e.g. --expose player=loopback
-language-unsaid = say the language: --lang rust or --lang python
-language-unknown = --lang { $value } names no language that code is written in; say the language: --lang rust or --lang python
+language-unsaid = say --lang rust, and --lang <name>=python for each component in Python
+language-unknown = --lang { $value } names no language that code is written in; say --lang rust, and --lang <name>=python for each component in Python
 language-twice = the project has one language: say --lang rust once, and --lang <name>=python for a component in another
+language-of-part-twice = component "{ $name }" is given a language twice; say one
 language-not-whole = a whole project in Python is not written: only a component is
 language-not-whole-fix = say --lang rust, and --lang <name>=python for each component in Python
 language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes

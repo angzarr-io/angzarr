@@ -276,8 +276,8 @@ program on the port that `ANGZARR_LISTEN` names, and whoever runs it on that of
 ([Ports](docs/embedded/configuration.md#ports)). Where a policy sets alarms, `scaffold app`
 starts the scheduler with it. Its log is on stderr ([The
 log](docs/embedded/configuration.md#the-log)). A component in another language needs one, and `scaffold
-app` writes it then, and also for a component that is reached from outside the program
-(`--expose`) and for a retry setting.
+app` writes it then, and also where only some components are to be reached from outside
+the program (`--expose`, which keeps the others back) and for a retry setting.
 
 A relative path in `angzarr.yaml` counts from the file's own folder, whatever
 directory the application is started from: the database (`store.path`, by default

@@ -71,8 +71,8 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 pub const ANGZARR_BUILD_REV: &str = "e10412efb6a04a458cceb01ff0c22ddf7fd92b69";
 
 /// From how far a command may reach an aggregate through the host's listener
-/// (the host config's `expose`); not exposed is the default and is not
-/// written.
+/// (the host config's `expose`). An aggregate that says none is reached as far as the
+/// host's port is, so where one is given another is kept back by `expose: none`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exposure {
     /// `expose: loopback`: from this machine.
@@ -113,7 +113,7 @@ pub struct AppSeed {
     /// process.
     pub languages: Vec<(String, String)>,
     /// The components exposed through the host's listener, by name, and
-    /// how far.
+    /// how far; where there is any, every other aggregate is kept back.
     pub expose: Vec<(String, Exposure)>,
     /// The `retry` keys to write.
     pub retry: RetrySeed,
@@ -706,14 +706,21 @@ impl Entry {
             let entry = Value::scalar(format!("angzarr-{project}"));
             fields.push(pair("entry", Value::Seq(vec![entry])));
         }
-        if let Some((_, exposure)) = seed.expose.iter().find(|(n, _)| *n == self.name) {
-            let how = match exposure {
-                Exposure::Loopback => Expose::Loopback,
-                Exposure::Ip => Expose::Ip,
-            };
+        if let Some(how) = self.exposed(seed) {
             fields.push(pair("expose", Value::scalar(how.as_str())));
         }
         Value::Map(fields)
+    }
+
+    /// What it says of `expose`: how far the seed has it reached; of an aggregate that the
+    /// seed leaves out while it names another, that it is not.
+    fn exposed(&self, seed: &AppSeed) -> Option<Expose> {
+        match seed.expose.iter().find(|(name, _)| *name == self.name) {
+            Some((_, Exposure::Loopback)) => Some(Expose::Loopback),
+            Some((_, Exposure::Ip)) => Some(Expose::Ip),
+            None if self.kind == Kind::Aggregate && !seed.expose.is_empty() => Some(Expose::None),
+            None => None,
+        }
     }
 }
 
@@ -1080,7 +1087,9 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
          ///\n\
          /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another\n\
          /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.\n\
-         /// **Warning:** nothing there is encrypted, and nobody is asked who he is.\n\
+         /// **Warning:** nothing there is encrypted, and nobody is asked who he is: whoever\n\
+         /// reaches it sends commands, and facts too, which nothing refuses, such as that an\n\
+         /// alarm went off.\n\
          ///\n\
          /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
          /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`\n\

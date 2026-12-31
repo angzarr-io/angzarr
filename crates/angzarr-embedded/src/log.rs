@@ -1143,7 +1143,8 @@ pub fn ports_open(listen: Option<SocketAddr>, management_listen: Option<SocketAd
         parent: None,
         listen = listen.map(tracing::field::display),
         management_listen = management_listen.map(tracing::field::display),
-        "listening: nothing on these ports is encrypted, and nobody is asked who he is",
+        "listening: nothing on these ports is encrypted, and nobody is asked who he is; \
+         a client sends facts too, which nothing refuses, such as that an alarm went off",
     );
 }
 

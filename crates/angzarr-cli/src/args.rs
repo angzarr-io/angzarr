@@ -91,7 +91,8 @@ pub(crate) struct App {
     #[arg(long = "lang", value_name = "[NAME=]LANGUAGE")]
     pub(crate) languages: Vec<String>,
     /// An aggregate's component that may be reached from outside, from this
-    /// machine (`loopback`) or the network (`ip`). Repeatable.
+    /// machine (`loopback`) or the network (`ip`), once the application has a port; every
+    /// other is kept back. Without it all are reached. Repeatable.
     #[arg(long, value_name = "NAME=loopback|ip")]
     pub(crate) expose: Vec<String>,
     /// How often work that failed in passing is tried again [default: the

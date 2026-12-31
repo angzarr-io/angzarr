@@ -417,7 +417,7 @@ fn a_python_project_that_was_moved_is_written_where_the_config_has_it() {
 #[test]
 fn what_is_said_wrong_of_a_language_is_told_with_what_to_say() {
     let dir = workspace();
-    let list = "say the language: --lang rust or --lang python";
+    let list = "say --lang rust, and --lang <name>=python for each component in Python";
     let from = "--format text -I protos";
     for (line, told) in [
         (format!("scaffold app {from}"), list),

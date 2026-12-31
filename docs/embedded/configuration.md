@@ -4,7 +4,7 @@ For whoever writes an angzarr application, and whoever runs it. The rules are
 PLATFORM-CONFIG-001 and -002 (configuration.feature); what `[proposed]` means stands in the
 [high-level design](../high-level-design.md).
 
-```rust
+```rust,ignore
 let app = angzarr_app::on_file("angzarr.yaml")
     .env(std::env::vars_os())
     .with(Components { /* yours */ })
@@ -96,14 +96,16 @@ ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 cargo r
   dead letters and puts them back, and ends or deletes a stream.
 
 **Warning:** nothing on either port is encrypted, and nobody is asked who he is. Whoever
-reaches `listen` acts as anybody, on every aggregate that is exposed. Whoever reaches
-`management_listen` does all that an operator can. `127.0.0.1` is reached from this machine
-alone; `0.0.0.0` from every network that the machine is in. The application says so in its
-log each time it starts with a port.
+reaches `listen` acts as anybody, on every aggregate that is exposed. He sends facts too,
+which nothing can refuse: that a policy said something, or that an alarm went off which is
+not due yet. Whoever reaches `management_listen` does all that an operator can. `127.0.0.1`
+is reached from this machine alone; `0.0.0.0` from every network that the machine is in.
+The application says so in its log each time it starts with a port.
 
 - **Which aggregates.** All of yours, once `listen` is said `[proposed]`. To keep one back,
-  set its `expose` to `none`, or to `loopback` for this machine's callers only. Without a
-  port, `expose` opens nothing.
+  set its `expose` to `none`, or to `loopback` for this machine's callers only; `angzarr
+  scaffold app --expose` keeps back every aggregate that it does not name. Without a port,
+  `expose` opens nothing.
 - **A port that is taken**, or an address that is not this machine's: the application does
   not start, and has opened no database and started no child.
 - **Port 0** takes a free one: `app.listens_on()` tells which `[proposed]`.
@@ -111,6 +113,33 @@ log each time it starts with a port.
 - **At the stop** `listen` closes first, and `management_listen` last. Ctrl-C or SIGTERM
   begins it, and whoever waits for an answer has it. A second one ends the program at
   once.
+
+A client in Rust is the one that your own program uses, over a connection. It takes
+`angzarr-proto-transport-distributed` and tonic, and the code generated from your protos
+(here the wallet of angzarr's tests):
+
+```rust
+use std::sync::Arc;
+
+use angzarr_app::{AppError, TokioTime};
+use angzarr_build_buyin_app::domain::{WalletClient, WalletRoot};
+use angzarr_embedded::markup::{AggregateRoot as _, Client};
+use angzarr_proto_transport_distributed::v1::{
+    command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient,
+    command_handler_coordinator_service_grpc::Client as OverGrpc,
+};
+use tonic::transport::Endpoint;
+
+async fn deposit() -> Result<(), AppError> {
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let service = CommandHandlerCoordinatorServiceClient::new(channel);
+    let client = OverGrpc::new("wallet", service, Arc::new(TokioTime::new()));
+    let wallets = WalletClient::new(Client::from(client));
+    let alice = WalletRoot::natural("alice")?;
+    wallets.deposit(alice).cents(500).send([1; 16]).await?;
+    Ok(())
+}
+```
 
 ## The log
 

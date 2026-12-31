@@ -373,9 +373,9 @@ struct Languages {
 
 impl Languages {
     /// Refused: a line that does not say the application's language, says it twice, or
-    /// says one that no code is written in; and an application in Python.
+    /// says one that no code is written in, or a part's twice; and an application in Python.
     fn of(said: &[String]) -> Result<Languages, CliError> {
-        let (mut whole, mut parts) = (None, Vec::new());
+        let (mut whole, mut parts) = (None, Vec::<(String, String)>::new());
         for value in said {
             let (name, language) = match value.split_once('=') {
                 Some((name, language)) if !name.is_empty() => (Some(name), language),
@@ -387,6 +387,11 @@ impl Languages {
                 });
             }
             match name {
+                Some(name) if parts.iter().any(|(known, _)| known == name) => {
+                    return Err(CliError::LanguageOfPartTwice {
+                        name: name.to_string(),
+                    });
+                }
                 Some(name) => parts.push((name.to_string(), language.to_string())),
                 None if whole.replace(language).is_some() => {
                     return Err(CliError::LanguageTwice);

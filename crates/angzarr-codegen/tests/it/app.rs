@@ -1244,14 +1244,19 @@ fn a_projector_is_listed_wherever_its_aggregates_are() {
 }
 
 #[test]
-fn an_exposure_lands_on_its_component_alone_and_one_naming_none_is_a_lint() {
+fn an_exposure_opens_its_component_alone_and_one_naming_none_is_a_lint() {
     let seeded = AppSeed {
         expose: vec![("table".to_string(), Exposure::Ip)],
         ..blackjack()
     };
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
-    assert_eq!(config.matches("expose: ").count(), 1, "{config}");
+    // An entry that says nothing is reached as far as the port is, so whoever names one
+    // component means the others to be kept back, and only that says so.
+    assert_eq!(config.matches("expose: ip").count(), 1, "{config}");
+    let aggregates = config.matches("kind: aggregate").count();
+    assert_eq!(config.matches("expose: none").count(), aggregates - 1);
+    assert_eq!(config.matches("expose: ").count(), aggregates, "{config}");
     let nowhere = AppSeed {
         expose: vec![("nowhere".to_string(), Exposure::Ip)],
         ..blackjack()

@@ -19,6 +19,8 @@ pub(crate) enum CliError {
     LanguageUnknown { value: String },
     /// Two of them say what the project is written in.
     LanguageTwice,
+    /// Two of them say what the one component `name` is written in.
+    LanguageOfPartTwice { name: String },
     /// The project is to be in Python, which is written for each component alone.
     LanguageNotWhole,
     /// A `--lang` for the one component `name`, where all are in the project's.
@@ -65,6 +67,7 @@ impl Diagnostic for CliError {
             CliError::LanguageUnsaid => code!("language-unsaid"),
             CliError::LanguageUnknown { .. } => code!("language-unknown"),
             CliError::LanguageTwice => code!("language-twice"),
+            CliError::LanguageOfPartTwice { .. } => code!("language-of-part-twice"),
             CliError::LanguageNotWhole => code!("language-not-whole"),
             CliError::LanguageOfPart { .. } => code!("language-of-part"),
             CliError::PackageMalformed { .. } => code!("package-malformed"),
@@ -92,7 +95,9 @@ impl Diagnostic for CliError {
             CliError::LanguageUnsaid | CliError::LanguageTwice | CliError::LanguageNotWhole => {
                 Vec::new()
             }
-            CliError::LanguageOfPart { name } => vec![("name", name.as_str().into())],
+            CliError::LanguageOfPart { name } | CliError::LanguageOfPartTwice { name } => {
+                vec![("name", name.as_str().into())]
+            }
             CliError::Lints { config, count } => vec![
                 ("config", config.as_str().into()),
                 ("count", u64::try_from(*count).unwrap_or(u64::MAX).into()),
@@ -143,6 +148,7 @@ impl ExitClass for CliError {
             | CliError::LanguageUnsaid
             | CliError::LanguageUnknown { .. }
             | CliError::LanguageTwice
+            | CliError::LanguageOfPartTwice { .. }
             | CliError::LanguageNotWhole
             | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }

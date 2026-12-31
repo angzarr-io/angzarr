@@ -110,6 +110,9 @@ async fn an_open_port_is_warned_of_in_the_log() {
     let [line] = &lines[..] else {
         panic!("one line: {lines:?}");
     };
+    // A stranger can say what a policy or the scheduler alone should, and is not refused.
+    let said = line.field("message").expect("a message");
+    assert!(said.contains("facts") && said.contains("alarm"), "{said}");
     let at = |address: Option<SocketAddr>| address.map(|address| address.to_string());
     assert_eq!(line.field("listen"), at(app.listens_on()).as_deref());
     let management = line.field("management_listen");

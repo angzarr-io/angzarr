@@ -61,6 +61,16 @@ fn the_language_is_said_once_and_by_name_for_a_part_that_differs() {
     assert_eq!(said("counter=python"), Err(CliError::LanguageUnsaid));
     assert_eq!(said("rust rust"), Err(CliError::LanguageTwice));
     assert_eq!(said("python"), Err(CliError::LanguageNotWhole));
+    // One of the two would be dropped, and nobody told which.
+    let twice = CliError::LanguageOfPartTwice {
+        name: "counter".to_string(),
+    };
+    for line in [
+        "rust counter=python counter=rust",
+        "counter=rust rust counter=rust",
+    ] {
+        assert_eq!(said(line), Err(twice.clone()));
+    }
     for value in ["go", "Rust", "counter=go", "counter=", "=python"] {
         let unknown = CliError::LanguageUnknown {
             value: value.to_string(),

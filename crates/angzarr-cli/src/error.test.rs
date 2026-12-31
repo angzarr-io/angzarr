@@ -20,6 +20,9 @@ fn samples() -> Vec<CliError> {
             value: text("value"),
         },
         CliError::LanguageTwice,
+        CliError::LanguageOfPartTwice {
+            name: "counter".to_string(),
+        },
         CliError::LanguageNotWhole,
         CliError::LanguageOfPart { name: text("name") },
         CliError::Lints {
@@ -116,6 +119,7 @@ fn a_refusal_a_finding_and_a_breakage_end_the_program_differently() {
             | CliError::LanguageUnsaid
             | CliError::LanguageUnknown { .. }
             | CliError::LanguageTwice
+            | CliError::LanguageOfPartTwice { .. }
             | CliError::LanguageNotWhole
             | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }

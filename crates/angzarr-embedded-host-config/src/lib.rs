@@ -111,10 +111,11 @@
 //!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
 //! - **Ports.** `listen` and `management_listen` are opened by the application's program,
-//!   `angzarr-app`, and by no library crate: neither unless it is said.
+//!   `angzarr-app`, and by no library crate: neither unless it is said. A host that reads
+//!   this file and is not `angzarr-app` opens what it names itself, or nothing is open.
 //!   **Warning:** nothing on them is encrypted, and nobody is asked who he is. Whoever
 //!   reaches the one reads every stream that is exposed and sends its aggregate commands
-//!   as anybody; whoever reaches the other does what an operator can, deleting included.
+//!   as anybody, and facts, which nothing can refuse; whoever reaches the other does what an operator can, deleting included.
 //!   So name an address that only those reach who may: `127.0.0.1` is this machine's.
 //! - **Variables.** Each key has an environment variable, made of its name, which goes
 //!   before the file ([`HostConfig::from_yaml_and`]): `retry.max_retries` is
