@@ -349,6 +349,25 @@ async fn an_interleaving_at_one_kind_of_call_waits_out_the_others() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+/// Why: a test that makes a caller's write answer late runs beside handlers that write too.
+/// Were the next write anybody's, one of theirs would now and then wait in its place, and
+/// the test would try another order of events than it says.
+#[tokio::test]
+async fn a_late_answer_on_a_stream_is_that_of_the_next_write_to_it() {
+    let store = holding(0).await;
+    let ran = Arc::new(AtomicU32::new(0));
+    let late = Arc::clone(&ran);
+    let on = stream().to_cover();
+    store.answer_late_on(on, async move {
+        late.fetch_add(1, Ordering::SeqCst);
+    });
+    append(&store, other(), 0).await.unwrap();
+    store.write(Write::by("summary")).await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "other writes do not wait");
+    append(&store, stream(), 0).await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_hollow_store_reads_each_streams_last_event_alone() {
     let store = holding(2).await;

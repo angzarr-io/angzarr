@@ -183,8 +183,8 @@ struct Script<S> {
     /// Test writes made.
     probes: u32,
     hooks: Vec<Hook<S>>,
-    /// What the next write's answer waits for.
-    late: Option<crate::BoxFuture<'static, ()>>,
+    /// What the next write's answer waits for; on that stream alone, if one is named.
+    late: Option<(Option<Cover>, BoxFuture<'static, ()>)>,
     writes: Vec<WriteRecord>,
     attempts: u32,
     reads: u32,
@@ -380,8 +380,25 @@ impl<S> FaultyStore<S> {
     /// The next write, or next call of a [`Buffer`] that takes facts in or says where a
     /// feed stands, is answered once `until` has ended, and lands before: whoever
     /// is told of a commit may be done with it before its writer goes on.
-    pub fn answer_late(&self, until: impl std::future::Future<Output = ()> + Send + 'static) {
-        self.script().late = Some(Box::pin(until));
+    pub fn answer_late(&self, until: impl Future<Output = ()> + Send + 'static) {
+        self.script().late = Some((None, Box::pin(until)));
+    }
+
+    /// [`FaultyStore::answer_late`] of the next write of events to `stream`: where others
+    /// write meanwhile, the next write is anybody's.
+    pub fn answer_late_on(&self, stream: Cover, until: impl Future<Output = ()> + Send + 'static) {
+        self.script().late = Some((Some(stream), Box::pin(until)));
+    }
+
+    /// What the answer to `write`, or to a call of the [`Buffer`]'s with none, waits for.
+    fn late_for(&self, write: Option<&Write<'_>>) -> Option<BoxFuture<'static, ()>> {
+        let written = write.and_then(|write| write.events.as_ref());
+        let is_its = |stream: &Cover| {
+            written.is_some_and(|events| StreamRef::try_from(stream) == Ok(events.stream))
+        };
+        let mut script = self.script();
+        let late = (script.late).take_if(|(stream, _)| stream.as_ref().is_none_or(is_its));
+        late.map(|(_, until)| until)
     }
 
     /// Whether every interleaving set to run `at` has run.
@@ -623,7 +640,7 @@ impl<S: EventStore> FaultyStore<S> {
 impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
     async fn take_in(&self, taking: TakeIn<'_>, ids: Ids) -> Result<TakenIn, StoreError> {
         self.interleave(At::TakeIn);
-        let late = self.script().late.take();
+        let late = self.late_for(None);
         let lost = judged(self.next_fault(), Cover::default(), 0)?;
         let taken = late_after(self.inner.take_in(taking, ids).await, late).await?;
         match lost {
@@ -633,7 +650,7 @@ impl<S: EventStore + Buffer> Buffer for FaultyStore<S> {
     }
 
     async fn feed_place(&self, line: StreamRef<'_>) -> Result<Option<Vec<u8>>, StoreError> {
-        let late = self.script().late.take();
+        let late = self.late_for(None);
         if let Some(error) = self.read_fails() {
             return Err(error);
         }
@@ -682,7 +699,7 @@ impl<S: crate::Store> crate::Store for FaultyStore<S> {
 
 impl<S: EventStore> EventStore for FaultyStore<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        let late = self.script().late.take();
+        let late = self.late_for(Some(&write));
         late_after(self.scripted_write(write, None).await, late).await
     }
 
@@ -693,7 +710,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         write: Write<'_>,
         hook: &dyn crate::WriteLockHook,
     ) -> Result<Written, StoreError> {
-        let late = self.script().late.take();
+        let late = self.late_for(Some(&write));
         late_after(self.scripted_write(write, Some(hook)).await, late).await
     }
 

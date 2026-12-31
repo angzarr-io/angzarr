@@ -463,11 +463,13 @@ impl Hosted {
     /// The projector that is held goes on to what the next call records, and is done
     /// with it before the call takes up its wait: the store's answer comes then. An
     /// operator tells it of the event, for the save itself tells of it with that answer.
+    /// The answer to the call's own write, for a policy may be writing what the event
+    /// before led to.
     pub(crate) fn overtaken(&self, stream: Cover, last: u64) {
         let (handler, held) = self.overtakes.clone().expect("it is held");
         let running = self.running();
         let app = Arc::clone(&running.app);
-        running.store.answer_late(async move {
+        running.store.answer_late_on(stream.clone(), async move {
             held.goes_on.notify_one();
             let caught = caught_up_on(app, handler, Scope::Stream(stream)).await;
             let past: Vec<_> = caught.iter().filter_map(|one| one.position).collect();
