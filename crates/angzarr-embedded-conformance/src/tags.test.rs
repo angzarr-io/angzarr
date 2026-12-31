@@ -166,7 +166,7 @@ const PENDING_HOLDS: Tag = Tag {
 /// A handler that handles one stream at a time.
 const UNBOUND_ONE_STREAM: Tag = Tag {
     name: "unbound_one_stream",
-    why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
+    why: "no step sets how many streams a handler handles at once; held by angzarr-embedded's event_handlers tests and angzarr-coordinator-app's pods",
 };
 
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
@@ -210,6 +210,18 @@ const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
 const UNBOUND_COPIES_OF_A_REACTOR: Tag = Tag {
     name: "unbound_copies_of_a_reactor",
     why: "a broker brings an event to a copy of its own choice, and no step can have it bring one to both, or to the copy that a scenario names; held by angzarr-embedded's starts.test.rs, which feeds copies on one store as a broker does, and whose tests name these scenarios, and over both brokers by angzarr-coordinator-app's receipts.rs, whose copies are programs on one database",
+};
+
+/// How long an event has waited behind a broker, and how a try ended at each target.
+const UNBOUND_MEASURED_APART: Tag = Tag {
+    name: "unbound_measured_apart",
+    why: "no step sends a handler's messages to two aggregates, one of them away, or reads the age of what a broker brought; held by angzarr-embedded's targets.test.rs and feeds.test.rs, over a broker in memory",
+};
+
+/// Prometheus' alert rules, and the applications installed without them.
+const UNBOUND_ALERT_RULES: Tag = Tag {
+    name: "unbound_alert_rules",
+    why: "they are a Helm chart that Prometheus evaluates, and no Prometheus is here: `just deploy::alerts-test` holds them with its own rule tester, over the measures, `just deploy::chart` that no application's chart has any, and angzarr-coordinator-app's tests/it/telemetry.rs that a crash is measured as one",
 };
 
 /// A subscription held open while the store commits.
@@ -561,6 +573,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // readiness.feature
     ("C-1184", PARKED),
     ("C-2487", PARKED),
+    ("C-2606", UNBOUND_MEASURED_APART),
     ("C-2488", PARKED),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
@@ -633,6 +646,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2496", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2497", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2502", PARKED),
+    ("C-2607", UNBOUND_MEASURED_APART),
+    ("C-2608", UNBOUND_ALERT_RULES),
+    ("C-2609", UNBOUND_ALERT_RULES),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

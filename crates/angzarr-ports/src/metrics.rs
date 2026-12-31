@@ -16,7 +16,7 @@
 //! | [`Metrics::bus_disconnected`] | counter [`BUS_DISCONNECTS`] | [`MESSAGING_SYSTEM`], [`ERROR_TYPE`] | connections to the broker that were lost, also one that came back between two collections (MANAGE-MEASURE-005) |
 //! | [`Metrics::suspended`] | gauge [`SUSPENDED`], 1 or 0 | [`HANDLER`] | a suspended handler is handed nothing until somebody resumes it, and a missed alert must not hide it (MANAGE-MEASURE-001) |
 //! | [`Metrics::duplicates`] | counter [`EVENT_DUPLICATES`] | [`HANDLER`], [`OUTCOME`] | how many events came to a handler twice: many say that events are sent twice for nothing ([`SKIPPED`]), or that its copies get in each other's way ([`DISCARDED`]) (MANAGE-MEASURE-004) |
-//! | [`Metrics::outbox`] | gauges [`OUTBOX_ENTRIES`] and [`OUTBOX_OLDEST_AGE`], seconds | [`HANDLER`] | how many events wait for a handler, and for how long: one that is behind for good is suspended, stands behind a dead letter, or needs something that is away (MANAGE-MEASURE-003). Several copies over one store each report all of it: take the highest, never the sum |
+//! | [`Metrics::outbox`] | gauges [`OUTBOX_ENTRIES`] and [`OUTBOX_OLDEST_AGE`], seconds | [`HANDLER`] | how many events wait for a handler, and for how long: one that is behind for good is suspended, stands behind a dead letter, or needs something that is away (MANAGE-MEASURE-003). Behind a broker nothing is in the outbox, and the age is that of the oldest event that the copy was brought and has not handled. Several copies over one store each report all of it: take the highest, never the sum |
 //! | [`Metrics::outbox`] | gauges [`DEAD_LETTERS_ENTRIES`] and [`DEAD_LETTERS_OLDEST_AGE`], seconds | [`HANDLER`] | what waits for a person, who may have missed the alert (MANAGE-MEASURE-001) |
 //!
 //! No root, id or correlation is in one: each would make a series of its own.
@@ -230,7 +230,8 @@ pub struct OutboxWait {
     pub handler: String,
     /// How many events wait for it.
     pub entries: u64,
-    /// How long ago the oldest of them was recorded: zero where none waits, or none says.
+    /// How long ago the oldest of them was recorded, or, behind a broker, the oldest that
+    /// this copy was brought and has not handled: zero where none waits, or none says.
     pub oldest_age: Duration,
     /// How many dead letters it has.
     pub dead_letters: u64,
