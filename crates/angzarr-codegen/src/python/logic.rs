@@ -405,8 +405,9 @@ fn stub(method: &Method) -> String {
     if method.unwritten.is_none() {
         return format!("{signature}\n        raise NotImplementedError  # TODO: {todo}\n");
     }
-    let copies = match method.name.as_str() {
-        "stream_deleted" => "        # Copies of a deleted stream are yours to erase.\n",
+    // A projector's, which answers nothing; a policy only translates, and keeps none.
+    let copies = match (method.name.as_str(), method.returns.as_str()) {
+        ("stream_deleted", "None") => "        # Copies of a deleted stream are yours to erase.\n",
         _ => "",
     };
     let nothing = match method.returns.as_str() {

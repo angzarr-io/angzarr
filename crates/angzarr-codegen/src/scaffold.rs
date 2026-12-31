@@ -915,13 +915,18 @@ fn unwritten(kind: ComponentKind, method: &Method) -> String {
                 "Ok(Verdict::Deliver)",
             )
         ),
-        ("stream_deleted", _) => format!(
-            "// Copies of a deleted stream are yours to erase.\n        {}",
-            marked(
+        ("stream_deleted", _) => {
+            // A policy only translates: it keeps no copies.
+            let copies = match kind {
+                ComponentKind::Policy => "",
+                _ => "// Copies of a deleted stream are yours to erase.\n        ",
+            };
+            let marked = marked(
                 "Nothing to do when a stream is deleted? Delete this line.",
                 nothing(returns),
-            )
-        ),
+            );
+            format!("{copies}{marked}")
+        }
         ("stream_ended", _) => marked(
             "Nothing to do when a stream ends? Delete this line.",
             nothing(returns),

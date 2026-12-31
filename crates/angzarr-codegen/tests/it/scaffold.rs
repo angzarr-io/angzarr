@@ -952,6 +952,11 @@ fn test_a_handlers_file_asks_about_a_delete_and_an_end() {
         ),
     ] {
         let source = &file_at(files, file).source;
+        // A policy only translates and keeps nothing: it is told of no copies to erase.
+        let deleted = match file {
+            "default_wallet_table_policy.rs" => deleted.split_once('\n').unwrap().1,
+            _ => deleted,
+        };
         for (name, marker) in [("stream_deleted", deleted), ("stream_ended", ended)] {
             let asked = format!(
                 "{} -> Result<{output}, Bug> {{ {marker} {nothing} }}",
