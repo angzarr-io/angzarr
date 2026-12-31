@@ -264,15 +264,12 @@ pub enum UpcastError {
 /// longer: it counts as unreachable until it is described (decision
 /// 14.155), the cause of [`UpcastError::Unavailable`].
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum UpcasterUndescribed {
-    /// The aggregate's of this name.
-    Aggregates(String),
-    /// The own one of the event handler of this name.
-    Handlers(String),
+pub struct UpcasterUndescribed {
+    /// Whom it upcasts for: the aggregate, or the event handler that has it of its own.
+    pub name: String,
 }
 
 const UPCASTER_UNDESCRIBED: &str = code!("upcaster-undescribed");
-const HANDLERS_UPCASTER_UNDESCRIBED: &str = code!("handlers-upcaster-undescribed");
 
 impl fmt::Display for UpcasterUndescribed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -284,19 +281,14 @@ impl std::error::Error for UpcasterUndescribed {}
 
 impl Diagnostic for UpcasterUndescribed {
     fn code(&self) -> &str {
-        match self {
-            UpcasterUndescribed::Aggregates(_) => UPCASTER_UNDESCRIBED,
-            UpcasterUndescribed::Handlers(_) => HANDLERS_UPCASTER_UNDESCRIBED,
-        }
+        UPCASTER_UNDESCRIBED
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        let whose = match self {
-            UpcasterUndescribed::Aggregates(name) => Logic::Aggregate(name),
-            UpcasterUndescribed::Handlers(name) => Logic::Component(name),
-        };
-        let (arg, name) = whose.arg();
-        vec![(arg, name.into())]
+        vec![(
+            angzarr_proto::v1::reason_args::NAME,
+            self.name.as_str().into(),
+        )]
     }
 }
 
@@ -745,11 +737,7 @@ pub(crate) fn logic_away(error: &KernelError) -> bool {
         KernelError::Upcast {
             error: UpcastError::Unavailable { cause, .. },
             ..
-        } if [unread, UPCASTER_UNDESCRIBED, HANDLERS_UPCASTER_UNDESCRIBED]
-            .contains(&cause.code()) =>
-        {
-            true
-        }
+        } if [unread, UPCASTER_UNDESCRIBED].contains(&cause.code()) => true,
         error => unanswered(error).is_some_and(|cause| unreachable::is_away(&cause)),
     }
 }

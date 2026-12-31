@@ -820,7 +820,9 @@ fn a_handlers_upcaster_that_is_away_is_reported_by_the_handlers_name() {
     let failures = conditions.readiness().failures;
     let cause = failures[0].cause.clone().expect("why");
     assert!(format!("{cause:?}").contains("summary"), "{cause:?}");
-    let undescribed = crate::UpcasterUndescribed::Handlers("summary".to_string());
+    let undescribed = crate::UpcasterUndescribed {
+        name: "summary".to_string(),
+    };
     let undescribed = angzarr_coordinator_base::DiagnosticToWire::to_wire(&undescribed);
     assert_eq!(cause, undescribed);
     let known = upcaster.replace(described_for_a_projector("summary", vec![]));

@@ -380,10 +380,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(replay_samples()));
     samples.extend(boxed(store_samples().into_iter().map(KernelError::Store)));
     samples.extend(boxed(payload_samples()));
-    samples.extend(boxed(vec![
-        UpcasterUndescribed::Aggregates(sample_aggregate()),
-        UpcasterUndescribed::Handlers("view".to_string()),
-    ]));
+    samples.extend(boxed(vec![UpcasterUndescribed {
+        name: sample_aggregate(),
+    }]));
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(handle::catch_up::catch_up_samples()));

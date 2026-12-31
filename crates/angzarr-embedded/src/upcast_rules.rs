@@ -373,7 +373,6 @@ pub(crate) fn write(held: &Shared) -> RwLockWriteGuard<'_, Option<Held>> {
 #[derive(Clone)]
 pub struct UpcasterDescription {
     pub(crate) of: String,
-    pub(crate) undescribed: UpcasterUndescribed,
     pub(crate) listed: super::catalog::ListedShared,
 }
 
@@ -404,7 +403,9 @@ impl UpcasterDescription {
 
     /// What says of it that it is not described yet.
     pub fn undescribed(&self) -> UpcasterUndescribed {
-        self.undescribed.clone()
+        UpcasterUndescribed {
+            name: self.of.clone(),
+        }
     }
 
     /// Told by its coordinator that it stays away, for `why`: an alert, once for one

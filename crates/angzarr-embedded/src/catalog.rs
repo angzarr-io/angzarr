@@ -502,15 +502,13 @@ impl Catalog {
             false => self.listed_mut(of)?,
         };
         listed.upcast = Some(port);
-        let undescribed = match is_reader {
-            true => UpcasterUndescribed::Handlers(of.to_string()),
-            false => UpcasterUndescribed::Aggregates(of.to_string()),
+        let undescribed = UpcasterUndescribed {
+            name: of.to_string(),
         };
-        let sidecar = upcast_rules::Sidecar::new(name, undescribed.clone());
+        let sidecar = upcast_rules::Sidecar::new(name, undescribed);
         *upcast_rules::write(&listed.shared.held) = Some(Held::Sidecar(Box::new(sidecar)));
         Ok(UpcasterDescription {
             of: of.to_string(),
-            undescribed,
             listed: listed.shared.clone(),
         })
     }

@@ -600,20 +600,18 @@ fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away()
             "{error:?}"
         );
     }
-    for whose in [
-        UpcasterUndescribed::Aggregates("shelf".to_string()),
-        UpcasterUndescribed::Handlers("summary".to_string()),
-    ] {
-        let undescribed = KernelError::Upcast {
-            stream: Box::new(stream()),
-            error: UpcastError::Unavailable {
-                handler: None,
-                cause: Report::of(&whose),
-            },
-        };
-        let is_known = (crashed(&undescribed), logic_away(&undescribed));
-        assert_eq!(is_known, (false, true), "{whose:?}");
-    }
+    let whose = UpcasterUndescribed {
+        name: "shelf".to_string(),
+    };
+    let undescribed = KernelError::Upcast {
+        stream: Box::new(stream()),
+        error: UpcastError::Unavailable {
+            handler: None,
+            cause: Report::of(&whose),
+        },
+    };
+    let is_known = (crashed(&undescribed), logic_away(&undescribed));
+    assert_eq!(is_known, (false, true));
 }
 
 /// Why (C-2494): a label that a handler can fill makes a series of each order that failed,
