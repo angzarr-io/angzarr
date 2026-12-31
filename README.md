@@ -134,11 +134,13 @@ machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
 
 `deploy/` holds what distributed mode runs as: the Containerfile, a target for each
 program; the Helm chart `angzarr` (`deploy/chart`), a pod for each component, its program
-beside angzarr's coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
+beside angzarr's coordinator; the chart `angzarr-alerts-prometheus` (`deploy/alerts-prometheus`),
+the alert rules, which whoever runs Prometheus installs once; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
 docker, by `CONTAINER_ENGINE=docker`), kind, kubectl and Helm 3.19 or 4 on the machine:
 
 ```bash
 just deploy::check   # what this machine lacks for the cluster, in sentences
+just deploy::alerts-test  # the alert rules, by Prometheus' own rule tester
 just deploy::test    # images, cluster, servers and chart, each tried; then all taken down
 just --list deploy   # the steps, one by one
 ```
@@ -232,6 +234,11 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.
+
+An application's chart installs no alerts. With the Prometheus Operator, and applications that
+send their measures (`OTEL_EXPORTER_OTLP_ENDPOINT` in `coordinator.env`), whoever runs Prometheus
+installs them, with thresholds of their own: `helm install angzarr-alerts deploy/alerts-prometheus`.
+What each tells is in `docs/intent/management/management-design.md`.
 
 ## The `angzarr` command
 

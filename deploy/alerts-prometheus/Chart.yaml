@@ -1,0 +1,10 @@
+apiVersion: v2
+name: angzarr-alerts-prometheus
+description: Alert rules for whoever runs Prometheus with the Prometheus Operator, over the measures that angzarr's applications send.
+type: application
+# The workspace's one version (VERSION), which `just deploy::chart` holds both to.
+version: 0.5.1
+appVersion: 0.5.1
+home: https://angzarr.io
+sources:
+  - https://github.com/angzarr-io/angzarr

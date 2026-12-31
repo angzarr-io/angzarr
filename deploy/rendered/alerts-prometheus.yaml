@@ -1,0 +1,79 @@
+---
+# Source: angzarr-alerts-prometheus/templates/rules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: angzarr-alerts
+  labels:
+    app.kubernetes.io/name: angzarr-alerts-prometheus
+    app.kubernetes.io/instance: angzarr-alerts
+    app.kubernetes.io/managed-by: Helm
+spec:
+  groups:
+    - name: angzarr
+      rules:
+        # Each copy of an application reports all that waits: the highest is right.
+        - alert: AngzarrHandlerFallsBehind
+          expr: |-
+            max by (job, handler) (angzarr_outbox_oldest_age_seconds) > 300
+          labels: {severity: warning}
+          annotations:
+            summary: '{{ $labels.handler }} is {{ $value | humanizeDuration }} behind'
+        # Two tries of an event can lie 10 minutes and more apart: whatever looks for them
+        # looks back 15 minutes, or it would find none between two.
+        - alert: AngzarrTargetKeepsFailing
+          expr: |-
+            (
+              sum by (job, handler, target) (increase(angzarr_event_duration_seconds_count{outcome=~"failed|away", target!=""}[15m])) > 0
+              unless
+              sum by (job, handler, target) (increase(angzarr_event_duration_seconds_count{outcome="handled"}[12m])) > 0
+            )
+            or
+            (
+              sum by (job, handler) (increase(angzarr_event_duration_seconds_count{outcome=~"failed|away", target=""}[15m])) > 0
+              unless
+              sum by (job, handler) (increase(angzarr_event_duration_seconds_count{outcome="handled"}[12m])) > 0
+            )
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: '{{ $labels.handler }} gets nothing through to {{ or $labels.target "its own logic" }}; error_type of angzarr_event_duration says why'
+        - alert: AngzarrDeadLetters
+          expr: max by (job, handler) (angzarr_dead_letters_entries) > 0
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.handler }} has {{ $value }} dead letters'
+        - alert: AngzarrHandlerSuspended
+          expr: max by (job, handler) (angzarr_handler_suspended) == 1
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.handler }} is suspended, wholly or for some streams, until someone resumes it'
+        - alert: AngzarrBrokerDisconnected
+          expr: min by (job, messaging_system_name) (angzarr_bus_connected) == 0
+          for: 1m
+          labels: {severity: critical}
+          annotations:
+            summary: '{{ $labels.job }} has no connection to {{ $labels.messaging_system_name }}'
+        # The logic of a handler or an aggregate panicked, or its process ended with a call
+        # open (`broken-off`). The first crash begins a series, which is no increase: hence
+        # `unless ... offset`. One at a target of a handler's message is the target's own.
+        - alert: AngzarrLogicCrashes
+          expr: |-
+            sum by (job, handler) (increase(angzarr_event_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off", target=""}[15m])) > 0
+            or
+            sum by (job, handler) (
+              angzarr_event_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off", target=""}
+              unless
+              angzarr_event_duration_seconds_count offset 15m
+            ) > 0
+            or
+            sum by (job, aggregate) (increase(angzarr_message_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off"}[15m])) > 0
+            or
+            sum by (job, aggregate) (
+              angzarr_message_duration_seconds_count{error_type=~"ANGZARR_REASON_HANDLER_PANICKED|broken-off"}
+              unless
+              angzarr_message_duration_seconds_count offset 15m
+            ) > 0
+          labels: {severity: critical}
+          annotations:
+            summary: 'the logic of {{ or $labels.handler $labels.aggregate }} crashes; its own log says where'

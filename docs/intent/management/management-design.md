@@ -30,10 +30,12 @@ there too.
 
 The first two cost the same however long the history is.
 
-**Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
+**Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler, target and outcome, each try by itself; and
 whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself. The second says how many dead letters it has, and how old the oldest
 is: what has failed and needs someone. An event is in one of them, never in both, so what waits behind a dead letter is counted in the first. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. In the supplied program it is built in, and sends nothing until it is given the address of a collector, by OpenTelemetry's own variable `OTEL_EXPORTER_OTLP_ENDPOINT`.
 A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. A store that cannot be read is told of in the log, once; the last numbers are reported for an hour more, and then none until it can be read `[proposed]`: a gap says that nobody knows, where a 0 would say that all is well. So collect at least once an hour. Each copy of a program reports the whole: take the highest, not the sum.
+Behind a broker nothing waits in a handler's outbox, so the age is that of the oldest event that the copy was brought and has not handled: one stream that is held shows though all others get on. A copy knows only what it was brought, so after a restart the age is there again once the event is.
+A **target** is the aggregate that a message of the try went to. A try is measured once for each, as that one took its message, or a target that nothing gets through to would hide behind one that all is well with. If the handler's own logic failed, or nothing was sent, it is measured once, with no target.
 What waits for a [broker](../bus/bus-design.md#transports) is in the first pair too, under the name `angzarr.publisher`, as of one more handler. It has no dead letters.
 The limit: what was recorded before a handler was added, or before the release that brought the outbox, is in neither. Nobody sees that such a quiet stream waits, short of a backfill.
 
@@ -43,11 +45,28 @@ The limit: what was recorded before a handler was added, or before the release t
 | `angzarr.dead_letters.entries`, `angzarr.dead_letters.oldest_age` `[proposed]` | what it failed on |
 | `angzarr.event.duplicates`, by `outcome` | how many events came to it twice: `skipped`, nothing was done for them; `discarded`, its logic ran and another copy was first |
 | `angzarr.handler.suspended` | whether it is suspended |
+| `angzarr.event.duration`, by `target`, `outcome` and `error.type` | how long each try took, how it ended at each target, and why it failed |
 | `angzarr.event.lag` | how long after its recording an event was handled |
 
 `skipped` also counts an event whose first message comes after the handler has read the event from the store, because a later one came first. With several copies of a handler that is normal, and nothing can tell it from a repeat. So watch how the number changes, not that it is above 0.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
+
+**Alert rules for Prometheus** (MANAGE-ALERT-001) are a chart of their own, `angzarr-alerts-prometheus` `[proposed]`, which whoever runs Prometheus installs once, however many applications it watches. An application's installation brings none and has no setting for them; it only sends its measures, once it is given a collector's address. The chart needs the Prometheus Operator, whose kind the rules are. Its thresholds and labels are values. The six `[proposed]`:
+
+| Rule | Tells that |
+|---|---|
+| `AngzarrHandlerFallsBehind` | the oldest event that waits for a handler is older than 5 minutes |
+| `AngzarrTargetKeepsFailing` | for 5 minutes a handler has tried and got nothing through to one target, or through its own logic |
+| `AngzarrDeadLetters` | a handler has a dead letter |
+| `AngzarrHandlerSuspended` | a handler is suspended, wholly or for some streams |
+| `AngzarrBrokerDisconnected` | an application has had no connection to its broker for a minute |
+| `AngzarrLogicCrashes` | the logic of a handler or of an aggregate crashes |
+
+**A crash** is told of by the last of these from the first one on, and for as long as they go on. An event that crashes its handler is tried again and may have no dead letter for long, so nothing else reaches a person who does not read the log. It names the handler, or the aggregate whose command or fact crashed, and never the handler that sent it.
+Two things count as one: logic that panicked and was caught, and a call that had begun and ended with no answer, as when its process ends. Logic that is not there, or answers too late, has not crashed. A command or fact that fails after several tries, one of which crashed, is measured as the crash: the program that ended is only away for the tries after it. The limits: a crash after which a further try of the same command got through is in no measure, and neither is a crash that takes the whole program down, coordinator included; and a connection that breaks under a call looks like a crash.
+
+Two tries of one event can lie 10 minutes and more apart, so what looks for failed tries looks back 15 minutes, and a success stays in view for 12. The cost: `AngzarrLogicCrashes` stays for 15 minutes after the last crash, and `AngzarrTargetKeepsFailing` comes up to 17 minutes after the last success.
 
 **Distributed**, each component answers for its own records. The admin application *(planned)* names one that could not be asked. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.
@@ -177,6 +196,7 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | An event at its handler stands in the command's trace | A trace of its own, with a link, as OpenTelemetry's conventions for messaging have it by default | One trace then follows one request. The conventions allow it where messages are processed one by one, and angzarr hands a handler one event at a time. The cost: long traces. |
 | The trace is not saved with an event | Save it in each event, as [Axon](https://docs.axoniq.io/axon-framework-reference/5.3/tracing/opentelemetry/) does | It would take some 55 bytes in every event for good, for what a tracing system usually keeps for days. The cost: what is read later shows in another trace than its own request's, and only the correlation id joins the two. |
 | The root is always in a trace | A switch to leave it out; a hash in its place | Without it a trace cannot be found by its stream. The cost: whoever puts something personal in a root shows it in the traces. The warning says so. |
+| Alert rules are a chart of their own, one installation for each Prometheus | Rules in the application's chart, switched on there | Who watches is not who installs an application, and has thresholds of his own. Rules of each application would call people several times for one thing. That leaves room for other charts for other monitoring. The cost: one more thing to install. |
 | Before a delete, a look shows what it would take `[proposed]` *(planned)* | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on

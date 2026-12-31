@@ -1,0 +1,184 @@
+# The rules of deploy/alerts-prometheus as `just deploy::alerts-test` has Prometheus' own rule
+# tester evaluate them, with the default thresholds: what makes each alert fire, and what
+# does not. The series are named as Prometheus names OpenTelemetry's measures.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+
+tests:
+  # Why: each copy of a program reports the whole, so a sum would call for two copies that
+  # are three minutes behind. An event that waits its turn is no fault.
+  - name: a handler falls behind once its oldest event has waited for over five minutes
+    interval: 1m
+    input_series:
+      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="policy-order-stock", instance="a"}
+        values: 0 60 120 180 240 300 360 420 0 0
+      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="policy-order-stock", instance="b"}
+        values: 0 60 120 180 240 300 360 420 0 0
+      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="projector-order-list", instance="a"}
+        values: 200x9
+    alert_rule_test:
+      - {eval_time: 5m, alertname: AngzarrHandlerFallsBehind, exp_alerts: []}
+      - eval_time: 7m
+        alertname: AngzarrHandlerFallsBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, handler: policy-order-stock}
+            exp_annotations: {summary: policy-order-stock is 7m 0s behind}
+      - {eval_time: 8m, alertname: AngzarrHandlerFallsBehind, exp_alerts: []}
+
+  # Why: a handler that gets everything through to one target and nothing to another has
+  # tries that go well, which must not hide the target that is away. Its tries lie up to
+  # 12 minutes apart, and the alert must stand between two.
+  - name: a target that nothing gets through to is told of by its name, the others not
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="away", error_type="transport"}
+        values: 1 2 3 4 5 5 6 6 6 6 6 7x11 8x11 9x11
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="handled"}
+        values: 9x46
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="shipping", outcome="handled"}
+        values: 1+1x46
+      # One order fails for a reason of its own, and all others get through.
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="shipping", outcome="failed", error_type="stock-locked"}
+        values: 1+1x46
+    alert_rule_test:
+      - {eval_time: 5m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+      - &stock_is_away
+        eval_time: 10m
+        alertname: AngzarrTargetKeepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, handler: policy-order-stock, target: stock}
+            exp_annotations: {summary: policy-order-stock gets nothing through to stock; error_type of angzarr_event_duration says why}
+      - {<<: *stock_is_away, eval_time: 22m}
+      - {<<: *stock_is_away, eval_time: 34m}
+
+  # Why: no target is concerned where a handler's own logic fails on each event, and a
+  # handler that has nothing to do must call nobody.
+  - name: a handler whose own logic fails on everything is told of, one that has nothing to do is not
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="database-away"}
+        values: 1+1x30
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-stock", outcome="failed", error_type="database-away"}
+        values: 7x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AngzarrTargetKeepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, handler: projector-order-list}
+            exp_annotations: {summary: projector-order-list gets nothing through to its own logic; error_type of angzarr_event_duration says why}
+
+  # Why: a dead letter waits for a person from the first on, and once however many copies
+  # report it.
+  - name: any dead letter is told of
+    interval: 1m
+    input_series:
+      - series: angzarr_dead_letters_entries{job="shop", handler="policy-order-stock", instance="a"}
+        values: 0 2 2 0
+      - series: angzarr_dead_letters_entries{job="shop", handler="policy-order-stock", instance="b"}
+        values: 0 2 2 0
+      - series: angzarr_dead_letters_entries{job="shop", handler="projector-order-list", instance="a"}
+        values: 0 0 0 0
+    alert_rule_test:
+      - {eval_time: 0m, alertname: AngzarrDeadLetters, exp_alerts: []}
+      - eval_time: 1m
+        alertname: AngzarrDeadLetters
+        exp_alerts:
+          - exp_labels: {severity: critical, job: shop, handler: policy-order-stock}
+            exp_annotations: {summary: policy-order-stock has 2 dead letters}
+      - {eval_time: 3m, alertname: AngzarrDeadLetters, exp_alerts: []}
+
+  # Why: a suspended handler is given nothing until somebody resumes it, and nothing else
+  # says so.
+  - name: a suspended handler is told of until it is resumed
+    interval: 1m
+    input_series:
+      - series: angzarr_handler_suspended{job="shop", handler="reactor-order-receipt"}
+        values: 0 1 1 0
+      - series: angzarr_handler_suspended{job="shop", handler="policy-order-stock"}
+        values: 0 0 0 0
+    alert_rule_test:
+      - {eval_time: 0m, alertname: AngzarrHandlerSuspended, exp_alerts: []}
+      - eval_time: 2m
+        alertname: AngzarrHandlerSuspended
+        exp_alerts:
+          - exp_labels: {severity: critical, job: shop, handler: reactor-order-receipt}
+            exp_annotations: {summary: 'reactor-order-receipt is suspended, wholly or for some streams, until someone resumes it'}
+      - {eval_time: 3m, alertname: AngzarrHandlerSuspended, exp_alerts: []}
+
+  # Why: a connection that is lost and is there again a moment later concerns nobody.
+  - name: a broker that is away for a minute is told of, a short break is not
+    interval: 1m
+    input_series:
+      - series: angzarr_bus_connected{job="policy-order-stock", messaging_system_name="nats"}
+        values: 1 0 1 1 0 0 0 1
+    alert_rule_test:
+      - {eval_time: 1m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+      - {eval_time: 4m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+      - eval_time: 5m
+        alertname: AngzarrBrokerDisconnected
+        exp_alerts:
+          - exp_labels: {severity: critical, job: policy-order-stock, messaging_system_name: nats}
+            exp_annotations: {summary: policy-order-stock has no connection to nats}
+      - {eval_time: 7m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+
+  # Why (ruling 889): an event that crashes its handler is tried on and has no dead letter
+  # yet, so only this tells anybody. It has to be there from the first crash on, which
+  # begins a series, and between two tries.
+  - name: a handler that crashes is told of from its first crash until the crashes are over
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_HANDLER_PANICKED"}
+        values: _x16 1x11 2x11 3x20
+      # It crashed long ago, and does again.
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-stock", outcome="failed", error_type="broken-off"}
+        values: 4x29 5x31
+    alert_rule_test:
+      - {eval_time: 15m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+      - &crashes
+        eval_time: 17m
+        alertname: AngzarrLogicCrashes
+        exp_alerts:
+          - &order_list
+            exp_labels: {severity: critical, job: shop, handler: projector-order-list}
+            exp_annotations: {summary: the logic of projector-order-list crashes; its own log says where}
+      - {<<: *crashes, eval_time: 27m}
+      - eval_time: 39m
+        alertname: AngzarrLogicCrashes
+        exp_alerts:
+          - *order_list
+          - exp_labels: {severity: critical, job: shop, handler: projector-stock}
+            exp_annotations: {summary: the logic of projector-stock crashes; its own log says where}
+      - {eval_time: 58m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+
+  # Why (ruling 889): a command or a fact that crashes its aggregate has no handler to be
+  # told of; and where a handler sent it, it is the aggregate's author who has to mend it.
+  - name: an aggregate that crashes is told of by its own name, and whoever sent the message is not
+    interval: 1m
+    input_series:
+      - series: angzarr_message_duration_seconds_count{job="shop", aggregate="stock", message_type="shop.v1.Reserve", outcome="failed", error_type="broken-off"}
+        values: _ 1 1 1
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="failed", error_type="broken-off"}
+        values: _ 1 1 1
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AngzarrLogicCrashes
+        exp_alerts:
+          - exp_labels: {severity: critical, job: shop, aggregate: stock}
+            exp_annotations: {summary: the logic of stock crashes; its own log says where}
+
+  # Why: a program that is not there, or takes too long, or says no, has not crashed.
+  - name: what is only unavailable, late or refused is no crash
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="away", error_type="transport"}
+        values: _ 1+1x9
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="away", error_type="not-running"}
+        values: _ 1+1x9
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="timeout"}
+        values: _ 1+1x9
+      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"}
+        values: _ 1+1x9
+      - series: angzarr_message_duration_seconds_count{job="shop", aggregate="stock", message_type="shop.v1.Reserve", outcome="refused"}
+        values: _ 1+1x9
+    alert_rule_test:
+      - {eval_time: 5m, alertname: AngzarrLogicCrashes, exp_alerts: []}

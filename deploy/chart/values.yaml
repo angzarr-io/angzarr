@@ -238,6 +238,8 @@ coordinator:
   # line of the program's own is from `angzarr_coordinator_app::...`; the alert that its
   # connection to the broker is away, from `angzarr_bus_nats::connection` for NATS and
   # `angzarr_coordinator::connection` for RabbitMQ.
+  # Measures and traces are sent once it is told where to, by OpenTelemetry's own variables:
+  #   - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://collector.monitoring:4317"}
   env: []
   resources:
     requests:

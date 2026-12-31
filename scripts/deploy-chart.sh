@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# `just deploy::chart`: the chart (deploy/chart) passes Helm's lint, renders to the
-# kept copies in deploy/rendered/, refuses values that it does not know, and is of
-# the workspace's version. ANGZARR_BLESS=1 writes the copies anew, to be read in the
+# `just deploy::chart`: the application's chart (deploy/chart) and that of the alert rules
+# (deploy/alerts-prometheus) pass Helm's lint, render to the kept copies in
+# deploy/rendered/, refuse values that they do not know, and are of the workspace's version. ANGZARR_BLESS=1 writes the copies anew, to be read in the
 # diff. HELM names the helm to use; Helm 3 and 4 render the same.
 #
 # Why: a pod's fields say nothing when one is lost (a probe, the order of a stop),
@@ -16,9 +16,11 @@ command -v "$helm" > /dev/null || {
 fail() { echo "$*"; exit 1; }
 
 version=$(cat VERSION)
-for field in version appVersion; do
-    grep -qxF "$field: $version" deploy/chart/Chart.yaml \
-        || fail "deploy/chart/Chart.yaml's $field is not the workspace's, $version (VERSION)"
+for chart in chart alerts-prometheus; do
+    for field in version appVersion; do
+        grep -qxF "$field: $version" "deploy/$chart/Chart.yaml" \
+            || fail "deploy/$chart/Chart.yaml's $field is not the workspace's, $version (VERSION)"
+    done
 done
 
 # Named, or Helm takes the one of its own time, and the chart refuses that of a Helm
@@ -30,14 +32,38 @@ template() { "$helm" template "$@" --kube-version "$kube"; }
 "$helm" lint --strict deploy/chart
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for values in deploy/rendered/*.values.yaml; do
-    kept=${values%.values.yaml}.yaml
-    "$helm" lint --strict deploy/chart --values "$values"
+# rendered <kept copy> <release> <chart> [argument]...: the copy is what the chart renders.
+rendered() {
+    local kept=$1
     # Helm 4 sets blank lines between the manifests, Helm 3 none.
-    template shop deploy/chart --values "$values" | sed '/^$/d' > "$work/rendered.yaml"
+    template "${@:2}" | sed '/^$/d' > "$work/rendered.yaml"
     if [ "${ANGZARR_BLESS:-}" = 1 ]; then cp "$work/rendered.yaml" "$kept"; fi
     diff -u "$kept" "$work/rendered.yaml" \
         || fail "$kept is not what the chart renders: if the change is meant, ANGZARR_BLESS=1 just deploy::chart writes it"
+}
+for values in deploy/rendered/*.values.yaml; do
+    "$helm" lint --strict deploy/chart --values "$values"
+    rendered "${values%.values.yaml}.yaml" shop deploy/chart --values "$values"
+    # Why (ruling 874): who watches an application is not who installs it.
+    if grep -q '^kind: PrometheusRule$' "${values%.values.yaml}.yaml"; then
+        fail "an application's chart installs alert rules"
+    fi
+done
+"$helm" lint --strict deploy/alerts-prometheus
+rendered deploy/rendered/alerts-prometheus.yaml angzarr-alerts deploy/alerts-prometheus
+
+# Why (ruling 874): whoever installs the rules has thresholds and labels of his own, and one
+# that is misspelt would silently be the usual one.
+own=$(template angzarr-alerts deploy/alerts-prometheus --values - <<< '{labels: {release: watch},
+    behindSeconds: 1200, failingMinutes: 6, deadLetters: 7, disconnectedMinutes: 8}')
+for line in 'release: watch' '(angzarr_outbox_oldest_age_seconds) > 1200' 'for: 6m' \
+    '(angzarr_dead_letters_entries) > 7' 'for: 8m'; do
+    grep -qF "$line" <<< "$own" || fail "the alerts' own value is not heeded: no '$line' in: $own"
+done
+for wrong in 'behindMinutes: 5' 'behindSeconds: 0' 'failingMinutes: "6"' 'deadLetters: -1' 'labels: {a: 1}'; do
+    if template angzarr-alerts deploy/alerts-prometheus --values - <<< "$wrong" > /dev/null 2>&1; then
+        fail "the alerts' chart takes $wrong"
+    fi
 done
 
 # refused <what> <values>: by the schema.

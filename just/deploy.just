@@ -123,7 +123,7 @@ in-cluster +command:
 # Needs Helm alone, no cluster: lint, the rendered pods against the kept copies in
 # deploy/rendered/ (ANGZARR_BLESS=1 writes them), the values that must be refused.
 # Without Helm it says so and passes, but in CI (`CI` is set) it fails.
-# Check the chart.
+# Check the charts.
 [no-exit-message]
 chart:
     #!/usr/bin/env bash
@@ -133,6 +133,14 @@ chart:
         exit 0
     fi
     exec just _run deploy-chart 'deploy/chart' cargo {{TOP}}/scripts/deploy-chart.sh
+
+# In a container of Prometheus' own image: its rule tester evaluates the kept copy of the
+# rules (deploy/rendered/alerts-prometheus.yaml) over the series of
+# deploy/alerts-prometheus.promtool.yaml, what makes each alert fire and what does not.
+# Test the alert rules.
+[no-exit-message]
+alerts-test:
+    @just _run deploy-alerts-test '{{engine}}' cargo {{TOP}}/scripts/deploy-alerts-test.sh '{{engine}}'
 
 # Have the cluster check what the chart renders, and make none of it.
 [no-exit-message]
