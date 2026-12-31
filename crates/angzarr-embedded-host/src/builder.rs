@@ -68,7 +68,7 @@ pub struct AppBuilder<R: Stores> {
     pub(crate) start_times: BTreeMap<String, Timestamp>,
     /// How many streams each handler that was given a number works on at once
     /// ([`AppBuilder::component_streams_at_once`]).
-    pub(crate) streams_at_once: BTreeMap<String, usize>,
+    pub(crate) streams_at_once: BTreeMap<String, u16>,
     /// The age that dead letters are put back at
     /// ([`AppBuilder::put_back_after`]).
     pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
@@ -272,7 +272,7 @@ impl<R: Stores> AppBuilder<R> {
     pub fn component_streams_at_once(
         mut self,
         component: impl Into<String>,
-        streams: usize,
+        streams: u16,
     ) -> AppBuilder<R> {
         self.streams_at_once.insert(component.into(), streams);
         self
@@ -480,7 +480,7 @@ impl<R: Stores> AppBuilder<R> {
             settings = settings.component_handles_from(component, start);
         }
         for (component, streams) in self.streams_at_once {
-            if let Some(streams) = NonZeroUsize::new(streams) {
+            if let Some(streams) = NonZeroUsize::new(streams.into()) {
                 settings = settings.component_streams_at_once(component, streams);
             }
         }

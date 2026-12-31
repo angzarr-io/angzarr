@@ -2,7 +2,7 @@
 //! it, for whoever has the store that it is started on.
 
 use std::collections::BTreeSet;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU16, NonZeroU32};
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
@@ -28,7 +28,7 @@ pub struct Configured {
     retry: OnRetryable,
     suspend_after: NonZeroU32,
     /// Of the entries that say it.
-    streams_at_once: Vec<(String, NonZeroUsize)>,
+    streams_at_once: Vec<(String, NonZeroU16)>,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
 }

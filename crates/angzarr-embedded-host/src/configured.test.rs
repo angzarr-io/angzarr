@@ -2,7 +2,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{Answer, Registry};
 use angzarr_proto::time::SignedDuration;
-use std::num::NonZeroUsize;
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 use test_dir::TestDir;
@@ -524,7 +524,7 @@ mod listing {
     /// told, not left to believe it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_handler_works_on_the_streams_at_once_of_its_entry_and_no_other_component_has_any() {
-        let ran_with = async |kind: ComponentKindConfig, streams: usize| {
+        let ran_with = async |kind: ComponentKindConfig, streams: u16| {
             let kinds = [
                 ("left", ComponentKindConfig::Aggregate),
                 ("left-view", ComponentKindConfig::Projector),
@@ -532,7 +532,7 @@ mod listing {
             ];
             let entries = kinds.map(|(name, of)| ComponentConfig {
                 upcasts: (of == ComponentKindConfig::Upcaster).then(|| "left".to_string()),
-                streams_at_once: NonZeroUsize::new(streams).filter(|_| of == kind),
+                streams_at_once: NonZeroU16::new(streams).filter(|_| of == kind),
                 ..listed(name, of)
             });
             let with = With {

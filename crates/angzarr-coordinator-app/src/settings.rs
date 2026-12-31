@@ -40,7 +40,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -96,7 +96,7 @@ pub struct Settings {
     /// first event on.
     pub handle_from: Option<Timestamp>,
     /// How many streams a policy, a projector or a reactor works on at once, if it is said.
-    pub streams_at_once: Option<NonZeroUsize>,
+    pub streams_at_once: Option<NonZeroU16>,
 }
 
 /// What is coordinated.

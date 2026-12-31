@@ -133,7 +133,7 @@ pub(crate) struct Hosted {
     /// The start time that the platform gives a handler, by its name.
     pub(crate) start_time: Option<(String, Timestamp)>,
     /// How many streams at once the platform sets for a component, by its name.
-    pub(crate) streams_at_once: Option<(String, usize)>,
+    pub(crate) streams_at_once: Option<(String, u16)>,
     /// The age that the platform has dead letters put back at, if a Given says.
     pub(crate) put_back_after: Option<Duration>,
     /// Whether a step that is tried again waits first, as its platform says, in

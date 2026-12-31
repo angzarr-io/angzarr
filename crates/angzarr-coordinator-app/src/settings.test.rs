@@ -222,6 +222,15 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
     assert_eq!(variables(&wrong.expect_err("all are")), wanted);
 }
 
+/// Why (BUS-FEED-008): each stream at once is a task from the start on, so a number that no
+/// program can work on would take the pod down with no word of the setting.
+#[test]
+fn more_streams_at_once_than_can_be_are_refused_by_name() {
+    let wrong = told(&[(name::STREAMS_AT_ONCE, "18446744073709551615")]);
+    let wrong = wrong.expect_err("nobody has so many");
+    assert_eq!(variables(&wrong), [name::STREAMS_AT_ONCE]);
+}
+
 /// Why (848): Postgres cuts a longer name off without a word, so two components would meet
 /// in one schema; and one that begins with pg_ it keeps for itself.
 #[test]

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
 use angzarr_yaml::versioned::LoadProblem;
@@ -93,7 +93,7 @@ fn a_current_file_loads() {
     let mut table_player = aggregate("table-player", "python");
     table_player.kind = ComponentKindConfig::Policy;
     table_player.entry = strings(&["-m", "table_player.serve"]);
-    table_player.streams_at_once = NonZeroUsize::new(20);
+    table_player.streams_at_once = NonZeroU16::new(20);
     let mut upcaster = aggregate("table-upcaster", "python");
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
@@ -533,10 +533,11 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
 }
 
 /// Why (BUS-FEED-008): a handler that worked on no stream would stand still without a
-/// word, so the file is refused where it says that.
+/// word, and one that is to work on more than any program can would take the program down
+/// as it starts. The file is refused where it says that.
 #[test]
-fn no_streams_at_once_are_refused_at_their_key() {
-    for wrong in ["0", "many"] {
+fn a_number_of_streams_at_once_that_cannot_be_is_refused_at_its_key() {
+    for wrong in ["0", "many", "18446744073709551615"] {
         let body = format!(
             "component:\n  - {{name: a, kind: policy, language: rust, streams_at_once: {wrong}}}\n"
         );

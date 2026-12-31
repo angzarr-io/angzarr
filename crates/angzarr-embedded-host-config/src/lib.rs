@@ -131,7 +131,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use angzarr_yaml::decode::{Expected, Range};
@@ -408,7 +408,7 @@ pub struct ComponentConfig {
     /// one event of each. At least 1; unset, the kernel's own 8
     /// (`angzarr_embedded::DEFAULT_STREAMS_AT_ONCE`). A host refuses it for any other kind.
     #[serde(default)]
-    pub streams_at_once: Option<NonZeroUsize>,
+    pub streams_at_once: Option<NonZeroU16>,
     /// The command that starts its child, program first. Overrides the
     /// language's default (and its `entry`) entirely. A program that is a
     /// relative path is taken from the config file's folder by a host that
