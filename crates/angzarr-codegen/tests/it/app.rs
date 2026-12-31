@@ -625,18 +625,19 @@ fn the_types_and_the_components_are_a_librarys_which_the_main_uses() {
 }
 
 /// Why: a part that no Python project can serve was found out only once the application
-/// was written around it. The cart's state holds a time, which has no form in Python yet.
+/// was written around it. The grill's event holds a null, which has no form in Python.
 #[test]
 fn a_seed_with_a_part_in_python_that_cannot_be_written_is_refused() {
     let seeded = AppSeed {
-        languages: vec![("carts".to_string(), "python".to_string())],
-        ..seed("shop")
+        languages: vec![("grill".to_string(), "python".to_string())],
+        ..seed("grill")
     };
-    let refused = app(&descriptors(SHOP), SHOP, &seeded, None, None, false);
+    const FILE: &[&str] = &["pytypes/v1/unwritten.proto"];
+    let refused = app(&descriptors(FILE), FILE, &seeded, None, None, false);
     let unwritten = UseError::PythonTypeUnwritten {
-        message: "shop.v1.CartState".to_string(),
-        field: "opened_at".to_string(),
-        type_name: "google.protobuf.Timestamp".to_string(),
+        message: "pytypes.v1.Seared".to_string(),
+        field: "nothing".to_string(),
+        type_name: "google.protobuf.NullValue".to_string(),
     };
     assert_eq!(refused, Err(CodegenError::Use(unwritten)));
 }

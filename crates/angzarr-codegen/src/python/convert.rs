@@ -1,10 +1,12 @@
 //! The converters between the wire's pb2 messages and the plain types,
 //! and the tables of them the dispatch reads.
 
-use prost_reflect::{Kind, MessageDescriptor};
+use prost_reflect::{FieldDescriptor, Kind, MessageDescriptor};
+
+use crate::model;
 
 use super::names::{attribute, class, enum_class, fields, keyword};
-use super::{Unit, alias};
+use super::{Unit, alias, element_kind};
 
 /// The converter names of a message, by its class, as no two have one: `_to_Card`,
 /// `_from_Card`.
@@ -22,25 +24,82 @@ pub(super) fn pb2_class(m: &MessageDescriptor) -> String {
     (local.split('.')).fold(alias(m), |of, name| attribute(&of, name))
 }
 
-/// A map field's two conversions, wire to plain and plain to wire, entry by
-/// entry.
-fn map_conversions(value_kind: &Kind, wire: &str, value: &str) -> (String, String) {
-    match value_kind {
-        Kind::Message(sub) => {
-            let (sub_to, sub_from) = converters(sub);
-            (
-                format!("{{k: {sub_to}(v) for k, v in {wire}.items()}}"),
-                format!("{{k: {sub_from}(v) for k, v in {value}.items()}}"),
-            )
-        }
-        Kind::Enum(e) => {
-            let ty = format!("_d.{}", enum_class(e));
-            (
-                format!("{{k: {ty}(v) for k, v in {wire}.items()}}"),
-                format!("{{k: int(v) for k, v in {value}.items()}}"),
-            )
-        }
-        _ => (format!("dict({wire})"), format!("dict({value})")),
+/// What reads an enum's number of the wire, which its sender may know and this project
+/// not: the message is one that it cannot read then, as in every language.
+pub(super) const MEMBER: &str = "\n\ndef _member(kind, number, field):\n    \
+    \"\"\"``number`` of the wire as a member of ``kind``. A newer sender may know one that\n    \
+    this project does not: what holds it, in ``field``, cannot be read then.\"\"\"\n    \
+    try:\n        \
+    return kind(number)\n    \
+    except ValueError as exc:\n        \
+    message, _, name = field.rpartition(\".\")\n        \
+    raise _az.any_decode_error(f\"/{message}\", ValueError(f\"{name}: {exc}\")) from exc\n";
+
+/// What converts one value of `field`, wire to plain and plain to wire, each what a call
+/// has before the value and after it; none for one that is the same on both sides.
+struct Conversion {
+    to: (String, String),
+    from: (String, String),
+}
+
+impl Conversion {
+    fn of(field: &FieldDescriptor) -> Option<Conversion> {
+        let call = |function: &str| (format!("{function}("), ")".to_string());
+        let (to, from) = match element_kind(field) {
+            Kind::Message(m) if m.full_name() == model::TIMESTAMP => {
+                (call("_az.from_timestamp"), call("_az.to_timestamp"))
+            }
+            Kind::Message(m) if m.full_name() == model::DURATION => {
+                (call("_az.from_duration"), call("_az.to_duration"))
+            }
+            Kind::Message(m) => {
+                let (to, from) = converters(&m);
+                (call(&to), call(&from))
+            }
+            Kind::Enum(e) => {
+                let opening = format!("_member(_d.{}, ", enum_class(&e));
+                let closing = format!(", \"{}\")", field.full_name());
+                ((opening, closing), call("int"))
+            }
+            _ => return None,
+        };
+        Some(Conversion { to, from })
+    }
+
+    fn to(&self, wire: &str) -> String {
+        format!("{}{wire}{}", self.to.0, self.to.1)
+    }
+
+    fn from(&self, value: &str) -> String {
+        format!("{}{value}{}", self.from.0, self.from.1)
+    }
+}
+
+/// `field`'s two conversions, wire to plain and plain to wire, of the whole of it: `wire`
+/// and `value` read it on either side.
+fn conversions(field: &FieldDescriptor, wire: &str, value: &str) -> (String, String) {
+    // A message's absence is None, and so is an `optional` field's: None back to the pb2
+    // constructor leaves the field unset.
+    let there = format!("if pb.HasField({:?}) else None", field.name());
+    let each = Conversion::of(field);
+    match (&each, field.is_map(), field.is_list()) {
+        (None, true, _) => (format!("dict({wire})"), format!("dict({value})")),
+        (None, _, true) => (format!("tuple({wire})"), format!("list({value})")),
+        (None, ..) if field.supports_presence() => (format!("{wire} {there}"), value.to_string()),
+        (None, ..) => (wire.to_string(), value.to_string()),
+        (Some(each), true, _) => (
+            format!("{{k: {} for k, v in {wire}.items()}}", each.to("v")),
+            format!("{{k: {} for k, v in {value}.items()}}", each.from("v")),
+        ),
+        (Some(each), _, true) => (
+            format!("tuple({} for v in {wire})", each.to("v")),
+            format!("[{} for v in {value}]", each.from("v")),
+        ),
+        (Some(each), ..) if field.supports_presence() => (
+            format!("{} {there}", each.to(wire)),
+            format!("None if {value} is None else {}", each.from(value)),
+        ),
+        (Some(each), ..) => (each.to(wire), each.from(value)),
     }
 }
 
@@ -48,64 +107,17 @@ fn map_conversions(value_kind: &Kind, wire: &str, value: &str) -> (String, Strin
 pub(super) fn converter_pair(unit: &Unit, m: &MessageDescriptor) -> String {
     let plain = format!("_d.{}", class(m));
     let (to, from) = converters(m);
-    let mut to_args = Vec::new();
-    let mut from_args = Vec::new();
+    let mut to_args = String::new();
+    let mut from_args = String::new();
     for (f, name) in fields(unit, m) {
-        let wire = attribute("pb", f.name());
-        let value = format!("value.{name}");
-        let (into, out) = match f.kind() {
-            Kind::Message(entry) if entry.is_map_entry() => {
-                map_conversions(&entry.map_entry_value_field().kind(), &wire, &value)
-            }
-            Kind::Message(sub) => {
-                let (sub_to, sub_from) = converters(&sub);
-                if f.is_list() {
-                    (
-                        format!("tuple({sub_to}(m) for m in {wire})"),
-                        format!("[{sub_from}(m) for m in {value}]"),
-                    )
-                } else {
-                    (
-                        format!("{sub_to}({wire}) if pb.HasField({:?}) else None", f.name()),
-                        format!("None if {value} is None else {sub_from}({value})"),
-                    )
-                }
-            }
-            Kind::Enum(e) => {
-                let ty = format!("_d.{}", enum_class(&e));
-                if f.is_list() {
-                    (
-                        format!("tuple({ty}(v) for v in {wire})"),
-                        format!("[int(v) for v in {value}]"),
-                    )
-                } else if f.supports_presence() {
-                    // An `optional` enum: absent is None both ways.
-                    (
-                        format!("{ty}({wire}) if pb.HasField({:?}) else None", f.name()),
-                        format!("None if {value} is None else int({value})"),
-                    )
-                } else {
-                    (format!("{ty}({wire})"), format!("int({value})"))
-                }
-            }
-            _ if f.is_list() => (format!("tuple({wire})"), format!("list({value})")),
-            // An `optional` scalar: absent on the wire is None, and None
-            // back to the pb2 constructor leaves the field unset.
-            _ if f.supports_presence() => (
-                format!("{wire} if pb.HasField({:?}) else None", f.name()),
-                value.clone(),
-            ),
-            _ => (wire.clone(), value.clone()),
-        };
-        to_args.push(format!("        {name}={into},\n"));
-        from_args.push(format!("        {},\n", keyword(f.name(), &out)));
+        let (into, out) = conversions(&f, &attribute("pb", f.name()), &format!("value.{name}"));
+        to_args.push_str(&format!("        {name}={into},\n"));
+        from_args.push_str(&format!("        {},\n", keyword(f.name(), &out)));
     }
     format!(
-        "\n\ndef {to}(pb) -> {plain}:\n    return {plain}(\n{}    )\n\n\n\
-         def {from}(value: {plain}):\n    return {}(\n{}    )\n",
-        to_args.concat(),
+        "\n\ndef {to}(pb) -> {plain}:\n    return {plain}(\n{to_args}    )\n\n\n\
+         def {from}(value: {plain}):\n    return {}(\n{from_args}    )\n",
         pb2_class(m),
-        from_args.concat(),
     )
 }
 
@@ -117,6 +129,19 @@ pub(super) fn table(doc: &str, name: &str, messages: &[MessageDescriptor]) -> St
         .map(|m| {
             let (_, from) = converters(m);
             format!("    _d.{}: {from},\n", class(m))
+        })
+        .collect();
+    format!("\n\n# {doc}\n{name} = {{\n{entries}}}\n")
+}
+
+/// `# {doc}\nNAME = {\n    "x.v1.X": (_x_pb2.X, _to_X),\n}\n`: each of `messages` by its
+/// full name, with its wire type and its converter to the plain type.
+pub(super) fn wire_table(doc: &str, name: &str, messages: &[MessageDescriptor]) -> String {
+    let entries: String = messages
+        .iter()
+        .map(|m| {
+            let (to, _) = converters(m);
+            format!("    \"{}\": ({}, {to}),\n", m.full_name(), pb2_class(m))
         })
         .collect();
     format!("\n\n# {doc}\n{name} = {{\n{entries}}}\n")

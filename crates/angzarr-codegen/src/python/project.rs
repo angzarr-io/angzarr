@@ -14,7 +14,7 @@ use super::logic::{default_class, logic_name};
 use super::names::{argument, by_call, import_as, import_of, relative};
 use super::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, ProtoInput, PythonApp,
-    Unit, capital, dispatch_module, is_foreign, own_class, roots,
+    Unit, capital, dispatch_module, is_foreign, roots,
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
@@ -45,7 +45,7 @@ pub(super) fn descriptor_py(
          unchanged (decision 14.42).\n\
          \"\"\"\n\n\
          from __future__ import annotations\n\n\
-         from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n\n\
+         from angzarr.proto.io.angzarr.v1 import types_pb2 as _t\n\n\
          DESCRIPTOR = _t.ComponentDescriptor.FromString(\n    bytes.fromhex(\n{lines}    )\n)\n",
         capital(served),
     ))
@@ -57,9 +57,8 @@ fn add(kind: ComponentKind) -> &'static str {
         ComponentKind::Aggregate => "add_aggregate",
         ComponentKind::Projector => "add_projector",
         ComponentKind::Policy => "add_policy",
-        ComponentKind::Reactor | ComponentKind::Ingester => {
-            unreachable!("no code is generated for a reactor or an ingester")
-        }
+        ComponentKind::Reactor => "add_reactor",
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
     }
 }
 
@@ -90,8 +89,9 @@ def _named(name: str):\n    \
     descriptor.name = name\n    \
     return descriptor\n";
 
-/// `_gen/main.py`: the child's host, each unit's generated dispatch
-/// registered over the logic it is handed, and `run`, which serves it. It
+/// `_gen/main.py`: the component's host, each unit's generated dispatch
+/// registered over the logic it is handed, and what serves it: `run`, as the child of
+/// an application, and `run_in_pod`, beside a coordinator. It
 /// imports nothing of the user's: the user's `__main__.py` builds the logic
 /// and hands it over.
 pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
@@ -137,30 +137,56 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let names: Vec<&str> = units.iter().map(|u| u.component.name.as_str()).collect();
     let args = args.join(", ");
     format!(
-        "{GENERATED}\"\"\"{script}: {served} as an angzarr-embedded child process.\n\n\
-         angzarr-embedded launches it (``uv run --locked {script}``) on the Unix\n\
+        "{GENERATED}\"\"\"{script}: {served}, served to its application or in a pod.\n\n\
+         An application launches it (``uv run --locked {script}``) on the Unix\n\
          socket ``ANGZARR_SOCKET`` names, checks its health until it is serving,\n\
-         and calls its component's own service over gRPC. The logic is the\n\
-         user's, handed over by ``__main__.py``.\n\"\"\"\n\n\
+         and calls its component's own service over gRPC. In a pod the coordinator\n\
+         beside it does, on the same socket. The logic is the user's, handed over\n\
+         by ``__main__.py`` or ``pod.py``.\n\"\"\"\n\n\
          from __future__ import annotations\n\n\
-         {stdlib}from angzarr_client import ComponentHost, configure_logging\n\
-         from angzarr_client.child import run_child\n\n\
+         {stdlib}from angzarr import ComponentHost, configure_logging\n\
+         from angzarr.child import resolve_socket_path, run_child\n\n\
          {}{naming}\n\n\
          {}\n    \"\"\"The {} over the logic given, on a host that\n    \
          reports ``_version`` as its program_version.\"\"\"\n    return {chain}\n\n\n\
-         {}\n    \"\"\"Serves the logic as the child: what ``__main__.py`` calls.\"\"\"\n    \
-         configure_logging()\n    run_child(host({args}))\n",
+         {}\n    \"\"\"Serves the logic as the child of an application, until that is gone or\n    \
+         ends it.\"\"\"\n    \
+         configure_logging()\n    run_child(host({args}))\n\n\n\
+         {}\n    \"\"\"Serves the logic in a pod, until the signal that ends it.\"\"\"\n    \
+         configure_logging()\n    host({args}).run(f\"unix:{{resolve_socket_path()}}\")\n",
         imports.concat(),
         head(0, "def host", &params, "ComponentHost", ""),
         names.join(", "),
         head(0, "def run", &params, "None", ""),
+        head(0, "def run_in_pod", &params, "None", ""),
     )
 }
 
-/// `__main__.py`, the user's composition root, written once: it builds the
-/// logic (its dependencies its constructor's arguments) and runs it; the
-/// project's script and `python -m` both start here.
-pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> String {
+/// How a project is started: as the child of an application, which ends with it, or in a
+/// pod, whose input nobody holds open, until its signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Start {
+    Child,
+    Pod,
+}
+
+/// `__main__.py` or `pod.py`, the user's composition roots, written once: each builds the
+/// logic (its dependencies its constructor's arguments) and runs it; the project's scripts
+/// start here.
+pub(super) fn started(app: &PythonApp, served: &str, units: &[Unit], start: Start) -> String {
+    let (script, how, run) = match start {
+        Start::Child => (
+            app.script(),
+            "as the child process of its application",
+            "run",
+        ),
+        Start::Pod => (
+            pod_script(app),
+            "in a pod, beside its coordinator, as ``__main__.py`` serves it to an \
+             application",
+            "run_in_pod",
+        ),
+    };
     let impls: Vec<String> = units
         .iter()
         .map(|u| format!("{}={}()", argument(&logic_name(u)), default_class(u)))
@@ -173,20 +199,24 @@ pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> Stri
         })
         .collect();
     let doc = wrap(&format!(
-        "\"\"\"{}: {served} as an angzarr-embedded child process. Written once by \
+        "\"\"\"{script}: {served} {how}. Written once by \
          ``angzarr scaffold python`` and yours from then on: build the logic here, its \
-         dependencies its constructor's arguments, and hand it to ``run``.",
-        app.script()
+         dependencies its constructor's arguments, and hand it to ``{run}``.",
     ));
     format!(
         "{doc}\n\"\"\"\n\n\
          from __future__ import annotations\n\n\
-         from ._gen.main import run\n\
+         from ._gen.main import {run}\n\
          {imports}\n\n\
-         def main() -> None:\n    run({})\n\n\n\
+         def main() -> None:\n    {run}({})\n\n\n\
          if __name__ == \"__main__\":\n    main()\n",
         impls.join(", "),
     )
+}
+
+/// The script that starts a project in a pod.
+fn pod_script(app: &PythonApp) -> String {
+    format!("{}-pod", app.script())
 }
 
 pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String {
@@ -195,22 +225,23 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
         .map(|u| u.component.marker.full_name())
         .collect();
     format!(
-        "# {Served} ({markers}), served to\n\
-         # angzarr-embedded as a child process. Written once by `angzarr scaffold\n\
-         # python` and yours from then on.\n\n\
+        "# {Served} ({markers}), a process\n\
+         # of its own that angzarr calls. Written once by `angzarr scaffold python` and\n\
+         # yours from then on.\n\n\
          [project]\n\
          name = \"{script}\"\n\
          version = \"0.1.0\"\n\
-         description = \"{Served}, an angzarr-embedded child process\"\n\
+         description = \"{Served}, served to angzarr\"\n\
          requires-python = \">=3.11\"\n\
-         dependencies = [\n    \"angzarr-client\",\n    \"protobuf>=7.35.1,<8\",\n    \"grpcio>=1.84.1\",\n    \"grpcio-health-checking>=1.76.0\",\n    \"structlog>=24\",\n]\n\n\
+         dependencies = [\"angzarr\", \"protobuf>=7.35.1,<8\"]\n\n\
          [project.scripts]\n\
-         {script} = \"{package}.__main__:main\"\n\n\
+         {script} = \"{package}.__main__:main\"\n\
+         {pod_script} = \"{package}.pod:main\"\n\n\
          [dependency-groups]\n\
          dev = [\"pytest>=8,<9.2\", \"pytest-timeout>=2.3\"]\n\n\
          [tool.uv.sources]\n\
          # The angzarr Python package at the commit this angzarr CLI was built against.\n\
-         angzarr-client = {{ git = \"{CLIENT_PYTHON_GIT}\", rev = \"{CLIENT_PYTHON_REV}\" }}\n\n\
+         angzarr = {{ git = \"{CLIENT_PYTHON_GIT}\", rev = \"{CLIENT_PYTHON_REV}\" }}\n\n\
          [build-system]\n\
          requires = [\"hatchling\"]\n\
          build-backend = \"hatchling.build\"\n\n\
@@ -222,22 +253,19 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
         Served = capital(served),
         markers = markers.join(", "),
         script = app.script(),
+        pod_script = pod_script(app),
         package = app.package(),
     )
 }
 
-/// Every proto file declaring a unit's root or its component where the dispatch uses that
-/// one's class, and every file those import
+/// Every proto file declaring a unit's root, and every file those import
 /// (a pb2 module imports each of its file's imports, used or not; a field's
 /// type is always among them), angzarr's own and google's excepted.
 pub(super) fn proto_files(units: &[Unit]) -> Vec<FileDescriptor> {
     let mut files: Vec<FileDescriptor> = Vec::new();
     let mut reached: Vec<_> = units
         .iter()
-        .flat_map(|unit| {
-            let own = own_class(&unit.component).cloned();
-            roots(unit).into_iter().chain(own)
-        })
+        .flat_map(roots)
         .map(|m| m.parent_file())
         .collect();
     while let Some(file) = reached.pop() {
@@ -277,7 +305,7 @@ pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
         "{GENERATED}#\n\
          # {}'s message types (pb2 and pyi) into\n\
          # src/{package}/_gen: its protos and the ones they import, never\n\
-         # angzarr's own (those are angzarr_client.proto's). The dispatch beside them\n\
+         # angzarr's own (those are angzarr.proto's). The dispatch beside them\n\
          # is the angzarr CLI's, and so is the rerooting of their imports.\n\
          version: v2\n\
          {inputs}\
@@ -289,14 +317,14 @@ pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
 }
 
 /// The import rules for generated message types: angzarr's framework
-/// packages from `angzarr_client.proto`, every other package's from the
+/// packages from `angzarr.proto`, every other package's from the
 /// project's `_gen`, relative: its target opens with `.` (`.shop.v1`), to
 /// be taken from the importing module's own package ([`reroot_python`]). The package
 /// of the modules in no folder is the empty one.
 pub fn python_reroots(packages: &[&str]) -> Vec<(String, String)> {
     let mut rules: Vec<(String, String)> = FRAMEWORK_PACKAGES
         .iter()
-        .map(|p| (p.to_string(), format!("angzarr_client.proto.{p}")))
+        .map(|p| (p.to_string(), format!("angzarr.proto.{p}")))
         .collect();
     for package in packages {
         if !FRAMEWORK_PACKAGES.contains(package) {

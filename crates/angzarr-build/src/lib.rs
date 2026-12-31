@@ -42,7 +42,7 @@ pub use generation::{Crate, Generation};
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
-    Existing, Exposure, Linted, Notes, PinDrift, ProtoInput, PythonApp, RetrySeed, Warning,
+    Existing, Exposure, Linted, Notes, PinDrift, ProtoInput, PythonApp, RetrySeed,
 };
 
 /// This crate's en-US messages: its package name, and its catalog, each id
@@ -501,18 +501,6 @@ pub fn scaffold_python_into(
     write_scaffold(fs, root, files, existing)
 }
 
-/// What the author is told of the project that [`scaffold_python_into`] writes (see
-/// `angzarr_codegen::python_warnings`).
-pub fn python_warnings(
-    fs: &dyn Fs,
-    protos: &[&str],
-    protoc: &Protoc<'_>,
-    app: &PythonApp,
-) -> Result<Vec<Warning>, BuildError> {
-    let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    angzarr_codegen::python_warnings(&bytes, protos, app).map_err(BuildError::Codegen)
-}
-
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto
 /// in their directories, so a component a scaffolded message names (a
 /// policy, a projector) is found without being scaffolded.
@@ -701,7 +689,7 @@ fn sweep(
 /// are the run's own ([`ProtoInput::Includes`]), then every generated module
 /// headed with the generated marker and its imports rerooted
 /// (`angzarr_codegen::reroot_python`): angzarr's own under
-/// `angzarr_client.proto`, the project's relative, within its `_gen`.
+/// `angzarr.proto`, the project's relative, within its `_gen`.
 pub fn proto_gen_python(
     fs: &dyn Fs,
     root: &Path,

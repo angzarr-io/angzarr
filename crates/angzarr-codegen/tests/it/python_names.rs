@@ -166,7 +166,7 @@ fn every_python_project_that_is_written_defines_each_name_that_it_uses() {
                 continue;
             }
         };
-        let served = |kind| ![NameKind::Reactor, NameKind::Ingester].contains(&kind);
+        let served = |kind| kind != NameKind::Ingester;
         for component in names.into_iter().filter(|c| served(c.kind)) {
             let app = PythonApp {
                 aggregate: component.name,
@@ -420,16 +420,10 @@ const REFUSED: &[&str] = &[
     "homeless/wallet/v1/wallet.proto: ANGZARR_REASON_OUTSIDE_AGGREGATE_PACKAGE",
     "homonym/ledger/v1/ledger.proto: ANGZARR_REASON_GENERATED_NAME_TAKEN",
     "multi/v1/multi.proto: ANGZARR_REASON_TWO_INPUT_AGGREGATES",
-    "offer.v1.Offer: angzarr-codegen-python-type-unwritten",
-    "offer.v1.OfferDeadline: angzarr-codegen-python-type-unwritten",
     "pytypes.v1.Bell: angzarr-codegen-python-type-unwritten",
     "pytypes.v1.Clock: angzarr-codegen-python-type-unwritten",
     "pytypes.v1.Grill: angzarr-codegen-python-type-unwritten",
-    "pytypes.v1.Kettle: angzarr-codegen-python-type-unwritten",
-    "pytypes.v1.Oven: angzarr-codegen-python-type-unwritten",
     "pytypes.v1.Rack: angzarr-codegen-python-name-taken",
     "pytypes.v1.Shelf: angzarr-codegen-python-type-unwritten",
-    "shapes.order.v1.Order: angzarr-codegen-python-type-unwritten",
-    "shop.v1.Cart: angzarr-codegen-python-type-unwritten",
     "wiring/orphan/v1/orphan.proto: ANGZARR_REASON_EVENT_SOURCE_UNKNOWN",
 ];

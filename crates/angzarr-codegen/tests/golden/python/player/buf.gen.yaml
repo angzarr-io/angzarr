@@ -3,7 +3,7 @@
 #
 # The player aggregate's message types (pb2 and pyi) into
 # src/angzarr_player/_gen: its protos and the ones they import, never
-# angzarr's own (those are angzarr_client.proto's). The dispatch beside them
+# angzarr's own (those are angzarr.proto's). The dispatch beside them
 # is the angzarr CLI's, and so is the rerooting of their imports.
 version: v2
 inputs:

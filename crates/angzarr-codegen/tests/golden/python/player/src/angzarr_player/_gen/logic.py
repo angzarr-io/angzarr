@@ -5,7 +5,9 @@
 ``DefaultPlayerAggregate`` (``default_player_aggregate.py``, yours) implements
 it. It takes and returns the plain types (:mod:`.domain`), each decision its
 ``CommandContext`` too, returning its events or one of its typed refusals (or
-raising ``Bug`` for a defect).
+raising ``Bug`` for a defect), ``end_stream()`` last of its events to end the
+stream. Every function is a plain ``def``: an ``async`` one is refused at the
+start.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from .domain import (
     DecideMove,
     MoveDecided,
     MoveRefused,
+    PageContext,
     PlayerState,
     RecordMoveRefused,
 )
@@ -39,10 +42,10 @@ class PlayerAggregate(ABC):
 
     @abstractmethod
     def apply_move_decided(
-        self, state: PlayerState, event: MoveDecided
+        self, state: PlayerState, event: MoveDecided, page: PageContext
     ) -> PlayerState: ...
 
     @abstractmethod
     def apply_move_refused(
-        self, state: PlayerState, event: MoveRefused
+        self, state: PlayerState, event: MoveRefused, page: PageContext
     ) -> PlayerState: ...

@@ -204,7 +204,7 @@ fn each_file_is_shown_with_what_is_to_do_in_it() {
             lacks: vec!["add".to_string(), "drop".to_string()],
             obsolete: vec!["hold".to_string()],
             drift: vec![PinDrift {
-                dependency: "angzarr-client".to_string(),
+                dependency: "angzarr".to_string(),
                 pinned: "abc".to_string(),
                 cli: "def".to_string(),
             }],
@@ -232,7 +232,7 @@ deleted      d
 kept         src/default_player.rs
                lacks: add, drop
                no longer declared: hold
-               angzarr-client is pinned at abc; this program generates for def
+               angzarr is pinned at abc; this program generates for def
 ";
     assert_eq!(String::from_utf8(out).unwrap(), expected);
 }

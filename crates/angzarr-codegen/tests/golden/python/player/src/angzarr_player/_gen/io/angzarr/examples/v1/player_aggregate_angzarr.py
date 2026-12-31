@@ -12,7 +12,10 @@ from ``__main__.py``.
 
 from __future__ import annotations
 
-import angzarr_client.router as _az
+import inspect
+
+import angzarr.router as _az
+from angzarr.proto.io.angzarr.v1 import types_pb2 as _t
 
 from ..... import domain as _d
 from . import cards_pb2 as _io_dot_angzarr_dot_examples_dot_v1_dot_cards__pb2
@@ -26,6 +29,33 @@ def _decode(message, payload):
     except Exception as exc:
         raise _az.any_decode_error(payload.type_url, exc)
     return message
+
+
+def _member(kind, number, field):
+    """``number`` of the wire as a member of ``kind``. A newer sender may know one that
+    this project does not: what holds it, in ``field``, cannot be read then."""
+    try:
+        return kind(number)
+    except ValueError as exc:
+        message, _, name = field.rpartition(".")
+        raise _az.any_decode_error(f"/{message}", ValueError(f"{name}: {exc}")) from exc
+
+
+def _plain(logic) -> None:
+    """Refuses an ``async`` function of ``logic``: nothing here would run it."""
+    for name in vars(PlayerAggregate):
+        if name.startswith("_"):
+            continue
+        if inspect.iscoroutinefunction(getattr(logic, name)):
+            function = f"{type(logic).__qualname__}.{name}"
+            raise _az.CodedError("FUNCTION_ASYNC", extras={"function": function})
+
+
+def _given(answer):
+    """``answer``, which is there: a function that ends without one has failed."""
+    if answer is None:
+        raise _az.Bug("no-answer")
+    return answer
 
 
 def _to_PlayerState(pb) -> _d.PlayerState:
@@ -47,7 +77,7 @@ def _to_DecideMove(pb) -> _d.DecideMove:
         table_root=pb.table_root,
         round=pb.round,
         seat=pb.seat,
-        cards=tuple(_to_Card(m) for m in pb.cards),
+        cards=tuple(_to_Card(v) for v in pb.cards),
         total=pb.total,
         soft=pb.soft,
         dealer_up=_to_Card(pb.dealer_up) if pb.HasField("dealer_up") else None,
@@ -62,7 +92,7 @@ def _from_DecideMove(value: _d.DecideMove):
         table_root=value.table_root,
         round=value.round,
         seat=value.seat,
-        cards=[_from_Card(m) for m in value.cards],
+        cards=[_from_Card(v) for v in value.cards],
         total=value.total,
         soft=value.soft,
         dealer_up=None if value.dealer_up is None else _from_Card(value.dealer_up),
@@ -77,8 +107,8 @@ def _to_MoveDecided(pb) -> _d.MoveDecided:
         table_root=pb.table_root,
         round=pb.round,
         seat=pb.seat,
-        action=_d.MoveAction(pb.action),
-        cards=tuple(_to_Card(m) for m in pb.cards),
+        action=_member(_d.MoveAction, pb.action, "io.angzarr.examples.v1.MoveDecided.action"),
+        cards=tuple(_to_Card(v) for v in pb.cards),
         total=pb.total,
         soft=pb.soft,
         dealer_up=_to_Card(pb.dealer_up) if pb.HasField("dealer_up") else None,
@@ -91,7 +121,7 @@ def _from_MoveDecided(value: _d.MoveDecided):
         round=value.round,
         seat=value.seat,
         action=int(value.action),
-        cards=[_from_Card(m) for m in value.cards],
+        cards=[_from_Card(v) for v in value.cards],
         total=value.total,
         soft=value.soft,
         dealer_up=None if value.dealer_up is None else _from_Card(value.dealer_up),
@@ -101,7 +131,7 @@ def _from_MoveDecided(value: _d.MoveDecided):
 def _to_RecordMoveRefused(pb) -> _d.RecordMoveRefused:
     return _d.RecordMoveRefused(
         seat=pb.seat,
-        action=_d.MoveAction(pb.action),
+        action=_member(_d.MoveAction, pb.action, "io.angzarr.examples.v1.RecordMoveRefused.action"),
         reason=pb.reason,
     )
 
@@ -117,7 +147,7 @@ def _from_RecordMoveRefused(value: _d.RecordMoveRefused):
 def _to_MoveRefused(pb) -> _d.MoveRefused:
     return _d.MoveRefused(
         seat=pb.seat,
-        action=_d.MoveAction(pb.action),
+        action=_member(_d.MoveAction, pb.action, "io.angzarr.examples.v1.MoveRefused.action"),
         reason=pb.reason,
     )
 
@@ -133,7 +163,7 @@ def _from_MoveRefused(value: _d.MoveRefused):
 def _to_Card(pb) -> _d.Card:
     return _d.Card(
         rank=pb.rank,
-        suit=_d.Suit(pb.suit),
+        suit=_member(_d.Suit, pb.suit, "io.angzarr.examples.v1.Card.suit"),
     )
 
 
@@ -152,24 +182,34 @@ _EVENTS = {
 
 
 def _wire(result) -> list:
-    return [_EVENTS[type(event)](event) for event in result or ()]
+    events = []
+    for event in _given(result):
+        to_wire = _EVENTS.get(type(event))
+        if to_wire is not None:
+            events.append(to_wire(event))
+        elif isinstance(event, _t.StreamEnded):
+            events.append(event)
+        else:
+            raise _az.Bug("event-not-declared", type=type(event).__name__)
+    return events
 
 
 def new_player_aggregate_dispatch(logic: PlayerAggregate) -> _az.AggregateDispatch:
+    _plain(logic)
     rebuilder = _az.Rebuilder(_io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.PlayerState)
 
-    def _apply_move_decided(state, payload, ctx):
+    def _apply_move_decided(state, payload, page):
         event = _to_MoveDecided(_decode(_io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.MoveDecided(), payload))
-        folded = logic.apply_move_decided(_to_PlayerState(state), event)
+        folded = _given(logic.apply_move_decided(_to_PlayerState(state), event, page))
         state.CopyFrom(_from_PlayerState(folded))
 
     rebuilder.apply_with_context(
         "io.angzarr.examples.v1.MoveDecided", _apply_move_decided
     )
 
-    def _apply_move_refused(state, payload, ctx):
+    def _apply_move_refused(state, payload, page):
         event = _to_MoveRefused(_decode(_io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.MoveRefused(), payload))
-        folded = logic.apply_move_refused(_to_PlayerState(state), event)
+        folded = _given(logic.apply_move_refused(_to_PlayerState(state), event, page))
         state.CopyFrom(_from_PlayerState(folded))
 
     rebuilder.apply_with_context(
@@ -178,15 +218,15 @@ def new_player_aggregate_dispatch(logic: PlayerAggregate) -> _az.AggregateDispat
 
     dispatch = _az.AggregateDispatch("player", "player", rebuilder)
 
-    def _on_decide_move(payload, state, cctx):
+    def _on_decide_move(payload, state, ctx):
         cmd = _to_DecideMove(_decode(_io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.DecideMove(), payload))
-        return _wire(logic.decide_move(cmd, _to_PlayerState(state), cctx))
+        return _wire(logic.decide_move(cmd, _to_PlayerState(state), ctx))
 
     dispatch.on_command("io.angzarr.examples.v1.DecideMove", _on_decide_move)
 
-    def _on_record_move_refused(payload, state, cctx):
+    def _on_record_move_refused(payload, state, ctx):
         fact = _to_RecordMoveRefused(_decode(_io_dot_angzarr_dot_examples_dot_v1_dot_player__pb2.RecordMoveRefused(), payload))
-        return _wire(logic.record_move_refused(fact, _to_PlayerState(state), cctx))
+        return _wire(logic.record_move_refused(fact, _to_PlayerState(state), ctx))
 
     dispatch.on_fact(
         "io.angzarr.examples.v1.RecordMoveRefused", _on_record_move_refused

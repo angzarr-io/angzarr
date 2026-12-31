@@ -147,7 +147,7 @@ def absolute(node):
     elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "import_module":
         names = [ast.literal_eval(node.args[0])]
     for name in names:
-        installed = name.startswith((".", "angzarr_client.", "google."))
+        installed = name.startswith((".", "angzarr.", "google."))
         if name.endswith("_pb2") and not installed:
             return name
     return None

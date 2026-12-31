@@ -13,10 +13,11 @@ use prost_reflect::{EnumDescriptor, FieldDescriptor, MessageDescriptor};
 use crate::common::{enum_name, message_name, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
 use crate::model;
+use crate::model::{Component, Input};
 
 use super::logic::{logic_name, methods, named_types};
 use super::project::proto_files;
-use super::{Unit, domain, own_class, reached};
+use super::{Unit, domain, reached, roots};
 
 /// Python's own words, which are no names.
 const KEYWORDS: &[&str] = &[
@@ -52,19 +53,26 @@ const BESIDE_TYPES: &[&str] = &[
 const BESIDE_LOGIC: &[&str] = &[
     "ComponentHost",
     "Exception",
-    "KeyboardInterrupt",
-    "RuntimeError",
-    "SystemExit",
-    "asyncio",
+    "UUID",
+    "ValueError",
     "configure_logging",
     "host",
     "importlib",
+    "inspect",
+    "resolve_socket_path",
     "run",
     "run_child",
-    "threading",
+    "run_in_pod",
+    "vars",
 ];
 /// What `main.py`'s functions read beside their arguments.
-const BESIDE_ARGUMENTS: &[&str] = &["configure_logging", "host", "name", "run_child"];
+const BESIDE_ARGUMENTS: &[&str] = &[
+    "configure_logging",
+    "host",
+    "name",
+    "resolve_socket_path",
+    "run_child",
+];
 /// The names of protobuf's own on a message's class that the generated Python or the
 /// client calls: a field of one takes its place.
 const PROTOBUFS: &[&str] = &[
@@ -74,10 +82,6 @@ const PROTOBUFS: &[&str] = &[
     "ParseFromString",
     "SerializeToString",
 ];
-/// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context, and a
-/// refusal callback's.
-const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext"];
 /// The generated modules beside the folders of the message types.
 const BESIDE_FOLDERS: [&str; 5] = ["_descriptor", "_version", "domain", "logic", "main"];
 
@@ -113,6 +117,23 @@ pub(super) fn argument(interface: &str) -> String {
 pub(super) fn method(prefix: &str, message: &MessageDescriptor) -> String {
     let name = format!("{prefix}{}", snake(message.name()));
     free(&name, &["abstractmethod"])
+}
+
+/// The method that answers with a reactor's verdict on `act`, a method's name.
+pub(super) fn verdict(act: &str) -> String {
+    format!("{act}_verdict")
+}
+
+/// The name of the choice of the events that `component` may record of `input`, where
+/// there are several, as Rust has it.
+pub(super) fn emits(component: &Component, input: &Input) -> String {
+    crate::common::emits_name(component, input)
+}
+
+/// The name of the choice of the refusals that `command` names, where there are several, as
+/// Rust has it.
+pub(super) fn refuses(command: &MessageDescriptor) -> String {
+    crate::common::refusal_choice_name(command)
 }
 
 /// The member of an enum's class for its value `value`: `MOVE_ACTION_HIT` of
@@ -347,7 +368,13 @@ fn types(unit: &Unit) -> Result<(), CodegenError> {
         .chain(enums.iter().map(|e| (e.full_name(), enum_name(e))));
     let locals: Vec<(&str, String)> = locals.collect();
     model::refuse_reserved(locals.iter().cloned())?;
-    let reserved = |(_, local): &&(&str, String)| PYTHON_RESERVED.contains(&local.as_str());
+    // `domain.py` has the client's names beside the types, and a signature the UUID of
+    // Python's own library beside those that it names.
+    let clients = domain::reexported(unit);
+    let named = |full: &str| roots(unit).iter().any(|root| root.full_name() == full);
+    let reserved = |(full, local): &&(&str, String)| {
+        clients.contains(&local.as_str()) || (unit.sends() && local == "UUID" && named(full))
+    };
     if let Some((full, local)) = locals.iter().find(reserved) {
         return Err(ProtoError::ReservedName {
             message: full.to_string(),
@@ -356,8 +383,10 @@ fn types(unit: &Unit) -> Result<(), CodegenError> {
         .into());
     }
     let classes = (messages.iter().map(|m| (m.full_name(), class(m))))
-        .chain(enums.iter().map(|e| (e.full_name(), enum_class(e))));
-    distinct(classes.map(|(full, class)| (full.to_string(), class)))
+        .chain(enums.iter().map(|e| (e.full_name(), enum_class(e))))
+        .map(|(full, class)| (full.to_string(), class));
+    let choices = domain::choices(unit).into_iter();
+    distinct(classes.chain(choices.map(|choice| (choice.of, choice.name))))
 }
 
 /// Refuses a field or an enum's value of the types that `unit` reaches whose name Python
@@ -457,7 +486,7 @@ pub(super) fn renamed(unit: &Unit, refusal: &MessageDescriptor) -> Vec<(String, 
 /// Every module that `unit`'s dispatch reads a class of.
 pub(super) fn imported(unit: &Unit) -> BTreeSet<Vec<String>> {
     let (messages, _) = reached(unit);
-    (messages.iter().chain(own_class(&unit.component)))
+    (messages.iter())
         .filter(|m| !super::is_the_clients(m))
         .map(pb2_module)
         .collect()

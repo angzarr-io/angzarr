@@ -4,14 +4,18 @@
 use prost_reflect::{Kind, MessageDescriptor};
 
 use crate::common::{refusal_key, refusal_reason, wire_name};
-use crate::model::ComponentKind;
+use crate::model::{self, ComponentKind};
 
-use super::names::{beside, class, commands, enum_class, fields, is_refusal, member, renamed};
-use super::{GENERATED, Unit, capital, reached};
+use super::names::{
+    self, beside, class, commands, enum_class, fields, is_refusal, member, renamed,
+};
+use super::{GENERATED, Unit, capital, element_kind, reached};
 
 /// The plain type of one value of `kind`, and its zero where it has one.
 fn value_type(kind: &Kind) -> (String, Option<String>) {
     match kind {
+        Kind::Message(m) if m.full_name() == model::TIMESTAMP => ("_datetime".to_string(), None),
+        Kind::Message(m) if m.full_name() == model::DURATION => ("_timedelta".to_string(), None),
         Kind::Message(m) => (class(m), None),
         Kind::Enum(e) => {
             let name = enum_class(e);
@@ -61,46 +65,135 @@ pub(super) fn read(field: &prost_reflect::FieldDescriptor) -> Option<String> {
     (matches!(field.kind(), Kind::Enum(_)) && default.contains('.')).then_some(ty)
 }
 
-/// What an aggregate's decision reads and fails with, re-exported.
-const DECISION_REEXPORTS: &str = "# What a decision reads besides its command and state, and the class it\n\
-    # fails with, raised, a diagnostic key and its args, never text;\n\
-    # re-exported so the logic imports only this module. A business \"no\" is\n\
-    # not raised: a decision returns one of its typed refusals.\n\
-    # - Bug(key, **args): a defect, never a business answer; the runtime alerts\n\
-    #   it and dead-letters the command (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR,\n\
-    #   its key and args the cause).\n\
-    from angzarr_client.router import Bug as Bug\n\
-    from angzarr_client.router import CommandContext as CommandContext\n";
-
-/// `domain.py`'s re-exports of the harness, with the comment saying what
-/// each is for: an aggregate's context and the class a decision fails
-/// with; or an event handler's page context and its `Bug`, with, when it
-/// has a refusal callback, that callback's context (`RefusalContext`).
-fn reexports(unit: &Unit) -> String {
-    if unit.kind() == ComponentKind::Aggregate {
-        return DECISION_REEXPORTS.to_string();
+/// The client's names that `domain.py` re-exports for the logic of `unit`: what its
+/// functions read and answer beside its messages, and what they raise.
+pub(super) fn reexported(unit: &Unit) -> Vec<&'static str> {
+    let mut names = vec!["Bug", "RetryableBug", "RetryableStatus"];
+    names.extend(match unit.kind() {
+        ComponentKind::Aggregate => ["CommandContext", "PageContext", "end_stream"].as_slice(),
+        ComponentKind::Policy => &["PolicyContext", "StreamRoot"],
+        ComponentKind::Projector => &["ProjectionContext", "StreamRoot"],
+        ComponentKind::Reactor => &["ReactorContext", "StreamRoot"],
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
+    });
+    if unit.is_judged() {
+        names.extend(["Deliver", "Skip"]);
     }
-    let refused = unit.refusal.is_some();
+    if unit.kind() == ComponentKind::Policy && unit.refusal.is_some() {
+        names.push("RefusalContext");
+    }
+    if unit.has_alarms() {
+        names.extend(["Alarm", "CancelledAlarm", "alarm", "cancel_alarm"]);
+    }
+    names.sort_unstable();
+    names
+}
+
+/// `domain.py`'s re-exports of the client, with the comment saying what they are.
+fn reexports(unit: &Unit) -> String {
     let mut out = String::from(
-        "# What a handler reads besides its event (its page's context: the book's\n\
-         # cover, the source aggregate and root among it, and the page's sequence),\n",
+        "# What the logic reads and answers beside its messages, and what it raises for a\n\
+         # defect, a key and its args, never text; re-exported so that it imports only this\n\
+         # module.\n\
+         # - Bug(key, **args): no repeat mends it.\n\
+         # - RetryableBug(key, status, **args): it may pass, as a database that is down\n\
+         #   does; its status is one of RetryableStatus.\n",
     );
-    if refused {
+    if unit.kind() == ComponentKind::Aggregate {
         out.push_str(
-            "# what the refusal callback reads besides the refused command and its\n\
-             # refusal (the trigger's page context and the command as it was sent),\n",
+            "# A business \"no\" is not raised: a decision returns one of its typed refusals.\n",
         );
     }
-    out.push_str(
-        "# and the class it fails with, raised, a diagnostic key and its args,\n\
-         # never text; re-exported so the logic imports only this module.\n\
-         # - Bug(key, **args): a defect; the runtime alerts it\n\
-         #   (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key and args the cause).\n\
-         from angzarr_client.router import Bug as Bug\n\
-         from angzarr_client.router import PageContext as PageContext\n",
-    );
-    if refused {
-        out.push_str("from angzarr_client.router import RefusalContext as RefusalContext\n");
+    for name in reexported(unit) {
+        // It has a type of its own here.
+        let as_ = if name == END { "_end_stream" } else { name };
+        out.push_str(&format!("from angzarr.router import {name} as {as_}\n"));
+    }
+    if unit.kind() == ComponentKind::Aggregate {
+        out.push_str(END_STREAM);
+    }
+    out
+}
+
+/// What ends an aggregate's stream, by its name.
+const END: &str = "end_stream";
+
+/// Its function, typed so that a type checker takes its answer among any decision's events.
+const END_STREAM: &str = "\n\ndef end_stream() -> _Any:\n    \
+    \"\"\"What a decision, or the record of a fact, answers last of its events to end its\n    \
+    stream, which takes nothing after it and is not opened again.\"\"\"\n    \
+    return _end_stream()\n";
+
+/// A choice of types that `domain.py` has a name for, as Rust has it.
+pub(super) struct Choice {
+    pub(super) name: String,
+    /// What it is of, by its full name: the input.
+    pub(super) of: String,
+    types: Vec<String>,
+}
+
+/// The choices that an aggregate's decisions answer with: what each input emits, and what
+/// it refuses with, where there are several.
+pub(super) fn choices(unit: &Unit) -> Vec<Choice> {
+    let mut choices = Vec::new();
+    for input in &unit.component.inputs {
+        let emits = (names::emits(&unit.component, input), &input.emits);
+        let refuses = (names::refuses(&input.message), &input.refuses);
+        for (name, types) in [emits, refuses] {
+            if types.len() > 1 {
+                choices.push(Choice {
+                    name,
+                    of: input.message.full_name().to_string(),
+                    types: types.iter().map(class).collect(),
+                });
+            }
+        }
+    }
+    choices
+}
+
+/// `NAME = A | B`, one type a line where that is too long for one.
+fn choice(choice: &Choice) -> String {
+    let line = format!("{} = {}", choice.name, choice.types.join(" | "));
+    if line.len() <= super::WIDTH {
+        return format!("{line}\n");
+    }
+    format!(
+        "{} = (\n    {}\n)\n",
+        choice.name,
+        choice.types.join("\n    | ")
+    )
+}
+
+/// The imports of `domain.py` from Python's own library, for `messages`.
+fn stdlib(unit: &Unit, messages: &[MessageDescriptor], refusing: bool) -> String {
+    let holds = |full: &str| {
+        (messages.iter().flat_map(MessageDescriptor::fields))
+            .any(|f| matches!(element_kind(&f), Kind::Message(m) if m.full_name() == full))
+    };
+    let maps = messages.iter().any(|m| m.fields().any(|f| f.is_map()));
+    let mut out = String::new();
+    for (used, line) in [
+        (refusing, "import dataclasses\n"),
+        (true, "import enum\n"),
+        (!maps, "from dataclasses import dataclass\n"),
+        (maps, "from dataclasses import dataclass, field as _field\n"),
+        (
+            holds(model::TIMESTAMP),
+            "from datetime import datetime as _datetime\n",
+        ),
+        (
+            holds(model::DURATION),
+            "from datetime import timedelta as _timedelta\n",
+        ),
+        (
+            unit.kind() == ComponentKind::Aggregate,
+            "from typing import Any as _Any\n",
+        ),
+    ] {
+        if used {
+            out.push_str(line);
+        }
     }
     out
 }
@@ -125,21 +218,16 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
     let (messages, enums) = reached(unit);
     let refusals: Vec<&MessageDescriptor> =
         messages.iter().filter(|m| is_refusal(unit, m)).collect();
-    let maps = messages.iter().any(|m| m.fields().any(|f| f.is_map()));
     let mut out = format!(
-        "{GENERATED}\"\"\"{}'s messages as plain Python: frozen dataclasses and\n\
-         integer enums, with no protobuf in them. The dispatch converts the wire's\n\
-         messages to these and back.\n\"\"\"\n\n\
+        "{GENERATED}\"\"\"{}'s messages as plain Python: frozen dataclasses, built with\n\
+         named arguments, and integer enums, with no protobuf in them. The dispatch\n\
+         converts the wire's messages to these and back. A time is a ``datetime`` in UTC:\n\
+         one without its zone is refused, and what is finer than a microsecond is cut off.\n\
+         \"\"\"\n\n\
          from __future__ import annotations\n\n\
-         {}import enum\n\
-         from dataclasses import dataclass{}\n\n{}",
+         {}\n{}",
         capital(served),
-        if refusals.is_empty() {
-            ""
-        } else {
-            "import dataclasses\n"
-        },
-        if maps { ", field as _field" } else { "" },
+        stdlib(unit, &messages, !refusals.is_empty()),
         reexports(unit),
     );
     for e in &enums {
@@ -150,7 +238,7 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
     }
     for m in &messages {
         out.push_str(&format!(
-            "\n\n@dataclass(frozen=True)\nclass {}:\n",
+            "\n\n@dataclass(frozen=True, kw_only=True)\nclass {}:\n",
             class(m)
         ));
         let fields = fields(unit, m);
@@ -167,6 +255,11 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
         if refusals.contains(&m) {
             out.push_str(&diagnostic(unit, m));
         }
+    }
+    let choices = choices(unit);
+    if !choices.is_empty() {
+        out.push_str("\n\n# What a decision may answer, where that is one of several.\n");
+        out.extend(choices.iter().map(choice));
     }
     if !refusals.is_empty() {
         out.push_str(REFUSAL_HELPERS);

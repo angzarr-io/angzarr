@@ -1,7 +1,7 @@
 //! The Python scaffold: one component's uv project, served to angzarr-embedded
 //! as a child process through angzarr-client-python's harness
-//! (`angzarr_client.child`). The component is an aggregate, a policy, or a
-//! projector over one or more source aggregates (decision 14.50).
+//! (`angzarr.child`), or beside a coordinator in a pod. The component is an aggregate,
+//! a policy, a reactor, or a projector over one or more source aggregates (decision 14.50).
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -9,15 +9,15 @@
 //! - written once, the user's ([`Owner::User`]): `pyproject.toml`, the
 //!   package's `__init__.py`, its `__main__.py` (the composition root: it
 //!   builds the logic, its dependencies its constructor's arguments, and
-//!   runs it with `_gen.main.run`), `tests/__init__.py`, and the logic's
+//!   runs it with `_gen.main.run`), its `pod.py` (the same in a pod),
+//!   `tests/__init__.py`, and the logic's
 //!   first implementation (`default_<component>.py`, subclassing the generated interface,
 //!   a stub of every method);
 //! - rewritten on every run, the CLI's ([`Owner::Generated`]), each opening
 //!   with the generated marker and all of it under the package's `_gen`
 //!   (the one path every gate excludes): `domain.py` (the messages as
 //!   frozen dataclasses and enums, no protobuf), `logic.py` (the interface:
-//!   an `abc.ABC` of the required methods, and the optional refusal
-//!   callbacks' reference `Protocol`), `main.py` (the child's host, given
+//!   an `abc.ABC` of the required methods), `main.py` (the component's host, given
 //!   the logic), `_version.py`, `_descriptor.py`, the packages'
 //!   `__init__.py`, the dispatch, which converts the router binding's wire
 //!   calls to calls on the logic, and buf's message types; and the
@@ -26,13 +26,13 @@
 //! Inside `_gen` every import of the project's own is relative, and nothing
 //! there imports a user module: the user's `__main__.py` hands `_gen` the
 //! logic. Every generated file stands on angzarr-client-python's public API
-//! only (`angzarr_client.router`'s dispatch tables,
+//! only (`angzarr.router`'s dispatch tables,
 //! `ComponentHost.add_<kind>`, `run_child`). A change to the harness or to
 //! the scaffold touches only generated files.
 //!
 //! Every name in them is [`names`]'. One module per artefact: [`domain`] (`domain.py`), [`convert`] (the
 //! wire converters), [`dispatch`], [`logic`] (the interface and its
-//! implementation), [`project`] (`main.py`, `__main__.py`, `pyproject.toml`,
+//! implementation), [`project`] (`main.py`, `__main__.py`, `pod.py`, `pyproject.toml`,
 //! `buf.gen.yaml`, `_descriptor.py`), [`complete`] (`--missing`), and
 //! [`layout`], black's line layout they share.
 
@@ -49,37 +49,40 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, returnable, sent, snake};
+use crate::common::{Arm, compensations, returnable, sent, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
-use crate::warnings::Warning;
 use dispatch::dispatch;
 use domain::domain_py;
 use logic::{implementation, interface};
 use names::{file_module, folder};
-use project::{buf_gen, descriptor_py, dunder_main, main_py, proto_paths, pyproject};
+use project::{Start, buf_gen, descriptor_py, main_py, proto_paths, pyproject, started};
 
 pub(crate) use complete::complete;
 pub use project::{python_reroots, reroot_python};
 
 /// The angzarr Python package (angzarr-client-python) the scaffold depends
 /// on, pinned by commit: every project this CLI scaffolds gets this one.
-pub const CLIENT_PYTHON_REV: &str = "9bd606caee6e2d7cabdf1084fa2d161022efde9a";
+pub const CLIENT_PYTHON_REV: &str = "f9d09bb018b6c95e126c4aadad2d530f1c6e61c4";
 /// Where [`CLIENT_PYTHON_REV`] is fetched from.
 pub const CLIENT_PYTHON_GIT: &str = "https://github.com/angzarr-io/angzarr-client-python";
 
 /// The proto packages angzarr-client-python ships generated, imported from
-/// `angzarr_client.proto` and never generated into a project: the four of
-/// decision 14.64 (core, the component contract and both transports) and
-/// sererr.
+/// `angzarr.proto` and never generated into a project: the four of
+/// decision 14.64 (core, the component contract and both transports), the
+/// scheduler's and sererr.
 const FRAMEWORK_PACKAGES: &[&str] = &[
     "io.angzarr.v1",
     "io.angzarr.component.v1",
+    SCHEDULER,
     "io.angzarr.transport.embedded.v1",
     "io.angzarr.transport.distributed.v1",
     "sererr.v1",
 ];
+/// The package of the scheduler's messages, which the client ships: one of them, the fact
+/// that tells a stream of its alarm, is an aggregate's own to answer.
+const SCHEDULER: &str = "io.angzarr.scheduler.v1";
 /// angzarr's own messages that a field may hold, plain types as any other's are:
 /// a stream's address, with its root, and an event's place in its stream.
 const HELD: [&str; 3] = [model::COVER, model::SEQUENCE, model::UUID];
@@ -138,14 +141,13 @@ struct Unit {
     component: Component,
     /// Its name in an application: its `component_name`.
     name: String,
-    /// What a policy's handlers, and its refusal callback when it has one,
-    /// answer (decision 14.140): each command and fact its `sends` lists, of
-    /// any aggregate, in the order it lists them.
+    /// What the handlers of a policy or a reactor answer beside alarms (decision
+    /// 14.140): each command and fact its `sends` lists, of any aggregate, in the
+    /// order it lists them.
     answers_with: Vec<MessageDescriptor>,
-    /// The aggregate the first of a policy's `sends` goes to: what the
-    /// pinned client's `PolicyDispatch` takes as the policy's output
-    /// aggregate. Empty for any other kind.
-    first_target: String,
+    /// Those of its facts that its answer to a refusal may be one of: what the
+    /// aggregate it follows takes ([`compensations`]).
+    compensations: Vec<MessageDescriptor>,
     /// Every command its outputs may carry, each once: what the dispatch
     /// sends in the command arm.
     commands: Vec<MessageDescriptor>,
@@ -154,8 +156,8 @@ struct Unit {
     sent_facts: Vec<MessageDescriptor>,
     /// A projector's source aggregates.
     sources: Vec<String>,
-    /// A policy's one refusal callback, when a command it sends can refuse
-    /// (decisions 14.89, 14.140); none otherwise.
+    /// The one refusal callback of a policy or a reactor, when a command it sends
+    /// can refuse (decisions 14.89, 14.140); none otherwise.
     refusal: Option<RefusalPath>,
 }
 
@@ -195,6 +197,31 @@ impl Unit {
     fn kind(&self) -> ComponentKind {
         self.component.kind
     }
+
+    /// Whether it sends, a policy or a reactor: [`served_units`] has no ingester.
+    fn sends(&self) -> bool {
+        self.component.is_wired()
+    }
+
+    /// Whether a verdict is asked before each act: of a reactor, unless every act of
+    /// it may be done again.
+    fn is_judged(&self) -> bool {
+        self.kind() == ComponentKind::Reactor && !self.component.idempotent
+    }
+
+    /// Whether it sets or cancels alarms.
+    fn has_alarms(&self) -> bool {
+        !self.component.alarms.is_empty()
+    }
+
+    /// Whether the author's logic keeps a state of its own: an aggregate's that records
+    /// events, where its proto declares none.
+    fn keeps_its_own(&self) -> bool {
+        let component = &self.component;
+        self.kind() == ComponentKind::Aggregate
+            && component.state.is_none()
+            && !component.events.is_empty()
+    }
 }
 
 /// The project of `app.aggregate`: the component of that aggregate, or of that
@@ -225,26 +252,6 @@ pub fn python_protos(
     Ok(proto_paths(&units).into_iter().collect())
 }
 
-/// What an author is told of `app`'s project ([`scaffold_python`]), which is written all
-/// the same: each aggregate that records events and declares no state
-/// ([`Warning::PythonStateless`]).
-pub fn python_warnings(
-    descriptor_set: &[u8],
-    files: &[&str],
-    app: &PythonApp,
-) -> Result<Vec<Warning>, CodegenError> {
-    let units = served_units(descriptor_set, files, app)?;
-    let stateless = |c: &&Component| {
-        c.kind == ComponentKind::Aggregate && c.state.is_none() && !c.events.is_empty()
-    };
-    Ok((units.iter().map(|unit| &unit.component))
-        .filter(stateless)
-        .map(|component| Warning::PythonStateless {
-            component: component.marker.full_name().to_string(),
-        })
-        .collect())
-}
-
 /// What `app`'s project serves, of the components declared in `files`.
 fn served_units(
     descriptor_set: &[u8],
@@ -254,7 +261,7 @@ fn served_units(
     let pool = model::pool_components(descriptor_set)?;
     let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
-        .filter(|c| ![ComponentKind::Reactor, ComponentKind::Ingester].contains(&c.kind))
+        .filter(|c| c.kind != ComponentKind::Ingester)
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     // Its own name says which one it is; an aggregate's may be another component's.
@@ -288,25 +295,39 @@ pub(crate) fn servable(
 }
 
 /// Refuses a field of the units' plain types whose own type is none of them
-/// ([`reached`]), and one that names such a type whole, as a state or an event: one of
-/// google's, a time first of all, or of angzarr's.
+/// ([`reached`]) nor a time, and one that names such a type whole, as a state or an event:
+/// one of google's or of angzarr's.
 fn refuse_unwritten_types(units: &[Unit]) -> Result<(), UseError> {
-    for message in units.iter().flat_map(|unit| {
-        let named = roots(unit).into_iter().filter(|root| !is_plain(root));
-        (named.flat_map(|root| naming(unit, &root))).chain(reached(unit).0)
-    }) {
-        for field in message.fields() {
-            let type_name = match element_kind(&field) {
-                Kind::Message(m) if !is_plain(&m) => m.full_name().to_string(),
-                Kind::Enum(e) if is_foreign(e.package_name()) => e.full_name().to_string(),
-                _ => continue,
-            };
-            return Err(UseError::PythonTypeUnwritten {
-                message: message.full_name().to_string(),
-                field: field.name().to_string(),
-                type_name,
-            });
+    for unit in units {
+        for root in roots(unit).iter().filter(|root| !is_plain(root)) {
+            for message in naming(unit, root) {
+                refuse_unwritten(&message, &|m| is_plain(m))?;
+            }
         }
+        for message in reached(unit).0 {
+            refuse_unwritten(&message, &|m| is_plain(m) || is_time(m))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the first field of `message` whose type has no form in Python: a message that
+/// is not `written`, or a foreign enum.
+fn refuse_unwritten(
+    message: &MessageDescriptor,
+    written: &dyn Fn(&MessageDescriptor) -> bool,
+) -> Result<(), UseError> {
+    for field in message.fields() {
+        let type_name = match element_kind(&field) {
+            Kind::Message(m) if !written(&m) => m.full_name().to_string(),
+            Kind::Enum(e) if is_foreign(e.package_name()) => e.full_name().to_string(),
+            _ => continue,
+        };
+        return Err(UseError::PythonTypeUnwritten {
+            message: message.full_name().to_string(),
+            field: field.name().to_string(),
+            type_name,
+        });
     }
     Ok(())
 }
@@ -373,7 +394,12 @@ impl<'a> Project<'a> {
             file(format!("{src}/__init__.py"), String::new(), Owner::User),
             file(
                 format!("{src}/__main__.py"),
-                dunder_main(app, served, units),
+                started(app, served, units, Start::Child),
+                Owner::User,
+            ),
+            file(
+                format!("{src}/pod.py"),
+                started(app, served, units, Start::Pod),
                 Owner::User,
             ),
             file(
@@ -479,9 +505,9 @@ impl<'a> Project<'a> {
 }
 
 /// `component` with what its kind needs beside it, from the descriptor set's
-/// `pool`: what a policy sends, exactly its `sends` (decision 14.126), and,
+/// `pool`: what a policy or a reactor sends, exactly its `sends` (decision 14.126), and,
 /// when a command it sends can refuse, its refusal path; a projector's sources.
-/// Refused: a policy that sends what the client has no output for.
+/// Refused: one that sends what the client has no output for.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
     let delete = component.deletes().then_some(model::DELETE_STREAM);
     let unaddressed = component.shared.iter().map(MessageDescriptor::full_name);
@@ -492,50 +518,40 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
         }
         .into());
     }
-    let first_target = match component.kind {
-        ComponentKind::Policy => (sent(&component, pool).next())
-            .map_or(String::new(), |(target, _)| target.aggregate.clone()),
-        _ => String::new(),
-    };
-    let (answers_with, refusal) = match component.kind {
-        ComponentKind::Policy => (
-            (sent(&component, pool))
-                .map(|(_, i)| i.message.clone())
-                .collect(),
-            RefusalPath::of(returnable(&component, pool)),
-        ),
-        _ => (Vec::new(), None),
-    };
-    let mut commands: Vec<MessageDescriptor> = Vec::new();
-    let mut sent_facts: Vec<MessageDescriptor> = Vec::new();
-    for message in &answers_with {
-        let arm = (aggregate_inputs(pool))
-            .find(|i| i.message == *message)
-            .map(Arm::of);
-        let into = if arm == Some(Arm::Fact) {
-            &mut sent_facts
-        } else {
-            &mut commands
-        };
-        if !into.contains(message) {
-            into.push(message.clone());
+    let answers_with: Vec<MessageDescriptor> = sent(&component, pool)
+        .filter(|(_, input)| !component.sets_alarm(input))
+        .map(|(_, input)| input.message.clone())
+        .collect();
+    let of_arm = |arm: Arm| {
+        let mut of_arm: Vec<MessageDescriptor> = Vec::new();
+        for message in &answers_with {
+            if arm_of(message, pool) == arm && !of_arm.contains(message) {
+                of_arm.push(message.clone());
+            }
         }
-    }
-    let sources = if component.kind == ComponentKind::Projector {
-        component.sources.clone()
-    } else {
-        Vec::new()
+        of_arm
+    };
+    let sources = match component.kind {
+        ComponentKind::Projector => component.sources.clone(),
+        _ => Vec::new(),
     };
     Ok(Unit {
         name: component.component_name.clone(),
-        component,
+        compensations: compensations(&component, pool).cloned().collect(),
+        refusal: RefusalPath::of(returnable(&component, pool)),
+        commands: of_arm(Arm::Command),
+        sent_facts: of_arm(Arm::Fact),
         answers_with,
-        first_target,
-        commands,
-        sent_facts,
+        component,
         sources,
-        refusal,
     })
+}
+
+/// The arm that `message`, an input of an aggregate of `pool`, is sent in.
+fn arm_of(message: &MessageDescriptor, pool: &[Component]) -> Arm {
+    (aggregate_inputs(pool))
+        .find(|input| input.message == *message)
+        .map_or(Arm::Command, Arm::of)
 }
 
 /// Every input of the aggregates of `pool`: what an event handler may send.
@@ -552,9 +568,8 @@ fn served(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
         ComponentKind::Projector => format!("the {} projector", unit.name),
         ComponentKind::Policy => format!("the {} policy", unit.name),
-        ComponentKind::Reactor | ComponentKind::Ingester => {
-            unreachable!("no code is generated for a reactor or an ingester")
-        }
+        ComponentKind::Reactor => format!("the {} reactor", unit.name),
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
     }
 }
 
@@ -579,30 +594,19 @@ fn is_the_clients(message: &MessageDescriptor) -> bool {
     FRAMEWORK_PACKAGES.contains(&message.package_name())
 }
 
-/// The pb2 alias the dispatch imports a message's module as, and `_t` for the client's
-/// own types: its whole path, as two packages may each have a file of one name.
+/// The pb2 alias the dispatch imports a message's module as: `_t` for the client's
+/// own types, `_s` for the scheduler's, and for any other its whole path, as two packages may each have a file of one name.
 fn alias(message: &MessageDescriptor) -> String {
     if is_the_clients(message) {
-        return "_t".to_string();
+        let scheduler = message.package_name() == SCHEDULER;
+        return if scheduler { "_s" } else { "_t" }.to_string();
     }
     names::module_alias(&names::pb2_module(message))
 }
 
-/// The component's own message where its dispatch hands the client that one's class: a
-/// projector's, and an aggregate's that declares no state.
-fn own_class(component: &Component) -> Option<&MessageDescriptor> {
-    let used = match component.kind {
-        ComponentKind::Projector => true,
-        ComponentKind::Aggregate => component.state.is_none(),
-        _ => false,
-    };
-    used.then_some(&component.marker)
-}
-
 /// The messages the plain types start from: an aggregate's state, inputs,
-/// what they emit and refuse, and its events; a policy's events; an event
-/// handler's commands and facts it sends and the refusals its callback is
-/// handed; a projector's events.
+/// what they emit and refuse, and its events; the events a handler follows, the
+/// commands and facts it sends and the refusals its callback is handed.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
     let mut roots: Vec<MessageDescriptor> = component.state.iter().cloned().collect();
@@ -654,10 +658,17 @@ fn is_foreign(package: &str) -> bool {
     FRAMEWORK_PACKAGES.contains(&package) || package.starts_with("google.")
 }
 
-/// Whether `message` may be a plain type: any but a foreign one, and those of angzarr's
-/// that a field may hold ([`HELD`]).
+/// Whether `message` may be a plain type: any but a foreign one, the scheduler's, and
+/// those of angzarr's that a field may hold ([`HELD`]).
 fn is_plain(message: &MessageDescriptor) -> bool {
-    !is_foreign(message.package_name()) || HELD.contains(&message.full_name())
+    !is_foreign(message.package_name())
+        || message.package_name() == SCHEDULER
+        || HELD.contains(&message.full_name())
+}
+
+/// Whether `message` is a time or a span, which Python has types of its own for.
+fn is_time(message: &MessageDescriptor) -> bool {
+    [model::TIMESTAMP, model::DURATION].contains(&message.full_name())
 }
 
 /// Every message and enum of the unit's plain types, every one its
