@@ -75,7 +75,7 @@
 //! `ANGZARR_LISTEN=127.0.0.1:50051` for a client in another program, who sends commands,
 //! reads streams and follows them, and `ANGZARR_MANAGEMENT_LISTEN` for an operator's calls.
 //! They are those that a coordinator serves (angzarr-embedded-serve).
-//! **Warning:** nothing on them is encrypted, and nobody is asked who he is.
+//! **Warning:** nothing on them is encrypted, and nobody is asked who they are.
 //!
 //! It starts no runtime, and hears a signal only for a `main` that asks it to
 //! ([`App::terminated`]). At the start each

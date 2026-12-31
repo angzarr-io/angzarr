@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+// Fields named as Python's own words, one of each shape that a converter reads.
+package pywords.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Transfer {
+  option (io.angzarr.v1.component) = {
+    component_name: "transfer"
+    aggregate: {aggregate: "transfer"}
+  };
+  message Takes {
+    Move move = 1;
+  }
+  message Keeps {
+    Moves moves = 1;
+  }
+}
+
+message Moves {
+  repeated string in = 1;
+}
+
+message Move {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Moved moved = 1;
+  }
+
+  string from = 1;
+}
+
+message Moved {
+  string from = 1;
+  optional int64 class = 2;
+  repeated string in = 3;
+  Move with = 4;
+  map<string, string> is = 5;
+}

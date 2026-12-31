@@ -94,7 +94,7 @@ async fn an_operator_asks_on_a_port_of_its_own() {
     app.stop().await.expect("closed");
 }
 
-/// Why: nothing on the ports is encrypted and nobody is asked who he is, so whoever reads
+/// Why: nothing on the ports is encrypted and nobody is asked who they are, so whoever reads
 /// the log of an application that has one is told, and where it is open.
 #[tokio::test]
 async fn an_open_port_is_warned_of_in_the_log() {

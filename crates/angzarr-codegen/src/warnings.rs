@@ -34,6 +34,10 @@ pub enum Warning {
     /// layer, a reference to protos generated elsewhere (decision 14.50), and
     /// the build warns of it ([`skipped`]).
     PolicySkipped { policy: String, aggregate: String },
+    /// An aggregate of a Python project ([`crate::python_warnings`]) that records events
+    /// and declares no state: the generated Python keeps the state that the protos declare
+    /// and no other, so its commands are decided without one.
+    PythonStateless { component: String },
 }
 
 impl fmt::Display for Warning {
@@ -50,6 +54,7 @@ impl Diagnostic for Warning {
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
             Warning::PolicySkipped { .. } => code!("policy-skipped"),
+            Warning::PythonStateless { .. } => code!("python-stateless"),
         }
     }
 
@@ -57,7 +62,9 @@ impl Diagnostic for Warning {
         match self {
             Warning::EventElsewhere { handler, event } => texts![handler, event],
             Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
-            Warning::Idle { component } => texts![component],
+            Warning::Idle { component } | Warning::PythonStateless { component } => {
+                texts![component]
+            }
             Warning::NeverRefused { command } => texts![command],
             Warning::Cycle { cycle } => texts![cycle],
         }
@@ -275,6 +282,9 @@ pub(crate) fn samples() -> Vec<Warning> {
             event: text("event"),
         },
         Warning::Idle {
+            component: text("component"),
+        },
+        Warning::PythonStateless {
             component: text("component"),
         },
         Warning::NeverRefused {

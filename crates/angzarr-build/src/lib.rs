@@ -333,8 +333,9 @@ fn lines_lacked(fresh: &str, mine: &str) -> Vec<String> {
 }
 
 /// Whether the package at `root`, which need not be there yet, is in a Cargo workspace:
-/// that of the first folder above it whose manifest has one.
-fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
+/// that of the first folder above it whose manifest has one. There
+/// [`app_scaffold_into`] gives its manifest no profiles.
+pub fn in_workspace(fs: &dyn Fs, root: &Path) -> bool {
     let there = root.ancestors().find_map(|dir| {
         let named = match dir.as_os_str().is_empty() {
             true => Path::new("."),
@@ -498,6 +499,18 @@ pub fn scaffold_python_into(
     let files =
         angzarr_codegen::scaffold_python(&bytes, protos, app).map_err(BuildError::Codegen)?;
     write_scaffold(fs, root, files, existing)
+}
+
+/// What the author is told of the project that [`scaffold_python_into`] writes (see
+/// `angzarr_codegen::python_warnings`).
+pub fn python_warnings(
+    fs: &dyn Fs,
+    protos: &[&str],
+    protoc: &Protoc<'_>,
+    app: &PythonApp,
+) -> Result<Vec<Warning>, BuildError> {
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
+    angzarr_codegen::python_warnings(&bytes, protos, app).map_err(BuildError::Codegen)
 }
 
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto

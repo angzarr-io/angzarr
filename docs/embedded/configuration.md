@@ -95,7 +95,7 @@ ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 cargo r
 - `management_listen` is where an operator asks whether the application is ready, reads its
   dead letters and puts them back, and ends or deletes a stream.
 
-**Warning:** nothing on either port is encrypted, and nobody is asked who he is. Whoever
+**Warning:** nothing on either port is encrypted, and nobody is asked who they are. Whoever
 reaches `listen` acts as anybody, on every aggregate that is exposed. He sends facts too,
 which nothing can refuse: that a policy said something, or that an alarm went off which is
 not due yet. Whoever reaches `management_listen` does all that an operator can. `127.0.0.1`
