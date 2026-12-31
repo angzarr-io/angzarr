@@ -49,6 +49,14 @@ jobs:
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
+      # .cargo/config.toml links with mold, which the runner has not. The checksum is
+      # that of the version in .devcontainer/Containerfile, and moves with it.
+      - name: The linker (mold)
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/mold.tar.gz" "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-x86_64-linux.tar.gz"
+          echo "6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855  $RUNNER_TEMP/mold.tar.gz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/mold.tar.gz" --strip-components=2 -C /usr/local/bin --wildcards '*/bin/mold' '*/bin/ld.mold'
+          ld.mold --version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: just test-postgres
       # One that fails hides none of the others.
