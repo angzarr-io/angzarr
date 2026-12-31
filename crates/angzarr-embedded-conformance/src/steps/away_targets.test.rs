@@ -13,7 +13,7 @@ use std::sync::Arc;
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_embedded::v1::{Sequence, Uuid};
 use angzarr_embedded::{Backoff, SignedDuration};
-use angzarr_proto_status::call::{unavailable, Whose, TRANSPORT};
+use angzarr_proto_status::call::{unavailable, Logic, TRANSPORT};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -102,7 +102,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     w,
                     "inventory",
                     STOCK,
-                    unavailable(Whose::Aggregate("inventory"), TRANSPORT),
+                    unavailable(Logic::Aggregate("inventory"), TRANSPORT),
                 ),
                 "cannot reach its business logic" => answers(w, "inventory", STOCK, away()),
                 _ => turns_away(w, "inventory", STOCK, AngzarrReason::ComponentBusy),

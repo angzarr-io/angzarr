@@ -1914,7 +1914,7 @@ pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostErro
         };
     }
     let call = angzarr_proto_status::call::Call {
-        of: angzarr_proto_status::call::Whose::Component(component),
+        of: angzarr_proto_status::call::Logic::Component(component),
         path: component_service_calls::DESCRIBE,
     };
     let coded = angzarr_proto_status::call::failed(call, status);

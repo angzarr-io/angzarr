@@ -75,7 +75,7 @@ use tonic::metadata::AsciiMetadataValue;
 use tonic::{ConnectError, Request, Response, Status, Streaming};
 
 pub use angzarr_ports::Time;
-pub use angzarr_proto::unreachable::Whose;
+pub use angzarr_proto::unreachable::Logic;
 
 use crate::{details_of, from_status, to_status, unreached};
 
@@ -117,7 +117,7 @@ const CLOSES_WITHIN: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug)]
 pub struct Call<'a> {
     /// Whose logic it is: what an error that it cannot be reached names.
-    pub of: Whose<'a>,
+    pub of: Logic<'a>,
     /// The call's gRPC path (`package.Service/Method`).
     pub path: &'a str,
 }
@@ -784,7 +784,7 @@ fn said(call: Call<'_>, status: &Status) -> CodedError {
 }
 
 /// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the logic of `of`, for `cause`.
-pub fn unavailable(of: Whose<'_>, cause: &str) -> CodedError {
+pub fn unavailable(of: Logic<'_>, cause: &str) -> CodedError {
     let args = [of.arg(), (reason_args::CAUSE, cause)];
     let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
     CodedError::spec(AngzarrReason::HandlerUnavailable, args)

@@ -79,20 +79,69 @@ const EACH: [(&str, &str); 2] = [
     ("io.angzarr.component.v1.ProjectorService", "Project"),
 ];
 
-/// The services that are asked of an aggregate, by the name of its streams; every other
-/// one is asked of a component, by its own name.
-const AGGREGATES: [&str; 4] = [
-    "io.angzarr.component.v1.CommandHandlerService",
-    "io.angzarr.transport.distributed.v1.CommandHandlerCoordinatorService",
-    "io.angzarr.transport.distributed.v1.EventQueryService",
-    "io.angzarr.transport.distributed.v1.StreamAdminService",
+/// Whose logic each service is asked of: an aggregate's, by the name of its streams, or
+/// a component's, by its own name.
+const ASKED_OF: [(&str, Asked); 14] = [
+    (
+        "io.angzarr.component.v1.CommandHandlerService",
+        Asked::Aggregate,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.CommandHandlerCoordinatorService",
+        Asked::Aggregate,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.EventQueryService",
+        Asked::Aggregate,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.StreamAdminService",
+        Asked::Aggregate,
+    ),
+    ("io.angzarr.component.v1.ComponentService", Asked::Component),
+    ("io.angzarr.component.v1.PolicyService", Asked::Component),
+    ("io.angzarr.component.v1.ProjectorService", Asked::Component),
+    ("io.angzarr.component.v1.ReactorService", Asked::Component),
+    ("io.angzarr.component.v1.UpcasterService", Asked::Component),
+    (
+        "io.angzarr.transport.distributed.v1.AdminRegistryService",
+        Asked::Component,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.DeadLetterQueueService",
+        Asked::Component,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.IngestService",
+        Asked::Component,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.ReadinessAdminService",
+        Asked::Component,
+    ),
+    (
+        "io.angzarr.transport.distributed.v1.SuspensionAdminService",
+        Asked::Component,
+    ),
 ];
 
-/// Whom `service` is asked of: the variant of `Whose`, and in words.
-fn whose(service: &Service) -> (&'static str, &'static str) {
-    match AGGREGATES.contains(&full_name(service).as_str()) {
-        true => ("Aggregate", "an aggregate"),
-        false => ("Component", "a component"),
+/// Whose logic a service is asked of.
+#[derive(Clone, Copy)]
+enum Asked {
+    Aggregate,
+    Component,
+}
+
+/// Whose logic `service` is asked of: the variant of `Logic`, and in words. A service
+/// that [`ASKED_OF`] does not list fails the build, for its client would name the wrong
+/// thing in every error.
+fn logic(service: &Service) -> (&'static str, &'static str) {
+    let full = full_name(service);
+    let listed = ASKED_OF.iter().find(|(name, _)| *name == full);
+    match listed {
+        Some((_, Asked::Aggregate)) => ("Aggregate", "an aggregate"),
+        Some((_, Asked::Component)) => ("Component", "a component"),
+        None => panic!("{full} is not in ASKED_OF (build_services.rs): say whose logic it asks"),
     }
 }
 
@@ -378,7 +427,7 @@ fn grpc_of(service: &Service) -> String {
         module(service, "server"),
     );
     let full = full_name(service);
-    let (_, asked_of) = whose(service);
+    let (_, asked_of) = logic(service);
     let (mut asks, mut answers) = (String::new(), String::new());
     for method in &service.methods {
         let (input, output) = (
@@ -455,7 +504,7 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
         from_inside(taken(service, method)),
         given(service, method, output),
     );
-    let (whose, _) = whose(service);
+    let (logic, _) = logic(service);
     let asked = match (method.client_streaming, gathered(service, method)) {
         _ if is_each(service, method) => format!(
             r#"let delivery = request.delivery.clone();
@@ -508,7 +557,7 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
             deadline: ::angzarr_proto::Deadline,
         ) -> ::angzarr_proto::BoxFuture<'a, Result<{gives}, ::angzarr_proto::CodedError>> {{
             let mut client = self.client.clone();
-            let to = call::Call {{ of: call::Whose::{whose}(&self.name), path: {path} }};
+            let to = call::Call {{ of: call::Logic::{logic}(&self.name), path: {path} }};
             {asked}
         }}
 "#

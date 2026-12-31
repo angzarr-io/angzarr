@@ -50,7 +50,7 @@ fn poll<T>(future: &mut BoxFuture<'_, T>) -> Poll<T> {
 
 /// The call every test asks.
 const REACT: Call<'static> = Call {
-    of: Whose::Component("player"),
+    of: Logic::Component("player"),
     path: "io.angzarr.component.v1.PolicyService/React",
 };
 

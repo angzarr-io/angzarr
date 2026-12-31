@@ -5,7 +5,7 @@ use std::sync::Arc;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
-use angzarr_proto_status::call::{self, Call, Time, Whose};
+use angzarr_proto_status::call::{self, Call, Logic, Time};
 use angzarr_proto_status::to_status;
 use angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
@@ -82,7 +82,7 @@ impl CommandSender {
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<Q::Answer, CodedError>> {
         let to = Call {
-            of: Whose::Aggregate(
+            of: Logic::Aggregate(
                 question
                     .cover()
                     .map_or("", |stream| stream.aggregate.as_str()),

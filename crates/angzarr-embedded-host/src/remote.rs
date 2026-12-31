@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use angzarr_embedded::Time;
 use angzarr_proto::v1 as pb;
-use angzarr_proto_status::call::{unavailable, Whose};
+use angzarr_proto_status::call::{unavailable, Logic};
 use angzarr_router::cpb::{
     self, CommandHandlerService, PolicyService, ProjectorService, ReactorService, UpcasterService,
 };
@@ -168,10 +168,10 @@ impl Remote {
     }
 
     /// Whose logic the child runs, as its descriptor says.
-    fn whose(&self) -> Whose<'_> {
+    fn logic(&self) -> Logic<'_> {
         match self.aggregate() {
-            Some(aggregate) => Whose::Aggregate(aggregate),
-            None => Whose::Component(&self.name),
+            Some(aggregate) => Logic::Aggregate(aggregate),
+            None => Logic::Component(&self.name),
         }
     }
 
@@ -196,19 +196,19 @@ impl Remote {
     where
         Fut: std::future::Future<Output = Result<T, CodedError>>,
     {
-        let whose = self.whose();
+        let logic = self.logic();
         let channel = self
             .link
             .channel
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let channel = channel.map_err(|cause| unavailable(whose, cause))?;
-        let asked = call(whose.name().to_string(), channel, Arc::clone(&self.time));
+        let channel = channel.map_err(|cause| unavailable(logic, cause))?;
+        let asked = call(logic.name().to_string(), channel, Arc::clone(&self.time));
         tokio::select! {
             biased;
             answer = asked => answer,
-            () = self.time.sleep(self.call_timeout) => Err(unavailable(whose, causes::TIMEOUT)),
+            () = self.time.sleep(self.call_timeout) => Err(unavailable(logic, causes::TIMEOUT)),
         }
     }
 }
@@ -481,10 +481,10 @@ impl RemoteUpcaster {
     fn naming_whom_it_serves(&self, mut error: CodedError) -> CodedError {
         if is_retryable(&error) {
             let served = match self.is_aggregates {
-                true => Whose::Aggregate(&self.upcasts),
-                false => Whose::Component(&self.upcasts),
+                true => Logic::Aggregate(&self.upcasts),
+                false => Logic::Component(&self.upcasts),
             };
-            let (own, _) = self.inner.whose().arg();
+            let (own, _) = self.inner.logic().arg();
             error.args.remove(own);
             let (arg, name) = served.arg();
             error.args.insert(arg.to_string(), name.to_string());

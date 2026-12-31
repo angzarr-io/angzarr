@@ -17,7 +17,7 @@ use crate::RemoteCoordinator;
 /// `status` as the generated client reads one from `component`'s child.
 fn answered(component: &str, status: &tonic::Status) -> CodedError {
     let path = "io.angzarr.component.v1.PolicyService/React";
-    let of = Whose::Component(component);
+    let of = Logic::Component(component);
     angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { of, path }, status)
 }
 
@@ -127,7 +127,7 @@ fn an_unavailable_status_is_retryable() {
 
 #[test]
 fn a_child_not_running_is_retryable() {
-    let coded = unavailable(Whose::Component("player"), causes::NOT_RUNNING);
+    let coded = unavailable(Logic::Component("player"), causes::NOT_RUNNING);
     assert_eq!(
         coded,
         CodedError {
@@ -209,11 +209,11 @@ async fn logic_that_gave_no_answer_is_named_as_an_aggregate_or_as_a_handler() {
 #[test]
 fn unavailability_is_the_specs_key() {
     assert_eq!(
-        unavailable(Whose::Component("player"), causes::TIMEOUT).key,
+        unavailable(Logic::Component("player"), causes::TIMEOUT).key,
         "ANGZARR_REASON_HANDLER_UNAVAILABLE"
     );
     assert_eq!(
-        unavailable(Whose::Component("player"), causes::TIMEOUT).code,
+        unavailable(Logic::Component("player"), causes::TIMEOUT).code,
         rpc::Code::Unavailable
     );
 }
@@ -635,7 +635,7 @@ async fn a_child_past_the_call_timeout_is_unavailable() {
         let error = (handler.react(&event_of("stalls"), deadline).await).expect_err("never");
         assert_eq!(
             error,
-            unavailable(Whose::Component("player"), causes::TIMEOUT)
+            unavailable(Logic::Component("player"), causes::TIMEOUT)
         );
     }
     let given = [Deadline::NONE, Deadline::within(LONG)];
@@ -661,7 +661,7 @@ async fn a_calls_timeout_passes_on_the_hosts_time() {
         .expect_err("never");
     assert_eq!(
         error,
-        unavailable(Whose::Component("player"), causes::TIMEOUT)
+        unavailable(Logic::Component("player"), causes::TIMEOUT)
     );
     passes.await.unwrap();
 }

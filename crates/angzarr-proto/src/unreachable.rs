@@ -6,7 +6,7 @@
 //! it, so it handled nothing. Under the others the call was sent, and nobody can
 //! say how far the logic came (handler-contract.md section 9).
 //!
-//! [`Whose`] names the logic in such an answer.
+//! [`Logic`] names the logic in such an answer.
 
 use crate::v1::reason_args;
 
@@ -26,7 +26,7 @@ pub const TIMEOUT: &str = "timeout";
 
 /// Whose business logic a call asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Whose<'a> {
+pub enum Logic<'a> {
     /// An aggregate's, by the name of its streams, as whoever sends to it knows it: its
     /// component's name may be another.
     Aggregate(&'a str),
@@ -34,11 +34,11 @@ pub enum Whose<'a> {
     Component(&'a str),
 }
 
-impl<'a> Whose<'a> {
+impl<'a> Logic<'a> {
     /// The name.
     pub fn name(self) -> &'a str {
         match self {
-            Whose::Aggregate(name) | Whose::Component(name) => name,
+            Logic::Aggregate(name) | Logic::Component(name) => name,
         }
     }
 
@@ -46,8 +46,8 @@ impl<'a> Whose<'a> {
     /// name: each kind has its own, so nobody takes the one for the other.
     pub fn arg(self) -> (&'static str, &'a str) {
         match self {
-            Whose::Aggregate(name) => (reason_args::AGGREGATE, name),
-            Whose::Component(name) => (reason_args::COMPONENT, name),
+            Logic::Aggregate(name) => (reason_args::AGGREGATE, name),
+            Logic::Component(name) => (reason_args::COMPONENT, name),
         }
     }
 }

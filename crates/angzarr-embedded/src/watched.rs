@@ -40,7 +40,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend, Spawn, Time};
-use angzarr_proto::unreachable::{Whose, BROKEN_OFF, NOT_RUNNING};
+use angzarr_proto::unreachable::{Logic, BROKEN_OFF, NOT_RUNNING};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use futures_channel::oneshot;
@@ -127,10 +127,10 @@ impl Kernel {
 
 impl Watch<'_> {
     /// Whose calls about `stream` it holds.
-    fn whose<'a>(&'a self, stream: &'a Cover) -> Whose<'a> {
+    fn logic<'a>(&'a self, stream: &'a Cover) -> Logic<'a> {
         match self.is_aggregates {
-            true => Whose::Aggregate(&stream.aggregate),
-            false => Whose::Component(self.component),
+            true => Logic::Aggregate(&stream.aggregate),
+            false => Logic::Component(self.component),
         }
     }
 
@@ -138,14 +138,14 @@ impl Watch<'_> {
     /// of it still runs.
     pub(crate) fn still_runs(&self, stream: &Cover) -> Option<CodedError> {
         let runs = self.memory.still_runs(self.component, stream);
-        runs.then(|| unanswered(self.whose(stream), stream, STILL_RUNNING))
+        runs.then(|| unanswered(self.logic(stream), stream, STILL_RUNNING))
     }
 
     /// As [`Watch::still_runs`], where that call left the event at `sequence` its
     /// dead letter: another try would say nothing new.
     pub(crate) fn has_letter(&self, stream: &Cover, sequence: u64) -> Option<CodedError> {
         let kept = (self.memory).has_letter(self.component, stream, sequence);
-        kept.then(|| unanswered(self.whose(stream), stream, STILL_RUNNING))
+        kept.then(|| unanswered(self.logic(stream), stream, STILL_RUNNING))
     }
 
     /// The dead letter of `stream`'s event at `sequence` was kept.
@@ -162,14 +162,14 @@ pub(crate) fn is_past_limit(cause: &str) -> bool {
 /// The event handler `component` had not answered about `stream` when whoever asked it
 /// stopped waiting.
 pub(crate) fn late(component: &str, stream: &Cover) -> CodedError {
-    unanswered(Whose::Component(component), stream, PAST_LIMIT)
+    unanswered(Logic::Component(component), stream, PAST_LIMIT)
 }
 
-fn unanswered(whose: Whose<'_>, stream: &Cover, cause: &str) -> CodedError {
-    let (whose, name) = whose.arg();
+fn unanswered(logic: Logic<'_>, stream: &Cover, cause: &str) -> CodedError {
+    let (arg, name) = logic.arg();
     let args = [
         (reason_args::STREAM, cover_text(stream)),
-        (whose, name.to_string()),
+        (arg, name.to_string()),
         (reason_args::CAUSE, cause.to_string()),
     ];
     let args = args.map(|(name, value)| (name.to_string(), value));
@@ -222,10 +222,10 @@ where
                 true => BROKEN_OFF,
                 false => NOT_RUNNING,
             };
-            Err(unanswered(watch.whose(stream), stream, cause))
+            Err(unanswered(watch.logic(stream), stream, cause))
         }
         None if crashed => Err(CodedError::panicked()),
-        None => Err(unanswered(watch.whose(stream), stream, PAST_LIMIT)),
+        None => Err(unanswered(watch.logic(stream), stream, PAST_LIMIT)),
     }
 }
 
@@ -242,7 +242,7 @@ pub(crate) async fn within<T>(
     let answered = first(call, limit).await;
     answered.unwrap_or_else(|| {
         Err(unanswered(
-            Whose::Aggregate(&stream.aggregate),
+            Logic::Aggregate(&stream.aggregate),
             stream,
             PAST_LIMIT,
         ))
