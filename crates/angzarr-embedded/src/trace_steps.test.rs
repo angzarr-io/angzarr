@@ -928,18 +928,8 @@ impl cpb::CommandHandlerService for Fails {
 // @spec MANAGE-MEASURE-006
 #[tokio::test(start_paused = true)]
 async fn each_failed_command_says_why() {
-    let toys = registry();
     let failing = failures().map(|(error, _)| error).into_iter();
-    let ledger = Fails {
-        failures: Mutex::new(failing.rev().collect()),
-        logic: Arc::clone(toys.handler("ledger").expect("registered")),
-    };
-    let mut registry = crate::Registry::new();
-    let descriptor = crate::toys::generated::<crate::toys::Ledger>();
-    registry
-        .command_handler("ledger", ledger, descriptor)
-        .unwrap();
-    let listened = Listened::to(registry, |set| set);
+    let listened = Listened::to(ledger_failing(failing), |set| set);
     let (kernel, store) = (&listened.world.kernel, &*listened.world.store);
     let too_much = |cents| {
         crate::pack(&crate::toys::ledger::Record {
@@ -955,18 +945,72 @@ async fn each_failed_command_says_why() {
             .handle_any(store, command.id(n as u128 + 1), at(1))
             .await;
     }
-    let ends: Vec<_> = (listened.measured.measures().into_iter())
-        .filter_map(|measure| match measure {
-            Measure::MessageTook { outcome, why, .. } => Some((outcome, why)),
-            _ => None,
-        })
-        .collect();
     let mut expected: Vec<_> = (failures().iter())
         .map(|(_, why)| ("failed".to_string(), Some((*why).to_string())))
         .collect();
     expected.push(("accepted".to_string(), None));
     expected.push(("refused".to_string(), None));
-    assert_eq!(ends, expected);
+    assert_eq!(ends_of_messages(&listened), expected);
+}
+
+/// The ledger, its logic failing as `failing` says, one call after the other.
+fn ledger_failing(failing: impl DoubleEndedIterator<Item = CodedError>) -> crate::Registry {
+    let ledger = Fails {
+        failures: Mutex::new(failing.rev().collect()),
+        logic: Arc::clone(registry().handler("ledger").expect("registered")),
+    };
+    let mut registry = crate::Registry::new();
+    let descriptor = crate::toys::generated::<crate::toys::Ledger>();
+    registry
+        .command_handler("ledger", ledger, descriptor)
+        .unwrap();
+    registry
+}
+
+/// How each command and fact ended, and why, as measured.
+fn ends_of_messages(listened: &Listened) -> Vec<(String, Option<String>)> {
+    let measures = listened.measured.measures().into_iter();
+    let ends = measures.filter_map(|measure| match measure {
+        Measure::MessageTook { outcome, why, .. } => Some((outcome, why)),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// Why (C-2608, ruling 889): a program that crashes on a command is not there for the tries
+/// that follow at once, and the last of them says only that. An operator would take the
+/// crash for a release. One that was away throughout has not crashed, and a command that
+/// a later try got through has not failed.
+// @spec MANAGE-ALERT-001
+#[tokio::test(start_paused = true)]
+async fn a_command_that_crashed_its_logic_says_so_though_later_tries_found_it_away() {
+    use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
+    const PANICKED: &str = "ANGZARR_REASON_HANDLER_PANICKED";
+    let away = || gave_no_answer(NOT_RUNNING);
+    let cases = [
+        (
+            vec![gave_no_answer(BROKEN_OFF), away(), away()],
+            Some(BROKEN_OFF),
+        ),
+        (vec![away(), CodedError::panicked(), away()], Some(PANICKED)),
+        (vec![away(), away(), away()], Some(NOT_RUNNING)),
+        (vec![gave_no_answer(BROKEN_OFF), away()], None),
+    ];
+    for (failing, why) in cases {
+        let retryable = crate::OnRetryable::default();
+        let registry = ledger_failing(failing.into_iter());
+        let listened = Listened::to(registry, |set| set.on_retryable(retryable));
+        let (kernel, store) = (&listened.world.kernel, &*listened.world.store);
+        let record = crate::pack(&crate::toys::ledger::Record {
+            source_sequence: 0,
+            cents: 1,
+        });
+        let command = crate::toys::command(cover("ledger", 1), record);
+        let _answered = kernel.handle_any(store, command.id(1), at(1)).await;
+        let outcome = if why.is_some() { "failed" } else { "accepted" };
+        let end = (outcome.to_string(), why.map(str::to_string));
+        assert_eq!(ends_of_messages(&listened), [end]);
+    }
 }
 
 /// The ledger's logic in a process that does not run, for so many calls; then it does.

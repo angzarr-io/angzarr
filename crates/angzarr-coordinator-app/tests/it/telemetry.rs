@@ -142,7 +142,12 @@ const OTHERS: [&str; 10] = [
 /// The shop with real servers around it.
 #[cfg(feature = "server")]
 mod shop {
+    use std::collections::BTreeMap;
+
+    use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
+
     use super::*;
+    use crate::hung::hangs;
     use crate::ports::free;
     use crate::program::health;
     use crate::receiver::{Collector, Does, Got, Step};
@@ -294,6 +299,56 @@ mod shop {
         assert_eq!(alerts(said), [""; 0]);
         let ready = health(world.management("order"), "angzarr-readiness").await;
         assert_eq!(ready, Some(true));
+    }
+
+    /// Why commands to an order failed, and how many for each, as measured so far.
+    fn whys(got: &[Got]) -> BTreeMap<String, u64> {
+        let points = got.iter().flat_map(Got::points);
+        let of_order = points.filter(|point| {
+            point.measure == "angzarr.message.duration" && point.attributes["aggregate"] == "order"
+        });
+        let whys = of_order.filter_map(|point| {
+            let why = point.attributes.get("error.type")?.clone();
+            Some((why, point.value))
+        });
+        whys.collect()
+    }
+
+    /// Why (C-2608, ruling 889): a program that crashes on a command calls somebody, and one
+    /// that is not there, as in every release, does not. In a pod only the coordinator is
+    /// left to tell the two apart: by a call that had begun, and one that could not.
+    // @spec MANAGE-ALERT-001
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_ends_under_a_command_is_measured_as_a_crash_and_one_that_is_away_not() {
+        let mut world = World::open("crashes", Broker::nats()).await;
+        world.callers.receives("lamp", 10).await;
+        let collector = Collector::grpc(|usual| usual).await;
+        ordered(&mut world, sent_to(&collector), 1).await;
+        // Held, so that it ends with the command in its hands.
+        hangs(world.process("order"), true);
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            world.process("order").signalled(libc::SIGKILL);
+        };
+        let (added, ()) = tokio::join!(world.callers.adds(1, "lamp", 100), ends);
+        added.expect_err("its program is gone");
+        world.loses("order");
+        let one_more = |count: u64| {
+            move |got: &[Got]| {
+                let whys = whys(got);
+                (whys.values().sum::<u64>() == count).then_some(whys)
+            }
+        };
+        let mut expected = BTreeMap::from([(BROKEN_OFF.to_string(), 1)]);
+        let whys = collector.sees("the crash", one_more(1)).await;
+        assert_eq!(whys, expected);
+
+        let refused = world.callers.adds(1, "lamp", 101).await;
+        refused.expect_err("its program is away");
+        let whys = collector.sees("the next command's end", one_more(2)).await;
+        expected.insert(NOT_RUNNING.to_string(), 1);
+        assert_eq!(whys, expected);
+        world.close().await;
     }
 
     /// `name`'s shop over `broker`, which goes away and comes back while nothing waits for

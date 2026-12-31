@@ -72,7 +72,9 @@ use super::catalog::Catalog;
 use super::check::{check, known_edition, Arm, Checked, Identified, Input};
 use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
-use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
+use super::error::{
+    crashed, fault_of_kernel, malformed_output, on_write, told_as, Failure, KernelError,
+};
 use super::failures::RuntimeMemory;
 use super::hearers::OutboxHearers;
 use super::log;
@@ -722,7 +724,15 @@ impl Kernel {
     ) {
         let origin = run.first(&mut self.port(store), identified).await;
         let before = |origin: &Origin| origin.taken().before && !run.unsure;
-        let became = log::became(identified.arm(), origin.as_ref(), before);
+        let (outcome, why) = log::became(identified.arm(), origin.as_ref(), before);
+        // A program that ended is not there for the tries that follow, which would hide why.
+        let why = match &origin {
+            Err(failure) if outcome == trace_steps::FAILED && as_crash(failure).is_none() => {
+                run.crash.take().or(why)
+            }
+            _ => why,
+        };
+        let became = (outcome, why);
         // The input's own failure is its caller's, who holds it: answered, and
         // nothing is kept of it.
         match &origin {
@@ -837,6 +847,8 @@ struct Run<'k> {
     untaken: Vec<(Input, AngzarrReason)>,
     /// A write of it failed, and may have landed.
     unsure: bool,
+    /// The crash of a try before the last, as it is told ([`told_as`]).
+    crash: Option<String>,
     /// The calls that wait for what the handler makes of the event in hand,
     /// until they are told.
     hearers: Option<Hearers>,
@@ -890,6 +902,14 @@ fn retried(failure: &Failure<Rejected>) -> bool {
     use angzarr_router::error::Code;
     matches!(failure, Failure::Kernel(error)
         if may_pass(error) && fault_of_kernel(error).status != Some(Code::Aborted))
+}
+
+/// How `failure` is told ([`told_as`]) if business code crashed.
+fn as_crash(failure: &Failure<Rejected>) -> Option<String> {
+    match failure {
+        Failure::Kernel(error) if crashed(error) => Some(told_as(error)),
+        _ => None,
+    }
 }
 
 /// The store's refusal, when `failure` is a write lost to another write to
@@ -1018,6 +1038,7 @@ impl<'k> Run<'k> {
             over: false,
             untaken: Vec::new(),
             unsure: false,
+            crash: None,
             hearers: None,
         }
     }
@@ -1143,6 +1164,9 @@ impl<'k> Run<'k> {
             || matches!(&failure, Failure::Kernel(error) if self.kernel.hangs(error));
         if command.is_reaction() || !retried(&failure) || spent {
             return Err(failure);
+        }
+        if let Some(crash) = as_crash(&failure) {
+            self.crash = Some(crash);
         }
         self.kernel
             .time()

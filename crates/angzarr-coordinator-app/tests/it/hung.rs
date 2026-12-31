@@ -102,6 +102,6 @@ async fn an_ingesters_program_that_hangs_is_told_of_too() {
 
 /// `program` held by the system where it stands, or, not `held`, going on: it answers
 /// nothing and its connections stay open, as those of a program that hangs.
-fn hangs(program: &Program, held: bool) {
+pub fn hangs(program: &Program, held: bool) {
     program.signalled(if held { libc::SIGSTOP } else { libc::SIGCONT });
 }
