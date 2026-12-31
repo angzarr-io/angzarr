@@ -95,10 +95,10 @@ fn a_call_has_its_answer_once_the_handlers_have_handled_it() {
     }
 }
 
-/// Why: a test counts attempts, so a stream stopped at an event has one in
-/// each call, and goes on when it is told of again.
+/// Why (BUS-STUCK-009): a test counts attempts, so a stream stopped at an event has one in
+/// the call, none when it is told of again, and goes on with its next event.
 #[test]
-fn a_stopped_stream_has_one_attempt_in_a_call_and_goes_on_when_told_again() {
+fn a_stopped_stream_has_one_attempt_and_goes_on_with_its_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
     view.0.lock().unwrap().away = true;
     let reports = Reports::new();
@@ -112,8 +112,12 @@ fn a_stopped_stream_has_one_attempt_in_a_call_and_goes_on_when_told_again() {
     view.0.lock().unwrap().away = false;
     let account = [cover("account", 1)];
     let told = kernel.told_of(&store, &account);
-    told.ready().expect("tried again");
-    assert_eq!(view.0.lock().unwrap().applied, [0]);
+    told.ready().expect("its head is read");
+    assert_eq!(view.0.lock().unwrap().attempts, 1);
+
+    let handled = kernel.handle::<Account, _>(&store, nth(2), at(2));
+    handled.ready().expect("the call's own answer");
+    assert_eq!(view.0.lock().unwrap().applied, [0, 1]);
 }
 
 /// A store's own failure, which no quick try follows.

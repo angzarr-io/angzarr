@@ -7,6 +7,7 @@
 //! meanwhile.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,7 +18,7 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::trace::{OpenTelemetry, TraceContext, OUTCOME};
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, StoreError};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, DeadLetterStore as _, StoreError};
 use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING, TIMEOUT};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
@@ -329,6 +330,19 @@ impl One {
         answers.contains(&(sequence, Answer::Done))
     }
 
+    /// An operator puts the dead letters back, and is told of the one at `sequence`.
+    fn puts_back(&self, sequence: u64) -> impl Future<Output = Turned> + Send + 'static {
+        let (hub, store) = (Arc::clone(&self.hub), Arc::clone(&self.store));
+        async move {
+            for letter in letters(store.inner()) {
+                let given = store.inner().give_again(letter.id, Timestamp::UNIX_EPOCH);
+                given.await.expect("written");
+            }
+            let told = hub.put_back(&key(), sequence).await;
+            told.expect("answered").turned
+        }
+    }
+
     /// The outcomes that its host was told of.
     fn told(&self) -> Vec<Outcome> {
         self.told
@@ -623,6 +637,7 @@ async fn a_copy_that_finds_another_at_work_leaves_the_stream_to_it() {
 
 /// Why (C-2422): an answer says that the effect is over, so nobody has to wait 70
 /// seconds for it: a carrier that is away for one copy's machine is there for another's.
+/// The event of a dead letter waits for the stream's next, and not for the 70 seconds.
 #[tokio::test(start_paused = true)]
 async fn after_an_answer_that_the_act_failed_another_copy_asks_at_once() {
     for (failure, kept) in [(away(), 0), (bug(), 1)] {
@@ -633,9 +648,13 @@ async fn after_an_answer_that_the_act_failed_another_copy_asks_at_once() {
         assert_eq!(world.outside.asked(), [1]);
         assert_eq!(letters(&world.store).len(), kept);
         one.dies();
-        two.brought(0).await;
-        assert_eq!(world.outside.asked(), [1, 2]);
-        assert_eq!(world.outside.bookings(), [(2, 0)]);
+        if kept == 1 {
+            world.commits(2).await;
+        }
+        two.brought(kept as u64).await;
+        assert_eq!(world.outside.asked()[..2], [1, 2]);
+        assert_eq!(world.outside.bookings()[0], (2, 0));
+        assert_eq!(world.position(), kept as u64 + 1);
         assert_eq!(
             letters(&world.store),
             [],
@@ -663,6 +682,7 @@ async fn a_message_that_waits_for_its_target_holds_no_start() {
     assert_eq!((world.position(), world.recorded()), (0, 0));
 
     // At once, and the first copy lives: it says itself that it is not at work.
+    two.puts_back(0).await;
     two.brought(0).await;
     assert_eq!((world.position(), world.recorded()), (1, 1));
     assert!(two.is_done(0));
@@ -808,7 +828,7 @@ async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
         let told = one.told();
         let latest = match put_back {
             true => {
-                let turned = one.hub.put_back(&key(), 0).await.expect("answered").turned;
+                let turned = one.puts_back(0).await;
                 assert_eq!(told_at_work(&turned), Some(()), "{turned:?}");
                 0
             }
@@ -1148,16 +1168,16 @@ async fn an_event_left_behind_is_acted_for_by_one_copy_at_a_time() {
     let (world, one, two) = with_one_left_behind().await;
     let (gate, waits) = gate(Act::Waits);
     world.outside.next_acts([waits]);
-    let asked = tokio::spawn(one.hub.put_back(&key(), 1));
+    let asked = tokio::spawn(one.puts_back(1));
     settled().await;
-    let turned = two.hub.put_back(&key(), 1).await.expect("answered").turned;
+    let turned = two.puts_back(1).await;
     assert_eq!(told_at_work(&turned), Some(()), "{turned:?}");
     gate.notify_one();
-    asked.await.unwrap().expect("answered");
+    asked.await.unwrap();
     assert_eq!(world.outside.bookings(), [(1, 1)]);
 
     // Its start is over with it, and the next hears what the carrier has.
-    two.hub.put_back(&key(), 1).await.expect("answered");
+    two.puts_back(1).await;
     assert_eq!(world.outside.asked(), [1, 2]);
     assert_eq!(world.outside.bookings(), [(1, 1)]);
 }
@@ -1172,7 +1192,7 @@ async fn an_event_left_behind_that_another_copy_has_handled_is_left_alone() {
         let taken = Box::pin(angzarr_ports::DeadLetterStore::discard(store, id, false));
         assert_eq!(futures_util::FutureExt::now_or_never(taken), Some(Ok(true)));
     });
-    two.hub.put_back(&key(), 1).await.expect("answered");
+    two.puts_back(1).await;
     assert!(two.store.ran(At::Start));
     assert_eq!(world.outside.asked(), [0; 0]);
 }

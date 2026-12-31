@@ -584,7 +584,7 @@ fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
-    (0..100).for_each(|_| world.ledger.next_on(1, Does::GivesUp("bad-event")));
+    (0..100).for_each(|_| world.ledger.next_on(1, Does::NeedAway("target-away")));
     let gate = world.ledger.waits_on(2);
     published(&world, &broker, 2, 1);
     world.run();
@@ -606,17 +606,19 @@ fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
 
     broker.bring_again(3);
     world.run();
-    world.pass(PAUSE / 4);
+    // The fifth pause is 16 seconds.
+    world.pass(15 * SECOND);
     broker.bring_again(4);
     world.run();
-    let left = TimeLimit::from(PAUSE * 3 / 4).into();
+    let left = SignedDuration::from_secs(1);
     assert_eq!(broker.answers().last(), Some(&(4, Answer::Again(left))));
 }
 
 /// Why (ruling 633): a stream that is held, here for an event that the store does not
 /// have, can have more events than a copy may hold messages. Kept for the whole hold,
 /// they would take every place, and no other stream would be brought its own. Each is
-/// given back as it comes, a new one too, to come once the hold is over.
+/// given back as it comes, to come once the hold is over; a new one as soon as it caused a
+/// try, and with the next pause.
 #[test]
 fn what_comes_for_a_held_stream_is_given_back_at_once() {
     let mut world = World::new();
@@ -631,11 +633,11 @@ fn what_comes_for_a_held_stream_is_given_back_at_once() {
     broker.bring_again(0);
     world.run();
     let after = |millis| Answer::Again(SignedDuration::from_millis(millis));
-    let given_back = [(0, after(1_000)), (1, after(750)), (0, after(750))];
+    let given_back = [(0, after(1_000)), (0, after(750)), (1, after(2_000))];
     assert_eq!(broker.answers(), given_back);
 
     world.disk.commit(1, 3);
-    world.pass(quarter * 3);
+    world.pass(2 * SECOND);
     assert_eq!(world.disk.position(1), 3, "with no message to say so");
     broker.bring_again(0);
     broker.bring_again(1);

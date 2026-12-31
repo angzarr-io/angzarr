@@ -14,8 +14,9 @@ use crate::tests::handler_failure::handed_to;
 use crate::tests::hold::Hold;
 use crate::tests::hosted::until;
 use crate::tests::on_tasks::{
-    clock_never_at_rest, crash, fails_with, follows, forgets, given_since, is_run, of_the_stream,
-    quiet, records, sequences_in, speaks_of, starts_again, starts_by_commits,
+    clock_never_at_rest, crash, fails_with, follows, forgets, given_since, goes_on, hangs, is_run,
+    of_the_stream, quiet, records, says, sequences_in, speaks_of, starts_again, starts_by_commits,
+    the_hold,
 };
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{internal, locked, Root};
@@ -98,6 +99,63 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 }
                 other => panic!("the dead letter: {other}"),
             }
+            done()
+        },
+    ),
+    // C-2637
+    given(
+        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", whose program has started, and has yet to look for what an earlier run left$"#,
+        |w, c| {
+            follows(w, c.text(0), c.text(1));
+            let order = w.business("order");
+            order.sent("RecordOrderPlaced");
+            order.declare_emits("RecordOrderPlaced", &["OrderPlaced", "OrderConfirmed"]);
+            w.apps.on_tasks.looked = Some(Arc::default());
+            starts_by_commits(w);
+            says(w, Duration::from_secs(1));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has recorded two events before the (?:projector|policy|reactor) "(\w+)" is handed the first, on which it fails for good, which leaves a dead letter$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(0));
+            speaks_of(w, &order);
+            fails_with(w, c.text(1), Some(internal(FAULT)));
+            let two = ["OrderPlaced", "OrderConfirmed"].map(String::from).to_vec();
+            (w.business("order")).every(|answer| answer.events = Some(two));
+            hangs(w);
+            records(w, &order, "OrderPlaced");
+            the_hold(w).blocks(1);
+            // Both are older than the dead letter by then.
+            says(w, Duration::from_secs(2));
+            goes_on(w);
+            until("its dead letter", || !w.letters().is_empty());
+            w.dlq.before = w.letters();
+            done()
+        },
+    ),
+    when(
+        r"^the program looks for what an earlier run left$",
+        |w, _| {
+            let looked = w.apps.on_tasks.looked.take().expect("it has yet to look");
+            looked.notify_one();
+            quiet(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the (?:projector|policy|reactor) "\w+" has been handed the first event once, and the second not at all$"#,
+        |w, _| {
+            assert_eq!(given_since(w), [0]);
+            done()
+        },
+    ),
+    then(
+        r"^the dead letter is as it was, and one alert has been raised$",
+        |w, _| {
+            assert_eq!(w.letters(), w.dlq.before);
+            assert_eq!(w.alerts().len(), 1);
             done()
         },
     ),

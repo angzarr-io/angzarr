@@ -568,7 +568,11 @@ async fn sent_again(w: &mut Coordinator, projector: String) {
         held.reached.notified().await;
         *locked(&down) = None;
         held.goes_on.notify_one();
+        std::future::pending::<()>().await;
     };
     let named = [projector];
-    tokio::join!(w.handle_sync(sent, &named), passes);
+    tokio::select! {
+        () = w.handle_sync(sent, &named) => {}
+        () = passes => {}
+    }
 }

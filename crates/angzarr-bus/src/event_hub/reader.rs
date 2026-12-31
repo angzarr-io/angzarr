@@ -387,6 +387,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             brokered,
             behind: false,
             waited: task.failures > 0,
+            caught_up: (task.asked.as_ref()).is_some_and(|asked| asked.only && !asked.goes_on),
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
@@ -561,12 +562,13 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             brokered,
             behind: true,
             waited: true,
+            caught_up: false,
         }))
     }
 
-    /// `stream`'s turn, begun: what ends it.
-    fn begin<'a>(&'a self, stream: &'a StreamKey) -> Turn<'a, H> {
-        locked(&self.mail).begin(stream);
+    /// The turn of `stream`, owed up to `head`, begun: what ends it.
+    fn begin<'a>(&'a self, stream: &'a StreamKey, head: u64) -> Turn<'a, H> {
+        locked(&self.mail).begin(stream, head);
         Turn {
             handler: &*self.handler,
             mail: &self.mail,
@@ -578,16 +580,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 
     /// [`begin`](Self::begin) for what `stream` is `behind`; none, where that is
-    /// another copy's by now, or waits for the stream's next try.
+    /// another copy's by now.
     fn begin_owed<'a>(&'a self, stream: &'a StreamKey, behind: &Behind) -> Option<Turn<'a, H>> {
-        let head = behind.head;
-        let turn = self.begin(stream);
+        let turn = self.begin(stream, behind.head);
         // Asked once it is begun: from then on it is not left.
-        let mut mail = locked(&self.mail);
-        let waits = mail.is_left(stream, head)
-            || (!behind.unknown && mail.is_early(stream, head, self.time.steady()));
-        drop(mail);
-        (!waits).then_some(turn)
+        let is_left = locked(&self.mail).is_left(stream, behind.head);
+        (!is_left).then_some(turn)
     }
 
     /// Turns of `stream` until what its `task` asks is handled, or one ends
@@ -631,11 +629,15 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
         }
     }
 
-    /// What another copy has, or the broker, is waited for no longer
-    /// ([`Hub::leave`](super::Hub::leave)).
+    /// An event that is new has the stream tried at once ([`Roots::wakes`]). What another
+    /// copy has, or the broker, is waited for no longer ([`Hub::leave`](super::Hub::leave)).
+    // @spec BUS-FEED-006
     fn ends_hold(&self, touched: &Touched) -> bool {
-        let stream = StreamKey::try_from(&touched.stream);
-        stream.is_ok_and(|stream| locked(&self.mail).has_left(&stream))
+        let Ok(stream) = StreamKey::try_from(&touched.stream) else {
+            return false;
+        };
+        let mail = locked(&self.mail);
+        mail.has_left(&stream) || mail.wakes(&stream, touched.head)
     }
 
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome> {
@@ -679,7 +681,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                     }
                 }
             };
-            let mut turn = self.begin(&stream);
+            let told = head.max(request.head);
+            let mut turn = self.begin(&stream, told);
             let held = hold.is_some();
             if request.only {
                 // An operator who leaves has the event in hand finished.
@@ -687,7 +690,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             }
             let task = Task {
                 asked: Some(request.clone()),
-                told: head.max(request.head),
+                told,
                 // How far the stream goes, only the store says.
                 look: look || request.goes_on,
                 failures: failures(hold),

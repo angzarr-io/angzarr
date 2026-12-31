@@ -480,7 +480,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let held = letter(w, c.arg(1));
                 let projector = inline_named(w, c.text(0)).expect("the projector");
                 projector.sticks_on(&held.stream, None);
-                w.hears_of(std::slice::from_ref(&held.stream)).await;
+                w.record(&held.stream, "OrderNoted", None).await;
                 assert!(w.letters().iter().all(|one| one.id != held.id));
                 forgets_what_was_handed(w);
             })

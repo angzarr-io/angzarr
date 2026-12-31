@@ -512,7 +512,7 @@ fn view_store_down() -> CodedError {
 /// of the projector why it has not heard; sending the command again waits for it
 /// again.
 #[test]
-fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_a_resend_waits_again() {
+fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_the_next_has_both_projected() {
     let view = View::named("balances");
     view.fail_with(Some(view_store_down()));
     let registry = Arc::new(with_views(&[&view]));
@@ -549,8 +549,8 @@ fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_a_resend_wa
         "the args by name"
     );
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
-    assert_eq!(crate::toys::one_letter(&store).handler, "balances");
-    assert_eq!(view.seen(), [] as [u64; 0]);
+    let rests = crate::toys::one_letter(&store);
+    assert_eq!((&rests.handler[..], view.seen()), ("balances", vec![]));
 
     view.fail_with(None);
     let again = kernel
@@ -560,9 +560,21 @@ fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_a_resend_wa
         .accepted()
         .expect("accepted");
     assert_eq!(again.handled.delivery(), DeliveryOutcome::Duplicate);
-    assert_eq!(again.results, [deposit_projection("balances")]);
-    assert_eq!(view.seen(), [2]);
-    assert_eq!(account_sequences(&store), [0, 1, 2]);
+    assert_eq!(again.results, answered.results, "it rests");
+    assert_eq!(
+        (view.seen(), account_sequences(&store)),
+        (vec![], vec![0, 1, 2])
+    );
+    assert_eq!(crate::toys::letters(&store), [rests]);
+
+    let next = kernel
+        .handle_sync(&store, deposit(4, 5), &names, at(32))
+        .ready()
+        .unwrap()
+        .accepted()
+        .expect("accepted");
+    assert_eq!(next.results, [deposit_projection("balances")]);
+    assert_eq!(view.seen(), [2, 3]);
     assert_eq!(crate::toys::letters(&store), [], "handled");
 }
 

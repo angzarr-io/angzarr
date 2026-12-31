@@ -18,7 +18,7 @@ use crate::angzarr_router::policy::{caused_by, command};
 use crate::angzarr_router::Deadline;
 use crate::by_hand::{now, Hold, Host};
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, ledger, ledger_root, registry, Account, AccountCmd, Named};
+use crate::toys::{cover, ledger, ledger_root, registry, Account, AccountCmd, Named};
 use crate::v1::{Cover, EventBook};
 use crate::{OnRetryable, Payload as _, Settings};
 
@@ -138,7 +138,7 @@ impl World {
                 0 => AccountCmd::Open,
                 _ => AccountCmd::Deposit(5),
             };
-            let when = at(n as i64);
+            let when = self.kernel.time().now();
             let book = crate::toys::command(stream.clone(), payload.into_any());
             let handled = self.kernel.handle::<Account, _>(&*self.store, book, when);
             crate::toys::accepted(handled.await.expect("handled"));

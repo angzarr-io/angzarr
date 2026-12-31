@@ -17,7 +17,6 @@ use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use super::reader::{locked, Mail, Reply, Through};
-use super::roots::Early;
 use super::{Called, Handler, Positions, StreamKey};
 use crate::component::Notices;
 use crate::{Fired, RetryPolicy, Stop};
@@ -284,16 +283,13 @@ impl<H: Handler> Taker<H> {
                 return;
             }
             match mail.pause(&stream, (head, redelivered), self.time.steady()) {
-                Some(Early { left, held }) => {
+                Some(left) => {
                     let left = TimeLimit::from(left).into();
                     // One that was given back before is still the one message.
                     mail.is_back(&stream, head);
                     mail.gives_back(&stream, head, self.until(left));
                     drop(mail);
                     due.give(Answer::Again(left));
-                    if !held {
-                        return;
-                    }
                 }
                 None => {
                     let one_too_many = mail.came(&stream, (head, redelivered), due);

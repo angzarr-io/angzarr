@@ -63,7 +63,7 @@
 //!
 //! - **What a handler needs is away** ([`Handled::Away`], [`Handled::NeedAway`], and
 //!   the hub's own reads): its stream is held, the others going on, and is tried again on
-//!   the host's curve with no further call. Nothing is written.
+//!   the host's curve with no further call, or at once for a new event. Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
 //!   event, the position at the event, and the stream's next event, or an
@@ -85,21 +85,21 @@
 //! stream its messages wait. A turn that ends with nothing handled asks for all of
 //! them again ([`Answer::Again`]): after the delay the stream is held for, where
 //! what the handler needs is away, and after the longest delay of the curve, where
-//! an event was given up or the handler is paused. When one comes again the
-//! event the handler stands at is tried first, whatever its dead letter says.
+//! an event was given up or the handler is paused.
 //!
-//! An event given up is tried once a delay, however many wait behind it: the hub
-//! remembers, in memory alone, when its stream's next try is due, and a message that
-//! comes sooner and is nothing new is asked for again for the time left, and no turn is
-//! made for it. An event that is new causes a try at once, and so do a backfill, a put
-//! back and a caller. New is one past all that the hub let go of, in a message that the
-//! broker brought to no copy before ([`Notice::redelivered`]). So one whose copy died before
-//! it looked at it waits with its stream, for that delay at most; for about two of them
-//! where the broker has the one delay for every message, as RabbitMQ has: given back
-//! shortly before the next try is due, it comes a whole delay later. While a stream is held because what the handler needs is away, every
-//! message of it is given back so, a new one too: the hub tries again by itself. So a
-//! message keeps a place in the [`Prefetch`] only for as long as its stream has a turn
-//! or is due for one, and a stream that waits takes none from another.
+//! A stream that is held is tried once a delay, however many of its messages come: the hub
+//! remembers, in memory alone, when the next try is due, and a message that comes sooner and
+//! is nothing new is asked for again for the time left, and no turn is made for it. An event
+//! that is new causes a try at once, unless another copy is at the stream
+//! ([`Handled::Elsewhere`]), and so do a backfill, a put back and a caller. New is one past
+//! all that was told of by the last try, in a message that the broker brought to no copy
+//! before ([`Notice::redelivered`]). So a message keeps a place in the [`Prefetch`] only for
+//! as long as its stream has a turn or is due for one, and a stream that waits takes none
+//! from another.
+//!
+//! Behind an event that was given up the hub remembers no try: each message has the handler
+//! asked, and that says whether the event is given again. It is told of what is brought again
+//! too, and leaves that alone.
 //!
 //! So a crash loses no event that somebody keeps for the handler: the store, which has it
 //! with what it saved, or a broker. One that nobody kept, saved before the handler was
@@ -127,10 +127,10 @@
 //! again. What is published for that aggregate meanwhile no copy is brought: each such
 //! event waits for its stream's next one, or for a backfill.
 //!
-//! Each copy remembers for itself when the next try of a stream that stopped is due, so an
-//! event that keeps failing is tried once a delay by each copy that is brought a message of
-//! its stream. What only another copy was brought causes none sooner: the broker says that it
-//! was brought before. A copy that knows of no stop yet tries once itself.
+//! Each copy remembers for itself when the next try of a stream that is held is due, so what
+//! keeps failing is tried once a delay by each copy that is brought a message of its stream.
+//! What only another copy was brought causes none sooner: the broker says that it was brought
+//! before. A copy that has yet to hold the stream tries once itself.
 //!
 //! What no broker brings, but a copy's own save told it, no other copy is told of. Where
 //! several use the store each looks for that every ten seconds
@@ -440,6 +440,8 @@ pub struct Book {
     step: Span,
     /// As of [`Book::has_waited`].
     waited: bool,
+    /// As of [`Book::is_caught_up`].
+    caught_up: bool,
 }
 
 impl Book {
@@ -501,6 +503,11 @@ impl Book {
     /// itself does so the first time only: each attempt keeps one of its places.
     pub fn has_waited(&self) -> bool {
         self.waited
+    }
+
+    /// Whether an operator who catches the handler up asked for it ([`Hub::backfill`]).
+    pub fn is_caught_up(&self) -> bool {
+        self.caught_up
     }
 
     /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does

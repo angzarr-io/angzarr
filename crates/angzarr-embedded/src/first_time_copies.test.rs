@@ -309,6 +309,10 @@ async fn a_compensation_that_lands_late_stands_beside_the_command() {
     let _bank = there.started().await;
     let live = here.started().await;
     there.records("bank", BANK, 10).await;
+    until("given up", async || !here.letters().is_empty()).await;
+    let which = crate::toys::Which::Handler(POLICY.to_string());
+    let back = here.kernel.put_back(&*here.store, Some(which)).await;
+    assert_eq!(back.expect("put back").put_back.len(), 1);
     let taken = async || recorded(&here.store, STOCK).await == 1;
     until("sent again, and taken", taken).await;
     assert!(door.reads() > 0, "it was looked for");

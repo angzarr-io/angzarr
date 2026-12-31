@@ -399,6 +399,8 @@ pub(crate) struct Yielding {
     /// How often it was asked what waits for each handler, and whether it answers.
     pub(crate) counted: Arc<AtomicUsize>,
     pub(crate) silent: Arc<AtomicBool>,
+    /// The first question which streams wait for a handler has no answer until this says.
+    pub(crate) looked: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Yielding {
@@ -442,6 +444,7 @@ impl Yielding {
             listed: Arc::default(),
             counted: Arc::default(),
             silent: Arc::default(),
+            looked: None,
         }
     }
 }
@@ -602,6 +605,10 @@ impl EventStore for Yielding {
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        if let Some(looked) = &self.looked {
+            looked.notified().await;
+            looked.notify_one();
+        }
         self.store.open_streams(hearer, after, limit).await
     }
 

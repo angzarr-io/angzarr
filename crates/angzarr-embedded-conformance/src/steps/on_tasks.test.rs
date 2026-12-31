@@ -49,6 +49,8 @@ pub(crate) struct OnTasks {
     pub(crate) start_time: Option<(String, Timestamp)>,
     /// The first event of it that the handler had not handled.
     from: u64,
+    /// Until this says, the App's look for what waits for its handlers finds nothing out.
+    pub(crate) looked: Option<Arc<tokio::sync::Notify>>,
 }
 
 struct Running {
@@ -520,7 +522,7 @@ fn the_stream(w: &Coordinator) -> Cover {
         .expect("the stream spoken of")
 }
 
-fn the_hold(w: &Coordinator) -> Arc<Hold> {
+pub(crate) fn the_hold(w: &Coordinator) -> Arc<Hold> {
     Arc::clone(w.apps.on_tasks.hold.as_ref().expect("a handler hangs"))
 }
 
@@ -621,7 +623,9 @@ pub(crate) fn clock_never_at_rest(w: &Coordinator) -> Arc<ManualClock> {
 
 fn starts_as_it_is(w: &mut Coordinator) {
     w.begin();
-    let store = Arc::new(Yielding::over(&w.store));
+    let mut store = Yielding::over(&w.store);
+    store.looked = w.apps.on_tasks.looked.clone();
+    let store = Arc::new(store);
     let runtime = runtime(4, Some(&w.listener()));
     // Its time stands, or a step moves it: no limit passes, and a try waits for
     // nothing but what its scenario says.
@@ -725,7 +729,7 @@ fn arrives(w: &mut Coordinator, sequence: u64) {
 }
 
 /// The handler hangs at every event, until it [`goes_on`].
-fn hangs(w: &mut Coordinator) {
+pub(crate) fn hangs(w: &mut Coordinator) {
     let hold = Arc::<Hold>::default();
     w.apps.on_tasks.hold = Some(Arc::clone(&hold));
     let name = &w.apps.on_tasks.name;
@@ -737,7 +741,7 @@ fn hangs(w: &mut Coordinator) {
     locked(&policy.expect("the handler").script).hangs = Some(hold);
 }
 
-fn goes_on(w: &Coordinator) {
+pub(crate) fn goes_on(w: &Coordinator) {
     the_hold(w).let_go();
 }
 

@@ -2,7 +2,6 @@
 //! with no store and no executor.
 
 use angzarr_proto::time::TimeLimit;
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +11,7 @@ use angzarr_proto::CodedError;
 
 use super::super::fixture::{event, key, ledger, trace};
 use super::super::reader::Ended;
-use super::{Early, Roots, KEPT};
+use super::{Roots, KEPT};
 
 /// When a turn ends, and how long a stream that stopped then waits.
 const NOW: Duration = Duration::from_secs(5);
@@ -54,9 +53,9 @@ fn a_position_answers_the_messages_it_passed() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     came(&mut roots, 3, 'b');
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a']);
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     assert_eq!(roots.end(&key(1), &at(3), NOW, LATER).answered, ['b']);
 }
 
@@ -68,7 +67,7 @@ fn a_turn_that_handled_nothing_keeps_no_message() {
     for ended in [stopped(), Ended::Paused { at: 0 }, away(Duration::ZERO)] {
         let mut roots = Roots::new();
         came(&mut roots, 9, 'a');
-        roots.begin(&key(1));
+        roots.begin(&key(1), 0);
         came(&mut roots, 11, 'b');
         assert_eq!(roots.end(&key(1), &ended, NOW, LATER).answered, ['a', 'b']);
         assert!(roots.roots.is_empty());
@@ -82,11 +81,11 @@ fn a_turn_that_handled_nothing_keeps_no_message() {
 fn a_position_answers_what_came_during_its_turn_too() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     came(&mut roots, 1, 'b');
     came(&mut roots, 2, 'c');
     assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a', 'b']);
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     assert_eq!(roots.end(&key(1), &at(2), NOW, LATER).answered, ['c']);
 }
 
@@ -97,7 +96,7 @@ fn a_position_answers_what_came_during_its_turn_too() {
 fn each_message_that_came_for_an_event_is_answered() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     came(&mut roots, 1, 'b');
     came(&mut roots, 1, 'c');
     let stopped = stopped();
@@ -115,16 +114,16 @@ fn each_message_that_came_for_an_event_is_answered() {
 fn a_turn_that_did_not_end_leaves_its_messages() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     came(&mut roots, 2, 'b');
     roots.dropped(&key(1));
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     let stopped = stopped();
     assert_eq!(
         roots.end(&key(1), &stopped, NOW, LATER).answered,
         ['a', 'b']
     );
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     roots.dropped(&key(1));
     assert!(roots.roots.is_empty(), "nothing is kept of it");
 }
@@ -176,7 +175,7 @@ fn events_wait_in_order_in_one_entry_and_leave_nothing() {
     assert_eq!(roots.waiting(&key(1), 8), Some(9), "8 is missing");
     assert_eq!(roots.waiting(&key(1), 10), None);
     assert_eq!(roots.kept, 0);
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     assert!(roots.end(&key(1), &at(10), NOW, LATER).answered.is_empty());
     assert!(roots.roots.is_empty());
 }
@@ -189,7 +188,7 @@ fn events_wait_in_order_in_one_entry_and_leave_nothing() {
 fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     let mut roots: Roots<char> = Roots::new();
     roots.told(&key(1), &wrote(1, 0..1));
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     let (known, writing, _) = roots.steps(&key(1));
     assert_eq!(known, 1);
     roots.told(&key(1), &wrote(1, 1..3));
@@ -202,7 +201,7 @@ fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     let causes = roots.causes(&key(1));
     let known = [0, 2, 3].map(|sequence| causes.end_of(sequence));
     assert_eq!(known, [Some(4); 3], "the trace of the next one alone");
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     roots.end(&key(1), &at(4), NOW, LATER);
     assert!(roots.roots.is_empty());
 }
@@ -215,7 +214,7 @@ fn a_stream_of_a_suspended_handler_leaves_nothing() {
     let mut touched = [Touched::at(ledger(1), 3)];
     Touched::within(&mut touched, Some(&Arc::new(trace("a commit's"))));
     roots.told(&key(1), &touched[0]);
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     roots.let_go(&key(1));
     roots.end(&key(1), &Ended::Paused { at: 0 }, NOW, LATER);
     assert!(roots.roots.is_empty());
@@ -270,11 +269,11 @@ fn events_past_the_byte_limit_are_not_kept() {
 fn a_stream_handled_to_its_end_leaves_nothing() {
     let mut roots: Roots<char> = Roots::new();
     roots.told(&key(1), &wrote(1, 0..3));
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     roots.waiting(&key(1), 0);
     roots.end(&key(1), &at(2), NOW, LATER);
     assert_eq!(run(&mut roots, 2), [2], "not handled yet");
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     roots.end(&key(1), &at(3), NOW, LATER);
     assert_eq!(roots.holds(), (0, 0));
 }
@@ -287,7 +286,7 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     let mut roots: Roots<char> = Roots::new();
     roots.told(&key(1), &wrote(1, 0..1));
     roots.told(&key(1), &wrote(1, 2..3));
-    roots.begin(&key(1));
+    roots.begin(&key(1), 0);
     let (_, writing, _) = roots.steps(&key(1));
     writing.close();
     let let_go = 0..roots.let_go(&key(1));
@@ -316,203 +315,99 @@ fn an_event_told_of_after_its_delete_is_not_kept() {
 /// A turn of the stream of `root` that ended so at `now`, a broker having told of it.
 fn ends(roots: &mut Roots<char>, root: u8, ended: &Ended, now: Duration) {
     roots.came(&key(root), (1, false), 'a');
-    roots.begin(&key(root));
+    roots.begin(&key(root), 0);
     roots.end(&key(root), ended, now, LATER);
 }
 
-/// As the first turn that stopped, but over `let_go`.
-fn stopped_over(let_go: Range<u64>) -> Ended {
-    let error = CodedError::panicked();
-    Ended::Stopped { let_go, error }
-}
-
-/// Why (ruling 634): what had come waits for the next try, and what is new does not. A
-/// clock that is set back must not make the wait longer than the delay.
+/// Why (ruling 634): what had come waits for the next try, and what is new does not, unless
+/// another copy was brought it before. A clock that is set back must not make the wait
+/// longer than the delay.
 #[test]
-fn a_stream_that_stopped_gives_back_what_had_come_until_its_next_try() {
-    let mut roots = Roots::new();
-    ends(&mut roots, 1, &stopped(), NOW);
-    let second = Duration::from_secs(1);
-    let left = |left| Some(Early { left, held: false });
-    assert_eq!(
-        roots.pause(&key(1), (1, false), NOW + second),
-        left(LATER - second)
-    );
-    assert_eq!(roots.pause(&key(1), (1, false), NOW - second), left(LATER));
-    assert_eq!(
-        roots.pause(&key(1), (2, false), NOW + second),
-        None,
-        "it is new"
-    );
-    assert_eq!(
-        roots.pause(&key(1), (1, false), NOW + LATER),
-        None,
-        "it is due"
-    );
-    assert_eq!(
-        roots.pause(&key(2), (1, false), NOW),
-        None,
-        "another stream's"
-    );
-}
-
-/// Why (ruling 634): the next try is caused by one message, often that of the event
-/// itself, and lets go no further than it. What waits behind it is not new for that.
-/// Nor is it once the handler is past the event and stops at a later one.
-#[test]
-fn what_was_let_go_once_is_never_new_again() {
-    let mut roots = Roots::new();
-    let left = |left| Some(Early { left, held: false });
-    ends(&mut roots, 1, &stopped_over(0..9), NOW);
-    ends(&mut roots, 1, &stopped_over(0..1), NOW + LATER);
-    assert_eq!(roots.pause(&key(1), (9, false), NOW + LATER), left(LATER));
-    ends(&mut roots, 1, &at(1), NOW + LATER);
-    assert_eq!(
-        roots.pause(&key(1), (9, false), NOW + LATER),
-        None,
-        "it goes on"
-    );
-    ends(&mut roots, 1, &stopped_over(1..2), NOW + LATER);
-    assert_eq!(roots.pause(&key(1), (9, false), NOW + LATER), left(LATER));
-    assert_eq!(
-        roots.pause(&key(1), (10, false), NOW + LATER),
-        None,
-        "it is new"
-    );
-}
-
-/// Why (ruling 634): a later event that only another copy was brought is past all that this
-/// one let go of. The broker says that it is nothing new; and a stream that this copy knows
-/// nothing of, or whose next try is due, is tried for it, or a copy that died with its message
-/// would have it wait for good.
-#[test]
-fn a_message_that_was_brought_before_waits_for_the_next_try_and_no_longer() {
+fn a_held_stream_gives_back_what_had_come_until_its_next_try() {
     let mut roots = Roots::new();
     assert_eq!(
-        roots.pause(&key(1), (9, true), NOW),
+        roots.pause(&key(1), (1, true), NOW),
         None,
         "no try is known"
     );
-    ends(&mut roots, 1, &stopped(), NOW);
-    let left = Some(Early {
-        left: LATER,
-        held: false,
-    });
-    assert_eq!(roots.pause(&key(1), (9, true), NOW), left);
-    assert_eq!(roots.pause(&key(1), (9, true), NOW + LATER), None);
+    ends(&mut roots, 1, &away(LATER), NOW);
+    let second = Duration::from_secs(1);
+    let left = |root, of, now| roots.pause(&key(root), of, now);
+    assert_eq!(left(1, (1, false), NOW + second), Some(LATER - second));
+    assert_eq!(left(1, (1, false), NOW - second), Some(LATER));
+    assert_eq!(left(1, (2, false), NOW), None, "it is new");
+    assert_eq!(left(1, (2, true), NOW), Some(LATER), "another copy had it");
+    assert_eq!(left(1, (2, true), NOW + LATER), None, "it is due");
+    assert_eq!(left(2, (1, false), NOW), None, "another stream's");
+    assert!(roots.wakes(&key(1), 2));
+    assert!(!roots.wakes(&key(1), 1) && !roots.wakes(&key(2), 1));
 }
 
-/// Why (ruling 634): a message can come at any point of a turn that gives its stream's event
-/// up. One that had waited before, or was here before the write of the dead letter began, is
-/// given back with it, and whoever tells of it late causes no turn. One that is new and
-/// came after that has not had its try.
+/// Why (ruling 634): the next try is caused by one message, often that of the event itself.
+/// What waits behind it is not new for that, however this copy was told of it: by a message
+/// that waits, was given back or was brought before, by a commit, or by whoever had the stream
+/// handed.
 #[test]
-fn only_what_was_new_after_the_write_began_has_the_stream_tried_again_at_once() {
-    for (writes, redelivered, is_early) in [
-        (false, false, true),
-        (false, true, true),
-        (true, true, true),
-        (true, false, false),
-    ] {
+fn what_was_told_of_by_a_try_is_never_new_again() {
+    for told in 0..5 {
         let mut roots = Roots::new();
-        roots.came(&key(1), (1, false), 'a');
-        roots.begin(&key(1));
-        let (_, writing, _) = roots.steps(&key(1));
-        if writes {
-            writing.close();
+        roots.begin(&key(1), if told == 0 { 9 } else { 1 });
+        match told {
+            1 => drop(roots.came(&key(1), (9, false), 'a')),
+            2 => roots.told(&key(1), &wrote(1, 0..9)),
+            _ => {}
         }
-        roots.came(&key(1), (2, redelivered), 'b');
-        let settled = roots.end(&key(1), &stopped_over(0..1), NOW, LATER);
-        assert_eq!(settled.answered, ['a', 'b']);
-        roots.told(&key(1), &wrote(1, 1..2));
-        let said = format!("writes: {writes}, redelivered: {redelivered}");
-        assert_eq!(roots.is_early(&key(1), 2, NOW), is_early, "{said}");
-        assert_eq!(roots.kept == 0, is_early, "{said}: what is let go");
-        assert!(!roots.is_early(&key(1), 2, NOW + LATER), "it is due");
+        roots.end(&key(1), &away(LATER), NOW, LATER);
+        match told {
+            3 => roots.gives_back(&key(1), 9, NOW + LATER),
+            4 => drop(roots.came(&key(1), (9, true), 'a')),
+            _ => {}
+        }
+        ends(&mut roots, 1, &away(LATER), NOW + LATER);
+        assert!(!roots.wakes(&key(1), 9), "case {told}");
+        assert!(roots.wakes(&key(1), 10), "case {told}");
     }
 }
 
-/// Why (ruling 634): an event comes as the one before it is being saved, and is still here as
-/// the stream's next turn gives the one after that up. It had waited by then, as if it had come
-/// between the two.
+/// Why (ruling 633, HANDLER-ACT-002): the act that another copy is at may be going on still,
+/// and an event that is new does not end it.
 #[test]
-fn what_came_in_an_earlier_turn_has_waited_in_the_next() {
+fn a_stream_that_another_copy_is_at_waits_whatever_is_new() {
     let mut roots = Roots::new();
-    roots.came(&key(1), (1, false), 'a');
-    roots.begin(&key(1));
-    let (_, writing, _) = roots.steps(&key(1));
-    writing.close();
-    roots.came(&key(1), (3, false), 'c');
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a']);
-    roots.begin(&key(1));
-    roots.steps(&key(1));
-    roots.end(&key(1), &stopped_over(1..2), NOW, LATER);
-    assert!(roots.is_early(&key(1), 3, NOW));
+    let Ended::Away {
+        at, after, error, ..
+    } = away(LATER)
+    else {
+        panic!("it is away");
+    };
+    let elsewhere = Ended::Away {
+        at,
+        after,
+        alone: true,
+        elsewhere: true,
+        error,
+    };
+    ends(&mut roots, 1, &elsewhere, NOW);
+    assert_eq!(roots.pause(&key(1), (99, false), NOW), Some(LATER));
+    assert!(!roots.wakes(&key(1), 99));
 }
 
-/// Why (ruling 634): a caller's one turn has several steps. An event comes as the first of
-/// them is being saved, and the next one gives the event before it up: it was here before that
-/// one's write, and whoever tells of it late causes no second try.
+/// Why: a turn that handled nothing, as of a caller whose event was handled before, leaves
+/// the stream held. Any other ends that, one that gave the event up among them, or there
+/// would be an entry for each stream that ever waited.
 #[test]
-fn what_came_in_an_earlier_step_has_waited_in_the_next_of_the_same_turn() {
-    let mut roots = Roots::new();
-    roots.is_a_brokers();
-    roots.begin(&key(1));
-    let (_, writing, _) = roots.steps(&key(1));
-    writing.close();
-    roots.came(&key(1), (3, false), 'c');
-    let (_, writing, _) = roots.steps(&key(1));
-    writing.close();
-    let settled = roots.end(&key(1), &stopped_over(1..2), NOW, LATER);
-    assert_eq!(settled.answered, ['c']);
-    assert!(roots.is_early(&key(1), 3, NOW));
-}
-
-/// Why: only a turn answers a message that waits. Were its stream's turn taken for one too
-/// many, the message would keep its place among those that a copy may hold for good.
-#[test]
-fn a_stream_with_a_message_that_waits_is_never_early() {
-    let mut roots = Roots::new();
-    ends(&mut roots, 1, &stopped(), NOW);
-    roots.came(&key(1), (1, false), 'b');
-    assert!(!roots.is_early(&key(1), 1, NOW));
-}
-
-/// Why (ruling 633): a held stream has its next try of its own, so an event that is new
-/// can cause none and would only take a place. A turn that handled nothing, as of a
-/// caller whose event was handled before, leaves the stream held.
-#[test]
-fn a_held_stream_gives_back_whatever_comes_until_its_next_try() {
-    let mut roots = Roots::new();
-    let held = Some(Early {
-        left: LATER,
-        held: true,
-    });
-    ends(&mut roots, 1, &away(LATER), NOW);
-    assert_eq!(roots.pause(&key(1), (99, false), NOW), held);
-    ends(&mut roots, 1, &at(0), NOW);
-    assert_eq!(roots.pause(&key(1), (99, false), NOW), held);
-    assert_eq!(
-        roots.pause(&key(1), (99, false), NOW + LATER),
-        None,
-        "it is due"
-    );
-    ends(&mut roots, 1, &at(1), NOW);
-    assert_eq!(roots.pause(&key(1), (99, false), NOW), None, "it goes on");
-}
-
-/// Why: another copy can go on with a stream that stopped here, and this one hears of it
-/// never again. There would be an entry for each stream that ever stopped.
-#[test]
-fn a_pause_that_nobody_asks_for_is_forgotten() {
-    let mut roots = Roots::new();
-    ends(&mut roots, 1, &stopped(), NOW);
-    ends(&mut roots, 2, &stopped(), NOW + LATER);
-    assert_eq!(roots.pauses.len(), 2, "its messages may be on their way");
-    ends(&mut roots, 2, &stopped(), NOW + 2 * LATER);
-    assert_eq!(roots.pauses.len(), 1);
-    ends(&mut roots, 2, &at(1), NOW + 2 * LATER);
-    assert!(roots.pauses.is_empty(), "the stream went on");
+fn a_turn_ends_the_hold_unless_it_did_nothing() {
+    for (ended, waits) in [
+        (at(0), true),
+        (at(1), false),
+        (stopped(), false),
+        (Ended::Paused { at: 0 }, false),
+    ] {
+        let mut roots = Roots::new();
+        ends(&mut roots, 1, &away(LATER), NOW);
+        ends(&mut roots, 1, &ended, NOW);
+        assert_eq!(roots.pauses.len(), usize::from(waits), "{ended:?}");
+    }
 }
 
 /// Why: another copy may handle an event that this one was handed, and this one hears

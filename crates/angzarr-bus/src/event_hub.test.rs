@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{StoreError, StreamRef};
+use angzarr_ports::{StoreError, StreamRef, Touched};
 use angzarr_proto::v1::Cover;
 
 use super::fixture::{append_to, event, key, ledger, now, tell, Does, World, UNREAD};
@@ -601,19 +601,20 @@ fn a_stream_whose_pause_cannot_be_read_is_not_handed() {
     assert_eq!(world.disk.position(1), 1);
 }
 
-/// Why: a held stream that is told of again keeps the delay it is held with:
-/// a busy stream must not send every event at a target that is away.
+/// Why (ruling 903): whoever records a new event waits for what it leads to, and no longer
+/// than he must. What tells of the stream once more is no new event.
 #[test]
-fn an_event_cuts_no_hold_short() {
+fn a_new_event_has_a_held_stream_tried_at_once() {
     let mut world = World::new();
     world.ledger.next_on(1, Does::Away("target-away"));
-    let _hub = world.start(1);
+    let hub = world.start(1);
     world.disk.commit(1, 1);
     world.run();
-    world.disk.commit(1, 1);
+    hub.told(Touched::wrote(ledger(1), &[event(0)]));
     world.run();
     assert_eq!(world.ledger.books_of(1).len(), 1);
-    world.pass(SECOND);
+    world.disk.commit(1, 1);
+    world.run();
     assert_eq!(world.disk.position(1), 2);
 }
 

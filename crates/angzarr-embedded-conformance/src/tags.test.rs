@@ -313,12 +313,6 @@ const UNBOUND_TRACE_PLATFORMS: Tag = Tag {
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
-/// What unit 3 of this branch builds.
-const PENDING_UNIT_3: Tag = Tag {
-    name: "pending_retry_unit_3",
-    why: "built in unit 3 of this branch",
-};
-
 /// What unit 4 of this branch builds.
 const PENDING_UNIT_4: Tag = Tag {
     name: "pending_retry_unit_4",
@@ -519,7 +513,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2610", PENDING_UNIT_4),
     ("C-2611#1", PENDING_UNIT_4),
     ("C-2611#2", PARKED),
-    ("C-2635", PENDING_UNIT_3),
+    ("C-2635", PENDING_UNIT_4),
     ("C-2612", PENDING_UNIT_4),
     ("C-2256", PENDING_UNIT_4),
     ("C-2616", PENDING_UNIT_4),
@@ -599,6 +593,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2519#1", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2519#2", UNBOUND_COORDINATOR_PROGRAM),
     // per_call_delivery.feature
+    ("C-0772#4", PENDING_UNIT_4),
     ("C-1466#3", PARKED),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND_ROOT_FIELD),
@@ -651,7 +646,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2563", UNBOUND_COORDINATOR_PROGRAM),
     ("C-1541#5", RUN_OVER_RABBITMQ),
     ("C-2469", PARKED),
-    ("C-2637", PENDING_UNIT_3),
     ("C-2636", UNBOUND_STANDING_COPY),
     // scheduler.feature
     ("C-2615", PENDING_UNIT_4),
@@ -681,6 +675,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1522#1", UNBOUND_ONE_STREAM),
     ("C-1522#2", PARKED),
     ("C-0677#1", PENDING_UNIT_4),
+    ("C-0811#1", PENDING_UNIT_4),
     ("C-1458#2", PARKED),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature

@@ -492,8 +492,9 @@ async fn a_compensation_is_looked_for_where_the_aggregate_is() {
         let here = here(&there, &broker, rule);
         here.desk.answers(&cover("stock", 7), [Does::Refuses]);
         let (banks, live) = (there.started().await, here.started().await);
-        // That it compensates is noted, and then nothing is written here: not the position.
-        let away = std::iter::repeat_n(Fault::Unavailable, 99);
+        // That it compensates is noted, and then nothing is written here: not the position,
+        // though each event of the stream has it tried.
+        let away = std::iter::repeat_n(Fault::Unavailable, 9_999);
         here.store.fail([Fault::Sound].into_iter().chain(away));
         there.records("bank", 3, 10).await;
         for value in 0..later {

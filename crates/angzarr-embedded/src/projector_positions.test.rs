@@ -788,26 +788,30 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
 }
 
-/// Why: a named projector's failure is told to the caller, and its event's letter is
-/// kept as any other's: its mark must not move past the events. The
-/// caller's resend (a DUPLICATE) hands them again and marks them; the
-/// stream's next commit then hands only its own.
+/// Why (BUS-STUCK-009): a named projector's failure is told to the caller, and its event's
+/// dead letter is kept as any other's: its mark must not move past the events. The
+/// caller's resend (a DUPLICATE) records nothing, so it is told of the same failure and has
+/// nothing handed again; the stream's next event does.
 #[test]
-fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
+fn a_named_projectors_failure_moves_no_mark_and_its_resend_tries_nothing() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).retryable().once();
     let ours = Arc::new(projecting(&seen));
     let answered = synced(&store, &ours, nth(1), 1).expect("accepted");
     crate::toys::why_failed(&answered.results[0]);
-    one_letter(store.memory());
+    let rests = one_letter(store.memory());
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 
-    synced(&store, &ours, nth(1), 2).expect("the resend");
-    assert_eq!(letters(store.memory()), []);
-    assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
+    let resent = synced(&store, &ours, nth(1), 2).expect("the resend");
+    assert_eq!(resent.results, answered.results);
+    assert_eq!(letters(store.memory()), [rests]);
+    assert_eq!(seen.books(), [[0]]);
+
     sound(&store, &ours, nth(2), 3);
-    assert_eq!(seen.books(), [vec![0], vec![0], vec![1]]);
+    assert_eq!(letters(store.memory()), []);
+    assert_eq!(position(store.memory(), SEEN, &stream), 2, "marked");
+    assert_eq!(seen.books(), [[0], [0], [1]]);
 }
 
 /// Why (C-1716, BUS-STUCK-006): the store counts and suspends in its own write,

@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use angzarr_ports::Touched;
+use angzarr_ports::{SignedDuration, Touched};
 
-use super::fixture::{event, key, ledger, Attached, Broker, Does, Ledger, World, LATER};
-use super::{Answer, Hub, Turned};
+use super::fixture::{event, failure, key, ledger, Attached, Broker, Does, Ledger, World, LATER};
+use super::{Answer, Handled, Hub, Turned};
 use crate::component::Deadline;
 
 /// Two copies, the handler of both at 5 on the ledger of root 1, which has the events
@@ -164,9 +164,10 @@ fn a_call_that_lost_its_event_to_another_copy_is_told_that_it_is_handled() {
 
 /// How long a stream that stopped waits for its next try.
 const PAUSE: Duration = Duration::from_secs(60);
+const SECOND: Duration = Duration::from_secs(1);
 
-/// One of two copies on one consumer, whose handler gives up the event 5 of root 1 as often
-/// as it is handed it, and only that one is there.
+/// One of two copies on one consumer, whose handler cannot handle the event 5 of root 1 for what
+/// that needs, as often as it is handed it, and only that one is there.
 struct Failing {
     world: World,
     hub: Hub<Ledger>,
@@ -175,7 +176,7 @@ struct Failing {
 
 impl Failing {
     fn of(world: World, broker: &std::sync::Arc<Broker>) -> Failing {
-        (0..100).for_each(|_| world.ledger.next_on(1, Does::GivesUp("bad-event")));
+        (0..100).for_each(|_| world.ledger.next_on(1, Does::NeedAway("target-away")));
         let hub = world.start_fed(1);
         let attached = world.attach(&hub, broker);
         Failing {
@@ -192,9 +193,9 @@ impl Failing {
     }
 }
 
-/// Two copies on one consumer, and the event 5 given up by the first and 6 brought to the
+/// Two copies on one consumer, and the event 5 tried by the first and 6 brought to the
 /// second, which has tried 5 itself. The messages carry their events if they are `whole`.
-fn both_stopped(whole: bool) -> ([Failing; 2], std::sync::Arc<Broker>) {
+fn both_wait(whole: bool) -> ([Failing; 2], std::sync::Arc<Broker>) {
     let (first, second) = two();
     let broker = Broker::new(&first.disk);
     let mut copies = [Failing::of(first, &broker), Failing::of(second, &broker)];
@@ -217,7 +218,7 @@ fn both_stopped(whole: bool) -> ([Failing; 2], std::sync::Arc<Broker>) {
 /// alert and the write of its dead letter. Each copy tries once in each pause, and no more.
 #[test]
 fn what_another_copy_gave_back_causes_no_try_before_the_pause_is_over() {
-    let (mut copies, broker) = both_stopped(true);
+    let (mut copies, broker) = both_wait(true);
     for tries in 1..=4 {
         for (copy, message) in [(0, 1), (1, 0), (0, 0), (1, 1), (0, 1), (1, 0)] {
             broker.bring_again(message);
@@ -228,23 +229,25 @@ fn what_another_copy_gave_back_causes_no_try_before_the_pause_is_over() {
 }
 
 /// Why (ruling 634): the messages of one stream were given back together, and are back
-/// together. One comes as the dead letter that the other caused is being written, too late to be
-/// let go with it. It had waited already, so it causes no second try right behind the first.
+/// together. One comes as the stream is being tried again, too late to have it wait. It is
+/// nothing new, though this copy has never heard of its event, and causes no second try right
+/// behind the first.
 #[test]
-fn of_two_that_come_back_together_the_later_causes_no_second_try() {
+fn what_comes_back_during_a_try_causes_no_second_one() {
     for whole in [true, false] {
-        let ([mut first, _second], broker) = both_stopped(whole);
-        first.world.time.pass(PAUSE);
+        let ([mut first, _second], broker) = both_wait(whole);
         let (fail, failing) = futures_channel::oneshot::channel();
-        let does = Does::GivesUpInTheWrite(failing, "bad-event");
+        let away = Handled::NeedAway(failure("target-away"), 1);
+        let does = Does::WaitsAndFinds(failing, away);
         first.world.ledger.first_on(1, does);
-        broker.bring_again(0);
+        first.world.time.pass(SECOND);
         assert_eq!(first.tries(), 2, "it is at it");
         broker.bring_again(1);
         first.world.run();
         fail.send(()).expect("it is at it");
         assert_eq!(first.tries(), 2, "whole: {whole}");
-        assert_eq!(broker.answers()[2..], [(0, LATER), (1, LATER)]);
+        let again = Answer::Again(SignedDuration::from_secs(2));
+        assert_eq!(broker.answers()[2..], [(1, again)]);
     }
 }
 
@@ -253,7 +256,7 @@ fn of_two_that_come_back_together_the_later_causes_no_second_try() {
 /// told of an event that was given back. That is a second try half a millisecond after the first.
 #[test]
 fn a_stream_told_of_late_for_a_message_that_was_given_back_is_not_tried_again() {
-    let ([mut first, _second], _broker) = both_stopped(true);
+    let ([mut first, _second], _broker) = both_wait(true);
     let late = Touched::wrote(ledger(1), &[event(5)]);
     first.hub.told(late.clone());
     assert_eq!(first.tries(), 1, "before the pause is over");
@@ -263,20 +266,11 @@ fn a_stream_told_of_late_for_a_message_that_was_given_back_is_not_tried_again() 
     assert_eq!(first.tries(), 2, "it is due");
 }
 
-/// Why: whoever cannot say whether a save landed has the stream looked at, and knows of no
-/// event there. If one was saved it is new, and new events do not wait for the next try.
-#[test]
-fn a_stream_that_waits_is_looked_at_for_whoever_knows_of_no_event() {
-    let ([mut first, _second], _broker) = both_stopped(true);
-    first.hub.told(Touched::at(ledger(1), 0));
-    assert_eq!(first.tries(), 2);
-}
-
 /// Why (ruling 634): an event that is recorded while its stream waits has it tried at once,
 /// whatever the messages that wait have caused.
 #[test]
 fn a_new_event_causes_a_try_in_the_copy_that_is_brought_it() {
-    let ([mut first, mut second], broker) = both_stopped(true);
+    let ([mut first, mut second], broker) = both_wait(true);
     first.world.disk.commit(1, 2);
     for (copy, sequence) in [(&mut second, 7), (&mut first, 8)] {
         broker.publish_whole(1, sequence);
@@ -290,7 +284,7 @@ fn a_new_event_causes_a_try_in_the_copy_that_is_brought_it() {
 /// own though no other message of the stream is left.
 #[test]
 fn what_a_copy_that_died_never_tried_waits_for_one_pause_at_most() {
-    let ([mut first, second], broker) = both_stopped(true);
+    let ([mut first, second], broker) = both_wait(true);
     first.world.disk.commit(1, 1);
     let untried = broker.publish_whole(1, 7);
     broker.is_sent(untried);
@@ -298,10 +292,8 @@ fn what_a_copy_that_died_never_tried_waits_for_one_pause_at_most() {
     assert_eq!(first.tries(), 1);
 
     broker.bring_again(untried);
-    first.world.time.pass(PAUSE / 4);
     assert_eq!(first.tries(), 1, "the stream waits");
-    first.world.time.pass(PAUSE);
-    broker.bring_again(untried);
+    first.world.time.pass(SECOND);
     assert_eq!(first.tries(), 2);
 }
 

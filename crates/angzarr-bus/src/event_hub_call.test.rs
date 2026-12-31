@@ -565,8 +565,7 @@ fn who_asks_for_an_event_after_the_failure_hears_of_that_event() {
 // ------------------------------------------------- a caller that leaves
 
 /// Why: a caller that leaves cuts its step short, and with it nothing else:
-/// nothing is written, a message that came meanwhile waits on, and the stream
-/// is tried again when its hold is over.
+/// nothing is written, and the stream is tried again when its hold is over.
 #[test]
 fn a_caller_that_leaves_before_the_write_leaves_the_stream_as_it_was() {
     let mut world = World::new();
@@ -582,18 +581,15 @@ fn a_caller_that_leaves_before_the_write_leaves_the_stream_as_it_was() {
     let late = hub.call(&key(1), 1, Deadline::within(Duration::from_millis(500)));
     let late = world.pool.spawn_watched(late);
     world.run();
-    world.disk.commit(1, 1);
-    broker.publish(1, 1);
-    world.run();
     world.pass(Duration::from_millis(500));
 
     let passed = late.take().expect("it is answered").expect_err("too late");
     assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
     assert_eq!(world.disk.faulty.attempts(), 0);
-    assert_eq!(broker.unanswered(), [0, 1], "nothing is saved");
+    assert_eq!(broker.unanswered(), [0], "nothing is saved");
     broker.send_again();
     world.pass(Duration::from_millis(500));
-    assert_eq!(world.disk.position(1), 2, "the hold was over");
+    assert_eq!(world.disk.position(1), 1, "the hold was over");
     assert_eq!(broker.unanswered(), []);
 }
 

@@ -349,9 +349,7 @@ fn a_stopped_chain_goes_on_under_a_higher_limit() {
     chain.stopped_at(3, "3");
 
     let raised = chain.kernel(Some(5));
-    let stopped = [deeper_ledger(3)];
-    let given_again = raised.told_of(&chain.store, &stopped);
-    given_again.ready().expect("the stream reads");
+    crate::toys::put_back(&raised, &chain.store, "deeper");
     assert_eq!(chain.depths(), [1, 2, 3, 4, 5]);
     assert_eq!(crate::toys::letters(&chain.store), []);
 }

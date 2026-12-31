@@ -53,8 +53,8 @@ use angzarr_ports::metrics::{DISCARDED, SKIPPED};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, Delete, FailedEvent, Letter, Mark, Pending,
-    SignedDuration, Time, Write,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, Delete, DynEventRead, EventRead, FailedEvent,
+    Letter, Mark, Pending, SignedDuration, StoredInstant as _, Time, Timestamp, Write,
 };
 use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
@@ -67,7 +67,7 @@ use futures_util::future::{select, Either};
 use tracing::Span;
 
 use super::attempts::{is_unmade, Attempts, Ended, Tried};
-use super::buffered::OfLines;
+use super::buffered::{Buffered, OfLines};
 use super::dead_letters;
 use super::deliveries::Deliveries;
 use super::disk_waits::{DiskWaits, Found};
@@ -115,7 +115,11 @@ pub struct EventHandler<S> {
     store: Arc<S>,
     receives: Receives,
     sources: Vec<String>,
+    /// Where its events are read, or its facts.
+    events: Arc<dyn DynEventRead>,
     positions: Arc<dyn Positions>,
+    /// When this copy of it was started.
+    began: Timestamp,
     /// Where it begins a stream that is new to it, if its host gave it a start time.
     start: Option<Arc<StartTime>>,
     conditions: Option<RuntimeConditions>,
@@ -167,6 +171,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 }) as Arc<dyn Positions>,
                 _ => positions_of(Arc::clone(store), receives.name()),
             };
+            let events: Arc<dyn DynEventRead> = match &receives {
+                Receives::Ingester(_) => Arc::new(Buffered(Arc::clone(store))),
+                _ => Arc::new(Sources::new(Arc::clone(store), kernel)),
+            };
             let from = match &receives {
                 Receives::Projector(_) | Receives::Ingester(_) => None,
                 Receives::Reacts(policy) => kernel.settings().start_time(policy.name()),
@@ -176,6 +184,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             EventHandler {
                 kernel: kernel.clone(),
                 store: Arc::clone(store),
+                events,
+                began: kernel.time().now(),
                 positions: match &start {
                     Some(start) => Arc::clone(start) as Arc<dyn Positions>,
                     None => kept,
@@ -620,33 +630,53 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         (self.start.as_ref()).map_or(mark.expected, |start| start.expected(mark))
     }
 
-    /// The step on `book`'s event as its calls know it, which reads why the event
-    /// has its dead letter, if it may have one.
-    async fn step(&self, book: &Book) -> Result<Step, StoreError> {
+    /// The step on `book`'s event as its calls know it. Its dead letter, if it has one, is
+    /// given again from now on; or it rests, and the step ends before it begins.
+    async fn step(&self, book: &Book) -> Result<Step, Box<Handled<Answered>>> {
+        let away = |error| Box::new(Handled::Away(self.coded(&error), 1));
         let letter = match book.may_be_again() {
-            true => self.letter_given_again(book).await?,
+            true => self.its_letter(book).await.map_err(away)?,
             false => None,
         };
+        if let Some(rests) = letter.as_ref().filter(|letter| letter.again.is_none()) {
+            if !self.is_given_again(book, rests).await.map_err(away)? {
+                return Err(Box::new(Handled::Stopped(why(rests))));
+            }
+            let now = self.kernel.time().now();
+            self.store.give_again(rests.id, now).await.map_err(away)?;
+        }
         let ended_it = letter.is_some_and(|letter| ended_at(&letter.failure));
         let calls = self.kernel.registry().catalog().open_calls();
         Ok(calls.step((self.name(), book.stream.cover()), ended_it))
     }
 
-    /// The dead letter that `book`'s event has, if it has one: its event is given again from
-    /// now on.
-    async fn letter_given_again(&self, book: &Book) -> Result<Option<Letter>, StoreError> {
-        let letter = match book.is_behind() {
-            true => self.letter_behind(&book.stream, sequence_of(book)).await?,
-            false => {
-                let on = (self.name(), book.stream.at());
-                dead_letters::on(&*self.store, on, |one| !one.behind).await?
-            }
-        };
-        if let Some(rests) = letter.as_ref().filter(|letter| letter.again.is_none()) {
-            let now = self.kernel.time().now();
-            self.store.give_again(rests.id, now).await?;
+    /// Whether the event of `book`, whose dead letter `rests`, is given again: an operator
+    /// catches the handler up, or a later event of the stream was recorded after the dead
+    /// letter was written, or waited then and this copy was started since. What is brought
+    /// again of itself changes nothing.
+    // @spec BUS-STUCK-009
+    async fn is_given_again(&self, book: &Book, rests: &Letter) -> Result<bool, StoreError> {
+        let last = book.end().saturating_sub(1);
+        if book.is_caught_up() || last < book.next() {
+            return Ok(book.is_caught_up());
         }
-        Ok(letter)
+        let written = rests.failure.at;
+        if written <= self.began {
+            return Ok(true);
+        }
+        let (at, to) = (book.stream.at(), Some(book.end()));
+        let last = EventRead::read(&*self.events, at, last, to).await?;
+        let mut recorded = (last.pages.iter())
+            .filter_map(|page| page.meta.as_ref()?.recorded_at.as_ref())
+            .map(|recorded| recorded.nearest());
+        Ok(recorded.any(|recorded| recorded >= written))
+    }
+
+    /// The dead letter that `book`'s event has, if it has one.
+    async fn its_letter(&self, book: &Book) -> Result<Option<Letter>, StoreError> {
+        let (sequence, behind) = (sequence_of(book), book.is_behind());
+        let is_its = |one: &Letter| one.behind == behind && one.event.plain_sequence() == sequence;
+        dead_letters::on(&*self.store, (self.name(), book.stream.at()), is_its).await
     }
 
     /// The step on `page`, once, and where it is a suspect ([`Step::is_suspect`]) or
@@ -1163,14 +1193,13 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
             if let Some(held) = self.held_by_a_call(&book, page) {
                 return held;
             }
-            let step = match self.step(&book).await {
-                Ok(step) => step,
-                Err(error) => return Handled::Away(self.coded(&error), 1),
+            let handled = match self.step(&book).await {
+                Ok(step) if step.calls().is_behind(&step) => {
+                    return self.after_the_suspects(&book, &step).await;
+                }
+                Ok(step) => on_heap(|| self.given_alone((&book, page), (&step, missed))).await,
+                Err(ended) => *ended,
             };
-            if step.calls().is_behind(&step) {
-                return self.after_the_suspects(&book, &step).await;
-            }
-            let handled = on_heap(|| self.given_alone((&book, page), (&step, missed))).await;
             match &handled {
                 _ if book.is_behind() => {}
                 Handled::To { next, .. } => self.deliveries.handled(book.stream.cover(), *next),
@@ -1272,6 +1301,15 @@ pub(crate) fn held(
 /// The cause that the hub gives a store that lost an event ([`Handler::coded`]).
 /// Every other damage is met by a call of the store's, which reports it.
 const LOST_EVENT: &str = "angzarr-bus-predecessor-missing";
+
+/// Why the event of `letter` failed, for whoever asked for what waits behind it.
+fn why(letter: &Letter) -> CodedError {
+    let reason = (letter.failure.reasons.items.first()).cloned();
+    let reason = reason.unwrap_or_default();
+    let key = AngzarrReason::from_str_name(&reason.code);
+    let code = key.and_then(|key| key.surface()?.status());
+    CodedError::from_diagnostic(code.unwrap_or(Code::Internal), &reason)
+}
 
 /// The sequence of `book`'s one event.
 fn sequence_of(book: &Book) -> u64 {

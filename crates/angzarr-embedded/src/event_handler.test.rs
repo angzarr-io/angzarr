@@ -293,6 +293,11 @@ impl World {
         name: &str,
         told: &Heard,
     ) -> Arc<Hub<EventHandler<MemoryStore>>> {
+        told_by(self.copy(name, told), self.store.follow())
+    }
+
+    /// The same, which hears of what a test tells it alone.
+    fn copy(&self, name: &str, told: &Heard) -> Hub<EventHandler<MemoryStore>> {
         let handlers = EventHandler::all(&self.kernel, &self.store);
         let mut handlers = handlers.into_iter();
         let handler = handlers.find(|one| one.name() == name).expect("registered");
@@ -312,10 +317,7 @@ impl World {
             instances: NonZeroUsize::MIN,
             retry: RETRY,
         };
-        told_by(
-            start(name, parts, &Tasks, Arc::new(Clock)),
-            self.store.follow(),
-        )
+        start(name, parts, &Tasks, Arc::new(Clock))
     }
 
     /// The account's `n`th command, accepted: its event `n - 1`.
@@ -456,6 +458,79 @@ fn observed(
     (store, told_by(hub, commits))
 }
 
+/// `hub` is brought the account's events up to `head`, and does what it will.
+async fn brought(hub: &Hub<EventHandler<MemoryStore>>, head: u64) {
+    for head in 1..=head {
+        hub.told(angzarr_ports::Touched::at(account(), head));
+        hub.quiet().await;
+    }
+}
+
+/// Why (BUS-STUCK-009, C-2631): a broker brings what is a dead letter, and what waits
+/// behind it, again and again for as long as it rests. Were that to try it, every copy would
+/// fail, and alert, for ever. An event of the stream that is new has it tried, whichever copy
+/// hears of it.
+#[tokio::test(start_paused = true)]
+async fn what_is_brought_again_leaves_a_dead_letter_alone_in_every_copy() {
+    let clock = Arc::new(crate::toys::Clock::at(10));
+    let view = Scripted::failing([bug()]);
+    let time = Arc::clone(&clock);
+    let world = World::projecting_so(&view, |settings| settings.time_with(time));
+    let told = Heard::default();
+    let copies = [world.copy(PROJECTOR, &told), world.copy(PROJECTOR, &told)];
+    clock.set(20);
+    world.commit(1).await;
+    world.commit(12).await;
+    brought(&copies[0], 1).await;
+    let rests = world.letters();
+    let heard = told.lock().unwrap().clone();
+    let kept = Outcome::DeadLettered { behind: false };
+    assert_eq!((rests.len(), heard.last()), (1, Some(&(account(), kept))));
+
+    for copy in copies.iter().cycle().take(6) {
+        brought(copy, 2).await;
+        let called = copy.call(&key(), 1, Deadline::NONE).await;
+        let turned = called.expect("by the handler").turned;
+        assert!(matches!(turned, Turned::Stopped(_)), "{turned:?}");
+    }
+    assert_eq!(view.handed(), [0]);
+    assert_eq!(world.letters(), rests, "as it was");
+    assert_eq!(*told.lock().unwrap(), heard, "nobody is told again");
+
+    world.commit(21).await;
+    brought(&copies[1], 3).await;
+    assert_eq!(view.handed(), [0, 0, 1, 2]);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-2468, C-2637): a copy that starts may be a corrected release, so it tries what
+/// failed before if an event waits behind that; the failed event alone tells of nothing new.
+/// What failed since its own start it has tried itself.
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_older_than_a_copys_start_is_tried_if_a_later_event_waits() {
+    let clock = Arc::new(crate::toys::Clock::at(10));
+    let view = Scripted::failing([bug()]);
+    let time = Arc::clone(&clock);
+    let world = World::projecting_so(&view, |settings| settings.time_with(time));
+    let told = Heard::default();
+    let old = world.copy(PROJECTOR, &told);
+    clock.set(20);
+    world.commit(1).await;
+    brought(&old, 1).await;
+    assert_eq!(world.letters().len(), 1);
+
+    clock.set(30);
+    let new = world.copy(PROJECTOR, &told);
+    brought(&new, 1).await;
+    assert_eq!(view.handed(), [0], "nothing waits behind it");
+    world.commit(12).await;
+    brought(&old, 2).await;
+    assert_eq!(view.handed(), [0], "older than what failed since its start");
+    brought(&new, 2).await;
+    assert_eq!(view.handed(), [0, 0, 1]);
+    assert_eq!(world.letters(), []);
+}
+
 /// Why (C-1192, STORE-FAIL-002): a store that has lost an event answers every read
 /// well, so nothing but the handler that needs the event finds the damage, and
 /// nobody would come to repair it. An operator is alerted once at each attempt, as
@@ -466,10 +541,11 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
     let view = Scripted::default();
     let world = World::projecting(&view);
-    // Before the hub is there to hear of it: only what is asked for is tried. The
-    // later event is there throughout, which shows that the first is lost.
+    // Only what is asked for is tried. The later event is there throughout, which shows
+    // that the first is lost.
     world.commit(1).await;
     world.commit(2).await;
+    world.was_without(PROJECTOR).await;
     let (store, hub) = observed(&world, Duration::from_secs(60), world.store.follow());
     let asked = async || {
         let called = hub.backfill(&key(), 0).await;

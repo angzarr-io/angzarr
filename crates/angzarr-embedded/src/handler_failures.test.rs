@@ -1159,7 +1159,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_fails_the_event() {
 
 /// A refusal fact its source fails on with a retryable bug is retried to
 /// the cap, then the event is dead-lettered for the source's failure as last
-/// answered; tried again and failed again, it is a new letter, and the only one (C-1158).
+/// answered; put back and failed again, it is a new dead letter, and the only one (C-1158).
 #[test]
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     let (registry, store) = refused_into(CodedError {
@@ -1189,9 +1189,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told());
-    let account = [cover("account", 1)];
-    let told = kernel.told_of(&store, &account);
-    told.ready().expect("tried again");
+    crate::toys::put_back(&kernel, &store, "account-ledger");
     assert_eq!(handled(), 0, "nor is it still");
     let again = crate::toys::one_letter(&store);
     assert_ne!(again.id, letter.id);

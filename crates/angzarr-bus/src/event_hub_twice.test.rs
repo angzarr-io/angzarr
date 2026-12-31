@@ -148,13 +148,14 @@ fn a_message_given_back_because_its_stream_waits_is_not_told_of_when_it_comes_ag
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
     world.disk.commit(1, 1);
-    world.ledger.next_on(1, Does::Away("away"));
+    // The new event has the stream tried at once.
+    (0..2).for_each(|_| world.ledger.next_on(1, Does::Away("away")));
     broker.publish_whole(1, 0);
     world.run();
     world.disk.commit(1, 1);
     let next = broker.publish_whole(1, 1);
     world.run();
-    world.pass(Duration::from_secs(1));
+    world.pass(Duration::from_secs(2));
     assert_eq!(world.disk.position(1), 2, "the hub's own try");
     for message in [0, next] {
         broker.bring_again(message);

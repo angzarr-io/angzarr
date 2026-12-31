@@ -2217,6 +2217,19 @@ pub fn one_failure(reports: &Reports, name: &str) -> angzarr_bus::Failed {
     failed.into_iter().next().unwrap()
 }
 
+/// An operator puts the dead letters of `handler` back, and `kernel`'s handlers do what
+/// that leads to.
+pub(crate) fn put_back(
+    kernel: &crate::testing::Attended,
+    store: &crate::testing::MemoryStore,
+    handler: &str,
+) {
+    let which = Which::Handler(handler.to_string());
+    let put_back = kernel.kernel().put_back(store, Some(which));
+    let answer = kernel.during(store, put_back).ready();
+    answer.expect("put back");
+}
+
 /// The one dead letter `store` keeps.
 #[track_caller]
 pub fn one_letter(store: &impl crate::DeadLetterStore) -> crate::Letter {
@@ -2269,6 +2282,7 @@ pub fn assert_letter(
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
 pub use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+pub use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
 pub mod prelude {

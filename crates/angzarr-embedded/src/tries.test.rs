@@ -597,9 +597,10 @@ async fn a_catch_up_goes_on_past_a_stream_whose_target_is_away() {
 }
 
 /// Why: a start, a hold and an operator's catch-up can meet on one stream. The pause is
-/// the hold's alone: were the start or the stream's next event to try beside it, a target
-/// that is down would be called more often the more happens. And the catch-up that finds
-/// the target back lets the stream go on at once, with what the start had brought.
+/// the hold's alone: were the start to try beside it, a target that is down would be called
+/// more often than it says. A new event has one try at once, for whoever waits for it. And
+/// the catch-up that finds the target back lets the stream go on at once, with what the
+/// start had brought.
 // @spec BUS-AWAY-001 BUS-RUN-005
 #[tokio::test(start_paused = true)]
 async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
@@ -621,7 +622,8 @@ async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
     assert_eq!(tried, before + 1, "once a round");
     world.records("order", 1, 12).await;
     tokio::time::sleep(MOMENT).await;
-    assert_eq!(world.desk.reached(&stock).len(), tried, "it is held");
+    let tried = tried + 1;
+    assert_eq!(world.desk.reached(&stock).len(), tried, "once for it");
 
     world.desk.answers(&stock, []);
     let scope = crate::toys::Scope::Stream(cover("order", 1));
