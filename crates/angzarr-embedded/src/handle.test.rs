@@ -3708,8 +3708,9 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .told(reports.told());
+    // One try in the call: the next one, whose letter's write lands, is not this test's.
+    let settings = Settings::new(registry.clone()).on_retryable(crate::toys::no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(settings)).told(reports.told());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);

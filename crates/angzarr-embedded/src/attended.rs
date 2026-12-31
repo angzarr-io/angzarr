@@ -1,6 +1,5 @@
 //! [`Attended`]: a kernel whose event handlers run in the caller's own task.
 
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -10,7 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{Positions, StreamKey};
-use angzarr_bus::{Outcome, Report};
+use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::buffer::Buffer;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, TraceContext};
@@ -23,7 +22,7 @@ use angzarr_proto_transport_distributed::v1::{DeleteStreamResponse, StreamCatchU
 
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
-use crate::event_handlers::Hears;
+use crate::event_handlers::{Hears, Runs};
 use crate::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
@@ -38,16 +37,28 @@ use crate::{
 /// handler since before a call it is handed by its stream's next event, and by a
 /// restart, [`Attended::started`].
 ///
-/// An event's own tries are waited out on the kernel's time. A stream whose
-/// event was given up, or that is held, has no other turn in the call: its next
-/// event, or [`Attended::told_of`], goes on with it. Every other method is the
-/// kernel's.
+/// An event's tries are waited out on the kernel's time, those too between which its
+/// stream is held: each pause passes, 1 s and then ever longer, until the host is told
+/// with an alert, after as many tries as the settings say
+/// ([`OnRetryable::max_retries`](crate::OnRetryable::max_retries)). So a call ends,
+/// however long the failure lasts. A stream held with an alert, or whose event was given
+/// up, has no other turn in the call: its next event, or [`Attended::told_of`], goes on
+/// with it. Every other method is the kernel's.
 pub struct Attended {
     kernel: Kernel,
     told: Telling,
 }
 
-/// The delay before the next attempt on a held stream, which never passes
+/// The pauses of a held stream that pass ([`Handlers::paused`]): the first of those that an
+/// application has unless its host says otherwise, without their random part.
+const PAUSES: Backoff = Backoff {
+    initial: SignedDuration::from_secs(1),
+    multiplier: 1.6,
+    max: SignedDuration::from_secs(120),
+    jitter: 0.0,
+};
+
+/// The delay before the hub's own next attempt on a held stream, which never passes
 /// ([`Held`]).
 const RETRY: Backoff = Backoff {
     initial: SignedDuration::from_secs(60),
@@ -57,8 +68,8 @@ const RETRY: Backoff = Backoff {
 };
 
 /// The time a held stream waits on: its clock and its draw are the kernel's,
-/// and no sleep of it ends, so that a call sees one attempt however fast the
-/// kernel's time passes.
+/// and no sleep of it ends, so that how many attempts a call sees does not hang on how fast
+/// the kernel's time passes: whoever waits for the handlers says when a pause is over.
 struct Held(Arc<dyn Time>);
 
 impl Time for Held {
@@ -187,7 +198,12 @@ impl Attended {
             };
             EventHandlers::told_by(&self.kernel, &store, (&on, time), &hears)
         };
-        let handlers = Handlers { running, holds };
+        let time = Arc::clone(self.kernel.settings().time());
+        let handlers = Handlers {
+            running,
+            holds,
+            time,
+        };
         let ran = tasks.beside(run(&handlers)).await;
         tasks
             .beside(handlers.running.shutdown(Duration::ZERO))
@@ -360,26 +376,48 @@ impl std::ops::Deref for Attended {
     }
 }
 
-/// The streams held in one run, or whose event was given up, by handler: none
-/// has another turn in it.
+/// The streams held in one run, or whose event was given up, by handler.
 #[derive(Default)]
 struct Holds(Mutex<Holding>);
 
 #[derive(Default)]
 struct Holding {
-    held: Vec<(String, Cover)>,
-    /// The handlers with a stream that is held, not given up: each owes it something
-    /// for as long as the run lasts.
-    owing: BTreeSet<String>,
+    held: Vec<Hold>,
     /// Who waits for the next.
     waiting: Option<Waker>,
 }
 
-/// Whether a handler stays at an event that it failed on so.
-fn stays(outcome: Outcome) -> bool {
+/// Where a handler stays at an event that it failed on.
+#[derive(Clone)]
+struct Hold {
+    handler: String,
+    stream: Cover,
+    /// Past the event.
+    head: u64,
+    how: Stays,
+    /// How many pauses of it have passed.
+    passed: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stays {
+    /// Its pause passes in this run.
+    Paused,
+    /// The host was told with an alert: the run ends before its pause does.
+    Alerted,
+    /// It left a dead letter.
+    GivenUp,
+    /// Its pause has passed, and it is given again.
+    Again,
+}
+
+/// Whether, and how, a handler stays at an event that it failed on so.
+fn stays(outcome: Outcome) -> Option<Stays> {
     match outcome {
-        Outcome::Held { .. } | Outcome::DeadLettered { behind: false } => true,
-        Outcome::Tried | Outcome::DeadLettered { behind: true } => false,
+        Outcome::Held { alert: false } => Some(Stays::Paused),
+        Outcome::Held { alert: true } => Some(Stays::Alerted),
+        Outcome::DeadLettered { behind: false } => Some(Stays::GivenUp),
+        Outcome::Tried | Outcome::DeadLettered { behind: true } => None,
     }
 }
 
@@ -389,12 +427,12 @@ impl Holds {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
             match report {
-                Report::Failed(failed) if stays(failed.outcome) => {
-                    let given_up = matches!(failed.outcome, Outcome::DeadLettered { .. });
-                    holds.add(&failed.subscription, &failed.stream, given_up);
+                Report::Failed(failed) => {
+                    if let Some(how) = stays(failed.outcome) {
+                        holds.add(failed, how);
+                    }
                 }
-                Report::Failed(_)
-                | Report::Suspended { .. }
+                Report::Suspended { .. }
                 | Report::Disconnected { .. }
                 | Report::Released { .. } => {}
             }
@@ -402,27 +440,57 @@ impl Holds {
         })
     }
 
-    fn add(&self, handler: &str, stream: &Cover, given_up: bool) {
+    /// `failed`'s handler stays at its event as `how` says, in place of any stay before.
+    fn add(&self, failed: &Failed, how: Stays) {
+        let (handler, stream) = (&failed.subscription, &failed.stream);
         let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !given_up {
-            holds.owing.insert(handler.to_string());
-        }
-        holds.held.push((handler.to_string(), stream.clone()));
+        let before = (holds.held.iter()).position(|hold| hold.is_of(handler, stream));
+        let before = before.map(|at| holds.held.remove(at));
+        // At another event it is another failure, whose pauses begin anew.
+        let head = failed.sequence.map_or(0, |at| at.saturating_add(1));
+        let before = before.filter(|before| before.head == head);
+        holds.held.push(Hold {
+            handler: handler.clone(),
+            stream: stream.clone(),
+            head,
+            how,
+            passed: before.map_or(0, |before| before.passed),
+        });
         if let Some(waiting) = holds.waiting.take() {
             waiting.wake();
         }
     }
 
-    /// Whether `stream` is one of `handler`'s.
-    fn has(&self, handler: &str, stream: &Cover) -> bool {
+    /// How `handler` stays at `stream`, if it does.
+    fn of(&self, handler: &str, stream: &Cover) -> Option<Stays> {
         let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        (holds.held.iter()).any(|(by, on)| by == handler && on == stream)
+        let hold = holds.held.iter().find(|hold| hold.is_of(handler, stream));
+        hold.map(|hold| hold.how).filter(|how| *how != Stays::Again)
     }
 
     /// Whether `handler` has a stream that is held.
     fn owes(&self, handler: &str) -> bool {
         let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        holds.owing.contains(handler)
+        let held = |hold: &Hold| matches!(hold.how, Stays::Paused | Stays::Alerted);
+        (holds.held.iter()).any(|hold| hold.handler == handler && held(hold))
+    }
+
+    /// The stream whose pause began first of those that pass.
+    fn paused(&self) -> Option<Hold> {
+        let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (holds.held.iter())
+            .find(|hold| hold.how == Stays::Paused)
+            .cloned()
+    }
+
+    /// `handler` is given `stream` again, if its pause was one that passes.
+    fn again(&self, handler: &str, stream: &Cover) {
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = holds.held.iter_mut();
+        for hold in held.filter(|hold| hold.is_of(handler, stream) && hold.how == Stays::Paused) {
+            hold.how = Stays::Again;
+            hold.passed = hold.passed.saturating_add(1);
+        }
     }
 
     /// Resolves once `holds` does, asked again at every hold.
@@ -439,18 +507,30 @@ impl Holds {
     }
 }
 
+impl Hold {
+    fn is_of(&self, handler: &str, stream: &Cover) -> bool {
+        self.handler == handler && self.stream == *stream
+    }
+}
+
 /// The event handlers of one run.
 struct Handlers {
     running: EventHandlers,
     holds: Arc<Holds>,
+    /// The kernel's, on which a pause passes.
+    time: Arc<dyn Time>,
 }
 
 impl Handlers {
     /// Every handler told of what `commits` has to tell, and waited for, until
-    /// there is no more: each stream is handled to its end, held or given up.
+    /// there is no more: each stream is handled to its end, held with an alert or given up.
     async fn settled(&self, commits: &mut Follower) {
         loop {
             self.quiet().await;
+            if let Some(hold) = self.holds.paused() {
+                self.paused(&hold).await;
+                continue;
+            }
             let Some(touched) = at_once(commits.next()) else {
                 return;
             };
@@ -467,6 +547,16 @@ impl Handlers {
         }
     }
 
+    /// The pause of `hold` waited out, and its handler given the stream again.
+    async fn paused(&self, hold: &Hold) {
+        self.time.backoff(&PAUSES, hold.passed).await;
+        let running = self.running.running.iter();
+        for (name, runs) in running.filter(|(name, _)| *name == hold.handler) {
+            self.given((name, &**runs), (&hold.stream, hold.head), None)
+                .await;
+        }
+    }
+
     /// Every handler waited for that nobody waits for: what follows a dead letter
     /// that was put back runs in turns of its own. One with a stream that is held is
     /// never done, and is not waited for.
@@ -480,20 +570,33 @@ impl Handlers {
     /// Every handler told that `stream` has events up to `head`, which `trace` brought,
     /// one after another, and waited for.
     async fn told(&self, stream: &Cover, head: u64, trace: Option<Arc<TraceContext>>) {
+        for (name, runs) in &self.running.running {
+            self.given((name, &**runs), (stream, head), trace.clone())
+                .await;
+        }
+    }
+
+    /// The handler `name` told of `stream` up to `head`, and waited for, but where it stays
+    /// there until the run ends.
+    async fn given(
+        &self,
+        (name, runs): (&str, &dyn Runs),
+        (stream, head): (&Cover, u64),
+        trace: Option<Arc<TraceContext>>,
+    ) {
+        self.holds.again(name, stream);
         let Ok(key) = StreamKey::try_from(stream) else {
             return;
         };
-        for (name, runs) in &self.running.running {
-            if self.holds.has(name, stream) {
-                continue;
-            }
-            let call = || runs.call(&key, head, Deadline::NONE);
-            let Some(turned) = trace::within(trace.clone(), call) else {
-                continue;
-            };
-            let held = self.holds.once(|holds| holds.has(name, stream));
-            either(turned, held).await;
+        if self.holds.of(name, stream).is_some() {
+            return;
         }
+        let call = || runs.call(&key, head, Deadline::NONE);
+        let Some(turned) = trace::within(trace, call) else {
+            return;
+        };
+        let held = self.holds.once(|holds| holds.of(name, stream).is_some());
+        either(turned, held).await;
     }
 }
 
