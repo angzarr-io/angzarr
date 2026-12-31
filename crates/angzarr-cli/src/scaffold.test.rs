@@ -122,16 +122,47 @@ fn a_python_projects_protos_are_the_repository_named_or_the_includes() {
 fn angzarrs_protos_are_the_includes_copy_where_one_has_it() {
     let fs = Rooted::temp().unwrap();
     let includes = ["/mine".to_string(), "/spec".to_string()];
-    let own = ["/mine", "/spec"];
-    let imports = Imports::of(&fs, &includes);
-    assert_eq!(imports.includes(), Includes::embedded(&own));
+    let scratch = Path::new("/scratch");
+    // The last is the scheduler's proto, which this program carries.
+    let imports = Imports::of(&fs, scratch, &includes).unwrap();
+    let own = imports.own();
+    assert_eq!(own[..2], ["/mine", "/spec"]);
+    assert_eq!(imports.includes(&own), Includes::embedded(&own));
+    drop(imports);
     let dir = Path::new("/spec/io/angzarr/v1");
     fs.create_dir_all(dir, Mode::DIR).unwrap();
     let perms = file_system::Perms::Exact(Mode::FILE);
     fs.write_atomic(&dir.join("options.proto"), b"", perms)
         .unwrap();
-    let imports = Imports::of(&fs, &includes);
-    assert_eq!(imports.includes(), Includes::vendored(&["/mine"], "/spec"));
+    let imports = Imports::of(&fs, scratch, &includes).unwrap();
+    let own = imports.own();
+    assert_eq!((own[0], own.len()), ("/mine", 2));
+    assert_eq!(imports.includes(&own), Includes::vendored(&own, "/spec"));
+}
+
+/// Why: a policy that sets an alarm imports the scheduler's proto, and its author has no
+/// copy: this program's is there while the command runs, and not a moment longer. An
+/// author's own copy is the one read: protoc refuses two.
+#[test]
+fn the_schedulers_proto_is_there_while_a_command_runs() {
+    let fs = Rooted::temp().unwrap();
+    let (scratch, proto) = (
+        Path::new("/scratch"),
+        "io/angzarr/scheduler/v1/scheduler.proto",
+    );
+    let mine = ["/mine".to_string()];
+    let imports = Imports::of(&fs, scratch, &mine).unwrap();
+    let carried = Path::new(imports.own()[1]).join(proto);
+    assert!(fs.exists(&carried).unwrap());
+    drop(imports);
+    assert!(!fs.exists(&carried).unwrap());
+    let theirs = Path::new("/mine").join(proto);
+    fs.create_dir_all(theirs.parent().unwrap(), Mode::DIR)
+        .unwrap();
+    let perms = file_system::Perms::Exact(Mode::FILE);
+    fs.write_atomic(&theirs, b"", perms).unwrap();
+    let imports = Imports::of(&fs, scratch, &mine).unwrap();
+    assert_eq!(imports.own(), ["/mine"]);
 }
 
 /// A run over a project tells its author what is theirs to do, under the file

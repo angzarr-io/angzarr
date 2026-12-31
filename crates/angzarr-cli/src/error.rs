@@ -35,6 +35,8 @@ pub(crate) enum CliError {
     Runtime { ext_err_txt: String },
     /// There is no working directory to place a relative path in.
     WorkingDirectory { ext_err_txt: String },
+    /// The directory `path` for passing files took none.
+    Scratch { path: String, ext_err_txt: String },
     /// The answer could not be written.
     Unwritten { ext_err_txt: String },
 }
@@ -63,6 +65,7 @@ impl Diagnostic for CliError {
             CliError::ProbeFailed { .. } => code!("probe-failed"),
             CliError::Runtime { .. } => code!("runtime"),
             CliError::WorkingDirectory { .. } => code!("working-directory"),
+            CliError::Scratch { .. } => code!("scratch"),
             CliError::Unwritten { .. } => code!("unwritten"),
         }
     }
@@ -88,7 +91,8 @@ impl Diagnostic for CliError {
                 ("component", component.as_str().into()),
                 ("kind", kind.as_str().into()),
             ],
-            CliError::PayloadUnreadable { path, ext_err_txt } => vec![
+            CliError::PayloadUnreadable { path, ext_err_txt }
+            | CliError::Scratch { path, ext_err_txt } => vec![
                 ("path", path.as_str().into()),
                 ("ext_err_txt", ext_err_txt.as_str().into()),
             ],
@@ -132,6 +136,7 @@ impl ExitClass for CliError {
             | CliError::ProbeFailed { .. }
             | CliError::Runtime { .. }
             | CliError::WorkingDirectory { .. }
+            | CliError::Scratch { .. }
             | CliError::Unwritten { .. } => Exit::FAILED,
         }
     }

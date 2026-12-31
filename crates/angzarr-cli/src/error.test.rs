@@ -44,6 +44,10 @@ fn samples() -> Vec<CliError> {
         CliError::WorkingDirectory {
             ext_err_txt: text("ext_err_txt"),
         },
+        CliError::Scratch {
+            path: text("path"),
+            ext_err_txt: text("ext_err_txt"),
+        },
         CliError::Unwritten {
             ext_err_txt: text("ext_err_txt"),
         },

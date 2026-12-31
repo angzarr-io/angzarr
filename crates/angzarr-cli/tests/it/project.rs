@@ -51,6 +51,30 @@ fn an_application_from_protos_alone_has_no_config() {
     assert!(!there("angzarr.yaml") && !there("src/driver.rs"));
 }
 
+/// Why: somebody whose policy sets an alarm has their own proto and nothing else. The
+/// scheduler's, which it imports, is found without an include that names it, by the
+/// scaffold and by the lint, and the application's build script names no place for it:
+/// its dependency on angzarr-scheduler brings it.
+#[test]
+fn a_policy_that_sets_alarms_needs_no_include_for_the_schedulers_proto() {
+    let dir = TestDir::new("angzarr-cli-alarms");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    let proto = "offer/v1/offer.proto";
+    let text = disk::read(&fixtures.join(proto));
+    disk::write(&dir.path().join("protos").join(proto), &text);
+    let ran = |line: &str| {
+        let line: Vec<&str> = line.split(' ').chain([proto]).collect();
+        let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+        assert_eq!((exit, err.as_str()), (Some(0), ""));
+    };
+    ran("scaffold app -I protos --dir offers --max-retries 7");
+    let main = disk::read(&dir.path().join("offers/src/main.rs"));
+    assert!(main.contains("default_offer_deadline"), "{main}");
+    let build = disk::read(&dir.path().join("offers/build.rs"));
+    assert!(!build.contains("scheduler"), "{build}");
+    ran("lint app -I protos --config offers/angzarr.yaml");
+}
+
 /// Its config agrees with the protos.
 #[test]
 fn a_scaffolded_application_passes_the_lint() {

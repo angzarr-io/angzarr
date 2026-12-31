@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Existing, Exposure, LayerPaths, Notes, ProtoInput, PythonApp,
-    RetrySeed, Scaffolded,
+    AppSeed, DomainCrate, Existing, Exposure, LayerPaths, Notes, ProtoInput, PythonApp, RetrySeed,
+    Scaffolded,
 };
 use cli_support::Failure;
 use coded_diagnostic::Diagnostic;
@@ -139,12 +139,13 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             wire: args.domain_wire.clone(),
         }),
     };
-    let imports = Imports::of(world.fs, &args.protos.includes);
+    let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
+    let own = imports.own();
     let done = angzarr_build::app_scaffold_into(
         world.fs,
         &args.dir,
         &strs(&args.protos.protos),
-        &world.protoc(imports.includes()),
+        &world.protoc(imports.includes(&own)),
         &seed,
     );
     let done = done.map_err(CliError::Build)?;
@@ -201,7 +202,8 @@ fn shown(path: &Path) -> String {
 
 /// `angzarr scaffold rust`: each component's first implementation.
 pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Failure> {
-    let imports = Imports::of(world.fs, &args.protos.includes);
+    let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
+    let own = imports.own();
     let packages = read_all(&args.packages, package)?;
     let below = |module: &str| -> Vec<(&str, String)> {
         (packages.iter())
@@ -213,7 +215,7 @@ pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Fail
         world.fs,
         &args.src,
         &strs(&args.protos.protos),
-        &world.protoc(imports.includes()),
+        &world.protoc(imports.includes(&own)),
         existing(args.missing),
         &LayerPaths {
             wire: &pairs(&wire),
@@ -231,9 +233,7 @@ pub(crate) fn python(args: &Python, world: &World<'_>) -> Result<Answer<Files>, 
         protos: proto_input(args),
         program_version: args.program_version.clone(),
     };
-    Ok(Files::of(
-        python_project(args, &app, world).map_err(CliError::Build)?,
-    ))
+    Ok(Files::of(python_project(args, &app, world)?))
 }
 
 /// The project of `app`, written, generated and locked.
@@ -241,26 +241,29 @@ fn python_project(
     args: &Python,
     app: &PythonApp,
     world: &World<'_>,
-) -> Result<Vec<Scaffolded>, BuildError> {
-    let imports = Imports::of(world.fs, &args.protos.includes);
+) -> Result<Vec<Scaffolded>, CliError> {
+    let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
+    let own = imports.own();
     let protos = strs(&args.protos.protos);
     let done = angzarr_build::scaffold_python_into(
         world.fs,
         &args.dir,
         &protos,
-        &world.protoc(imports.includes()),
+        &world.protoc(imports.includes(&own)),
         app,
         existing(args.missing),
-    )?;
+    )
+    .map_err(CliError::Build)?;
     angzarr_build::proto_gen_python(
         world.fs,
         &args.dir,
         &protos,
-        &world.protoc(imports.includes()),
+        &world.protoc(imports.includes(&own)),
         app,
-    )?;
+    )
+    .map_err(CliError::Build)?;
     if !args.no_lock {
-        angzarr_build::lock_python(world.fs, &args.dir)?;
+        angzarr_build::lock_python(world.fs, &args.dir).map_err(CliError::Build)?;
     }
     Ok(done)
 }

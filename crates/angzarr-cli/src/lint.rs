@@ -43,12 +43,13 @@ impl Shown for Linted {
 /// The config that `args` names, checked against the protos.
 pub(crate) fn app(args: &LintApp, world: &World<'_>) -> Result<Answer<Linted>, Failure> {
     let config = args.config.display().to_string();
-    let imports = Imports::of(world.fs, &args.protos.includes);
+    let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
+    let own = imports.own();
     let found = angzarr_build::lint_app(
         world.fs,
         &args.config,
         &strs(&args.protos.protos),
-        &world.protoc(imports.includes()),
+        &world.protoc(imports.includes(&own)),
     )
     .map_err(CliError::Build)?;
     let value = Linted {

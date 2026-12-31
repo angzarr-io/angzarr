@@ -9,7 +9,7 @@ use angzarr_build::{Includes, Protoc};
 use angzarr_embedded_host::Probed;
 use clap::Parser;
 use cli_support::{Exit, Failure, Parsed, Said, Voice, parse_failure};
-use file_system::Fs;
+use file_system::{Fs, Mode, Perms};
 use presentation::Format;
 
 use crate::args::{Cli, Command, Lint, Scaffold};
@@ -41,28 +41,90 @@ impl World<'_> {
     }
 }
 
+/// The scheduler's proto, by its import name, and as this program carries it: angzarr's
+/// core knows nothing of the scheduler, and a policy that sets an alarm imports it.
+const SCHEDULER: (&str, &str) = (
+    "io/angzarr/scheduler/v1/scheduler.proto",
+    include_str!(concat!(env!("OUT_DIR"), "/scheduler.proto")),
+);
+
+/// This program's copy of the scheduler's proto, in a directory of its own while the
+/// command runs.
+struct Carried<'a> {
+    fs: &'a dyn Fs,
+    root: PathBuf,
+}
+
+impl<'a> Carried<'a> {
+    fn below(fs: &'a dyn Fs, scratch: &Path) -> io::Result<Carried<'a>> {
+        fs.create_dir_all(scratch, Mode::DIR)?;
+        let root = fs.make_temp_dir(scratch, concat!(env!("CARGO_PKG_NAME"), "-"))?;
+        let carried = Carried { fs, root };
+        let (name, text) = SCHEDULER;
+        let file = carried.root.join(name);
+        fs.create_dir_all(file.parent().unwrap_or(&carried.root), Mode::DIR)?;
+        fs.write_atomic(&file, text.as_bytes(), Perms::Exact(Mode::FILE))?;
+        Ok(carried)
+    }
+}
+
+impl Drop for Carried<'_> {
+    fn drop(&mut self) {
+        let _ = self.fs.remove_dir_all(&self.root);
+    }
+}
+
 /// The includes of a line: where a command finds the protos and their imports.
 pub(crate) struct Imports<'a> {
-    own: Vec<&'a str>,
+    own: Vec<String>,
     angzarr: Option<&'a str>,
+    /// The scheduler's proto, where no include holds one.
+    _carried: Option<Carried<'a>>,
 }
 
 impl<'a> Imports<'a> {
     /// `includes` as they are on `fs`: one that holds angzarr's own protos is
-    /// where those are read from; with none, they are this program's.
-    pub(crate) fn of(fs: &dyn Fs, includes: &'a [String]) -> Imports<'a> {
-        let options = |root: &str| Path::new(root).join("io/angzarr/v1/options.proto");
-        let mut own: Vec<&str> = includes.iter().map(String::as_str).collect();
-        let holds = |root: &&str| fs.exists(&options(root)).unwrap_or(false);
-        let angzarr = own.iter().position(holds).map(|at| own.remove(at));
-        Imports { own, angzarr }
+    /// where those are read from; with none, they are this program's. So is the
+    /// scheduler's, written below `scratch`.
+    pub(crate) fn of(
+        fs: &'a dyn Fs,
+        scratch: &Path,
+        includes: &'a [String],
+    ) -> Result<Imports<'a>, CliError> {
+        let holds =
+            |root: &str, name: &str| fs.exists(&Path::new(root).join(name)).unwrap_or(false);
+        let angzarr = (includes.iter()).position(|root| holds(root, "io/angzarr/v1/options.proto"));
+        let mut own: Vec<String> = (includes.iter().enumerate())
+            .filter(|(at, _)| Some(*at) != angzarr)
+            .map(|(_, root)| root.clone())
+            .collect();
+        let carried = match includes.iter().any(|root| holds(root, SCHEDULER.0)) {
+            true => None,
+            false => Some(
+                Carried::below(fs, scratch).map_err(|error| CliError::Scratch {
+                    path: scratch.display().to_string(),
+                    ext_err_txt: error.to_string(),
+                })?,
+            ),
+        };
+        own.extend(carried.iter().map(|c| c.root.display().to_string()));
+        Ok(Imports {
+            own,
+            angzarr: angzarr.map(|at| includes[at].as_str()),
+            _carried: carried,
+        })
     }
 
-    /// These, as angzarr-build takes them.
-    pub(crate) fn includes(&'a self) -> Includes<'a> {
+    /// The roots besides the one that angzarr's own protos are read from.
+    pub(crate) fn own(&self) -> Vec<&str> {
+        self.own.iter().map(String::as_str).collect()
+    }
+
+    /// These, `own` among them, as angzarr-build takes them.
+    pub(crate) fn includes<'b>(&'b self, own: &'b [&'b str]) -> Includes<'b> {
         match self.angzarr {
-            Some(root) => Includes::vendored(&self.own, root),
-            None => Includes::embedded(&self.own),
+            Some(root) => Includes::vendored(own, root),
+            None => Includes::embedded(own),
         }
     }
 }

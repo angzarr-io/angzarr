@@ -22,4 +22,5 @@ payload-unreadable = the payload { $path } could not be read: { $ext_err_txt }
 probe-failed = component "{ $component }" failed the probe at its { $step } step
 runtime = the program's async runtime did not start: { $ext_err_txt }
 working-directory = the working directory could not be read: { $ext_err_txt }
+scratch = { $path }, the directory for passing files, took none: { $ext_err_txt }
 unwritten = the answer could not be written: { $ext_err_txt }

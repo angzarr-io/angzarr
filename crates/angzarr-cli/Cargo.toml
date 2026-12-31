@@ -54,6 +54,8 @@ tokio-stream = { version = "0.1", features = ["net"] }
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
 [build-dependencies]
+# The scheduler's proto, which the program carries for the protos that import it.
+angzarr-project.workspace = true
 coded-diagnostic = { workspace = true, features = ["build"] }
 
 [lints]
