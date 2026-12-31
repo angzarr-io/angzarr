@@ -51,8 +51,12 @@ fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
     }
 }
 
-/// The enum's class that the default of `field` is read of, if it is one's.
+/// The name that the default of `field` reads, if it reads one that a field may have:
+/// its enum's class, or a map's `dict`.
 pub(super) fn read(field: &prost_reflect::FieldDescriptor) -> Option<String> {
+    if field.is_map() {
+        return Some("dict".to_string());
+    }
     let (ty, default) = field_type(field);
     (matches!(field.kind(), Kind::Enum(_)) && default.contains('.')).then_some(ty)
 }

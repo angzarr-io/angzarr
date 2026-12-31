@@ -46,6 +46,7 @@ const BESIDE_TYPES: &[&str] = &[
     "object",
     "str",
     "tuple",
+    "type",
 ];
 /// What the modules that import the logic's interface read by its bare name besides.
 const BESIDE_LOGIC: &[&str] = &[
@@ -61,7 +62,6 @@ const BESIDE_LOGIC: &[&str] = &[
     "run",
     "run_child",
     "threading",
-    "type",
 ];
 /// What `main.py`'s functions read beside their arguments.
 const BESIDE_ARGUMENTS: &[&str] = &["configure_logging", "host", "name", "run_child"];

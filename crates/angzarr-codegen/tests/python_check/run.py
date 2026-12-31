@@ -5,7 +5,7 @@
 With the standard library alone: stand-ins take the places of the client and of the
 message types, which need protobuf. Each module of a project is imported, its component
 is put together as its ``main`` does it, and a value of every plain type goes to the
-wire and back.
+wire and back, once with no field said and once with each.
 """
 
 import dataclasses
@@ -95,6 +95,9 @@ def round_trips(domain, dispatch):
     for name, plain in vars(domain).items():
         if not dataclasses.is_dataclass(plain):
             continue
+        value = plain()
+        if to[name](out[name](value)) != value:
+            yield f"{name} of nothing does not come back from the wire"
         value = sample(plain)
         if to[name](out[name](value)) != value:
             yield f"{name} does not come back from the wire"

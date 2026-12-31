@@ -102,4 +102,10 @@ message Missing {
   string key = 2;
   string args = 3;
   string from = 4;
+  type type = 5;
+}
+
+enum type {
+  TYPE_UNSPECIFIED = 0;
+  TYPE_LATE = 1;
 }
