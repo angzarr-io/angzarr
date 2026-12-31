@@ -51,17 +51,16 @@ pub async fn lists(database: &str, many: i64) {
     .await;
 }
 
-/// Waits until the list and Delivery have each saved that they had the first `many` events of
+/// Whether the list and Delivery have each saved that they had the first `many` events of
 /// the one schedule in `database`.
-pub async fn both_stand_at(database: &str, many: i64) {
+pub async fn both_stand_at(database: &str, many: i64) -> bool {
     let pool = server::pool(database).await;
     let stand = "SELECT count(*) FROM positions WHERE next = $1 \
                  AND handler IN ('projector-scheduler-list', 'policy-scheduler-delivery')";
-    until(&format!("both stand at {many}"), async || {
-        let stand = sqlx::query_scalar::<_, i64>(stand).bind(many);
-        (stand.fetch_one(&pool).await.expect("read") == 2).then_some(())
-    })
-    .await;
+    let stand = sqlx::query_scalar::<_, i64>(stand).bind(many);
+    let stand = stand.fetch_one(&pool).await;
+    pool.close().await;
+    stand.expect("read") == 2
 }
 
 /// How many events `database` has.
