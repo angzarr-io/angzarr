@@ -1,0 +1,174 @@
+//! One application whose parts are all in Python, as `angzarr scaffold python` writes them,
+//! with their logic written: an aggregate, a policy, a projector and a reactor, each a child
+//! that angzarr launches, and the scheduler, for the policy's alarm.
+
+use std::path::Path;
+use std::time::Duration;
+
+use angzarr_app::{App, TokioTime, on_file};
+use angzarr_build::{
+    Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
+    scaffold_python_into,
+};
+use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
+use angzarr_proto::v1::{CommandBook, Cover, Uuid};
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::command_result::Answer;
+use test_dir::TestDir;
+
+use crate::ports::channel;
+
+/// How long a wait lasts before it fails the test: never the way it passes.
+const SAFETY_NET: Duration = Duration::from_secs(60);
+/// How long the parcel is there: on the real clock, since the children are asked by it, and
+/// enough for its label, which comes first.
+const COLLECTED_WITHIN: Duration = Duration::from_secs(5);
+const PROTO: &str = "parcel/v1/parcel.proto";
+const ROOT: [u8; 16] = [7; 16];
+
+/// Each part, its module that is its author's, and that module as he wrote it.
+const PARTS: [(&str, &str, &str); 4] = [
+    (
+        "agg-parcel",
+        "default_parcel.py",
+        include_str!("../python/default_parcel.py"),
+    ),
+    (
+        "policy-parcel-deadline",
+        "default_parcel_deadline.py",
+        include_str!("../python/default_parcel_deadline.py"),
+    ),
+    (
+        "projector-parcel-board",
+        "default_parcel_board.py",
+        include_str!("../python/default_parcel_board.py"),
+    ),
+    (
+        "reactor-parcel-label",
+        "default_parcel_label.py",
+        include_str!("../python/default_parcel_label.py"),
+    ),
+];
+
+/// The project of the part `name` in `folder`, as the command writes, generates and locks
+/// it, with its author's `logic` as its `module`.
+fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) {
+    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = folder.join(name);
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../angzarr-codegen/tests/fixtures"
+    );
+    let own = [fixtures];
+    let spec = angzarr_project::proto_dir().display().to_string();
+    let protoc = Protoc {
+        includes: Includes::vendored(&own, &spec),
+        scratch: &folder.join("protoc"),
+        program: Path::new("protoc"),
+    };
+    let app = PythonApp {
+        aggregate: name.to_string(),
+        protos: ProtoInput::Includes,
+        program_version: "0.1.0".to_string(),
+    };
+    scaffold_python_into(&fs, &root, &[PROTO], &protoc, &app, Existing::Keep).unwrap();
+    proto_gen_python(&fs, &root, &[PROTO], &protoc, &app).unwrap();
+    lock_python(&fs, &root).unwrap();
+    installed(&root);
+    let package = format!("src/angzarr_{}", name.replace('-', "_"));
+    let written = root.join(package).join(module);
+    assert!(written.exists(), "{}", written.display());
+    std::fs::write(written, logic).unwrap();
+}
+
+/// What the project at `root` needs, installed: its child would take that long to come up.
+fn installed(root: &Path) {
+    let mut sync = std::process::Command::new("uv");
+    let sync = sync.args(["sync", "--locked", "--quiet"]).current_dir(root);
+    // The project's own environment, never the caller's.
+    let status = sync.env_remove("VIRTUAL_ENV").status();
+    assert!(status.expect("uv on PATH").success());
+}
+
+/// The parts, their projects in `folder`, as angzarr.yaml has them.
+fn listed(folder: &Path) -> String {
+    let mut file = "components:\n".to_string();
+    for part in PARTS {
+        project(folder, part);
+        let name = part.0;
+        file += &format!(
+            "  {name}:\n    launch: [uv, run, --locked, angzarr-{name}]\n    dir: {name}\n    \
+             env: {{BOARD: {0}, LABELS: {0}}}\n",
+            folder.join("shown").display()
+        );
+    }
+    file
+}
+
+/// The parcel sent over the application's port, to be collected at `by`.
+async fn sent(app: &App, by: prost_types::Timestamp) {
+    let mut value = Vec::new();
+    prost::encoding::message::encode(1, &by, &mut value);
+    let payload = angzarr_embedded::Any {
+        type_url: "/parcel.v1.SendParcel".to_string(),
+        value: value.into(),
+    };
+    let parcel = Cover {
+        aggregate: "parcel".to_string(),
+        root: Some(Uuid::from(ROOT)),
+        edition: None,
+    };
+    let book = CommandBook::command(parcel, payload).with_id(Uuid::from([1; 16]));
+    let mut port = CommandHandlerCoordinatorServiceClient::new(channel(app.listens_on()).await);
+    let answered = port.handle(book).await.expect("taken").into_inner();
+    let accepted = matches!(answered.answer, Some(Answer::Accepted(_)));
+    assert!(accepted, "{answered:?}");
+}
+
+/// The line that the projector has of the event at `sequence`, once it is there.
+async fn shown(board: &Path, sequence: u64) -> String {
+    let line = async {
+        loop {
+            if let Ok(line) = std::fs::read_to_string(board.join(sequence.to_string())) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(SAFETY_NET, line).await;
+    waited.unwrap_or_else(|_| panic!("nothing is shown of the event {sequence}"))
+}
+
+/// Why: each half of the contract is tested where it is made: the generated project on the
+/// library, and angzarr on children of its own. That an author's part in Python is started,
+/// asked and heard by angzarr, for each kind and with no line but his logic, is seen only
+/// here. What the projector shows at the end has come through all of them: the reactor's
+/// label, the alarm of the policy, the refusal of the command that it sent then, the fact
+/// that answered it, and the end of the stream.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
+async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
+    let folder = TestDir::new("angzarr-build-alarms-app-python");
+    let board = folder.join("shown");
+    std::fs::create_dir(&board).unwrap();
+    let file = folder.join("angzarr.yaml");
+    std::fs::write(&file, listed(&folder)).unwrap();
+    let app = on_file(&file)
+        .env([("ANGZARR_LISTEN", "127.0.0.1:0")])
+        .with_package(angzarr_scheduler::package)
+        .start()
+        .await
+        .expect("it starts");
+    let by = TokioTime::new().now() + COLLECTED_WITHIN;
+    sent(&app, prost_types::Timestamp::of(by)).await;
+
+    let root = "07070707-0707-0707-0707-070707070707";
+    let first = shown(&board, 0).await;
+    assert!(first.starts_with(&format!("{root} collect by ")), "{first}");
+    assert!(first.ends_with("+00:00"), "{first}");
+    assert_eq!(shown(&board, 1).await, format!("{root} labelled to {root}"));
+    assert_eq!(shown(&board, 2).await, format!("{root} overdue"));
+    assert_eq!(shown(&board, 3).await, format!("{root} lost to {root}"));
+    assert_eq!(shown(&board, 4).await, format!("{root} ended"));
+    app.stop().await.expect("closed");
+}

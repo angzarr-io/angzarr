@@ -34,6 +34,12 @@ angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
+# An application with each part in Python: the projects' generator, the spec's protos, which
+# it reads, and the host's files, which it writes them on.
+angzarr-build.workspace = true
+angzarr-project.workspace = true
+file-system.workspace = true
+os.workspace = true
 # The signals that end a program, sent to it.
 libc.workspace = true
 tokio = { workspace = true, features = ["time"] }

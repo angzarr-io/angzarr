@@ -320,9 +320,10 @@ earlier runtime, on another design, is kept in the archive under the tag
 Business logic in other languages is planned. The contract that a component in any
 language meets is the specification's gRPC services, and its handler-contract
 features are what every language's router is held to. Python comes first:
-its generator and its client library
-([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) are begun, and
-not usable yet. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
+`angzarr scaffold python` writes the project of one component, of any kind but an ingester,
+which an application launches beside its parts in Rust. The library that it stands on
+([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) is installed from
+its repository, at one commit. No command writes an application that is all in Python yet. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
 packages named `angzarr-client` on crates.io and PyPI, are for an earlier angzarr and do
 not work with this one.
 

@@ -175,7 +175,7 @@ const REFUSED: &str = "\n\ndef _unpacked(types, payload, unknown):\n    \
     return fact if to_wire is None else to_wire(fact)\n";
 
 /// A reactor's answer converted, that of a coroutine once it is there.
-const THEN: &str = "\n\ndef _then(answer, convert):\n    \
+const THEN: &str = "\n\ndef _then(answer, convert) -> _Any:\n    \
     \"\"\"``answer`` by ``convert``; an ``async`` function's once it is there.\"\"\"\n    \
     if not inspect.isawaitable(answer):\n        \
     return convert(answer)\n\n    \
@@ -249,10 +249,16 @@ fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> Stri
         .map(|module| import_as(&here, module, &module_alias(module)))
         .partition(|line| line.starts_with('_'));
     let inspects = refuses_async(unit.kind()) || unit.kind() == ComponentKind::Reactor;
+    let awaits = matches!(
+        unit.kind(),
+        ComponentKind::Projector | ComponentKind::Reactor
+    );
     let mut stdlib = String::new();
     for (used, line) in [
         (!by_call.is_empty(), "import importlib\n"),
         (inspects, "import inspect\n"),
+        // The client awaits an answer that it types as if it were there.
+        (awaits, "from typing import Any as _Any\n"),
     ] {
         if used {
             stdlib.push_str(line);
@@ -620,7 +626,7 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
     let mut projection = |event: &str, method: &str, read: &str, takes: &str| {
         out.push_str(&format!(
-            "\n    def _on_{method}(projection, payload, ctx):\n{read}        \
+            "\n    def _on_{method}(projection, payload, ctx) -> _Any:\n{read}        \
              return logic.{method}({takes}ctx)\n\n"
         ));
         let named = format!("\"{event}\", _on_{method}");
