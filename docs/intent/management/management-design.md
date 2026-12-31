@@ -52,7 +52,7 @@ The limit: what was recorded before a handler was added, or before the release t
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
-**Alert rules for Prometheus** (MANAGE-ALERT-001) are a chart of their own, `angzarr-alerts-prometheus` `[proposed]`, which whoever runs Prometheus installs once, however many applications it watches. An application's installation brings none and has no setting for them; it only sends its measures, once it is given a collector's address. The chart needs the Prometheus Operator, whose kind the rules are. Its thresholds and labels are values. The six `[proposed]`:
+**Alert rules for Prometheus** (MANAGE-ALERT-001) are a chart of their own, `angzarr-alerts-prometheus` `[proposed]`, which whoever runs Prometheus installs once, however many applications it watches. An application's installation brings none and has no setting for them; it only sends its measures, once it is given a collector's address. The chart needs the Prometheus Operator, whose kind the rules are. Its thresholds and labels are values. Each says what it means, where to look and what to do, to somebody who does not know angzarr. The six `[proposed]`:
 
 | Rule | Tells that |
 |---|---|
@@ -60,13 +60,17 @@ Every component's coordinator follows the stream of shreds. There it is looked a
 | `AngzarrTargetKeepsFailing` | for 5 minutes a handler has tried and got nothing through to one target, or through its own logic |
 | `AngzarrDeadLetters` | a handler has a dead letter |
 | `AngzarrHandlerSuspended` | a handler is suspended, wholly or for some streams |
-| `AngzarrBrokerDisconnected` | an application has had no connection to its broker for a minute |
+| `AngzarrBrokerDisconnected` | an application has had no connection to its broker for two minutes |
 | `AngzarrLogicCrashes` | the logic of a handler or of an aggregate crashes |
 
 **A crash** is told of by the last of these from the first one on, and for as long as they go on. An event that crashes its handler is tried again and may have no dead letter for long, so nothing else reaches a person who does not read the log. It names the handler, or the aggregate whose command or fact crashed, and never the handler that sent it.
 Two things count as one: logic that panicked and was caught, and a call that had begun and ended with no answer, as when its process ends. Logic that is not there, or answers too late, has not crashed. A command or fact that fails after several tries, one of which crashed, is measured as the crash: the program that ended is only away for the tries after it. The limits: a crash after which a further try of the same command got through is in no measure, and neither is a crash that takes the whole program down, coordinator included; and a connection that breaks under a call looks like a crash.
 
-Two tries of one event can lie 10 minutes and more apart, so what looks for failed tries looks back 15 minutes, and a success stays in view for 12. The cost: `AngzarrLogicCrashes` stays for 15 minutes after the last crash, and `AngzarrTargetKeepsFailing` comes up to 17 minutes after the last success.
+Two tries of one event can lie 10 minutes and more apart, so what looks for failed tries looks back 15 minutes, and as long for a success. The cost: `AngzarrLogicCrashes` stays for 15 minutes after the last crash, and `AngzarrTargetKeepsFailing` comes up to 20 minutes after the last success.
+
+**Which application** an alert is of, it says by OpenTelemetry's `service.namespace`. The application's chart sets it, to `<namespace>_<release>` unless told otherwise; `service.name` is the component's. Without it a trial and the application that customers use look like one, since their components have the same names, and what goes well in one hides what fails in the other.
+
+The alerts fall silent with the application or its collector: that one of these has ended is for Kubernetes' own alerts to tell.
 
 **Distributed**, each component answers for its own records. The admin application *(planned)* names one that could not be asked. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.

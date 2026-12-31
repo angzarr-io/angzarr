@@ -4,6 +4,13 @@
 #
 # It needs applications that send their measures to a collector which hands them to that
 # Prometheus: in the chart `angzarr`, `coordinator.env`, OTEL_EXPORTER_OTLP_ENDPOINT.
+#
+# An alert names the application by the part of its `job` before the `/`, OpenTelemetry's
+# `service.namespace`, which the chart `angzarr` sets. Applications that send none are taken
+# for one where their components have the same names.
+#
+# WARNING: they fall silent with whoever measures. Of an application or a collector that has
+# ended they say nothing: that is for Kubernetes' own alerts, of pods that are not ready.
 
 # Set on the PrometheusRule. An Operator may look only at rules with a certain label, its
 # Prometheus' `ruleSelector`: with the chart kube-prometheus-stack that is
@@ -18,4 +25,4 @@ failingMinutes: 5
 # A handler has more dead letters than this.
 deadLetters: 0
 # For this long an application has had no connection to its broker.
-disconnectedMinutes: 1
+disconnectedMinutes: 2

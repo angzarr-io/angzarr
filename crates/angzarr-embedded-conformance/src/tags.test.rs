@@ -649,6 +649,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2607", UNBOUND_MEASURED_APART),
     ("C-2608", UNBOUND_ALERT_RULES),
     ("C-2609", UNBOUND_ALERT_RULES),
+    ("C-2680", UNBOUND_ALERT_RULES),
+    ("C-2681", UNBOUND_ALERT_RULES),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

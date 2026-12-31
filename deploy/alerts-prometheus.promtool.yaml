@@ -1,6 +1,10 @@
 # The rules of deploy/alerts-prometheus as `just deploy::alerts-test` has Prometheus' own rule
 # tester evaluate them, with the default thresholds: what makes each alert fire, and what
 # does not. The series are named as Prometheus names OpenTelemetry's measures.
+#
+# A job is `<application>/<component>`, as Prometheus makes it of `service.namespace` and
+# `service.name`. Prometheus knows nothing of before minute 0, so whatever is to be old
+# begins there, and the test some twenty minutes later.
 rule_files: [rules.yaml]
 evaluation_interval: 1m
 
@@ -10,19 +14,29 @@ tests:
   - name: a handler falls behind once its oldest event has waited for over five minutes
     interval: 1m
     input_series:
-      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="policy-order-stock", instance="a"}
+      - series: angzarr_outbox_oldest_age_seconds{job="live_shop/policy-order-stock", handler="policy-order-stock", instance="a"}
         values: 0 60 120 180 240 300 360 420 0 0
-      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="policy-order-stock", instance="b"}
+      - series: angzarr_outbox_oldest_age_seconds{job="live_shop/policy-order-stock", handler="policy-order-stock", instance="b"}
         values: 0 60 120 180 240 300 360 420 0 0
-      - series: angzarr_outbox_oldest_age_seconds{job="shop", handler="projector-order-list", instance="a"}
+      - series: angzarr_outbox_oldest_age_seconds{job="live_shop/projector-order-list", handler="projector-order-list", instance="a"}
         values: 200x9
     alert_rule_test:
       - {eval_time: 5m, alertname: AngzarrHandlerFallsBehind, exp_alerts: []}
       - eval_time: 7m
         alertname: AngzarrHandlerFallsBehind
         exp_alerts:
-          - exp_labels: {severity: warning, job: shop, handler: policy-order-stock}
-            exp_annotations: {summary: policy-order-stock is 7m 0s behind}
+          - exp_labels: {severity: warning, job: live_shop/policy-order-stock, handler: policy-order-stock}
+            exp_annotations:
+              summary: 'policy-order-stock of live_shop is 7m 0s behind'
+              description: &behind >-
+                An event was recorded that long ago, and this component has not handled it yet,
+                so what the component does or shows is out of date by as much. Where to look:
+                the alerts beside this one first, since a handler that is suspended, that
+                crashes or whose target is away also falls behind. With none of them, the
+                component has more events than it can handle, or one of them takes very long:
+                see the log of its pod. What to do: mend what the other alert names. Is there
+                none, run more copies of the component (`replicas`), or have each work on more
+                streams at once (`streamsAtOnce`).
       - {eval_time: 8m, alertname: AngzarrHandlerFallsBehind, exp_alerts: []}
 
   # Why: a handler that gets everything through to one target and nothing to another has
@@ -31,60 +45,120 @@ tests:
   - name: a target that nothing gets through to is told of by its name, the others not
     interval: 1m
     input_series:
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="away", error_type="transport"}
-        values: 1 2 3 4 5 5 6 6 6 6 6 7x11 8x11 9x11
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="handled"}
-        values: 9x46
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="shipping", outcome="handled"}
-        values: 1+1x46
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="away", error_type="transport"}
+        values: _x19 1 2 3 4 5 5 6 6 6 6 6 7x11 8x11 9x11
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="handled"}
+        values: 9x66
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="shipping", outcome="handled"}
+        values: 1+1x66
       # One order fails for a reason of its own, and all others get through.
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="shipping", outcome="failed", error_type="stock-locked"}
-        values: 1+1x46
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="shipping", outcome="failed", error_type="stock-locked"}
+        values: 1+1x66
     alert_rule_test:
-      - {eval_time: 5m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+      - {eval_time: 23m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
       - &stock_is_away
-        eval_time: 10m
+        eval_time: 30m
         alertname: AngzarrTargetKeepsFailing
         exp_alerts:
-          - exp_labels: {severity: warning, job: shop, handler: policy-order-stock, target: stock}
-            exp_annotations: {summary: policy-order-stock gets nothing through to stock; error_type of angzarr_event_duration says why}
-      - {<<: *stock_is_away, eval_time: 22m}
-      - {<<: *stock_is_away, eval_time: 34m}
+          - exp_labels: {severity: warning, job: live_shop/policy-order-stock, handler: policy-order-stock, target: stock}
+            exp_annotations:
+              summary: 'policy-order-stock of live_shop gets nothing through to stock'
+              description: &failing >-
+                This component tries to do its work for new events, and for the last 15 minutes
+                nothing got through to the place that is named: another component, or `its own
+                logic`, which is the component's own program. The events wait and are tried
+                again by themselves, so nothing is lost. Where to look: whether the named
+                component's pods run and are ready, then the log of the coordinator in the pod
+                of this component, where each failed try is a line with its reason. What to do:
+                bring back or mend what is named. The work then goes on by itself, within 10
+                minutes or so.
+      - {<<: *stock_is_away, eval_time: 42m}
+      - {<<: *stock_is_away, eval_time: 54m}
 
   # Why: no target is concerned where a handler's own logic fails on each event, and a
   # handler that has nothing to do must call nobody.
   - name: a handler whose own logic fails on everything is told of, one that has nothing to do is not
     interval: 1m
     input_series:
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="database-away"}
-        values: 1+1x30
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-stock", outcome="failed", error_type="database-away"}
-        values: 7x30
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="failed", error_type="database-away"}
+        values: 1+1x40
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-stock", handler="projector-stock", outcome="failed", error_type="database-away"}
+        values: 7x40
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 30m
         alertname: AngzarrTargetKeepsFailing
         exp_alerts:
-          - exp_labels: {severity: warning, job: shop, handler: projector-order-list}
-            exp_annotations: {summary: projector-order-list gets nothing through to its own logic; error_type of angzarr_event_duration says why}
+          - exp_labels: {severity: warning, job: live_shop/projector-order-list, handler: projector-order-list}
+            exp_annotations:
+              summary: 'projector-order-list of live_shop gets nothing through to its own logic'
+              description: *failing
+
+  # Why: whoever releases a mended program is to hear nothing more. Each start of a program
+  # begins series of its own, and its first success is no increase.
+  - name: a success right after a release counts, though it is the first of its series
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="away", error_type="transport", instance="old"}
+        values: 1+1x20 _x30
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="away", error_type="transport", instance="new"}
+        values: _x20 1 2 3 3x30
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="handled", instance="new"}
+        values: _x23 1x30
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: AngzarrTargetKeepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: live_shop/policy-order-stock, handler: policy-order-stock, target: stock}
+            exp_annotations: {summary: policy-order-stock of live_shop gets nothing through to stock, description: *failing}
+      - {eval_time: 24m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+      - {eval_time: 37m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+      - {eval_time: 43m, alertname: AngzarrTargetKeepsFailing, exp_alerts: []}
+
+  # Why: a trial of the same application goes on well while the one that customers use
+  # stands still, and whoever is called has to know which it is.
+  - name: two applications whose components have the same names are told apart
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="away", error_type="transport"}
+        values: 1+1x40
+      - series: angzarr_event_duration_seconds_count{job="staging_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="handled"}
+        values: 1+1x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AngzarrTargetKeepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: live_shop/policy-order-stock, handler: policy-order-stock, target: stock}
+            exp_annotations: {summary: policy-order-stock of live_shop gets nothing through to stock, description: *failing}
 
   # Why: a dead letter waits for a person from the first on, and once however many copies
   # report it.
   - name: any dead letter is told of
     interval: 1m
     input_series:
-      - series: angzarr_dead_letters_entries{job="shop", handler="policy-order-stock", instance="a"}
+      - series: angzarr_dead_letters_entries{job="live_shop/policy-order-stock", handler="policy-order-stock", instance="a"}
         values: 0 2 2 0
-      - series: angzarr_dead_letters_entries{job="shop", handler="policy-order-stock", instance="b"}
+      - series: angzarr_dead_letters_entries{job="live_shop/policy-order-stock", handler="policy-order-stock", instance="b"}
         values: 0 2 2 0
-      - series: angzarr_dead_letters_entries{job="shop", handler="projector-order-list", instance="a"}
+      - series: angzarr_dead_letters_entries{job="live_shop/projector-order-list", handler="projector-order-list", instance="a"}
         values: 0 0 0 0
     alert_rule_test:
       - {eval_time: 0m, alertname: AngzarrDeadLetters, exp_alerts: []}
       - eval_time: 1m
         alertname: AngzarrDeadLetters
         exp_alerts:
-          - exp_labels: {severity: critical, job: shop, handler: policy-order-stock}
-            exp_annotations: {summary: policy-order-stock has 2 dead letters}
+          - exp_labels: {severity: critical, job: live_shop/policy-order-stock, handler: policy-order-stock}
+            exp_annotations:
+              summary: 'policy-order-stock of live_shop has 2 dead letters'
+              description: &dead >-
+                This component could not handle an event, was tried again in vain, and has put
+                the event aside as a dead letter, which nobody handles now. Later events of the
+                same order, account or the like may wait behind it. Where to look: the log of
+                the coordinator in the component's pod names the event and the reason, and
+                ListDeadLetters on the coordinator's management port, 50052, lists them all.
+                What to do: mend the cause, mostly a mistake in the component's program or in
+                the data, and release it. Then have the events handled again with
+                ReplayDeadLetters. DiscardDeadLetter gives one up for good.
       - {eval_time: 3m, alertname: AngzarrDeadLetters, exp_alerts: []}
 
   # Why: a suspended handler is given nothing until somebody resumes it, and nothing else
@@ -92,34 +166,53 @@ tests:
   - name: a suspended handler is told of until it is resumed
     interval: 1m
     input_series:
-      - series: angzarr_handler_suspended{job="shop", handler="reactor-order-receipt"}
+      - series: angzarr_handler_suspended{job="live_shop/reactor-order-receipt", handler="reactor-order-receipt"}
         values: 0 1 1 0
-      - series: angzarr_handler_suspended{job="shop", handler="policy-order-stock"}
+      - series: angzarr_handler_suspended{job="live_shop/policy-order-stock", handler="policy-order-stock"}
         values: 0 0 0 0
     alert_rule_test:
       - {eval_time: 0m, alertname: AngzarrHandlerSuspended, exp_alerts: []}
       - eval_time: 2m
         alertname: AngzarrHandlerSuspended
         exp_alerts:
-          - exp_labels: {severity: critical, job: shop, handler: reactor-order-receipt}
-            exp_annotations: {summary: 'reactor-order-receipt is suspended, wholly or for some streams, until someone resumes it'}
+          - exp_labels: {severity: critical, job: live_shop/reactor-order-receipt, handler: reactor-order-receipt}
+            exp_annotations:
+              summary: 'reactor-order-receipt of live_shop is suspended, wholly or for some streams'
+              description: &suspended >-
+                This component is given no events, all or those of some streams (one order, one
+                account), and they wait. Either too many of its events failed and angzarr
+                stopped it, or an operator did. It does not start again by itself. Where to
+                look: GetComponentReadiness on the coordinator's management port, 50052, says
+                what is suspended and since when; its log says why. What to do: mend the cause,
+                then call ResumeSuspension on the same port. The events that waited are then
+                handled in order; none is lost.
       - {eval_time: 3m, alertname: AngzarrHandlerSuspended, exp_alerts: []}
 
   # Why: a connection that is lost and is there again a moment later concerns nobody.
-  - name: a broker that is away for a minute is told of, a short break is not
+  - name: a broker that is away for two minutes is told of, a short break is not
     interval: 1m
     input_series:
-      - series: angzarr_bus_connected{job="policy-order-stock", messaging_system_name="nats"}
-        values: 1 0 1 1 0 0 0 1
+      - series: angzarr_bus_connected{job="live_shop/policy-order-stock", messaging_system_name="nats"}
+        values: 1 0 0 1 0 0 0 0 1
     alert_rule_test:
-      - {eval_time: 1m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
-      - {eval_time: 4m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
-      - eval_time: 5m
+      - {eval_time: 2m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+      - {eval_time: 5m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+      - eval_time: 6m
         alertname: AngzarrBrokerDisconnected
         exp_alerts:
-          - exp_labels: {severity: critical, job: policy-order-stock, messaging_system_name: nats}
-            exp_annotations: {summary: policy-order-stock has no connection to nats}
-      - {eval_time: 7m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
+          - exp_labels: {severity: critical, job: live_shop/policy-order-stock, messaging_system_name: nats}
+            exp_annotations:
+              summary: 'live_shop/policy-order-stock has no connection to nats'
+              description: &broker >-
+                The components of an application send each other events through a message
+                broker, NATS or RabbitMQ. This one has no connection to it, so its new events
+                reach nobody and it hears of none. They are kept in its database and sent later,
+                so nothing is lost. Where to look: whether the broker runs. If other components
+                are named too, it is the broker or the network; if this one is alone, see the
+                log of the coordinator in its pod, which says why it cannot connect. What to do:
+                bring the broker back, or mend the address or the login in the application's
+                Secret. The connection comes back by itself.
+      - {eval_time: 8m, alertname: AngzarrBrokerDisconnected, exp_alerts: []}
 
   # Why (ruling 889): an event that crashes its handler is tried on and has no dead letter
   # yet, so only this tells anybody. It has to be there from the first crash on, which
@@ -127,58 +220,100 @@ tests:
   - name: a handler that crashes is told of from its first crash until the crashes are over
     interval: 1m
     input_series:
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_HANDLER_PANICKED"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_HANDLER_PANICKED"}
         values: _x16 1x11 2x11 3x20
       # It crashed long ago, and does again.
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-stock", outcome="failed", error_type="broken-off"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-stock", handler="projector-stock", outcome="failed", error_type="broken-off"}
         values: 4x29 5x31
     alert_rule_test:
       - {eval_time: 15m, alertname: AngzarrLogicCrashes, exp_alerts: []}
-      - &crashes
+      - &crashes_go_on
         eval_time: 17m
         alertname: AngzarrLogicCrashes
         exp_alerts:
           - &order_list
-            exp_labels: {severity: critical, job: shop, handler: projector-order-list}
-            exp_annotations: {summary: the logic of projector-order-list crashes; its own log says where}
-      - {<<: *crashes, eval_time: 27m}
+            exp_labels: {severity: critical, job: live_shop/projector-order-list, handler: projector-order-list}
+            exp_annotations:
+              summary: 'the logic of projector-order-list of live_shop crashes'
+              description: &crashes >-
+                The program of this component broke down in the middle of its work, or its
+                process ended: a mistake in the program, or too little memory for it. What it
+                was at is tried again, and will most likely crash again, so that order, account
+                or the like stands still, and callers are told of an error. Where to look: the
+                log of the program's own container in the component's pod, of its last run too
+                (`kubectl logs --previous`), and whether Kubernetes ended it for its memory
+                (`OOMKilled`). What to do: mend the program and release it, or go back to the
+                last release that was well. The alert goes 15 minutes after the last crash.
+      - {<<: *crashes_go_on, eval_time: 27m}
       - eval_time: 39m
         alertname: AngzarrLogicCrashes
         exp_alerts:
           - *order_list
-          - exp_labels: {severity: critical, job: shop, handler: projector-stock}
-            exp_annotations: {summary: the logic of projector-stock crashes; its own log says where}
+          - exp_labels: {severity: critical, job: live_shop/projector-stock, handler: projector-stock}
+            exp_annotations:
+              summary: 'the logic of projector-stock of live_shop crashes'
+              description: *crashes
       - {eval_time: 58m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+
+  # Why: a collector that was away for a while brings all series back at once, those of old
+  # crashes too, and would have somebody called for each handler that ever crashed.
+  - name: a crash of long ago is not told of again after a gap in the measures
+    interval: 1m
+    input_series:
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-stock", handler="projector-stock", outcome="failed", error_type="broken-off"}
+        values: 4x30 _x20 4x30
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="failed", error_type="broken-off"}
+        values: 4x30 _x20 4x30
+    alert_rule_test:
+      - {eval_time: 30m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+      - {eval_time: 51m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+      - {eval_time: 60m, alertname: AngzarrLogicCrashes, exp_alerts: []}
+
+  # Why: a pod that crashed and was replaced has no series any more a moment later.
+  - name: a first crash is told of for a quarter of an hour, though its series ends
+    interval: 1m
+    input_series:
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="failed", error_type="broken-off"}
+        values: _x20 1 1 _x30
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: AngzarrLogicCrashes
+        exp_alerts:
+          - exp_labels: {severity: critical, job: live_shop/agg-stock, aggregate: stock}
+            exp_annotations: {summary: the logic of stock of live_shop crashes, description: *crashes}
+      - {eval_time: 40m, alertname: AngzarrLogicCrashes, exp_alerts: []}
 
   # Why (ruling 889): a command or a fact that crashes its aggregate has no handler to be
   # told of; and where a handler sent it, it is the aggregate's author who has to mend it.
   - name: an aggregate that crashes is told of by its own name, and whoever sent the message is not
     interval: 1m
     input_series:
-      - series: angzarr_message_duration_seconds_count{job="shop", aggregate="stock", message_type="shop.v1.Reserve", outcome="failed", error_type="broken-off"}
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="failed", error_type="broken-off"}
         values: _ 1 1 1
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="policy-order-stock", target="stock", outcome="failed", error_type="broken-off"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/policy-order-stock", handler="policy-order-stock", target="stock", outcome="failed", error_type="broken-off"}
         values: _ 1 1 1
     alert_rule_test:
       - eval_time: 1m
         alertname: AngzarrLogicCrashes
         exp_alerts:
-          - exp_labels: {severity: critical, job: shop, aggregate: stock}
-            exp_annotations: {summary: the logic of stock crashes; its own log says where}
+          - exp_labels: {severity: critical, job: live_shop/agg-stock, aggregate: stock}
+            exp_annotations:
+              summary: 'the logic of stock of live_shop crashes'
+              description: *crashes
 
   # Why: a program that is not there, or takes too long, or says no, has not crashed.
   - name: what is only unavailable, late or refused is no crash
     interval: 1m
     input_series:
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="away", error_type="transport"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="away", error_type="transport"}
         values: _ 1+1x9
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="away", error_type="not-running"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="away", error_type="not-running"}
         values: _ 1+1x9
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="timeout"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="failed", error_type="timeout"}
         values: _ 1+1x9
-      - series: angzarr_event_duration_seconds_count{job="shop", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"}
+      - series: angzarr_event_duration_seconds_count{job="live_shop/projector-order-list", handler="projector-order-list", outcome="failed", error_type="ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"}
         values: _ 1+1x9
-      - series: angzarr_message_duration_seconds_count{job="shop", aggregate="stock", message_type="shop.v1.Reserve", outcome="refused"}
+      - series: angzarr_message_duration_seconds_count{job="live_shop/agg-stock", aggregate="stock", message_type="shop.v1.Reserve", outcome="refused"}
         values: _ 1+1x9
     alert_rule_test:
       - {eval_time: 5m, alertname: AngzarrLogicCrashes, exp_alerts: []}

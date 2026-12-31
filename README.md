@@ -238,6 +238,7 @@ updates the databases interrupts, and what `helm rollback` does not undo.
 An application's chart installs no alerts. With the Prometheus Operator, and applications that
 send their measures (`OTEL_EXPORTER_OTLP_ENDPOINT` in `coordinator.env`), whoever runs Prometheus
 installs them, with thresholds of their own: `helm install angzarr-alerts deploy/alerts-prometheus`.
+They fall silent with an application or a collector that has ended: Kubernetes' own alerts tell of that.
 What each tells is in `docs/intent/management/management-design.md`.
 
 ## The `angzarr` command

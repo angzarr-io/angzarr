@@ -184,3 +184,16 @@ named() {
 # Said once: of two variables of one name, a server-side apply takes neither.
 chosen=$(named shop live --set 'coordinator.env[0].name=ANGZARR_EVENT_BUS_NAME,coordinator.env[0].value=mine')
 [ "$chosen" = mine ] || fail "the name that whoever installs it chose is not the application's alone: $chosen"
+
+# belongs <release> <namespace> [argument]...: whose each coordinator's measures say they are.
+belongs() {
+    template "$1" deploy/chart --namespace "$2" --values - "${@:3}" <<< "$one" \
+        | sed -n '/name: OTEL_RESOURCE_ATTRIBUTES$/{n;s/^ *value: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p}'
+}
+# Why: a trial of an application has components of the same names, whose good work would
+# hide from the alert rules that nothing gets through in the one that customers use.
+[ "$(belongs shop live)" = service.namespace=live_shop ] \
+    || fail "an application's measures do not say whose they are: $(belongs shop live)"
+# Once, as any variable.
+chosen=$(belongs shop live --set 'coordinator.env[0].name=OTEL_RESOURCE_ATTRIBUTES,coordinator.env[0].value=service.namespace=mine')
+[ "$chosen" = service.namespace=mine ] || fail "whose the measures are cannot be said alone: $chosen"
