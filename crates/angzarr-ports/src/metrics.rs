@@ -126,7 +126,8 @@ pub const MESSAGE_TYPE: &str = "message_type";
 /// conventions have for whatever is not on a known list.
 pub const UNDECLARED: &str = "_OTHER";
 /// How it ended, a [`MESSAGE_DURATION`] attribute (as the log's: `accepted`,
-/// `repeated`, `refused`, `sequence_error` or `failed`), an [`EVENT_DURATION`]
+/// `repeated`, `refused`, `sequence_error` or `failed`; and `tried`, of a try that crashed,
+/// was caught and is made again, which is no end), an [`EVENT_DURATION`]
 /// attribute (`handled`, `failed` or [`AWAY`]) and an [`EVENT_DUPLICATES`] attribute ([`SKIPPED`] or
 /// [`DISCARDED`]).
 pub const OUTCOME: &str = "outcome";

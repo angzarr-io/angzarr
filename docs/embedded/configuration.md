@@ -177,6 +177,8 @@ events, and the application does not start where one is given a number.
 
 ## When your code crashes
 
+angzarr stays up when the client's code goes down.
+
 **By default the program lives on.** angzarr catches a panic in your aggregate or handler and
 tries that one command or event again, three times in all unless `retry.max_retries` says
 otherwise. If it panics each time, the command's sender is told
