@@ -29,7 +29,8 @@ use sqlx::{ConnectOptions, Connection, Sqlite};
 use sqlx_core::transaction::TransactionManager;
 
 use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
-use crate::connect::BackupTarget;
+use crate::connect::{to_write, BackupTarget, Settings};
+use crate::dropped::dropped_at;
 use crate::test_database::pause;
 use crate::test_database::{
     backup_at, copy, database, exists, make_dir, open, open_existing, open_in_memory, read, real,
@@ -840,43 +841,32 @@ async fn a_write_after_an_orphaned_transaction_lands() {
 
 /// Why: a client that cancels a call drops the handler's future at any
 /// point, some drops falling inside `begin_with` and some elsewhere in the
-/// write: after every one the next write lands.
+/// write: after every one, each forced ([`dropped_at`]), the next write lands.
 #[tokio::test]
-async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
+async fn a_write_dropped_wherever_it_waits_leaves_the_next_write_landing() {
     let path = database();
-    let store = open(&path).await.unwrap();
-    let mut next = 0u8;
-    let mut finished = false;
-    for polls in 0..200 {
-        let doomed = stream(next);
-        next += 1;
-        let doomed_pages = [page(0, 1)];
-        {
-            let mut write = std::pin::pin!(append(&store, doomed, 0, &doomed_pages));
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            for _ in 0..polls {
-                if std::future::Future::poll(write.as_mut(), &mut cx).is_ready() {
-                    finished = true;
-                    break;
-                }
-                // Lets the driver's thread answer what was sent, so the polls
-                // reach the write's later steps; nothing asserted depends on
-                // how long it takes, only on where each drop falls.
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+    let settings = Settings {
+        connections: 1,
+        ..Settings::default()
+    };
+    let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
+    let (doomed, after) = (stream(1), stream(2));
+    let mut at = 0;
+    let mut next = 0;
+    let ended = loop {
+        // One dropped at its `COMMIT` has landed.
+        let head = store.head(doomed).await.unwrap().next_sequence;
+        let pages = [page(head, 1)];
+        if let Some(ended) = dropped_at(&store, at, append(&store, doomed, head, &pages)).await {
+            break ended;
         }
-        let after = stream(next);
+        let landed = append(&store, after, next, &[page(next, 2)]).await;
         next += 1;
-        assert_eq!(
-            append(&store, after, 0, &[page(0, 2)]).await,
-            Ok(1),
-            "the write after a future dropped at poll {polls}"
-        );
-        if finished {
-            break;
-        }
-    }
-    assert!(finished, "the write ran to its end within the polls tried");
+        assert_eq!(landed, Ok(next), "the write after one dropped at {at}");
+        at += 1;
+    };
+    assert!(ended.is_ok(), "every place is come to: {ended:?}");
+    assert!(at > 0, "SQLite was held at none");
     drop(store);
 }
 

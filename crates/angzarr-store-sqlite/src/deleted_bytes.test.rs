@@ -5,10 +5,7 @@
 //! tells the two apart.
 
 use angzarr_ports::TimeLimit;
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
-use std::task::{Context, Waker};
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::{event_page, EventPage};
@@ -21,6 +18,7 @@ use sqlx::{ConnectOptions as _, Connection as _};
 
 use super::SqliteStore;
 use crate::connect::{reading, to_write, Journal, Settings};
+use crate::dropped::dropped_at;
 use crate::test_database::{database, holding, open};
 use crate::{Backups, SqliteConnections};
 
@@ -243,10 +241,11 @@ async fn assert_waits_its_turn(store: &SqliteStore) {
 
 /// Why: a client that cancels a delete drops its future at any point, some
 /// between the connection made to wait on no lock and its own wait given
-/// back. After every one the next delete lands and each connection waits its
-/// turn; one left impatient would refuse writes at random from then on.
+/// back. After every one, each forced ([`dropped_at`]), the next delete lands
+/// and each connection waits its turn; one left impatient would refuse writes
+/// at random from then on.
 #[tokio::test]
-async fn a_delete_dropped_after_any_poll_leaves_no_connection_impatient() {
+async fn a_delete_dropped_wherever_it_waits_leaves_no_connection_impatient() {
     let path = database();
     let settings = Settings {
         connections: 1,
@@ -254,24 +253,20 @@ async fn a_delete_dropped_after_any_poll_leaves_no_connection_impatient() {
         ..Settings::default()
     };
     let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
-    let mut finished = false;
-    for polls in 0..200 {
-        finished = {
-            let meta = Default::default();
-            let mut delete = std::pin::pin!(store.delete(stream(1), 0, &meta, &[]));
-            polled(delete.as_mut(), polls).await
-        };
-        assert_waits_its_turn(&store).await;
-        assert_eq!(
-            store.delete(stream(1), 0, &Default::default(), &[]).await,
-            Ok(0),
-            "poll {polls}"
-        );
-        if finished {
-            break;
+    let meta = Default::default();
+    let mut at = 0;
+    let ended = loop {
+        let delete = store.delete(stream(1), 0, &meta, &[]);
+        if let Some(ended) = dropped_at(&store, at, delete).await {
+            break ended;
         }
-    }
-    assert!(finished, "the delete ran to its end within the polls tried");
+        assert_waits_its_turn(&store).await;
+        let next = store.delete(stream(1), 0, &meta, &[]).await;
+        assert_eq!(next, Ok(0), "dropped at {at}");
+        at += 1;
+    };
+    assert_eq!(ended, Ok(0), "every place is come to");
+    assert!(at > 0, "SQLite was held at none");
     store.close().await.unwrap();
 }
 
@@ -292,21 +287,6 @@ fn a_store_dropped_outside_a_runtime_right_after_a_delete_goes_quietly() {
     drop(runtime);
     drop(store);
     assert_gone(&path);
-}
-
-/// `call` polled up to `polls` times: whether it ended. Between polls the
-/// connection's thread is let answer, so the polls reach the call's later
-/// steps; what is asserted depends on where a drop falls, never on how long
-/// this takes.
-async fn polled(mut call: Pin<&mut impl Future>, polls: usize) -> bool {
-    let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..polls {
-        if call.as_mut().poll(&mut cx).is_ready() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    false
 }
 
 /// Why: a host may keep the file in its rollback journal

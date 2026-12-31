@@ -18,6 +18,7 @@ mod format;
 mod migrations;
 mod outbox;
 mod races;
+mod relay;
 mod server;
 mod silence;
 mod tables;
