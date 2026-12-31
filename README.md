@@ -274,7 +274,8 @@ alone needs no `angzarr.yaml`. It runs until Ctrl-C, and answers a client of ano
 program on the port that `ANGZARR_LISTEN` names, and whoever runs it on that of
 `ANGZARR_MANAGEMENT_LISTEN`: nothing there is encrypted, and nobody is asked who he is
 ([Ports](docs/embedded/configuration.md#ports)). Where a policy sets alarms, `scaffold app`
-starts the scheduler with it. A component in another language needs one, and `scaffold
+starts the scheduler with it. Its log is on stderr ([The
+log](docs/embedded/configuration.md#the-log)). A component in another language needs one, and `scaffold
 app` writes it then, and also for a component that is reached from outside the program
 (`--expose`) and for a retry setting.
 

@@ -76,7 +76,7 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 - **A name that is no setting**, whatever it holds: one warning lists all such names, and the application
   starts. It may be a slip of yours. It may also be Kubernetes', which adds variables for
   each service: for one called `angzarr-shop`, `ANGZARR_SHOP_SERVICE_HOST` and more.
-  To see warnings, install a `tracing` subscriber.
+  It is in [the log](#the-log).
 - **`std::env::vars()` in place of `vars_os()`** stops the program with a panic if any
   variable at all is not in UTF-8, and it need not be one of angzarr's.
 
@@ -109,6 +109,18 @@ log each time it starts with a port.
 - **Port 0** takes a free one: `app.listens_on()` tells which `[proposed]`.
 - **A caller during the start** waits until the application has started.
 - **At the stop** `listen` closes first, and `management_listen` last.
+
+## The log
+
+Angzarr's libraries write their log by `tracing`: an open port, an event that a handler
+failed to take, a handler that is stopped. Who shows it is your program: the `main` that
+`angzarr scaffold app` writes shows it on stderr, one line each, in the form that
+angzarr's own programs have. A line of yours by `tracing` is shown with them.
+
+- `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`,
+  `trace`, or `off`. Any other value ends the start.
+- **To have it otherwise**, change those lines of `main`, or take them out: nothing else
+  writes a log.
 
 ## Children
 

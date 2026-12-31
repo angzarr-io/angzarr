@@ -2,6 +2,7 @@
 
 mod alarm;
 mod ports;
+mod program;
 
 use std::sync::Arc;
 

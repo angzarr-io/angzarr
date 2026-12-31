@@ -16,8 +16,17 @@ pub mod default_cart;
 /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another
 /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.
 /// **Warning:** nothing there is encrypted, and nobody is asked who he is.
+///
+/// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.
+/// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`
+/// or `trace`.
 #[tokio::main]
 async fn main() -> Result<(), angzarr_app::AppError> {
+    let least = std::env::var("ANGZARR_LOG").unwrap_or("info".to_string());
+    let least: tracing_subscriber::filter::LevelFilter = least.parse()?;
+    let log = tracing_subscriber::fmt().with_max_level(least);
+    let log = log.without_time().with_ansi(false);
+    log.with_writer(std::io::stderr).init();
     let app = angzarr_app::on_file("angzarr.yaml")
         .env(std::env::vars_os())
         .with(Components {

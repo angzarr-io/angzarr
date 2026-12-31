@@ -122,7 +122,8 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 # exporter that keeps traces in memory, as what an application installs.
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 # The listener of `tracing`'s steps and lines: angzarr-otel's layer, the coordinator
-# program's log (rulings 734 and 736), and the tests'. No other library takes it.
+# program's log (rulings 734 and 736), a scaffolded application's, whose main is its
+# program, and the tests'. No other library takes it.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 # Every crate opts in with `[lints] workspace = true` (router's crates now

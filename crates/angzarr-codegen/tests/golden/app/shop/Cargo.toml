@@ -17,6 +17,8 @@ prost = "0.14"
 prost-types = "0.14"
 # The App is async, on the caller's runtime: tokio's.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+# The log of the application and of angzarr, which its main writes to stderr.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 # For the tests of your logic: `angzarr_embedded::testing`.
 [dev-dependencies]

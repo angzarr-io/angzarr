@@ -27,6 +27,8 @@ prost.workspace = true
 # The App is async, on the caller's runtime, which is tokio's
 # (angzarr-app), already in the graph through it.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The log of the application and of angzarr, which its main writes to stderr.
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 # The App over a SQLite file (tests/it/killed.rs), its store held where a test says
 # and its streams deleted, in a process that a test kills and starts again.

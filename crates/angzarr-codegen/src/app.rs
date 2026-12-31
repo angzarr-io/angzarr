@@ -879,6 +879,8 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"signal\"] }}\n\
+         # The log of the application and of angzarr, which its main writes to stderr.\n\
+         tracing-subscriber = {{ version = \"0.3\", default-features = false, features = [\"fmt\"] }}\n\
          \n\
          # For the tests of your logic: `angzarr_embedded::testing`.\n\
          [dev-dependencies]\n\
@@ -1079,8 +1081,17 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
          /// Where `ANGZARR_LISTEN` names a port, as `127.0.0.1:50051` does, a client in another\n\
          /// program reaches it there, and whoever runs it at that of `ANGZARR_MANAGEMENT_LISTEN`.\n\
          /// **Warning:** nothing there is encrypted, and nobody is asked who he is.\n\
+         ///\n\
+         /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
+         /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`\n\
+         /// or `trace`.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
+             let least = std::env::var(\"ANGZARR_LOG\").unwrap_or(\"info\".to_string());\n    \
+             let least: tracing_subscriber::filter::LevelFilter = least.parse()?;\n    \
+             let log = tracing_subscriber::fmt().with_max_level(least);\n    \
+             let log = log.without_time().with_ansi(false);\n    \
+             log.with_writer(std::io::stderr).init();\n    \
              let app = {on}\n        \
                  .env(std::env::vars_os())\n        \
                  .with(Components {{{given}}})\n\
