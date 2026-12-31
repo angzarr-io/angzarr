@@ -495,6 +495,8 @@ async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
             told: alerts.telling(),
         };
         let handlers = EventHandlers::start(&kernel, &store, &on);
+        // Its look at what a stop left is over: a late one would give a failed event again.
+        handlers.quiet().await;
         for n in accounts {
             let book = command(cover("account", n), crate::pack(&cmd::Open {})).id(1);
             let handled = kernel.handle::<Account, _>(&*store, book, at(1)).await;

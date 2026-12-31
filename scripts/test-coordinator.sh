@@ -62,7 +62,8 @@ export ANGZARR_TEST_RABBITMQ_PORT=$at
 answers "$postgres" postgres pg_isready --quiet --host 127.0.0.1
 # As the server's own user: root's first call would write the cookie that the server
 # then cannot read.
-answers "$rabbitmq" rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
+# Its own user by number, as in test-rabbitmq.sh.
+answers "$rabbitmq" 999 rabbitmq-diagnostics -q check_port_listener 5672
 export ANGZARR_TEST_RABBITMQ_CONTAINER=$rabbitmq ANGZARR_TEST_RABBITMQ_ENGINE=$engine
 
 echo "with $engine"
