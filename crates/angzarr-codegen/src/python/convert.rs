@@ -3,14 +3,14 @@
 
 use prost_reflect::{Kind, MessageDescriptor};
 
-use crate::common::{local_name, snake};
+use super::names::{attribute, class, enum_class, fields, keyword};
+use super::{Unit, alias};
 
-use super::{alias, py_name};
-
-/// The converter names of a message: `_to_card`, `_from_card`.
+/// The converter names of a message, by its class, as no two have one: `_to_Card`,
+/// `_from_Card`.
 pub(super) fn converters(m: &MessageDescriptor) -> (String, String) {
-    let stem = snake(&local_name(m.full_name(), m.package_name()));
-    (format!("_to_{stem}"), format!("_from_{stem}"))
+    let class = class(m);
+    (format!("_to_{class}"), format!("_from_{class}"))
 }
 
 /// A message's pb2 class, through its module's alias: `_cards.Card`.
@@ -19,7 +19,7 @@ pub(super) fn pb2_class(m: &MessageDescriptor) -> String {
         .full_name()
         .strip_prefix(m.package_name())
         .map_or(m.full_name(), |rest| rest.trim_start_matches('.'));
-    format!("{}.{local}", alias(m))
+    (local.split('.')).fold(alias(m), |of, name| attribute(&of, name))
 }
 
 /// A map field's two conversions, wire to plain and plain to wire, entry by
@@ -34,7 +34,7 @@ fn map_conversions(value_kind: &Kind, wire: &str, value: &str) -> (String, Strin
             )
         }
         Kind::Enum(e) => {
-            let ty = format!("_d.{}", local_name(e.full_name(), e.package_name()));
+            let ty = format!("_d.{}", enum_class(e));
             (
                 format!("{{k: {ty}(v) for k, v in {wire}.items()}}"),
                 format!("{{k: int(v) for k, v in {value}.items()}}"),
@@ -45,19 +45,13 @@ fn map_conversions(value_kind: &Kind, wire: &str, value: &str) -> (String, Strin
 }
 
 /// The two converters of one message, wire to plain and plain to wire.
-pub(super) fn converter_pair(m: &MessageDescriptor) -> String {
-    let plain = format!("_d.{}", local_name(m.full_name(), m.package_name()));
+pub(super) fn converter_pair(unit: &Unit, m: &MessageDescriptor) -> String {
+    let plain = format!("_d.{}", class(m));
     let (to, from) = converters(m);
     let mut to_args = Vec::new();
     let mut from_args = Vec::new();
-    for f in m.fields() {
-        let name = py_name(f.name());
-        // A field named as a keyword is one that no dot and no argument can name.
-        let keyword = name != f.name();
-        let wire = match keyword {
-            true => format!("getattr(pb, {:?})", f.name()),
-            false => format!("pb.{}", f.name()),
-        };
+    for (f, name) in fields(unit, m) {
+        let wire = attribute("pb", f.name());
         let value = format!("value.{name}");
         let (into, out) = match f.kind() {
             Kind::Message(entry) if entry.is_map_entry() => {
@@ -78,7 +72,7 @@ pub(super) fn converter_pair(m: &MessageDescriptor) -> String {
                 }
             }
             Kind::Enum(e) => {
-                let ty = format!("_d.{}", local_name(e.full_name(), e.package_name()));
+                let ty = format!("_d.{}", enum_class(&e));
                 if f.is_list() {
                     (
                         format!("tuple({ty}(v) for v in {wire})"),
@@ -104,10 +98,7 @@ pub(super) fn converter_pair(m: &MessageDescriptor) -> String {
             _ => (wire.clone(), value.clone()),
         };
         to_args.push(format!("        {name}={into},\n"));
-        from_args.push(match keyword {
-            true => format!("        **{{{:?}: {out}}},\n", f.name()),
-            false => format!("        {name}={out},\n"),
-        });
+        from_args.push(format!("        {},\n", keyword(f.name(), &out)));
     }
     format!(
         "\n\ndef {to}(pb) -> {plain}:\n    return {plain}(\n{}    )\n\n\n\
@@ -125,10 +116,7 @@ pub(super) fn table(doc: &str, name: &str, messages: &[MessageDescriptor]) -> St
         .iter()
         .map(|m| {
             let (_, from) = converters(m);
-            format!(
-                "    _d.{}: {from},\n",
-                local_name(m.full_name(), m.package_name())
-            )
+            format!("    _d.{}: {from},\n", class(m))
         })
         .collect();
     format!("\n\n# {doc}\n{name} = {{\n{entries}}}\n")

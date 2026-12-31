@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+// Messages in lower case.
+package pylower.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message lower {
+  option (io.angzarr.v1.component) = {
+    component_name: "lower"
+    aggregate: {aggregate: "lower"}
+  };
+  message Takes {
+    put_it put_it = 1;
+  }
+  message Keeps {
+    lower_state state = 1;
+  }
+}
+
+message lower_state {
+  string at = 1;
+}
+
+message put_it {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    was_put was_put = 1;
+  }
+  message Refuses {
+    not_put not_put = 1;
+  }
+}
+
+message was_put {
+  string at = 1;
+}
+
+message not_put {}

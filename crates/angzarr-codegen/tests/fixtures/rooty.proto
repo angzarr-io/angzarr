@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+// An aggregate in no folder, beside another file in none that it reads.
+package rooty;
+
+import "io/angzarr/v1/options.proto";
+import "rooty_parts.proto";
+
+message Rooty {
+  option (io.angzarr.v1.component) = {
+    component_name: "rooty"
+    aggregate: {aggregate: "rooty"}
+  };
+  message Takes {
+    Plant plant = 1;
+  }
+  message Keeps {
+    Root root = 1;
+  }
+}
+
+message Plant {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Planted planted = 1;
+  }
+}
+
+message Planted {
+  Root root = 1;
+}

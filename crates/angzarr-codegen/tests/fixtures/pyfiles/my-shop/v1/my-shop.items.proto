@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+// A file whose name and whose folder's no Python module can have, read by a projector
+// that follows an event of a package named as a Python word too.
+package pyfiles.v1;
+
+import "import/v1/import.proto";
+import "io/angzarr/v1/options.proto";
+
+message Shop {
+  option (io.angzarr.v1.component) = {
+    component_name: "dashed-shop"
+    aggregate: {aggregate: "dashed-shop"}
+  };
+  message Takes {
+    Stock stock = 1;
+  }
+  message Keeps {
+    Item item = 1;
+  }
+}
+
+message Item {
+  string name = 1;
+}
+
+message Stock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Stocked stocked = 1;
+  }
+}
+
+message Stocked {
+  Item item = 1;
+  import.v1.Goods goods = 2;
+}
+
+message Name {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-stock-name"
+    projector: {}
+  };
+  message Follows {
+    Stocked stocked = 1;
+    import.v1.Declared declared = 2;
+  }
+}

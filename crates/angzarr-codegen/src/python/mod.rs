@@ -30,7 +30,7 @@
 //! `ComponentHost.add_<kind>`, `run_child`). A change to the harness or to
 //! the scaffold touches only generated files.
 //!
-//! One module per artefact: [`domain`] (`domain.py`), [`convert`] (the
+//! Every name in them is [`names`]'. One module per artefact: [`domain`] (`domain.py`), [`convert`] (the
 //! wire converters), [`dispatch`], [`logic`] (the interface and its
 //! implementation), [`project`] (`main.py`, `__main__.py`, `pyproject.toml`,
 //! `buf.gen.yaml`, `_descriptor.py`), [`complete`] (`--missing`), and
@@ -42,20 +42,22 @@ mod dispatch;
 mod domain;
 mod layout;
 mod logic;
+mod names;
 mod project;
 
 use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
-use crate::error::{CodegenError, ProtoError, UseError};
+use crate::common::{Arm, returnable, sent, snake};
+use crate::error::{CodegenError, UseError};
 use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
 use crate::warnings::Warning;
 use dispatch::dispatch;
 use domain::domain_py;
 use logic::{implementation, interface};
+use names::{file_module, folder};
 use project::{buf_gen, descriptor_py, dunder_main, main_py, proto_paths, pyproject};
 
 pub(crate) use complete::complete;
@@ -94,10 +96,6 @@ pub(crate) const GENERATED: &str = concat!(
 /// Where the generated modules go, under the package: the one path every
 /// gate of a project excludes.
 const GEN: &str = "_gen";
-/// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context, and a
-/// refusal callback's.
-const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext"];
 
 /// Where `buf generate` reads the aggregate's protos from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -259,6 +257,12 @@ fn served_units(
         .filter(|c| ![ComponentKind::Reactor, ComponentKind::Ingester].contains(&c.kind))
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
+    // Its own name says which one it is; an aggregate's may be another component's.
+    let named = |c: &Component| c.component_name == app.aggregate;
+    let components = match components.iter().any(named) {
+        true => components.into_iter().filter(named).collect(),
+        false => components,
+    };
     if components.is_empty() {
         return Err(UseError::PythonNoAggregate {
             aggregate: app.aggregate.clone(),
@@ -269,8 +273,8 @@ fn served_units(
         .into_iter()
         .map(|c| unit(c, &pool))
         .collect::<Result<Vec<_>, _>>()?;
-    refuse_python_names(&units)?;
     refuse_unwritten_types(&units)?;
+    names::refuse(&units)?;
     Ok(units)
 }
 
@@ -284,9 +288,13 @@ pub(crate) fn servable(
 }
 
 /// Refuses a field of the units' plain types whose own type is none of them
-/// ([`reached`]): one of google's, a time first of all, or of angzarr's.
+/// ([`reached`]), and one that names such a type whole, as a state or an event: one of
+/// google's, a time first of all, or of angzarr's.
 fn refuse_unwritten_types(units: &[Unit]) -> Result<(), UseError> {
-    for message in units.iter().flat_map(|unit| reached(unit).0) {
+    for message in units.iter().flat_map(|unit| {
+        let named = roots(unit).into_iter().filter(|root| !is_plain(root));
+        (named.flat_map(|root| naming(unit, &root))).chain(reached(unit).0)
+    }) {
         for field in message.fields() {
             let type_name = match element_kind(&field) {
                 Kind::Message(m) if !is_plain(&m) => m.full_name().to_string(),
@@ -297,49 +305,6 @@ fn refuse_unwritten_types(units: &[Unit]) -> Result<(), UseError> {
                 message: message.full_name().to_string(),
                 field: field.name().to_string(),
                 type_name,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Refuses a type the units reach whose local name the generated domain
-/// layer, or Python, reserves, or another has too: one module declares them all.
-fn refuse_python_names(units: &[Unit]) -> Result<(), ProtoError> {
-    for unit in units {
-        let (messages, enums) = reached(unit);
-        let names: Vec<(&str, String)> = messages
-            .iter()
-            .map(|m| (m.full_name(), local_name(m.full_name(), m.package_name())))
-            .chain(
-                enums
-                    .iter()
-                    .map(|e| (e.full_name(), local_name(e.full_name(), e.package_name()))),
-            )
-            .collect();
-        model::refuse_reserved(names.iter().cloned())?;
-        if let Some((full, local)) = names
-            .iter()
-            .find(|(_, local)| PYTHON_RESERVED.contains(&local.as_str()))
-        {
-            return Err(ProtoError::ReservedName {
-                message: full.to_string(),
-                name: local.clone(),
-            });
-        }
-        refuse_taken(&names)?;
-    }
-    Ok(())
-}
-
-/// Refuses two of `names`, each a type's full name and its local one, of one local name.
-fn refuse_taken(names: &[(&str, String)]) -> Result<(), ProtoError> {
-    for (at, (second, name)) in names.iter().enumerate() {
-        if let Some((first, _)) = names[..at].iter().find(|(_, local)| local == name) {
-            return Err(ProtoError::NameTaken {
-                name: name.clone(),
-                first: first.to_string(),
-                second: second.to_string(),
             });
         }
     }
@@ -434,10 +399,10 @@ impl<'a> Project<'a> {
         // buf's message types, written after these: each module's pb2 and
         // its stub.
         for proto in proto_paths(units) {
-            let stem = proto.trim_end_matches(".proto");
+            let module = file_module(&proto).join("/");
             for ext in ["py", "pyi"] {
                 out.push(file(
-                    format!("{gen_dir}/{stem}_pb2.{ext}"),
+                    format!("{gen_dir}/{module}.{ext}"),
                     String::new(),
                     Owner::External,
                 ));
@@ -457,8 +422,7 @@ impl<'a> Project<'a> {
     /// plain types and its dispatch.
     fn unit_files(&self, unit: &Unit) -> Vec<ScaffoldFile> {
         let (app, src, gen_dir) = (self.app, &self.src, &self.gen_dir);
-        let dir = module_dir(&unit.component.marker);
-        let stem = snake(&unit.component.name);
+        let dispatches = dispatch_module(unit).join("/");
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
         let module = unit.component.default_module();
@@ -480,7 +444,7 @@ impl<'a> Project<'a> {
                 Owner::Generated,
             ),
             file(
-                format!("{gen_dir}/{dir}/{stem}_angzarr.py"),
+                format!("{gen_dir}/{dispatches}.py"),
                 dispatch(app, unit),
                 Owner::Generated,
             ),
@@ -494,7 +458,7 @@ impl<'a> Project<'a> {
         for unit in self.units {
             let mut path = GEN.to_string();
             packages.insert(path.clone());
-            for part in module_dir(&unit.component.marker).split('/') {
+            for part in folder(&unit.component.marker) {
                 path = format!("{path}/{part}");
                 packages.insert(path.clone());
             }
@@ -603,56 +567,11 @@ fn capital(served: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `io/angzarr/examples/v1` for a message of `io/angzarr/examples/v1/x.proto`.
-fn module_dir(message: &MessageDescriptor) -> String {
-    let name = message.parent_file().name().to_string();
-    name.rsplit_once('/')
-        .map_or(String::new(), |(dir, _)| dir.to_string())
-}
-
-/// A message's pb2 module under `_gen`, by its parts: `io/angzarr/x.proto`
-/// as `["io", "angzarr", "x_pb2"]`.
-fn pb2_module(message: &MessageDescriptor) -> Vec<String> {
-    let name = message.parent_file().name().to_string();
-    let stem = name.trim_end_matches(".proto");
-    format!("{stem}_pb2")
-        .split('/')
-        .map(str::to_string)
-        .collect()
-}
-
-/// The relative import of `module` (its parts under `_gen`) from a module
-/// of the package `from` (its parts under `_gen`): the `from` clause and the
-/// name imported, `(".", "x_pb2")` beside it, `("..", "domain")` from one
-/// package down.
-fn relative(from: &[String], module: &[String]) -> (String, String) {
-    let (parent, leaf) = module.split_at(module.len().saturating_sub(1));
-    let common = from.iter().zip(parent).take_while(|(a, b)| a == b).count();
-    let dots = ".".repeat(from.len() - common + 1);
-    (
-        format!("{dots}{}", parent[common..].join(".")),
-        leaf.first().cloned().unwrap_or_default(),
-    )
-}
-
-/// The relative path of `module` from a module of the package `from` (each
-/// by its parts under `_gen`), to import a name from it: `..logic`.
-fn relative_module(from: &[String], module: &[String]) -> String {
-    let (clause, leaf) = relative(from, module);
-    if clause.ends_with('.') {
-        format!("{clause}{leaf}")
-    } else {
-        format!("{clause}.{leaf}")
-    }
-}
-
-/// The package a unit's dispatch is in, by its parts under `_gen`.
-fn dispatch_package(unit: &Unit) -> Vec<String> {
-    module_dir(&unit.component.marker)
-        .split('/')
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect()
+/// The module of `unit`'s dispatch, by its parts under `_gen`: beside its message types.
+fn dispatch_module(unit: &Unit) -> Vec<String> {
+    let mut module = folder(&unit.component.marker);
+    module.push(format!("{}_angzarr", snake(&unit.component.name)));
+    module
 }
 
 /// Whether the client ships `message`'s pb2 module.
@@ -666,7 +585,7 @@ fn alias(message: &MessageDescriptor) -> String {
     if is_the_clients(message) {
         return "_t".to_string();
     }
-    format!("_{}", pb2_module(message).join("_"))
+    names::module_alias(&names::pb2_module(message))
 }
 
 /// The component's own message where its dispatch hands the client that one's class: a
@@ -699,6 +618,27 @@ fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
         roots.extend(path.refusals.iter().cloned());
     }
     roots
+}
+
+/// The messages in which `unit`'s protos name `root`: the ones nested in its component
+/// (`Keeps`) and in a command or fact that it takes or sends (`Emits`), at any depth,
+/// that have a field of it.
+fn naming(unit: &Unit, root: &MessageDescriptor) -> Vec<MessageDescriptor> {
+    let of = |field: prost_reflect::FieldDescriptor| match element_kind(&field) {
+        Kind::Message(m) => m.full_name() == root.full_name(),
+        _ => false,
+    };
+    let inputs = unit.component.inputs.iter().map(|input| &input.message);
+    let outer = std::iter::once(&unit.component.marker).chain(inputs);
+    let mut within: Vec<_> = outer.chain(&unit.commands).cloned().collect();
+    let mut naming = Vec::new();
+    while let Some(message) = within.pop() {
+        within.extend(message.child_messages());
+        if message.fields().any(of) {
+            naming.push(message);
+        }
+    }
+    naming
 }
 
 /// A field's kind, a map's by its value.
@@ -754,25 +694,4 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
         messages.push(message);
     }
     (messages, enums)
-}
-
-/// A Python name for a proto name: itself, `_` appended where it is a
-/// keyword.
-fn py_name(name: &str) -> String {
-    const KEYWORDS: &[&str] = &[
-        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-        "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
-        "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
-        "try", "while", "with", "yield",
-    ];
-    if KEYWORDS.contains(&name) {
-        format!("{name}_")
-    } else {
-        name.to_string()
-    }
-}
-
-/// `MOVE_ACTION_HIT` of `MoveAction` as `HIT`.
-fn member(e: &EnumDescriptor, value: &str) -> String {
-    py_name(wire_name(e, value))
 }

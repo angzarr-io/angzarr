@@ -69,9 +69,19 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
                 "test -s \"$2\" && echo \"$1 $(basename $2) $3 $4 $5 $6\" >buf.ran\n\
              d=src/angzarr_player/_gen/io/angzarr/examples/v1\nmkdir -p $d\n\
              printf 'from io.angzarr.examples.v1 import cards_pb2 as c\\nfrom io.angzarr.v1 import options_pb2 as o\\n' > $d/player_pb2.py\n\
-             : > $d/cards_pb2.py",
+             : > $d/cards_pb2.py\n\
+             printf 'import beside_pb2 as b\\n' > src/angzarr_player/_gen/alone_pb2.py",
             );
             generate(&root, &scratch).unwrap();
+            // Why: a module in no folder kept protoc's import of its neighbour, which is
+            // installed nowhere.
+            let alone =
+                crate::disk::read_to_string(root.join("src/angzarr_player/_gen/alone_pb2.py"))
+                    .unwrap();
+            assert!(
+                alone.ends_with("\nfrom . import beside_pb2 as b\n"),
+                "{alone}"
+            );
             let pb2 = crate::disk::read_to_string(
                 root.join("src/angzarr_player/_gen/io/angzarr/examples/v1/player_pb2.py"),
             )

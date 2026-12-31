@@ -66,6 +66,15 @@ pub fn descriptors(files: &[&str]) -> Vec<u8> {
 /// [`descriptors`], reading each of `sources`, a file's name and its text, in
 /// place of a fixture.
 pub fn descriptors_of(sources: &[(&str, &str)], files: &[&str]) -> Vec<u8> {
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-descriptors"));
+    let out = dir.join("set.bin");
+    let set = format!("--descriptor_set_out={}", out.display());
+    protoc(sources, files, &["--include_imports", &set]);
+    read(&out).unwrap()
+}
+
+/// protoc run with `args` over `files`, which it finds as [`descriptors_of`] does.
+pub fn protoc(sources: &[(&str, &str)], files: &[&str], args: &[&str]) {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-test"));
     // The real filesystem over the test's directory: protoc reads it.
     let fs = file_system::Os::new(os::host(), &dir).expect("the real filesystem");
@@ -81,11 +90,9 @@ pub fn descriptors_of(sources: &[(&str, &str)], files: &[&str]) -> Vec<u8> {
         write(own.join(file), source).unwrap();
     }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let out: PathBuf = dir.join("set.bin");
     let protoc = std::env::var("PROTOC").unwrap_or_else(|_| "protoc".to_string());
     let status = Command::new(protoc)
-        .arg("--include_imports")
-        .arg(format!("--descriptor_set_out={}", out.display()))
+        .args(args)
         .arg(format!("-I{}", own.display()))
         .arg(format!("-I{}", fixtures.display()))
         .arg(format!("-I{}", spec().display()))
@@ -94,7 +101,6 @@ pub fn descriptors_of(sources: &[(&str, &str)], files: &[&str]) -> Vec<u8> {
         .status()
         .expect("protoc on PATH");
     assert!(status.success(), "protoc failed on {files:?}");
-    read(&out).unwrap()
 }
 
 /// The generated `ComponentDescriptor` of the component named `name` in

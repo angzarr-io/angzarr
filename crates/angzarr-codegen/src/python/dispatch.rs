@@ -1,8 +1,6 @@
 //! The dispatch (`_gen/.../<component>_angzarr.py`): the router binding's
 //! wire calls converted to calls on the logic, by kind.
 
-use std::collections::BTreeSet;
-
 use prost_reflect::MessageDescriptor;
 
 use crate::common::snake;
@@ -11,10 +9,8 @@ use crate::model::{ComponentKind, ENDS, Input};
 use super::convert::{converter_pair, converters, pb2_class, table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
-use super::{
-    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, own_class,
-    pb2_module, reached, relative, relative_module,
-};
+use super::names::{folder, import_as, imported, method, module_alias};
+use super::{GENERATED, PythonApp, RefusalPath, Unit, is_the_clients, reached};
 
 /// The dispatch's table type, by kind: the client's public dispatch.
 fn dispatch_type(kind: ComponentKind) -> &'static str {
@@ -133,40 +129,46 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let package = app.package();
     let logic = logic_name(unit);
     let (messages, _) = reached(unit);
-    let here = dispatch_package(unit);
-    let mut modules = BTreeSet::new();
-    let used = messages.iter().chain(own_class(component));
-    for m in used.filter(|m| !is_the_clients(m)) {
-        modules.insert((relative(&here, &pb2_module(m)), alias(m)));
-    }
-    let stdlib = match unit.kind() {
-        ComponentKind::Projector => "import asyncio\nimport threading\n\n",
-        _ => "",
+    let here = folder(&component.marker);
+    let (by_call, by_line): (Vec<String>, Vec<String>) = (imported(unit).iter())
+        .map(|module| import_as(&here, module, &module_alias(module)))
+        .partition(|line| line.starts_with('_'));
+    let projector = unit.kind() == ComponentKind::Projector;
+    let stdlib: String = [
+        (projector, "import asyncio\n"),
+        (!by_call.is_empty(), "import importlib\n"),
+        (projector, "import threading\n"),
+    ]
+    .into_iter()
+    .filter_map(|(used, line)| used.then_some(line))
+    .collect();
+    let stdlib = match stdlib.as_str() {
+        "" => stdlib,
+        _ => format!("{stdlib}\n"),
     };
     // An output's root is a UUID on the wire; a field may hold angzarr's own types.
     let types = match unit.kind() == ComponentKind::Policy || messages.iter().any(is_the_clients) {
         true => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
         false => "",
     };
-    let (domain_from, domain) = relative(&here, &["domain".to_string()]);
     let mut out = format!(
         "{GENERATED}{}\nfrom __future__ import annotations\n\n\
          {stdlib}import angzarr_client.router as _az\n{types}\n\
-         from {domain_from} import {domain} as _d\n",
+         {}",
         dispatch_doc(unit, &package, &logic),
+        import_as(&here, &["domain".to_string()], "_d"),
     );
-    for ((parent, leaf), alias) in &modules {
-        out.push_str(&format!("from {parent} import {leaf} as {alias}\n"));
-    }
+    out.push_str(&by_line.concat());
     out.push_str(&format!(
-        "from {} import {logic}\n",
-        relative_module(&here, &["logic".to_string()])
+        "from {}logic import {logic}\n",
+        ".".repeat(here.len() + 1)
     ));
+    out.push_str(&by_call.concat());
     out.push_str(
         "\n\ndef _decode(message, payload):\n    try:\n        message.ParseFromString(payload.value)\n    except Exception as exc:\n        raise _az.any_decode_error(payload.type_url, exc)\n    return message\n",
     );
     for m in &messages {
-        out.push_str(&converter_pair(m));
+        out.push_str(&converter_pair(unit, m));
     }
     let returns = format!("_az.{}", dispatch_type(unit.kind()));
     let mut params = vec![format!("logic: {logic}")];
@@ -376,7 +378,7 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
 /// An aggregate's fold of `event` through its logic, `state_to` and
 /// `state_from` its state's converters, registered with its rebuilder.
 fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
-    let method = format!("apply_{}", snake(event.name()));
+    let method = method("apply_", event);
     let (event_to, _) = converters(event);
     let mut out = format!(
         "\n    def _{method}(state, payload, ctx):\n        \
@@ -392,7 +394,7 @@ fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> 
 /// An aggregate's decision of a command, or record of a fact, handed `state`,
 /// its state's argument (empty for none): each returns the events it records.
 fn input_handler(input: &Input, state: &str) -> String {
-    let method = snake(input.message.name());
+    let method = method("", &input.message);
     let (input_to, _) = converters(&input.message);
     let class = pb2_class(&input.message);
     let (param, answer, registrar) = match (input.fact, input.refuses.is_empty()) {
@@ -430,10 +432,10 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
     let source = component.sources.first().map_or("", String::as_str);
     for event in &component.events {
-        let method = snake(event.name());
+        let method = method("", event);
         let (event_to, _) = converters(event);
         out.push_str(&format!(
-            "\n    def _{method}(payload, ctx):\n        \
+            "\n    def _on_{method}(payload, ctx):\n        \
              event = {event_to}(_decode({}(), payload))\n        \
              source = ctx.cover.root.value if ctx.cover is not None else b\"\"\n        \
              return _outputs(logic.{method}(event, source, ctx))\n\n",
@@ -442,28 +444,28 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
         out.push_str(&call(
             4,
             "dispatch.on_event",
-            &format!("\"{source}\", \"{}\", _{method}", event.full_name()),
+            &format!("\"{source}\", \"{}\", _on_{method}", event.full_name()),
         ));
     }
     for (event, method) in ENDS {
         out.push_str(&format!(
-            "\n    def _{method}(payload, ctx):\n        \
+            "\n    def _on_{method}(payload, ctx):\n        \
              source = ctx.cover.root.value if ctx.cover is not None else b\"\"\n        \
              return _outputs(logic.{method}(source, ctx))\n\n",
         ));
         out.push_str(&call(
             4,
             "dispatch.on_event",
-            &format!("\"{source}\", \"{event}\", _{method}"),
+            &format!("\"{source}\", \"{event}\", _on_{method}"),
         ));
     }
     if unit.refusal.is_some() {
         out.push_str(
-            "\n    def _refused(command, refusal, ctx):\n        \
+            "\n    def _on_refused(command, refusal, ctx):\n        \
              command = _sent_command(command)\n        \
              typed = _typed_refusal(refusal)\n        \
              return _outputs(logic.refused(command, typed, ctx))\n\n    \
-             dispatch.on_refused(_refused)\n",
+             dispatch.on_refused(_on_refused)\n",
         );
     }
     out
@@ -484,30 +486,34 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
     let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
     for event in &component.events {
-        let method = format!("project_{}", snake(event.name()));
+        let method = method("project_", event);
         let (event_to, _) = converters(event);
         let read = format!(
             "        event = {event_to}(_decode({}(), payload))\n",
             pb2_class(event)
         );
         out.push_str(&projection(&method, &read, "event, "));
-        out.push_str(&register("dispatch.on_event", event, &method));
+        out.push_str(&register(
+            "dispatch.on_event",
+            event,
+            &format!("on_{method}"),
+        ));
     }
     for (event, method) in ENDS {
         out.push_str(&projection(method, "", ""));
         out.push_str(&call(
             4,
             "dispatch.on_event",
-            &format!("\"{event}\", _{method}"),
+            &format!("\"{event}\", _on_{method}"),
         ));
     }
     out
 }
 
-/// The handler `_<method>` of a projector's dispatch: `read`, then the logic's
+/// The handler `_on_<method>` of a projector's dispatch: `read`, then the logic's
 /// `method` run with what it `takes`.
 fn projection(method: &str, read: &str, takes: &str) -> String {
-    let mut out = format!("\n    def _{method}(projection, payload, ctx):\n{read}");
+    let mut out = format!("\n    def _on_{method}(projection, payload, ctx):\n{read}");
     out.push_str(&call(8, "_run", &format!("logic.{method}({takes}ctx)")));
     out.push('\n');
     out

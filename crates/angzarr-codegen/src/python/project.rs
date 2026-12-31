@@ -2,7 +2,7 @@
 //! `pyproject.toml` and `buf.gen.yaml`, and the rerooting of the generated
 //! pb2 modules' imports.
 
-use std::collections::BTreeSet;
+use prost_reflect::FileDescriptor;
 
 use crate::common::snake;
 use crate::error::CodegenError;
@@ -10,10 +10,11 @@ use crate::model::ComponentKind;
 
 use super::dispatch::named;
 use super::layout::{head, wrap};
-use super::logic::logic_name;
+use super::logic::{default_class, logic_name};
+use super::names::{argument, by_call, import_as, import_of, relative};
 use super::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, ProtoInput, PythonApp,
-    Unit, capital, is_foreign, module_dir, own_class, roots,
+    Unit, capital, dispatch_module, is_foreign, own_class, roots,
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
@@ -65,7 +66,7 @@ fn add(kind: ComponentKind) -> &'static str {
 /// The logic parameter of `_gen/main.py`'s functions for `logic`, an
 /// interface's name: `player: Player`.
 fn logic_param(logic: &str) -> String {
-    format!("{}: {logic}", snake(logic))
+    format!("{}: {logic}", argument(logic))
 }
 
 /// Each distinct logic interface of `units`, in order.
@@ -96,15 +97,18 @@ def _named(name: str):\n    \
 pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let script = app.script();
     let mut imports = Vec::new();
+    let mut stdlib = "";
     let mut chain = String::from("ComponentHost(program_version=__version__)");
     for unit in units {
         let component = &unit.component;
         let stem = snake(&component.name);
-        let dir = module_dir(&component.marker).replace('/', ".");
-        let logic = snake(&logic_name(unit));
-        imports.push(format!(
-            "from .{dir}.{stem}_angzarr import (\n    new_{stem}_dispatch,\n)\n"
-        ));
+        let logic = argument(&logic_name(unit));
+        let module = dispatch_module(unit);
+        let line = import_of(&[], &module, &format!("new_{stem}_dispatch"));
+        if by_call(&[], &module).is_some() {
+            stdlib = "import importlib\n\n";
+        }
+        imports.push(line);
         let given = match named(component.kind) {
             true => format!("{logic}, name), _named(name)"),
             false => format!("{logic}), DESCRIPTOR"),
@@ -118,10 +122,11 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     imports.push("from ._descriptor import DESCRIPTOR\n".to_string());
     imports.push("from ._version import __version__\n".to_string());
     imports.push(format!("from .logic import {}\n", logics.join(", ")));
-    imports.sort();
+    // Each that is no statement of its own comes after those that are.
+    imports.sort_by_key(|line| (!line.starts_with("from "), line.clone()));
     let mut params: Vec<String> = vec!["*".to_string()];
     params.extend(logics.iter().map(|l| logic_param(l)));
-    let mut args: Vec<String> = logics.iter().map(|l| snake(l)).collect();
+    let mut args: Vec<String> = logics.iter().map(|l| argument(l)).collect();
     let naming = units.iter().any(|unit| named(unit.component.kind));
     if naming {
         params.push("name: str = DESCRIPTOR.name".to_string());
@@ -138,7 +143,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
          and calls its component's own service over gRPC. The logic is the\n\
          user's, handed over by ``__main__.py``.\n\"\"\"\n\n\
          from __future__ import annotations\n\n\
-         from angzarr_client import ComponentHost, configure_logging\n\
+         {stdlib}from angzarr_client import ComponentHost, configure_logging\n\
          from angzarr_client.child import run_child\n\n\
          {}{naming}\n\n\
          {}\n    \"\"\"The {} over the logic given, on a host that\n    \
@@ -156,14 +161,16 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
 /// logic (its dependencies its constructor's arguments) and runs it; the
 /// project's script and `python -m` both start here.
 pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> String {
-    let logics = logics(units);
-    let impls: Vec<String> = logics
+    let impls: Vec<String> = units
         .iter()
-        .map(|l| format!("{}=Default{l}()", snake(l)))
+        .map(|u| format!("{}={}()", argument(&logic_name(u)), default_class(u)))
         .collect();
-    let imports: String = logics
+    let imports: String = units
         .iter()
-        .map(|l| format!("from .default_{} import Default{l}\n", snake(l)))
+        .map(|u| {
+            let module = u.component.default_module();
+            format!("from .{module} import {}\n", default_class(u))
+        })
         .collect();
     let doc = wrap(&format!(
         "\"\"\"{}: {served} as an angzarr-embedded child process. Written once by \
@@ -223,8 +230,8 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
 /// one's class, and every file those import
 /// (a pb2 module imports each of its file's imports, used or not; a field's
 /// type is always among them), angzarr's own and google's excepted.
-pub(super) fn proto_paths(units: &[Unit]) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
+pub(super) fn proto_files(units: &[Unit]) -> Vec<FileDescriptor> {
+    let mut files: Vec<FileDescriptor> = Vec::new();
     let mut reached: Vec<_> = units
         .iter()
         .flat_map(|unit| {
@@ -234,11 +241,20 @@ pub(super) fn proto_paths(units: &[Unit]) -> BTreeSet<String> {
         .map(|m| m.parent_file())
         .collect();
     while let Some(file) = reached.pop() {
-        if !is_foreign(file.package_name()) && files.insert(file.name().to_string()) {
+        let known = files.iter().any(|known| known.name() == file.name());
+        if !known && !is_foreign(file.package_name()) {
             reached.extend(file.dependencies());
+            files.push(file);
         }
     }
+    files.sort_by(|a, b| a.name().cmp(b.name()));
     files
+}
+
+/// The names of [`proto_files`], sorted.
+pub(super) fn proto_paths(units: &[Unit]) -> Vec<String> {
+    let files = proto_files(units);
+    files.iter().map(|file| file.name().to_string()).collect()
 }
 
 pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
@@ -275,7 +291,8 @@ pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
 /// The import rules for generated message types: angzarr's framework
 /// packages from `angzarr_client.proto`, every other package's from the
 /// project's `_gen`, relative: its target opens with `.` (`.shop.v1`), to
-/// be taken from the importing module's own package ([`reroot_python`]).
+/// be taken from the importing module's own package ([`reroot_python`]). The package
+/// of the modules in no folder is the empty one.
 pub fn python_reroots(packages: &[&str]) -> Vec<(String, String)> {
     let mut rules: Vec<(String, String)> = FRAMEWORK_PACKAGES
         .iter()
@@ -295,42 +312,63 @@ pub fn python_reroots(packages: &[&str]) -> Vec<(String, String)> {
 /// rerooted to the rule's target: `from io.angzarr.v1 import x` and
 /// `import io.angzarr.v1.x` alike, absolute; a relative target (`.pkg`)
 /// as `from` the importing module's package (`from ..pkg import x`), an
-/// `import` of one as the `from` that binds the same name's module.
+/// `import` of one as the `from` that binds the same name's module; and the call that
+/// protoc imports a module by whose path holds a Python keyword.
 /// Nothing else changes.
 pub fn reroot_python(source: &str, rules: &[(String, String)], module: &str) -> String {
     // The longest package a line names wins: `io.angzarr.v1` is not `io`.
     let mut rules: Vec<&(String, String)> = rules.iter().collect();
     rules.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-    let here: Vec<String> = module
-        .split('.')
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect();
+    let here: Vec<String> = parts(module).collect();
     let mut out = String::with_capacity(source.len() + GENERATED.len());
     if !crate::is_generated(source) {
         out.push_str(GENERATED);
     }
     for line in source.split_inclusive('\n') {
-        let mut rewritten = None;
-        for (from, to) in &rules {
-            for keyword in ["from ", "import "] {
-                let Some(rest) = line.strip_prefix(keyword) else {
-                    continue;
-                };
-                let Some(after) = rest.strip_prefix(from.as_str()) else {
-                    continue;
-                };
-                if rewritten.is_none() && after.starts_with([' ', '.']) {
-                    rewritten = Some(match to.strip_prefix('.') {
-                        None => format!("{keyword}{to}{after}"),
-                        Some(package) => relative_line(keyword, package, after, &here),
-                    });
-                }
-            }
-        }
+        let rewritten = rules.iter().find_map(|rule| reroot_line(line, rule, &here));
         out.push_str(rewritten.as_deref().unwrap_or(line));
     }
     out
+}
+
+/// `line` of a module of the package `here`, rerooted by the rule `(from, to)`; none
+/// where it imports nothing of the rule's.
+fn reroot_line(line: &str, (from, to): &(String, String), here: &[String]) -> Option<String> {
+    if let Some((alias, call)) = line.split_once(" = importlib.import_module('") {
+        let (module, _) = call.split_once('\'')?;
+        let after = within(module, from)?;
+        let Some(package) = to.strip_prefix('.') else {
+            return Some(format!(
+                "{alias} = importlib.import_module('{to}{after}')\n"
+            ));
+        };
+        let module: Vec<String> = parts(package).chain(parts(after)).collect();
+        return Some(import_as(here, &module, alias));
+    }
+    ["from ", "import "].into_iter().find_map(|keyword| {
+        let after = within(line.strip_prefix(keyword)?, from)?;
+        Some(match to.strip_prefix('.') {
+            None => format!("{keyword}{to}{after}"),
+            Some(package) => relative_line(keyword, package, after, here),
+        })
+    })
+}
+
+/// What `module`, a dotted path and what the line has after it, has after `package`; of
+/// the empty one, a module of protoc's in no folder.
+fn within<'a>(module: &'a str, package: &str) -> Option<&'a str> {
+    if package.is_empty() {
+        let path = module.split(' ').next()?.trim_end();
+        return (path.ends_with("_pb2") && !path.contains('.')).then_some(module);
+    }
+    (module.strip_prefix(package)).filter(|after| after.starts_with([' ', '.']))
+}
+
+/// The parts of a dotted path.
+fn parts(path: &str) -> impl Iterator<Item = String> + '_ {
+    path.split('.')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
 }
 
 /// One import line rerooted under `_gen`, relative to the package `here`:
@@ -343,17 +381,12 @@ fn relative_line(keyword: &str, package: &str, after: &str, here: &[String]) -> 
         .map_or((after.trim_end(), &after[after.trim_end().len()..]), |at| {
             (&after[..at], &after[at..])
         });
-    let mut parts: Vec<String> = package.split('.').map(str::to_string).collect();
-    parts.extend(
-        path.split('.')
-            .filter(|p| !p.is_empty())
-            .map(str::to_string),
-    );
+    let mut parts: Vec<String> = parts(package).chain(parts(path)).collect();
     if keyword == "from " {
         parts.push(String::new());
-        let (clause, _) = super::relative(here, &parts);
+        let (clause, _) = relative(here, &parts);
         return format!("from {clause}{tail}");
     }
-    let (clause, leaf) = super::relative(here, &parts);
+    let (clause, leaf) = relative(here, &parts);
     format!("from {clause} import {leaf}{tail}")
 }

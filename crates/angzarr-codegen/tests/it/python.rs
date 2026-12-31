@@ -444,7 +444,7 @@ fn test_the_dispatch_hands_each_decision_its_context() {
     assert!(
         dispatch
             .source
-            .contains("return _wire(logic.decide_move(cmd, _to_player_state(state), cctx))"),
+            .contains("return _wire(logic.decide_move(cmd, _to_PlayerState(state), cctx))"),
         "{}",
         dispatch.source
     );
@@ -602,6 +602,46 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
     assert_eq!(
         reroot_python(&rerooted, &rules, "io.angzarr.examples.v1"),
         rerooted
+    );
+}
+
+/// Why: protoc writes a module in no folder, one below a folder with a dash, and one below
+/// a folder of a Python word, each in lines of their own; one left as protoc has it is
+/// looked for among what is installed, and the project does not start.
+#[test]
+fn test_reroot_python_reroots_a_module_in_no_folder_and_one_of_a_python_word() {
+    let rules = python_reroots(&["", "import.v1", "my_shop"]);
+    let pb2 = "from google.protobuf import descriptor_pb2 as google_dot_descriptor__pb2\n\
+               import rooty_pb2 as rooty__pb2\n\
+               from rooty_pb2 import *\n\
+               from my_shop import a_pb2 as a\n\
+               import enum\n\
+               import_dot_v1_dot_imp__pb2 = importlib.import_module('import.v1.imp_pb2')\n\
+               t = importlib.import_module('io.angzarr.v1.types_pb2')\n\
+               other = importlib.import_module('other_pb2.x')\n";
+    let rerooted = |package: &str, up: &str, imp: &str| {
+        let once = reroot_python(pb2, &rules, package);
+        assert_eq!(reroot_python(&once, &rules, package), once);
+        let (_, rest) = once.split_once('\n').unwrap();
+        let expected = format!(
+            "from google.protobuf import descriptor_pb2 as google_dot_descriptor__pb2\n\
+             from {up} import rooty_pb2 as rooty__pb2\n\
+             from {up}rooty_pb2 import *\n\
+             from {up}my_shop import a_pb2 as a\n\
+             import enum\n\
+             {imp}\n\
+             t = importlib.import_module('angzarr_client.proto.io.angzarr.v1.types_pb2')\n\
+             other = importlib.import_module('other_pb2.x')\n"
+        );
+        assert_eq!(rest, expected, "{package}");
+    };
+    let word =
+        "import_dot_v1_dot_imp__pb2 = importlib.import_module(\".import.v1.imp_pb2\", __package__)";
+    rerooted("", ".", word);
+    rerooted(
+        "import.v1",
+        "...",
+        "from . import imp_pb2 as import_dot_v1_dot_imp__pb2",
     );
 }
 

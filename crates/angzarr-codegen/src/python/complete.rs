@@ -63,13 +63,15 @@ pub(crate) fn complete(
 /// (`apply_<message>`), a projection (`project_<message>`) or one of
 /// [`NAMED`]. Any other method is the user's own.
 fn handles(method: &Found) -> bool {
-    let message = snake(&method.ty);
+    // An underscore after either is Python's ([`super::names`]).
+    let bare = |name: &str| name.trim_end_matches('_').to_string();
+    let message = bare(&snake(&method.ty));
     [
         message.clone(),
         format!("apply_{message}"),
         format!("project_{message}"),
     ]
-    .contains(&method.name)
+    .contains(&bare(&method.name))
 }
 
 /// The methods read by their names alone, not by the type of their input: a policy's one

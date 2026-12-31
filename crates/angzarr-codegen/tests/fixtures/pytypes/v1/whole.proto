@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+// Messages of google's and of angzarr's, which the generated Python has no form for,
+// named whole: as a state and as an event.
+package pytypes.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/v1/options.proto";
+import "io/angzarr/v1/types.proto";
+
+message Clock {
+  option (io.angzarr.v1.component) = {
+    component_name: "clock"
+    aggregate: {aggregate: "clock"}
+  };
+  message Takes {
+    Wind wind = 1;
+  }
+  message Keeps {
+    google.protobuf.Timestamp wound_at = 1;
+  }
+}
+
+message Wind {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Wound wound = 1;
+  }
+}
+
+message Wound {}
+
+message Shelf {
+  option (io.angzarr.v1.component) = {
+    component_name: "shelf"
+    aggregate: {aggregate: "shelf"}
+  };
+  message Takes {
+    Shelve shelve = 1;
+  }
+  message Keeps {
+    io.angzarr.v1.EventBook book = 1;
+  }
+}
+
+message Shelve {
+  option (io.angzarr.v1.command) = {};
+}
+
+message Bell {
+  option (io.angzarr.v1.component) = {
+    component_name: "bell"
+    aggregate: {aggregate: "bell"}
+  };
+  message Takes {
+    Ring ring = 1;
+  }
+}
+
+message Ring {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    google.protobuf.Empty rung = 1;
+  }
+}

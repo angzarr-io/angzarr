@@ -733,7 +733,6 @@ pub fn proto_gen_python(
         })
         .filter_map(|m| m.parent()?.strip_prefix(&gen_dir).ok())
         .map(|dir| dir.to_string_lossy().replace(['/', '\\'], "."))
-        .filter(|p| !p.is_empty())
         .collect();
     packages.sort();
     packages.dedup();

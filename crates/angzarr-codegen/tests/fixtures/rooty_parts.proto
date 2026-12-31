@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+package rooty;
+
+message Root {
+  int64 depth = 1;
+}

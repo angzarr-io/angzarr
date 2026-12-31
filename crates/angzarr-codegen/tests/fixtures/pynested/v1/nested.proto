@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+// Everything that a component names, nested in another message.
+package pynested.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Nest {
+  option (io.angzarr.v1.component) = {
+    component_name: "nest"
+    aggregate: {aggregate: "nest"}
+  };
+  message Takes {
+    Twig.Lay lay = 1;
+  }
+  message Keeps {
+    Twig.Clutch clutch = 1;
+  }
+}
+
+message Twig {
+  message Clutch {
+    int32 eggs = 1;
+  }
+
+  message Lay {
+    option (io.angzarr.v1.command) = {};
+    message Emits {
+      Twig.Laid laid = 1;
+    }
+    message Refuses {
+      Twig.Full full = 1;
+    }
+  }
+
+  message Laid {
+    Clutch clutch = 1;
+  }
+
+  message Full {
+    int32 limit = 1;
+  }
+}

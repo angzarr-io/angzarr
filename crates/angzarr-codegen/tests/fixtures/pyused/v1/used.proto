@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+// Names that the generated Python has a use of its own for.
+package pyused.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Exception {
+  option (io.angzarr.v1.component) = {
+    component_name: "used"
+    aggregate: {aggregate: "used"}
+  };
+  message Takes {
+    ABC abc = 1;
+    Abstractmethod abstractmethod = 2;
+    Repeat repeat = 3;
+  }
+  message Keeps {
+    dataclass state = 1;
+  }
+}
+
+message dataclass {
+  str text = 1;
+  pyused.v1.enum enum = 2;
+  field field = 3;
+  int32 classmethod = 4;
+}
+
+message str {
+  bool bool = 1;
+  int32 int = 2;
+  string str = 3;
+  bytes bytes = 4;
+  int32 self = 5;
+}
+
+message field {
+  int32 field = 1;
+  map<string, int32> dict = 2;
+  map<string, str> tuple = 3;
+}
+
+message enum {
+  Mode Mode = 1;
+  Mode other = 2;
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_name = 1;
+  MODE_value = 2;
+}
+
+message ABC {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Done done = 1;
+  }
+  message Refuses {
+    Missing missing = 1;
+  }
+
+  string cls = 1;
+  string shared = 2;
+}
+
+message Abstractmethod {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Repeated repeated = 1;
+  }
+}
+
+message Repeat {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Repeated repeated = 1;
+  }
+
+  string from_repeat = 1;
+}
+
+message Done {
+  int32 cls = 1;
+  int32 cmd = 2;
+  string shared = 3;
+  string from_command = 4;
+}
+
+message Repeated {
+  string from_repeat = 1;
+}
+
+message Missing {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_IN = 1;
+    REASON_2 = 2;
+  }
+  Reason reason = 1;
+  string key = 2;
+  string args = 3;
+  string from = 4;
+}

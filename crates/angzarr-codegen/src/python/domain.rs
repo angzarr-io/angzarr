@@ -3,17 +3,18 @@
 
 use prost_reflect::{Kind, MessageDescriptor};
 
-use crate::common::{local_name, refusal_key, refusal_reason, snake, wire_name};
+use crate::common::{refusal_key, refusal_reason, wire_name};
 use crate::model::ComponentKind;
 
-use super::{GENERATED, Unit, capital, member, py_name, reached};
+use super::names::{beside, class, commands, enum_class, fields, is_refusal, member, renamed};
+use super::{GENERATED, Unit, capital, reached};
 
 /// The plain type of one value of `kind`, and its zero where it has one.
 fn value_type(kind: &Kind) -> (String, Option<String>) {
     match kind {
-        Kind::Message(m) => (local_name(m.full_name(), m.package_name()), None),
+        Kind::Message(m) => (class(m), None),
         Kind::Enum(e) => {
-            let name = local_name(e.full_name(), e.package_name());
+            let name = enum_class(e);
             let zero = e
                 .values()
                 .find(|v| v.number() == 0)
@@ -37,7 +38,7 @@ fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
         let (value, _) = value_type(&entry.map_entry_value_field().kind());
         return (
             format!("dict[{key}, {value}]"),
-            "field(default_factory=dict)".to_string(),
+            "_field(default_factory=dict)".to_string(),
         );
     }
     let (ty, zero) = value_type(&field.kind());
@@ -48,6 +49,12 @@ fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
         Some(zero) if !field.supports_presence() => (ty, zero),
         _ => (format!("{ty} | None"), "None".to_string()),
     }
+}
+
+/// The enum's class that the default of `field` is read of, if it is one's.
+pub(super) fn read(field: &prost_reflect::FieldDescriptor) -> Option<String> {
+    let (ty, default) = field_type(field);
+    (matches!(field.kind(), Kind::Enum(_)) && default.contains('.')).then_some(ty)
 }
 
 /// What an aggregate's decision reads and fails with, re-exported.
@@ -95,25 +102,25 @@ fn reexports(unit: &Unit) -> String {
 }
 
 /// The helpers of every typed refusal's diagnostic (decision 14.50).
-const REFUSAL_HELPERS: &str = "\n\ndef _args(refusal) -> dict[str, object]:\n    \
+const REFUSAL_HELPERS: &str = "\n\ndef _args(refusal, named) -> dict[str, object]:\n    \
     \"\"\"A typed refusal's diagnostic args: each field it sets, by name, an enum\n    \
-    by its member's name.\n    \
+    by its member's name; each name as the protos have it, by ``named`` where\n    \
+    Python has it otherwise.\n    \
     \"\"\"\n    \
     args = {}\n    \
     for f in dataclasses.fields(refusal):\n        \
     value = getattr(refusal, f.name)\n        \
     if value is None or value == f.default or value in ((), {}):\n            \
     continue\n        \
-    args[f.name] = value.name if isinstance(value, enum.Enum) else value\n    \
+    if isinstance(value, enum.Enum):\n            \
+    value = named.get(f\"{type(value).__name__}.{value.name}\", value.name)\n        \
+    args[named.get(f.name, f.name)] = value\n    \
     return args\n";
 
 pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
-    let component = &unit.component;
     let (messages, enums) = reached(unit);
-    let refusals: Vec<&MessageDescriptor> = messages
-        .iter()
-        .filter(|m| component.inputs.iter().any(|i| i.refuses.contains(m)))
-        .collect();
+    let refusals: Vec<&MessageDescriptor> =
+        messages.iter().filter(|m| is_refusal(unit, m)).collect();
     let maps = messages.iter().any(|m| m.fields().any(|f| f.is_map()));
     let mut out = format!(
         "{GENERATED}\"\"\"{}'s messages as plain Python: frozen dataclasses and\n\
@@ -128,14 +135,11 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
         } else {
             "import dataclasses\n"
         },
-        if maps { ", field" } else { "" },
+        if maps { ", field as _field" } else { "" },
         reexports(unit),
     );
     for e in &enums {
-        out.push_str(&format!(
-            "\n\nclass {}(enum.IntEnum):\n",
-            local_name(e.full_name(), e.package_name())
-        ));
+        out.push_str(&format!("\n\nclass {}(enum.IntEnum):\n", enum_class(e)));
         for v in e.values() {
             out.push_str(&format!("    {} = {}\n", member(e, v.name()), v.number()));
         }
@@ -143,31 +147,21 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
     for m in &messages {
         out.push_str(&format!(
             "\n\n@dataclass(frozen=True)\nclass {}:\n",
-            local_name(m.full_name(), m.package_name())
+            class(m)
         ));
-        let fields: Vec<_> = m.fields().collect();
+        let fields = fields(unit, m);
         if fields.is_empty() && !refusals.contains(&m) {
             out.push_str("    pass\n");
         }
-        for f in fields {
+        for (f, name) in fields {
             let (ty, default) = field_type(&f);
-            out.push_str(&format!("    {}: {ty} = {default}\n", py_name(f.name())));
+            out.push_str(&format!("    {name}: {ty} = {default}\n"));
         }
-        let emitters: Vec<&MessageDescriptor> = component
-            .inputs
-            .iter()
-            .filter(|i| i.emits.contains(m))
-            .map(|i| &i.message)
-            .collect();
-        for command in &emitters {
-            let name = match emitters.len() {
-                1 => "command".to_string(),
-                _ => snake(&local_name(command.full_name(), command.package_name())),
-            };
-            out.push_str(&from_command(m, command, &name));
+        for (command, name) in commands(unit, m) {
+            out.push_str(&from_command(unit, m, &command, &name));
         }
         if refusals.contains(&m) {
-            out.push_str(&diagnostic(m));
+            out.push_str(&diagnostic(unit, m));
         }
     }
     if !refusals.is_empty() {
@@ -181,11 +175,11 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
 /// full name, then the reason's wire name when it declares a nested
 /// `Reason` enum as its `reason`; an unset reason keys as the refusal
 /// alone.
-fn diagnostic(refusal: &MessageDescriptor) -> String {
+fn diagnostic(unit: &Unit, refusal: &MessageDescriptor) -> String {
     let base = refusal_key(refusal.full_name(), None);
     let key = match refusal_reason(refusal) {
         Some(reason) => {
-            let enum_type = local_name(reason.full_name(), reason.package_name());
+            let enum_type = enum_class(&reason);
             let entries: String = reason
                 .values()
                 .filter(|v| v.number() != 0)
@@ -201,33 +195,44 @@ fn diagnostic(refusal: &MessageDescriptor) -> String {
         }
         None => format!("{base:?}"),
     };
+    let named: String = (renamed(unit, refusal).iter())
+        .map(|(name, proto)| format!("            {name:?}: {proto:?},\n"))
+        .collect();
+    let named = match named.as_str() {
+        "" => "{}".to_string(),
+        named => format!("{{\n{named}        }}"),
+    };
     format!(
         "\n    def key(self) -> str:\n        \
          \"\"\"Its diagnostic key: its full name and its reason.\"\"\"\n        \
          return {key}\n\n    \
          def args(self) -> dict[str, object]:\n        \
          \"\"\"Its diagnostic args: the fields it sets.\"\"\"\n        \
-         return _args(self)\n",
+         return _args(self, {named})\n",
     )
 }
 
-/// The classmethod `from_<name>` of `event`, building it from `command`:
+/// The classmethod `name` of `event`, building it from `command`:
 /// each field they share by name and Python type copied, every other field
 /// a keyword-only parameter, so a missing keyword, or one naming a copied
 /// field, is Python's own TypeError.
-fn from_command(event: &MessageDescriptor, command: &MessageDescriptor, name: &str) -> String {
-    let local = |m: &MessageDescriptor| local_name(m.full_name(), m.package_name());
+fn from_command(
+    unit: &Unit,
+    event: &MessageDescriptor,
+    command: &MessageDescriptor,
+    name: &str,
+) -> String {
+    let own = fields(unit, event);
+    let given = fields(unit, command);
+    let (cls, cmd) = (beside("cls", &own), beside("cmd", &own));
     let mut params = String::new();
     let mut args = String::new();
     let mut keywords = false;
-    for f in event.fields() {
-        let field = py_name(f.name());
-        let (ty, _) = field_type(&f);
-        let shared = command
-            .get_field_by_name(f.name())
-            .is_some_and(|c| field_type(&c).0 == ty);
-        if shared {
-            args.push_str(&format!("            {field}=cmd.{field},\n"));
+    for (f, field) in &own {
+        let (ty, _) = field_type(f);
+        let shared = (given.iter()).find(|(c, _)| c.name() == f.name() && field_type(c).0 == ty);
+        if let Some((_, theirs)) = shared {
+            args.push_str(&format!("            {field}={cmd}.{theirs},\n"));
             continue;
         }
         if !keywords {
@@ -238,12 +243,12 @@ fn from_command(event: &MessageDescriptor, command: &MessageDescriptor, name: &s
         args.push_str(&format!("            {field}={field},\n"));
     }
     format!(
-        "\n    @classmethod\n    def from_{name}(\n        cls,\n        cmd: {command},\n        /,\n\
+        "\n    @classmethod\n    def {name}(\n        {cls},\n        {cmd}: {command},\n        /,\n\
          {params}    ) -> {event}:\n        \
-         \"\"\"This event from ``cmd``: every field they share copied, the rest given.\n\n        \
+         \"\"\"This event from ``{cmd}``: every field they share copied, the rest given.\n\n        \
          A missing keyword, or one naming a copied field, is a TypeError.\n        \
-         \"\"\"\n        return cls(\n{args}        )\n",
-        command = local(command),
-        event = local(event),
+         \"\"\"\n        return {cls}(\n{args}        )\n",
+        command = class(command),
+        event = class(event),
     )
 }

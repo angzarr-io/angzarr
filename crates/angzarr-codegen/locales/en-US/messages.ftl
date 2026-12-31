@@ -12,7 +12,9 @@ unparsable-path = the Rust path { $path } given for package { $package } does no
 no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold components` (--package { $package }=::the_crate)
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
-python-type-unwritten = the field { $field } of { $message } is a { $type_name }, which the generated Python has no form for yet: write this component in Rust, or give the field another type
+python-name-taken = { $first } and { $second } would both be { $name } in Python: rename one of them in the protos. Two types of two packages can stay as they are in a component written in Rust
+python-name-unusable = { $declared } cannot be { $name } in Python: that is no name there, opens with an underscore, or is one that protobuf itself uses; rename it in the protos
+python-type-unwritten = the field { $field } of { $message } is a { $type_name }, which the generated Python has no form for yet: give the field another type. A time or a duration that a message of yours holds can stay as it is in a component written in Rust
 python-unsendable = { $component } sends { $sends }, which the Python client cannot carry: it has no output that names the aggregate; write this policy in Rust
 app-manifest = the manifest does not read as one: { $ext_err_txt }
 app-no-such-component = no component is called { $name }; there are: { $known }

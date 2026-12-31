@@ -7,15 +7,17 @@
 
 use std::collections::BTreeSet;
 
-use crate::common::{message_name, snake};
 use crate::model::{ComponentKind, Input};
 
 use super::layout::{head, wrap};
+use super::names::{self, class, method};
 use super::{GENERATED, PythonApp, Unit};
 
 /// One method of the logic interface.
-struct Method {
-    name: String,
+pub(super) struct Method {
+    pub(super) name: String,
+    /// What it is of, by its full name: the message that it answers, or its component.
+    pub(super) of: String,
     /// A coroutine: `async def`.
     asynchronous: bool,
     /// `(param, type)`, after `self`.
@@ -30,7 +32,12 @@ struct Method {
 
 /// The interface's name: its component's, as Rust's trait is named.
 pub(super) fn logic_name(unit: &Unit) -> String {
-    unit.component.name.clone()
+    names::interface(&unit.component.name)
+}
+
+/// The name of the class that implements it.
+pub(super) fn default_class(unit: &Unit) -> String {
+    format!("Default{}", unit.component.name)
 }
 
 /// What a decision of `input` returns: a list of its emits (decision
@@ -40,12 +47,12 @@ fn decided(input: &Input) -> String {
     let events = match input.emits.as_slice() {
         [] => "None".to_string(),
         events => {
-            let names: Vec<String> = events.iter().map(message_name).collect();
+            let names: Vec<String> = events.iter().map(class).collect();
             format!("list[{}]", names.join(" | "))
         }
     };
     std::iter::once(events)
-        .chain(input.refuses.iter().map(message_name))
+        .chain(input.refuses.iter().map(class))
         .collect::<Vec<_>>()
         .join(" | ")
 }
@@ -63,7 +70,7 @@ fn decided(input: &Input) -> String {
 /// per event from the event and its page's context. An aggregate that declares
 /// no state is handed none and folds nothing. All of it in the plain types
 /// (`domain.py`).
-fn methods(unit: &Unit) -> Vec<Method> {
+pub(super) fn methods(unit: &Unit) -> Vec<Method> {
     match unit.kind() {
         ComponentKind::Aggregate => aggregate_methods(unit),
         ComponentKind::Projector => projector_methods(unit),
@@ -83,11 +90,7 @@ fn param(name: &str, ty: &str) -> (String, String) {
 fn union(messages: &[prost_reflect::MessageDescriptor]) -> String {
     match messages {
         [] => "object".to_string(),
-        _ => messages
-            .iter()
-            .map(message_name)
-            .collect::<Vec<_>>()
-            .join(" | "),
+        _ => messages.iter().map(class).collect::<Vec<_>>().join(" | "),
     }
 }
 
@@ -95,17 +98,18 @@ fn union(messages: &[prost_reflect::MessageDescriptor]) -> String {
 fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     let component = &unit.component;
     let decisions = component.inputs.iter().map(|input| {
-        let ty = input.message.name();
+        let ty = &class(&input.message);
         let (param_name, todo) = if input.fact {
             ("fact", "record")
         } else {
             ("cmd", "decide")
         };
         Method {
-            name: snake(ty),
+            name: method("", &input.message),
+            of: input.message.full_name().to_string(),
             asynchronous: false,
             params: std::iter::once(param(param_name, ty))
-                .chain((component.state.iter()).map(|state| param("state", state.name())))
+                .chain((component.state.iter()).map(|state| param("state", &class(state))))
                 .chain([param("ctx", "CommandContext")])
                 .collect(),
             returns: decided(input),
@@ -122,13 +126,14 @@ fn folds(unit: &Unit) -> impl Iterator<Item = Method> + '_ {
     let state = unit.component.state.as_ref();
     let folded = state
         .into_iter()
-        .flat_map(|state| (unit.component.events.iter()).map(move |event| (state.name(), event)));
+        .flat_map(|state| (unit.component.events.iter()).map(move |event| (class(state), event)));
     folded.map(|(state, event)| Method {
-        name: format!("apply_{}", snake(event.name())),
+        name: method("apply_", event),
+        of: event.full_name().to_string(),
         asynchronous: false,
-        params: vec![param("state", state), param("event", &message_name(event))],
-        returns: state.to_string(),
-        todo: format!("fold {} into the state", message_name(event)),
+        params: vec![param("state", &state), param("event", &class(event))],
+        returns: state,
+        todo: format!("fold {} into the state", class(event)),
         unwritten: None,
     })
 }
@@ -143,6 +148,7 @@ fn callback(unit: &Unit, returns: String) -> Option<Method> {
     ];
     Some(Method {
         name: "refused".to_string(),
+        of: unit.component.marker.full_name().to_string(),
         asynchronous: false,
         params,
         returns,
@@ -155,9 +161,10 @@ fn callback(unit: &Unit, returns: String) -> Option<Method> {
 fn policy_methods(unit: &Unit) -> Vec<Method> {
     let sent = union(&unit.answers_with);
     let reactions = unit.component.events.iter().map(|event| {
-        let ty = message_name(event);
+        let ty = class(event);
         Method {
-            name: snake(event.name()),
+            name: method("", event),
+            of: event.full_name().to_string(),
             asynchronous: false,
             params: vec![
                 param("event", &ty),
@@ -188,6 +195,7 @@ fn end_methods<'a>(
         .into_iter()
         .map(move |(event, name)| Method {
             name: name.to_string(),
+            of: event.to_string(),
             asynchronous,
             params: params.to_vec(),
             returns: returns.to_string(),
@@ -202,9 +210,10 @@ fn end_methods<'a>(
 /// A projector's methods (see [`methods`]).
 fn projector_methods(unit: &Unit) -> Vec<Method> {
     let projections = unit.component.events.iter().map(|event| {
-        let ty = message_name(event);
+        let ty = class(event);
         Method {
-            name: format!("project_{}", snake(event.name())),
+            name: method("project_", event),
+            of: event.full_name().to_string(),
             asynchronous: true,
             params: vec![param("event", &ty), param("ctx", "PageContext")],
             returns: "None".to_string(),
@@ -217,9 +226,9 @@ fn projector_methods(unit: &Unit) -> Vec<Method> {
         .collect()
 }
 
-/// The plain types `methods`' signatures name, each once, sorted: every
-/// capitalised name in their parameter and return types.
-fn named_types(methods: &[&Method]) -> BTreeSet<String> {
+/// The plain types `methods`' signatures name, each once, sorted: every name in their
+/// parameter and return types but Python's own, which no plain type has.
+pub(super) fn named_types(methods: &[Method]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for method in methods {
         let types = method
@@ -229,7 +238,7 @@ fn named_types(methods: &[&Method]) -> BTreeSet<String> {
             .chain(std::iter::once(method.returns.as_str()));
         for ty in types {
             for word in ty.split(|c: char| !c.is_alphanumeric() && c != '_') {
-                if word.starts_with(|c: char| c.is_ascii_uppercase()) && word != "None" {
+                if !["", "None", "bytes", "list", "object", "tuple"].contains(&word) {
                     names.insert(word.to_string());
                 }
             }
@@ -311,7 +320,7 @@ fn duties(unit: &Unit) -> String {
 /// implementation lacking it fails to instantiate, naming it.
 pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
-    let name = logic_name(unit);
+    let (name, own) = (logic_name(unit), default_class(unit));
     let owner = match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
         ComponentKind::Projector => format!("the {} projector's logic", unit.name),
@@ -323,7 +332,7 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let all = methods(unit);
     let doc = wrap(&format!(
         "\"\"\"{name}: {owner}, for ``{}``, generated from its protos: \
-         ``Default{name}`` (``{}.py``, yours) implements it. It takes and returns \
+         ``{own}`` (``{}.py``, yours) implements it. It takes and returns \
          the plain types (:mod:`.domain`), {}",
         component.marker.full_name(),
         component.default_module(),
@@ -333,14 +342,11 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
         "{GENERATED}{doc}\n\"\"\"\n\nfrom __future__ import annotations\n\n\
          from abc import ABC, abstractmethod\n\n"
     );
-    out.push_str(&import(
-        ".domain",
-        &named_types(&all.iter().collect::<Vec<_>>()),
-    ));
+    out.push_str(&import(".domain", &named_types(&all)));
     out.push_str(&format!("\n\nclass {name}(ABC):\n"));
     let class_doc = crate::common::wrap(
         &format!(
-            "\"\"\"Every method Default{name} must define: instantiating it without one \
+            "\"\"\"Every method {own} must define: instantiating it without one \
          raises ``TypeError`` naming it.",
         ),
         75,
@@ -377,20 +383,17 @@ fn indented(text: &str) -> String {
 /// The user's first implementation, as `default_<component>.py` is created: a stub of
 /// every method.
 pub(super) fn implementation(unit: &Unit) -> String {
-    let name = logic_name(unit);
+    let (name, own) = (logic_name(unit), default_class(unit));
     let stubs = methods(unit);
     let mut out = format!(
-        "\"\"\"Default{name}: the first implementation of ``{name}``, written once by\n\
+        "\"\"\"{own}: the first implementation of ``{name}``, written once by\n\
          ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\
          methods it lacks. One that is not written yet fails when it is run.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
     );
-    out.push_str(&import(
-        "._gen.domain",
-        &named_types(&stubs.iter().collect::<Vec<_>>()),
-    ));
+    out.push_str(&import("._gen.domain", &named_types(&stubs)));
     out.push_str(&format!(
-        "from ._gen.logic import {name}\n\n\nclass Default{name}({name}):\n"
+        "from ._gen.logic import {name}\n\n\nclass {own}({name}):\n"
     ));
     let body: Vec<String> = stubs.iter().map(stub).collect();
     out.push_str(&body.join("\n"));

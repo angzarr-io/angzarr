@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+// A package, a file and a component each named as a word of Python's.
+package import.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Import {
+  option (io.angzarr.v1.component) = {
+    component_name: "import"
+    aggregate: {aggregate: "import"}
+  };
+  message Takes {
+    Declare declare = 1;
+  }
+  message Keeps {
+    Goods goods = 1;
+  }
+}
+
+message Goods {
+  int64 tonnes = 1;
+}
+
+message Declare {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Declared declared = 1;
+  }
+}
+
+message Declared {
+  Goods goods = 1;
+}

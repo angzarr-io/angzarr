@@ -140,19 +140,19 @@ for answer, event in (
     for (dispatch, expected) in [
         (
             dispatch,
-            "dispatch.on_event(\"order\", \"io.angzarr.v1.StreamDeleted\", _stream_deleted)",
+            "dispatch.on_event(\"order\", \"io.angzarr.v1.StreamDeleted\", _on_stream_deleted)",
         ),
         (
             dispatch,
-            "dispatch.on_event(\"order\", \"io.angzarr.v1.StreamEnded\", _stream_ended)",
+            "dispatch.on_event(\"order\", \"io.angzarr.v1.StreamEnded\", _on_stream_ended)",
         ),
         (
             projector,
-            "dispatch.on_event(\"io.angzarr.v1.StreamDeleted\", _stream_deleted)",
+            "dispatch.on_event(\"io.angzarr.v1.StreamDeleted\", _on_stream_deleted)",
         ),
         (
             projector,
-            "dispatch.on_event(\"io.angzarr.v1.StreamEnded\", _stream_ended)",
+            "dispatch.on_event(\"io.angzarr.v1.StreamEnded\", _on_stream_ended)",
         ),
     ] {
         assert!(dispatch.contains(expected), "{expected}:\n{dispatch}");

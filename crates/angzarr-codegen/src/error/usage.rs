@@ -39,6 +39,16 @@ pub enum UseError {
         field: String,
         type_name: String,
     },
+    /// What a component asked for in Python reaches, `declared`, whose name would be
+    /// `name` there, which none can be.
+    PythonNameUnusable { declared: String, name: String },
+    /// Two things that a component asked for in Python reaches, `first` and `second`,
+    /// whose names would both be `name` there.
+    PythonNameTaken {
+        name: String,
+        first: String,
+        second: String,
+    },
     /// The user's file for a component holds no decorated impl of it, so
     /// `--missing` has nowhere to add stubs; the file is left as it is.
     ScaffoldImplNotFound { path: String, component: String },
@@ -81,6 +91,8 @@ impl Diagnostic for UseError {
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
             UseError::PythonUnsendable { .. } => code!("python-unsendable"),
             UseError::PythonTypeUnwritten { .. } => code!("python-type-unwritten"),
+            UseError::PythonNameUnusable { .. } => code!("python-name-unusable"),
+            UseError::PythonNameTaken { .. } => code!("python-name-taken"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => AngzarrReason::HandlerKindMismatch.as_str_name(),
             UseError::PolicyNameTaken { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
@@ -101,6 +113,7 @@ impl Diagnostic for UseError {
                 field,
                 type_name,
             } => texts![message, field, type_name],
+            E::PythonNameUnusable { declared, name } => texts![declared, name],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
             E::InputMismatch {
                 message,
@@ -119,7 +132,12 @@ impl Diagnostic for UseError {
                     (args::HANDLER_KIND, kind(found).into()),
                 ]
             }
-            E::PolicyNameTaken {
+            E::PythonNameTaken {
+                name,
+                first,
+                second,
+            }
+            | E::PolicyNameTaken {
                 name,
                 first,
                 second,
@@ -155,6 +173,15 @@ pub(super) fn samples() -> Vec<UseError> {
             message: text("message"),
             field: text("field"),
             type_name: text("type_name"),
+        },
+        E::PythonNameUnusable {
+            declared: text("declared"),
+            name: text("name"),
+        },
+        E::PythonNameTaken {
+            name: text("name"),
+            first: text("first"),
+            second: text("second"),
         },
         E::ScaffoldImplNotFound {
             path: text("path"),

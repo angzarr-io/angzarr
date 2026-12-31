@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+// Two messages that differ by case alone.
+package pycase.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Case {
+  option (io.angzarr.v1.component) = {
+    component_name: "case"
+    aggregate: {aggregate: "case"}
+  };
+  message Takes {
+    Ask ask = 1;
+  }
+  message Keeps {
+    HttpReply last = 1;
+  }
+}
+
+message Ask {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Asked asked = 1;
+  }
+}
+
+message Asked {
+  HTTPReply reply = 1;
+  HttpReply other = 2;
+}
+
+message HTTPReply {
+  string text = 1;
+}
+
+message HttpReply {
+  int32 code = 1;
+}

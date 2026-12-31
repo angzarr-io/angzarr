@@ -183,6 +183,8 @@ fn asks_in_vain(error: &BuildError) -> bool {
                 ) | CodegenError::Use(
                     UseError::NoDomainPath { .. }
                         | UseError::PythonNoAggregate { .. }
+                        | UseError::PythonNameTaken { .. }
+                        | UseError::PythonNameUnusable { .. }
                         | UseError::PythonTypeUnwritten { .. }
                         | UseError::PythonUnsendable { .. }
                 )

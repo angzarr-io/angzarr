@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
-    UseError, complete, refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, UseError,
+    complete, refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -202,11 +202,11 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
         dispatch,
         &[
             "def new_ledger_view_dispatch(logic: LedgerView, name: str = \"projector-ledger-view\") -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(name, _kinds_v1_kinds_pb2.LedgerView)",
+            "dispatch = _az.ProjectorDispatch(name, _kinds_dot_v1_dot_kinds__pb2.LedgerView)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
             "_run(logic.project_posted(event, ctx))",
-            "dispatch.on_event(\"kinds.v1.Posted\", _project_posted)",
-            "dispatch.on_event(\"kinds.v1.Audited\", _project_audited)",
+            "dispatch.on_event(\"kinds.v1.Posted\", _on_project_posted)",
+            "dispatch.on_event(\"kinds.v1.Audited\", _on_project_audited)",
             "return asyncio.run_coroutine_threadsafe(_kept_in(coroutine), _LOOP).result()",
         ],
     );
@@ -226,8 +226,8 @@ fn test_a_map_field_is_a_dict_of_its_plain_type() {
     assert_has(
         domain,
         &[
-            "from dataclasses import dataclass, field",
-            "paths: dict[str, PathViews] = field(default_factory=dict)",
+            "from dataclasses import dataclass, field as _field",
+            "paths: dict[str, PathViews] = _field(default_factory=dict)",
             "@dataclass(frozen=True) class PathViews:",
         ],
     );
@@ -236,8 +236,8 @@ fn test_a_map_field_is_a_dict_of_its_plain_type() {
     assert_has(
         source(&files, "page_angzarr.py"),
         &[
-            "paths={k: _to_path_views(v) for k, v in pb.paths.items()}",
-            "paths={k: _from_path_views(v) for k, v in value.paths.items()}",
+            "paths={k: _to_PathViews(v) for k, v in pb.paths.items()}",
+            "paths={k: _from_PathViews(v) for k, v in value.paths.items()}",
         ],
     );
 }
@@ -322,7 +322,7 @@ fn test_a_policys_shared_types_are_declared_and_converted_once() {
         assert_eq!(domain.matches(class).count(), 1, "{class}:\n{domain}");
     }
     let dispatch = source(&files, "table_player_policy_angzarr.py");
-    for converter in ["def _to_card(pb)", "def _from_card(value"] {
+    for converter in ["def _to_Card(pb)", "def _from_Card(value"] {
         assert_eq!(
             dispatch.matches(converter).count(),
             1,
@@ -355,10 +355,10 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
             "dispatch.sending(\"buyin.v1.SeatPlayer\", \"buyin.v1.RefundCaptured\")",
             "uuid = _t.UUID(value=root)",
             "return _outputs(logic.captured(event, source, ctx))",
-            "_COMMANDS = {_d.SeatPlayer: _from_seat_player,}",
+            "_COMMANDS = {_d.SeatPlayer: _from_SeatPlayer,}",
             "outputs.append(_az.command(uuid, to_wire(output)))",
             "outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))",
-            "dispatch.on_event(\"wallet\", \"buyin.v1.Captured\", _captured)",
+            "dispatch.on_event(\"wallet\", \"buyin.v1.Captured\", _on_captured)",
         ],
     );
     for gone in ["JoinTable", "CommandBook", "cover=", "_az.pack("] {
@@ -377,10 +377,10 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
             "dispatch = _az.PolicyDispatch(name, \"wallet\")",
             "dispatch.sending(\"buyin.v1.Hold\", \"buyin.v1.CaptureHeld\", \"buyin.v1.RecordHoldRefused\")",
             "return _outputs(logic.buy_in_held(event, source, ctx))",
-            "_COMMANDS = {_d.Hold: _from_hold,}",
-            "_SENT_FACTS = {_d.CaptureHeld: _from_capture_held, \
-             _d.RecordHoldRefused: _from_record_hold_refused,}",
-            "dispatch.on_event(\"buyin\", \"buyin.v1.BuyInHeld\", _buy_in_held)",
+            "_COMMANDS = {_d.Hold: _from_Hold,}",
+            "_SENT_FACTS = {_d.CaptureHeld: _from_CaptureHeld, \
+             _d.RecordHoldRefused: _from_RecordHoldRefused,}",
+            "dispatch.on_event(\"buyin\", \"buyin.v1.BuyInHeld\", _on_buy_in_held)",
         ],
     );
     for unsent in ["Deposit", "RefundCaptured"] {
@@ -430,15 +430,15 @@ fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
     assert_has(
         dispatch,
         &[
-            "_REFUSALS = {_d.TillRefused: _from_till_refused, _d.CardDeclined: _from_card_declined, _d.Unbalanced: _from_unbalanced,}",
+            "_REFUSALS = {_d.TillRefused: _from_TillRefused, _d.CardDeclined: _from_CardDeclined, _d.Unbalanced: _from_Unbalanced,}",
             "to_wire = _REFUSALS.get(type(result))",
             "raise _az.Refused(to_wire(result))\n",
             "return _wire(result)",
-            "return _decided(logic.charge(cmd, _to_till_state(state), cctx))",
+            "return _decided(logic.charge(cmd, _to_TillState(state), cctx))",
             // A command refusing nothing answers its events as they are.
-            "return _wire(logic.settle(cmd, _to_till_state(state), cctx))",
+            "return _wire(logic.settle(cmd, _to_TillState(state), cctx))",
             // A fact answers the events it records, never a record of itself.
-            "return _wire(logic.cash_counted(fact, _to_till_state(state), cctx))",
+            "return _wire(logic.cash_counted(fact, _to_TillState(state), cctx))",
             "dispatch.on_fact(\"pyshop.v1.CashCounted\", _on_cash_counted)",
         ],
     );
@@ -493,6 +493,51 @@ fn test_a_refusals_reason_enum_is_its_rejection_code() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
+}
+
+/// Why: a typed refusal's args are read by those who have the protos and no Python: a
+/// field named `from` is `from` there, whatever its attribute is called, and a reason
+/// is its value's name on the wire.
+#[test]
+fn test_a_refusals_args_have_the_names_that_the_protos_have() {
+    const FILE: &str = "pyused/v1/used.proto";
+    let files = scaffold_python(&descriptors(&[FILE]), &[FILE], &app("used")).unwrap();
+    let out = run_domain(
+        source(&files, "/domain.py"),
+        "r = Missing(from_='here', key_='k', args_='a', reason=MissingReason.REASON_2)\n\
+         assert r.args() == {'reason': '2', 'key': 'k', 'args': 'a', 'from': 'here'}, r.args()\n\
+         assert Missing(reason=MissingReason.IN).args() == {'reason': 'IN'}\n\
+         print('ok')\n",
+    );
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n", "{error}");
+}
+
+/// Why: a component is asked for by its name or its aggregate's, and an aggregate's may
+/// be the name of another component: two were written over one another then, and
+/// `main.py` imported from the second what only the first had.
+#[test]
+fn test_a_component_is_asked_for_by_its_own_name_first() {
+    const FILE: &str = "p/two.proto";
+    let two = "syntax = \"proto3\"; package p; import \"io/angzarr/v1/options.proto\";\n\
+         message Till { option (io.angzarr.v1.component) = \
+         {component_name: \"till\" aggregate: {aggregate: \"cash\"}};\n\
+         message Takes { Put put = 1; } }\n\
+         message Put { option (io.angzarr.v1.command) = {}; message Emits { Did did = 1; } }\n\
+         message Did {}\n\
+         message Cash { option (io.angzarr.v1.component) = \
+         {component_name: \"cash\" projector: {}};\n\
+         message Follows { Did did = 1; } }\n";
+    let set = descriptors_of(&[(FILE, two)], &[FILE]);
+    let served = |name: &str| {
+        let files = scaffold_python(&set, &[FILE], &app(name)).unwrap();
+        let mut of: Vec<_> = files.into_iter().map(|f| f.component).collect();
+        of.sort();
+        of.dedup();
+        of
+    };
+    assert_eq!(served("cash"), ["p.Cash"]);
+    assert_eq!(served("till"), ["p.Till"]);
 }
 
 /// A typed refusal's key is the same string in Python as in Rust
@@ -893,9 +938,9 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
          \x20   ),\n\
          \x20   at_sequence=d.Sequence(sequence=7),\n\
          )\n\
-         assert dispatch._to_armed(wire) == plain, dispatch._to_armed(wire)\n\
-         assert dispatch._to_armed(dispatch._from_armed(plain)) == plain\n\
-         back = dispatch._from_armed(plain)\n\
+         assert dispatch._to_Armed(wire) == plain, dispatch._to_Armed(wire)\n\
+         assert dispatch._to_Armed(dispatch._from_Armed(plain)) == plain\n\
+         back = dispatch._from_Armed(plain)\n\
          assert type(back.target) is t.Cover and type(back.target.root) is t.UUID\n\
          assert type(back.at_sequence) is t.Sequence\n\
          print('ok')\n",
@@ -1082,7 +1127,7 @@ fn test_a_map_converts_each_value_by_its_kind() {
     );
     let domain = source(&files, "/domain.py");
     assert!(
-        domain.contains("    drawers: dict[str, Drawer] = field(default_factory=dict)\n"),
+        domain.contains("    drawers: dict[str, Drawer] = _field(default_factory=dict)\n"),
         "{domain}"
     );
 }
@@ -1109,7 +1154,7 @@ fn test_a_type_that_has_no_form_in_python_is_refused_by_its_field() {
     assert_eq!(refused("oven"), map);
     let choice = unwritten("Seared", "nothing", "NullValue");
     assert_eq!(refused("grill"), choice);
-    let taken = CodegenError::Proto(ProtoError::NameTaken {
+    let taken = CodegenError::Use(UseError::PythonNameTaken {
         name: "StackRow".to_string(),
         first: "pytypes.v1.Stack.Row".to_string(),
         second: "pytypes.v1.StackRow".to_string(),
@@ -1134,7 +1179,7 @@ fn test_a_field_named_as_a_python_word_is_read_and_set_by_its_name() {
         "in_=tuple(getattr(pb, \"in\")),",
         "is_=dict(getattr(pb, \"is\")),",
         "**{\"from\": value.from_},",
-        "**{\"with\": None if value.with_ is None else _from_move(value.with_)},",
+        "**{\"with\": None if value.with_ is None else _from_Move(value.with_)},",
     ] {
         assert!(dispatch.contains(line), "{line}: {dispatch}");
     }
@@ -1154,7 +1199,7 @@ fn test_a_projector_declared_in_a_file_of_its_own_finds_its_marker() {
     let view = app("projector-duo-view");
     let files = scaffold_python(&set, DUO, &view).unwrap();
     let dispatch = source(&files, "duo_view_angzarr.py");
-    let import = "from . import view_pb2 as _duo_v1_view_pb2\n";
+    let import = "from . import view_pb2 as _duo_dot_v1_dot_view__pb2\n";
     assert!(dispatch.contains(import), "{dispatch}");
     let protos = angzarr_codegen::python_protos(&set, DUO, &view).unwrap();
     assert!(protos.contains(&DUO[2].to_string()), "{protos:?}");
@@ -1175,7 +1220,7 @@ fn test_a_policy_whose_target_takes_facts_only_sends_its_facts() {
         dispatch,
         &[
             "_COMMANDS = {}",
-            "_SENT_FACTS = {_d.Tallied: _from_tallied,}",
+            "_SENT_FACTS = {_d.Tallied: _from_Tallied,}",
             "to_wire = _COMMANDS.get(type(output))",
             "outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))",
             "dispatch.sending(\"pyshop.v1.Tallied\")",
@@ -1312,13 +1357,13 @@ fn test_a_policy_must_answer_each_refused_command() {
     assert_has(
         dispatch,
         &[
-            "_SENT_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buyin_v1_buy_in_pb2.SeatPlayer, _to_seat_player),}",
-            "_TYPED_REFUSALS = {\"buyin.v1.TableFull\": (_buyin_v1_buy_in_pb2.TableFull, _to_table_full),}",
-            "def _refused(command, refusal, ctx):",
+            "_SENT_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buyin_dot_v1_dot_buy__in__pb2.SeatPlayer, _to_SeatPlayer),}",
+            "_TYPED_REFUSALS = {\"buyin.v1.TableFull\": (_buyin_dot_v1_dot_buy__in__pb2.TableFull, _to_TableFull),}",
+            "def _on_refused(command, refusal, ctx):",
             "command = _sent_command(command)",
             "typed = _typed_refusal(refusal)",
             "return _outputs(logic.refused(command, typed, ctx))",
-            "dispatch.on_refused(_refused)",
+            "dispatch.on_refused(_on_refused)",
             // A refusal that is not a typed one of a command it sends is a
             // bug, never a declined answer.
             "raise _az.Bug(\"refused-command-unknown\")",
@@ -1357,10 +1402,14 @@ fn test_a_policys_refusal_callback_answers_anything_it_sends() {
     let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert_has(
         dispatch,
-        &["_SENT_FACTS = {_d.RefundCaptured: _from_refund_captured,}"],
+        &["_SENT_FACTS = {_d.RefundCaptured: _from_RefundCaptured,}"],
     );
-    assert_eq!(dispatch.matches("on_refused(").count(), 1, "{dispatch}");
-    assert_eq!(dispatch.matches("def _refused(").count(), 1);
+    assert_eq!(
+        dispatch.matches("dispatch.on_refused(").count(),
+        1,
+        "{dispatch}"
+    );
+    assert_eq!(dispatch.matches("def _on_refused(").count(), 1);
 }
 
 /// The first implementation's file, the user's `default_<component>.py`.

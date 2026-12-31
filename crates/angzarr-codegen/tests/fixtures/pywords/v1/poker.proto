@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+// Messages and enum values named as Python's own words, and values that have no name
+// in Python without their enum's.
+package pywords.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Hand {
+  option (io.angzarr.v1.component) = {
+    component_name: "hand"
+    aggregate: {aggregate: "hand"}
+  };
+  message Takes {
+    Raise raise = 1;
+    Continue continue = 2;
+  }
+  message Keeps {
+    HandState hand_state = 1;
+  }
+}
+
+message HandState {
+  int64 pot = 1;
+  None nobody = 2;
+  Deck deck = 3;
+  repeated Deck decks = 4;
+  optional Deck last = 5;
+  map<int32, Deck> by_seat = 6;
+}
+
+message None {
+  message True {
+    int32 seat = 1;
+  }
+  True true = 1;
+}
+
+enum Deck {
+  option allow_alias = true;
+  DECK_UNSPECIFIED = 0;
+  DECK_52 = 1;
+  DECK_None = 2;
+  DECK_mro = 3;
+  DECK__SPARE_ = 4;
+  DECK_JOKER = 5;
+  DECK_WILD = 5;
+}
+
+message Raise {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Raised raised = 1;
+  }
+
+  int64 amount = 1;
+}
+
+message Continue {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Raised raised = 1;
+  }
+}
+
+message Raised {
+  int64 amount = 1;
+  Deck deck = 2;
+}

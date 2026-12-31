@@ -11,7 +11,9 @@ With the standard library alone, so that it needs nothing installed:
 - a name taken from another module of the folder, by ``from .domain import Card`` or as
   ``_d.Card`` after ``from .. import domain as _d``, which that module has to define.
 
-A module that is not there is passed over: the client's, and buf's ``_pb2``.
+Of the modules of the project, one that is not there is a fault too, and so is one of
+its message types that is not imported as the project's. A folder without message types
+is one that buf has not run in: there theirs are passed over.
 """
 
 import ast
@@ -83,10 +85,26 @@ def twice(tree):
             yield from (name for name, count in counted.items() if count > 1)
 
 
+def imported_by_name(node, path):
+    """The module that ``importlib.import_module(".domain", __package__)`` imports."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return None
+    if node.func.attr != "import_module" or len(node.args) != 2:
+        return None
+    dotted = ast.literal_eval(node.args[0])
+    name = dotted.lstrip(".")
+    folder = path.parents[len(dotted) - len(name) - 1]
+    return folder.joinpath(*name.split(".")).with_suffix(".py")
+
+
 def taken(tree, path):
     """Each ``(module's path, name)`` taken from another module of the folder."""
     aliases = {}
     for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and (at := imported_by_name(node.value, path)):
+            aliases[node.targets[0].id] = at
+        if isinstance(node, ast.Attribute) and (at := imported_by_name(node.value, path)):
+            yield at, node.attr
         if not isinstance(node, ast.ImportFrom) or not node.level:
             continue
         folder = path.parents[node.level - 1].joinpath(*(node.module or "").split("."))
@@ -101,20 +119,68 @@ def taken(tree, path):
                 yield aliases[node.value.id], node.attr
 
 
-def wrong(path, defined):
+def missing(tree, path, buf_ran):
+    """Each module of the project that is imported and is not there."""
+    for node in ast.walk(tree):
+        found = imported_by_name(node, path)
+        if (stray := absolute(node)) is not None:
+            yield stray
+        if isinstance(node, ast.ImportFrom) and node.level:
+            folder = path.parents[node.level - 1].joinpath(*(node.module or "").split("."))
+            leaves = [alias.name for alias in node.names]
+            parts = [folder / f"{leaf}.py" for leaf in leaves] if folder.is_dir() else []
+            for module in parts or [folder.with_suffix(".py")]:
+                if not there(module, buf_ran):
+                    yield module.stem
+        elif found and not there(found, buf_ran):
+            yield found.stem
+
+
+def absolute(node):
+    """The message types that ``node`` imports as if they were installed, but for the
+    client's and google's."""
+    names = []
+    if isinstance(node, ast.Import):
+        names = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and not node.level:
+        names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+    elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "import_module":
+        names = [ast.literal_eval(node.args[0])]
+    for name in names:
+        installed = name.startswith((".", "angzarr_client.", "google."))
+        if name.endswith("_pb2") and not installed:
+            return name
+    return None
+
+
+def there(module, buf_ran):
+    if module.stem.endswith("_pb2") and not buf_ran:
+        return True
+    return module.exists() or module.with_suffix("").is_dir()
+
+
+def wrong(path, defined, buf_ran):
     """What is wrong with the module at ``path``, a line for each."""
     try:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, str(path))
+        compile(source, str(path), "exec")
         known = ALWAYS | defined(path)
     except SyntaxError as error:
         return [f"line {error.lineno}: {error.msg}"]
-    lines = [
+    lines = [f"no such module: {name}" for name in missing(tree, path, buf_ran)]
+    if path.stem.endswith("_pb2"):
+        # protoc's: its names are made as it runs.
+        return lines
+    lines += [
         f"undefined: {name}"
         for name in {*read(source, path), *annotated(tree)} - known
     ]
     lines += [f"defined twice: {name}" for name in twice(tree)]
     for module, name in set(taken(tree, path)):
+        if module.stem.endswith("_pb2"):
+            # Its names stand in its stub.
+            module = module.with_suffix(".pyi")
         if module.exists() and name not in (defined(module) or {name}):
             lines.append(f"undefined in {module.name}: {name}")
     return sorted(lines)
@@ -133,10 +199,11 @@ def main(root):
                 found[path] = set()
         return found[path]
 
+    buf_ran = any(root.rglob("*_pb2.py"))
     lines = [
         f"{path.relative_to(root)}: {line}"
         for path in sorted(root.rglob("*.py"))
-        for line in wrong(path, defined)
+        for line in wrong(path, defined, buf_ran)
     ]
     print("\n".join(lines))
     return bool(lines)
