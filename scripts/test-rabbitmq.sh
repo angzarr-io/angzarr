@@ -24,9 +24,10 @@ for try in 1 2 3 4 5; do
 done
 
 # As the server's own user: root's first call would write the cookie that the
-# server then cannot read.
+# server then cannot read. By its number, 999 in this image: podman looks a name up in
+# the container's files from outside, and does not find them while others remove theirs.
 for _ in $(seq 120); do
-    "$engine" exec --user rabbitmq "$server" rabbitmq-diagnostics -q check_port_listener 5672 \
+    "$engine" exec --user 999 "$server" rabbitmq-diagnostics -q check_port_listener 5672 \
         > /dev/null 2>&1 && ready=1 && break
     sleep 0.5
 done
