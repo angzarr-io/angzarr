@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::Time as _;
 use angzarr_embedded::angzarr_ports::manual_time::ManualTime;
+use angzarr_embedded::{SignedDuration, Time as _, TimeLimit};
 
 use crate::door::Lets;
-use crate::pod::{Place, database, list_stands_at, lists, recorded, unwritten};
+use crate::pod::{Place, both_stand_at, database, listed, lists, recorded, unwritten};
 use crate::program::{Lines, until};
 use crate::shop::{Shop, payment};
 
@@ -132,8 +132,8 @@ async fn an_alarm_that_went_off_in_a_copy_that_is_gone_is_told_of_by_the_one_tha
     let [old, new] = [(); 2].map(|()| Place::on(&database));
     let shop = Shop::with_alarms_at(new.at).await;
     let time = Arc::new(ManualTime::default());
+    let _stands = new.that_has_looked(&shop, time.clone()).await;
     let ends = old.on_time(&shop, time.clone()).await;
-    let _stands = new.on_time(&shop, time.clone()).await;
     shop.door.lets(Lets::Nothing);
     old.sets("one", time.now()).await;
     until("it goes off", async || {
@@ -163,10 +163,11 @@ async fn an_alarm_whose_copy_was_killed_as_it_answered_rings_at_its_instant() {
     let [old, new] = [(); 2].map(|()| Place::on(&database));
     let shop = Shop::with_alarms_at(new.at).await;
     let time = Arc::new(ManualTime::default());
+    let _stands = new.that_has_looked(&shop, time.clone()).await;
     let ends = old.on_time(&shop, time.clone()).await;
-    let _stands = new.on_time(&shop, time.clone()).await;
     let list = unwritten(&database, "projector-scheduler-list").await;
-    let instant = time.now() + Duration::from_secs(120);
+    // Further off than time gets before the list has it, however slowly the copy gets its turns.
+    let instant = time.now() + Duration::from_secs(24 * 60 * 60);
     old.sets("one", instant).await;
     until("the list is to have it", async || {
         (list.waiting().await == 1).then_some(())
@@ -176,9 +177,12 @@ async fn an_alarm_whose_copy_was_killed_as_it_answered_rings_at_its_instant() {
     list.without_those_who_wait().await;
     lists(&database, 0).await;
 
-    let looked = time.now() + Duration::from_secs(60);
-    passes(&time, "a minute is over", async || time.now() > looked).await;
-    lists(&database, 1).await;
+    passes(&time, "it is on the list", async || {
+        listed(&database).await == 1
+    })
+    .await;
+    let left = instant.duration_since(time.now()) - SignedDuration::from_secs(60);
+    time.pass(TimeLimit::from(left).into());
     shop.is_told(0).await;
     passes(&time, "the payment is told", async || {
         !shop.events("payment").await.is_empty()
@@ -200,12 +204,13 @@ async fn two_copies_that_come_to_save_one_position_tell_of_the_alarm_once() {
     // Each has a clock, so that the first stands still at its save, and does nothing twice.
     let times = [(); 2].map(|()| Arc::new(ManualTime::default()));
     let _both = [
+        new.that_has_looked(&shop, times[1].clone()).await,
         old.on_time(&shop, times[0].clone()).await,
-        new.on_time(&shop, times[1].clone()).await,
     ];
     let minute = Duration::from_secs(60);
     old.sets("one", times[0].now() + minute).await;
-    list_stands_at(&database, 1).await;
+    // Else a save of the first event would be counted below as one of the second.
+    both_stand_at(&database, 1).await;
     let positions = unwritten(&database, "positions").await;
     let first = "the first comes to save both";
     passes(&times[0], first, async || positions.waiting().await == 2).await;
@@ -214,7 +219,7 @@ async fn two_copies_that_come_to_save_one_position_tell_of_the_alarm_once() {
     passes(&times[1], other, async || positions.waiting().await == 4).await;
     positions.written().await;
 
-    list_stands_at(&database, 2).await;
+    both_stand_at(&database, 2).await;
     new.sets("two", times[0].now()).await;
     for time in &times {
         let later = time.now() + 10 * minute;
@@ -232,9 +237,9 @@ async fn a_copy_that_stood_still_for_a_minute_does_nothing_twice() {
     let database = database().await;
     let [old, new] = [(); 2].map(|()| Place::on(&database));
     let shop = Shop::with_alarms_at(new.at).await;
-    let still = old.program(&shop, &Lines::default()).await;
     let time = Arc::new(ManualTime::default());
-    let _stands = new.on_time(&shop, time.clone()).await;
+    let _stands = new.that_has_looked(&shop, time.clone()).await;
+    let still = old.program(&shop, &Lines::default()).await;
     shop.door.lets(Lets::NoAnswer);
     old.sets("one", time.now()).await;
     shop.is_told(1).await;
@@ -272,10 +277,10 @@ async fn a_rolling_release_loses_no_alarm_and_tells_of_none_twice() {
     let database = database().await;
     let [old, new] = [(); 2].map(|()| Place::on(&database));
     let shop = Shop::with_alarms_at(new.at).await;
-    let ends = old.program(&shop, &Lines::default()).await;
     // Its clock stands still, so each of them goes off in the old one.
     let time = Arc::new(ManualTime::default());
-    let _stands = new.on_time(&shop, time.clone()).await;
+    let _stands = new.that_has_looked(&shop, time.clone()).await;
+    let ends = old.program(&shop, &Lines::default()).await;
     shop.door.lets(Lets::Nothing);
     for n in 0..MANY {
         old.sets_for(payment(n), "one", time.now()).await;
