@@ -9,6 +9,7 @@ wire and back, once with no field said and once with each.
 """
 
 import dataclasses
+import datetime
 import enum
 import importlib
 import importlib.abc
@@ -49,11 +50,14 @@ class Message(metaclass=Anything):
 
 class StandIns(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):
-        if name.split(".")[0] == "angzarr_client" or name.endswith("_pb2"):
+        if name.split(".")[0] == "angzarr" or name.endswith("_pb2"):
             return importlib.machinery.ModuleSpec(name, self, is_package=True)
 
     def create_module(self, spec):
         module = types.ModuleType(spec.name)
+        # A time is on the wire what it is in a message here.
+        for time in ("to_timestamp", "from_timestamp", "to_duration", "from_duration"):
+            setattr(module, time, lambda value: value)
         module.__getattr__ = lambda name: vars(module).setdefault(
             name, getattr(Message, name)
         )
@@ -77,7 +81,13 @@ def sample(kind, depth=0):
         return kind(**{name: sample(hint, depth + 1) for name, hint in hints.items()})
     if issubclass(kind, enum.Enum):
         return list(kind)[-1]
-    return {str: "text", bytes: b"bytes"}.get(kind, kind(1))
+    of = {
+        str: "text",
+        bytes: b"bytes",
+        datetime.datetime: datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC),
+        datetime.timedelta: datetime.timedelta(seconds=3),
+    }
+    return of[kind] if kind in of else kind(1)
 
 
 def round_trips(domain, dispatch):
@@ -115,9 +125,11 @@ def run(project):
             parts = path.relative_to(project / "src").with_suffix("").parts
             parts = parts[:-1] if parts[-1] == "__init__" else parts
             modules[".".join(parts)] = importlib.import_module(".".join(parts))
-    main = modules[f"{package}.__main__"]
-    main.run = modules[f"{package}._gen.main"].host
-    main.main()
+    host = modules[f"{package}._gen.main"].host
+    for start, run in ("__main__", "run"), ("pod", "run_in_pod"):
+        module = modules[f"{package}.{start}"]
+        setattr(module, run, host)
+        module.main()
     dispatch = next(m for name, m in modules.items() if name.endswith("_angzarr"))
     yield from round_trips(modules[f"{package}._gen.domain"], dispatch)
 

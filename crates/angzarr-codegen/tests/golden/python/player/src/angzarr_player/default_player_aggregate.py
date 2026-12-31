@@ -11,6 +11,7 @@ from ._gen.domain import (
     DecideMove,
     MoveDecided,
     MoveRefused,
+    PageContext,
     PlayerState,
     RecordMoveRefused,
 )
@@ -28,8 +29,12 @@ class DefaultPlayerAggregate(PlayerAggregate):
     ) -> list[MoveRefused]:
         raise NotImplementedError  # TODO: record RecordMoveRefused
 
-    def apply_move_decided(self, state: PlayerState, event: MoveDecided) -> PlayerState:
+    def apply_move_decided(
+        self, state: PlayerState, event: MoveDecided, page: PageContext
+    ) -> PlayerState:
         raise NotImplementedError  # TODO: fold MoveDecided into the state
 
-    def apply_move_refused(self, state: PlayerState, event: MoveRefused) -> PlayerState:
+    def apply_move_refused(
+        self, state: PlayerState, event: MoveRefused, page: PageContext
+    ) -> PlayerState:
         raise NotImplementedError  # TODO: fold MoveRefused into the state

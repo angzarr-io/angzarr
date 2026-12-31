@@ -6,11 +6,11 @@ use prost_reflect::MessageDescriptor;
 use crate::common::snake;
 use crate::model::{ComponentKind, ENDS, Input};
 
-use super::convert::{converter_pair, converters, pb2_class, table};
+use super::convert::{MEMBER, converter_pair, converters, pb2_class, table, wire_table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
-use super::names::{folder, import_as, imported, method, module_alias};
-use super::{GENERATED, PythonApp, RefusalPath, Unit, is_the_clients, reached};
+use super::names::{folder, import_as, imported, method, module_alias, verdict};
+use super::{GENERATED, PythonApp, SCHEDULER, Unit, reached};
 
 /// The dispatch's table type, by kind: the client's public dispatch.
 fn dispatch_type(kind: ComponentKind) -> &'static str {
@@ -18,9 +18,8 @@ fn dispatch_type(kind: ComponentKind) -> &'static str {
         ComponentKind::Aggregate => "AggregateDispatch",
         ComponentKind::Projector => "ProjectorDispatch",
         ComponentKind::Policy => "PolicyDispatch",
-        ComponentKind::Reactor | ComponentKind::Ingester => {
-            unreachable!("no code is generated for a reactor or an ingester")
-        }
+        ComponentKind::Reactor => "ReactorDispatch",
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
     }
 }
 
@@ -29,27 +28,27 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     let name = &unit.component.name;
     let refusal = if unit.refusal.is_some() {
         " The refusal of a command it sent is converted into its one callback's \
-         arguments (the command and its typed refusal), and the callback's answer \
-         back as its reactions' is."
+         arguments (the command, its typed refusal and the event that led to it), and \
+         the one fact it answers, if any, back."
     } else {
         ""
     };
+    let sends = "and converts what it returns back: each output, with its destination \
+                 root, into a command or a fact, in the arm its destination declares (a \
+                 fact it records and never refuses).";
     let what = match unit.kind() {
         ComponentKind::Aggregate => "and converts what it returns back: a decision's list of \
              events into the events it records, or its typed refusal into the client's \
              ``Refused``, a fact's list of events into the events it records, a fold's \
              next state into the state."
             .to_string(),
-        ComponentKind::Reactor | ComponentKind::Ingester => {
-            unreachable!("no code is generated for a reactor or an ingester")
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
+        ComponentKind::Policy => format!("{sends}{refusal}"),
+        ComponentKind::Reactor => {
+            format!("{sends} An ``async`` function is awaited first.{refusal}")
         }
-        ComponentKind::Policy => format!(
-            "and converts what it returns back: each output, with its destination \
-             root, into a command or a fact, in the arm its destination declares (a \
-             fact it records and never refuses).{refusal}"
-        ),
         ComponentKind::Projector => {
-            "running its coroutine on the dispatch's event loop.".to_string()
+            "and hands the client an ``async`` function's coroutine to run.".to_string()
         }
     };
     let doc = wrap(&format!(
@@ -63,10 +62,51 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     format!("{doc}\n\"\"\"\n")
 }
 
+/// The decoding of a payload.
+const DECODE: &str = "\n\ndef _decode(message, payload):\n    \
+    try:\n        \
+    message.ParseFromString(payload.value)\n    \
+    except Exception as exc:\n        \
+    raise _az.any_decode_error(payload.type_url, exc)\n    \
+    return message\n";
+
+/// The refusal of a coroutine function of an aggregate's or a policy's logic, whose
+/// answer the client is to have at once: known at the start, not at its first message.
+fn plain(logic: &str) -> String {
+    format!(
+        "\n\ndef _plain(logic) -> None:\n    \
+         \"\"\"Refuses an ``async`` function of ``logic``: nothing here would run it.\"\"\"\n    \
+         for name in vars({logic}):\n        \
+         if name.startswith(\"_\"):\n            \
+         continue\n        \
+         if inspect.iscoroutinefunction(getattr(logic, name)):\n            \
+         function = f\"{{type(logic).__qualname__}}.{{name}}\"\n            \
+         raise _az.CodedError(\"FUNCTION_ASYNC\", extras={{\"function\": function}})\n"
+    )
+}
+
+/// What a function answers where it must answer something: one that ends without an answer
+/// has failed, it has not answered "nothing". A decision whose author left the `return` out
+/// would otherwise accept its command and record no event.
+const GIVEN: &str = "\n\ndef _given(answer):\n    \
+    \"\"\"``answer``, which is there: a function that ends without one has failed.\"\"\"\n    \
+    if answer is None:\n        \
+    raise _az.Bug(\"no-answer\")\n    \
+    return answer\n";
+
 /// The events a decision or a fact's record returns, a list (decision
-/// 14.75), on the wire.
+/// 14.75), on the wire; the end of the stream, the last of them, as it is.
 const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
-    return [_EVENTS[type(event)](event) for event in result or ()]\n";
+    events = []\n    \
+    for event in _given(result):\n        \
+    to_wire = _EVENTS.get(type(event))\n        \
+    if to_wire is not None:\n            \
+    events.append(to_wire(event))\n        \
+    elif isinstance(event, _t.StreamEnded):\n            \
+    events.append(event)\n        \
+    else:\n            \
+    raise _az.Bug(\"event-not-declared\", type=type(event).__name__)\n    \
+    return events\n";
 
 /// A decision's result refused, when it is a typed refusal: the client's
 /// `Refused`, an OK answer whose body is the refusal (decision 14.95).
@@ -76,97 +116,100 @@ const DECIDED: &str = "\n\ndef _decided(result) -> list:\n    \
     raise _az.Refused(to_wire(result))\n    \
     return _wire(result)\n";
 
+/// What the client's rebuilder holds of a stream where the state is the logic's own.
+const KEPT: &str = "\n\nclass _Kept:\n    \
+    \"\"\"The logic's own state of one stream, which each fold replaces.\"\"\"\n\n    \
+    def __init__(self, state) -> None:\n        \
+    self.state = state\n";
+
 /// An event handler's outputs on the wire: each `(root, output)` the
 /// client's `command` or `fact`, in the arm its destination declares
-/// (decision 14.69).
-const OUTPUTS: &str = "\n\ndef _outputs(result) -> list:\n    \
+/// (decision 14.69), and an alarm, which the client has a type of its own for.
+const OUTPUTS: &str = "\n\ndef _outputs(answer) -> list:\n    \
     \"\"\"Each output, to its root, a command or a fact as its destination\n    \
-    declares it.\n    \
+    declares it; an alarm as it is.\n    \
     \"\"\"\n    \
     outputs = []\n    \
-    for root, output in result or ():\n        \
-    uuid = _t.UUID(value=root)\n        \
-    to_wire = _COMMANDS.get(type(output))\n        \
-    if to_wire is not None:\n            \
-    outputs.append(_az.command(uuid, to_wire(output)))\n        \
+    for output in _given(answer):\n        \
+    if isinstance(output, (_az.Alarm, _az.CancelledAlarm)):\n            \
+    outputs.append(output)\n            \
+    continue\n        \
+    root, message = output\n        \
+    kind = type(message)\n        \
+    if kind in _COMMANDS:\n            \
+    outputs.append(_az.command(root, _COMMANDS[kind](message)))\n        \
+    elif kind in _SENT_FACTS:\n            \
+    outputs.append(_az.fact(root, _SENT_FACTS[kind](message)))\n        \
     else:\n            \
-    outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))\n    \
+    raise _az.Bug(\"output-not-declared\", type=kind.__name__)\n    \
     return outputs\n";
 
-/// The event loop a projector's coroutines run on.
-const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on a thread of its own\n\
-    # started with the first: every call shares it, so what the logic opens on\n\
-    # it (a connection, a client) stays usable from one event to the next.\n\
-    _LOOP = None\n_LOOP_LOCK = threading.Lock()\n\n\n\
-    def _serve(loop):\n    \
-    \"\"\"``loop`` run for good: an exit in a task that the logic started ends a run.\"\"\"\n    \
-    while True:\n        \
-    try:\n            \
-    loop.run_forever()\n        \
-    except (SystemExit, KeyboardInterrupt):\n            \
-    continue\n\n\n\
-    async def _kept_in(coroutine):\n    \
-    \"\"\"What ``coroutine`` returns. An exit, an interrupt or a cancellation in it is\n    \
-    its crash, and not the end of the loop that every event is handled on.\"\"\"\n    \
-    try:\n        \
-    return await coroutine\n    \
-    except (SystemExit, KeyboardInterrupt, asyncio.CancelledError) as left:\n        \
-    raise RuntimeError(f\"the logic left its event loop: {left!r}\") from left\n\n\n\
-    def _run(coroutine):\n    \
-    \"\"\"``coroutine`` run to its end on the dispatch's event loop.\"\"\"\n    \
-    global _LOOP\n    \
-    with _LOOP_LOCK:\n        \
-    if _LOOP is None:\n            \
-    _LOOP = asyncio.new_event_loop()\n            \
-    threading.Thread(\n                \
-    target=_serve, args=(_LOOP,), name=\"angzarr-logic\", daemon=True\n            \
-    ).start()\n    \
-    return asyncio.run_coroutine_threadsafe(_kept_in(coroutine), _LOOP).result()\n";
+/// The arguments of a refusal callback, and its answer on the wire.
+const REFUSED: &str = "\n\ndef _unpacked(types, payload, unknown):\n    \
+    \"\"\"What ``payload`` packs, as its plain type, by ``types``; the bug ``unknown``\n    \
+    when it is none of them.\n    \
+    \"\"\"\n    \
+    entry = types.get(payload.type_url.rpartition(\"/\")[2])\n    \
+    if entry is None:\n        \
+    raise _az.Bug(unknown)\n    \
+    wire, to_plain = entry\n    \
+    return to_plain(_decode(wire(), payload))\n\n\n\
+    def _refused(command, refusal, ctx) -> tuple:\n    \
+    \"\"\"What the refusal callback takes: the command, its typed refusal, the event\n    \
+    that led to it (None once its stream was deleted or ended, or where the refusal\n    \
+    has none), and the context.\n    \
+    \"\"\"\n    \
+    event = ctx.event\n    \
+    led = event is not None and event.type_url.rpartition(\"/\")[2] in _FOLLOWED\n    \
+    return (\n        \
+    _unpacked(_SENT_COMMANDS, command, \"refused-command-unknown\"),\n        \
+    _unpacked(_TYPED_REFUSALS, refusal, \"refusal-unknown\"),\n        \
+    _unpacked(_FOLLOWED, event, \"event-unknown\") if led else None,\n        \
+    ctx,\n    \
+    )\n\n\n\
+    def _compensation(fact):\n    \
+    \"\"\"The one fact that answers a refusal, or None: it goes to the stream whose\n    \
+    event led there. The client refuses any other answer.\n    \
+    \"\"\"\n    \
+    to_wire = _COMPENSATIONS.get(type(fact))\n    \
+    return fact if to_wire is None else to_wire(fact)\n";
+
+/// A reactor's answer converted, that of a coroutine once it is there.
+const THEN: &str = "\n\ndef _then(answer, convert) -> _Any:\n    \
+    \"\"\"``answer`` by ``convert``; an ``async`` function's once it is there.\"\"\"\n    \
+    if not inspect.isawaitable(answer):\n        \
+    return convert(answer)\n\n    \
+    async def awaited():\n        \
+    return convert(await answer)\n\n    \
+    return awaited()\n";
+
+/// A reactor's verdict on an act, what it owes on the wire: `owed` converts that.
+fn verdict_of(name: &str, owed: &str) -> String {
+    format!(
+        "\n\ndef {name}(answer):\n    \
+         \"\"\"The verdict, what a ``Skip`` owes as its act would answer it.\"\"\"\n    \
+         if isinstance(answer, _az.Skip):\n        \
+         return _az.Skip({owed})\n    \
+         return answer\n"
+    )
+}
 
 pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
     let stem = snake(&component.name);
-    let package = app.package();
     let logic = logic_name(unit);
-    let (messages, _) = reached(unit);
-    let here = folder(&component.marker);
-    let (by_call, by_line): (Vec<String>, Vec<String>) = (imported(unit).iter())
-        .map(|module| import_as(&here, module, &module_alias(module)))
-        .partition(|line| line.starts_with('_'));
-    let projector = unit.kind() == ComponentKind::Projector;
-    let stdlib: String = [
-        (projector, "import asyncio\n"),
-        (!by_call.is_empty(), "import importlib\n"),
-        (projector, "import threading\n"),
-    ]
-    .into_iter()
-    .filter_map(|(used, line)| used.then_some(line))
-    .collect();
-    let stdlib = match stdlib.as_str() {
-        "" => stdlib,
-        _ => format!("{stdlib}\n"),
-    };
-    // An output's root is a UUID on the wire; a field may hold angzarr's own types.
-    let types = match unit.kind() == ComponentKind::Policy || messages.iter().any(is_the_clients) {
-        true => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
-        false => "",
-    };
-    let mut out = format!(
-        "{GENERATED}{}\nfrom __future__ import annotations\n\n\
-         {stdlib}import angzarr_client.router as _az\n{types}\n\
-         {}",
-        dispatch_doc(unit, &package, &logic),
-        import_as(&here, &["domain".to_string()], "_d"),
-    );
-    out.push_str(&by_line.concat());
-    out.push_str(&format!(
-        "from {}logic import {logic}\n",
-        ".".repeat(here.len() + 1)
-    ));
-    out.push_str(&by_call.concat());
-    out.push_str(
-        "\n\ndef _decode(message, payload):\n    try:\n        message.ParseFromString(payload.value)\n    except Exception as exc:\n        raise _az.any_decode_error(payload.type_url, exc)\n    return message\n",
-    );
+    let (messages, enums) = reached(unit);
+    let mut out = opening(app, unit, &messages);
+    out.push_str(DECODE);
+    if !enums.is_empty() {
+        out.push_str(MEMBER);
+    }
+    if refuses_async(unit.kind()) {
+        out.push_str(&plain(&logic));
+    }
+    if unit.kind() != ComponentKind::Projector {
+        out.push_str(GIVEN);
+    }
     for m in &messages {
         out.push_str(&converter_pair(unit, m));
     }
@@ -186,12 +229,64 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
-        ComponentKind::Reactor | ComponentKind::Ingester => {
-            unreachable!("no code is generated for a reactor or an ingester")
-        }
+        ComponentKind::Reactor => reactor_dispatch(unit, &new),
+        ComponentKind::Ingester => unreachable!("no project has an ingester"),
     });
     out.push_str("    return dispatch\n");
     out
+}
+
+/// Whether a coroutine function is none for the logic of a component of `kind`.
+fn refuses_async(kind: ComponentKind) -> bool {
+    matches!(kind, ComponentKind::Aggregate | ComponentKind::Policy)
+}
+
+/// The dispatch's doc and its imports, the types of `messages` among them.
+fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> String {
+    let logic = logic_name(unit);
+    let here = folder(&unit.component.marker);
+    let (by_call, by_line): (Vec<String>, Vec<String>) = (imported(unit).iter())
+        .map(|module| import_as(&here, module, &module_alias(module)))
+        .partition(|line| line.starts_with('_'));
+    let inspects = refuses_async(unit.kind()) || unit.kind() == ComponentKind::Reactor;
+    let awaits = matches!(
+        unit.kind(),
+        ComponentKind::Projector | ComponentKind::Reactor
+    );
+    let mut stdlib = String::new();
+    for (used, line) in [
+        (!by_call.is_empty(), "import importlib\n"),
+        (inspects, "import inspect\n"),
+        // The client awaits an answer that it types as if it were there.
+        (awaits, "from typing import Any as _Any\n"),
+    ] {
+        if used {
+            stdlib.push_str(line);
+        }
+    }
+    if !stdlib.is_empty() {
+        stdlib.push('\n');
+    }
+    // The scheduler's messages hold angzarr's own; the end of a stream is one.
+    let of_the_scheduler = |m: &MessageDescriptor| m.package_name() == SCHEDULER;
+    let held = |m: &MessageDescriptor| super::is_the_clients(m) && !of_the_scheduler(m);
+    let mut types = String::new();
+    if messages.iter().any(of_the_scheduler) {
+        types.push_str("from angzarr.proto.io.angzarr.scheduler.v1 import scheduler_pb2 as _s\n");
+    }
+    if unit.kind() == ComponentKind::Aggregate || messages.iter().any(held) {
+        types.push_str("from angzarr.proto.io.angzarr.v1 import types_pb2 as _t\n");
+    }
+    format!(
+        "{GENERATED}{}\nfrom __future__ import annotations\n\n\
+         {stdlib}import angzarr.router as _az\n{types}\n\
+         {}{}from {}logic import {logic}\n{}",
+        dispatch_doc(unit, &app.package(), &logic),
+        import_as(&here, &["domain".to_string()], "_d"),
+        by_line.concat(),
+        ".".repeat(here.len() + 1),
+        by_call.concat(),
+    )
 }
 
 /// Whether a component of `kind` may be served under another name than it declares,
@@ -210,70 +305,18 @@ fn register(registrar: &str, message: &MessageDescriptor, method: &str) -> Strin
     )
 }
 
-/// The table of an event handler's commands that can be refused (each by
-/// its full name: its wire type and its converter to the plain type) and
-/// `_sent_command`, which unpacks the refused one: a bug when it is none of
-/// them.
-fn sent_commands(path: &RefusalPath) -> String {
-    let entries: String = path
-        .refusable
-        .iter()
-        .map(|c| {
-            let (to, _) = converters(c);
-            format!("    \"{}\": ({}, {to}),\n", c.full_name(), pb2_class(c))
-        })
-        .collect();
+/// The line that reads `event` from `payload`, in a handler.
+fn read(event: &MessageDescriptor) -> String {
+    let (event_to, _) = converters(event);
     format!(
-        "\n\n# Each command it sends that can be refused, by its full name: its wire\n\
-         # type and its converter to the plain type.\n\
-         _SENT_COMMANDS = {{\n{entries}}}\n\n\n\
-         def _sent_command(payload):\n    \
-         \"\"\"The command ``payload`` packs, as its plain type; a bug when it is\n    \
-         none it sends that can be refused.\n    \
-         \"\"\"\n    \
-         entry = _SENT_COMMANDS.get(payload.type_url.rpartition(\"/\")[2])\n    \
-         if entry is None:\n        \
-         raise _az.Bug(\"refused-command-unknown\")\n    \
-         wire, to_plain = entry\n    \
-         return to_plain(_decode(wire(), payload))\n"
-    )
-}
-
-/// The table of the typed refusals the refusable commands name (each by
-/// its full name: its wire type and its converter to the plain type) and
-/// `_typed_refusal`, which unpacks the refusal a command was refused with:
-/// a bug when the answer holds none, or one the commands do not name (the
-/// callback is handed a typed refusal only, decision 14.95).
-fn typed_refusals(path: &RefusalPath) -> String {
-    let entries: String = path
-        .refusals
-        .iter()
-        .map(|r| {
-            let (to, _) = converters(r);
-            format!("    \"{}\": ({}, {to}),\n", r.full_name(), pb2_class(r))
-        })
-        .collect();
-    format!(
-        "\n\n# Each typed refusal the commands it sends name, by its full name: its\n\
-         # wire type and its converter to the plain type.\n\
-         _TYPED_REFUSALS = {{\n{entries}}}\n\n\n\
-         def _typed_refusal(payload):\n    \
-         \"\"\"The typed refusal ``payload`` packs, as its plain type; a bug when it\n    \
-         packs none, or one the commands it sends do not name.\n    \
-         \"\"\"\n    \
-         if not payload.type_url:\n        \
-         raise _az.Bug(\"refusal-without-object\")\n    \
-         entry = _TYPED_REFUSALS.get(payload.type_url.rpartition(\"/\")[2])\n    \
-         if entry is None:\n        \
-         raise _az.Bug(\"refusal-unknown\")\n    \
-         wire, to_plain = entry\n    \
-         return to_plain(_decode(wire(), payload))\n"
+        "        event = {event_to}(_decode({}(), payload))\n",
+        pb2_class(event)
     )
 }
 
 /// The tables an event handler's outputs are converted by, `_outputs`, and,
-/// when it has a refusal callback, the tables and unpackers its arguments
-/// are converted by.
+/// when it has a refusal callback, the tables its arguments and its answer are
+/// converted by.
 fn outputs(unit: &Unit) -> String {
     let mut out = table(
         "Each command it sends, by its plain type: its converter to the wire.",
@@ -286,23 +329,47 @@ fn outputs(unit: &Unit) -> String {
         &unit.sent_facts,
     ));
     out.push_str(OUTPUTS);
-    if let Some(path) = &unit.refusal {
-        out.push_str(&sent_commands(path));
-        out.push_str(&typed_refusals(path));
-    }
+    let Some(path) = &unit.refusal else {
+        return out;
+    };
+    out.push_str(&wire_table(
+        "Each command it sends that can be refused, by its full name.",
+        "_SENT_COMMANDS",
+        &path.refusable,
+    ));
+    out.push_str(&wire_table(
+        "Each typed refusal that those commands name, by its full name.",
+        "_TYPED_REFUSALS",
+        &path.refusals,
+    ));
+    out.push_str(&wire_table(
+        "Each event it follows, by its full name.",
+        "_FOLLOWED",
+        &unit.component.events,
+    ));
+    out.push_str(&table(
+        "Each fact that may answer a refusal, by its plain type.",
+        "_COMPENSATIONS",
+        &unit.compensations,
+    ));
+    out.push_str(REFUSED);
     out
 }
 
-/// What an aggregate's state is on the wire: the state it declares, or its
-/// marker, which holds nothing.
-fn state_class(unit: &Unit) -> String {
-    let component = &unit.component;
-    pb2_class(component.state.as_ref().unwrap_or(&component.marker))
+/// The opening of an aggregate's `new_<component>_dispatch` (`new`): its rebuilder, of the
+/// state that its proto declares, of the logic's own, or of none.
+fn rebuilder(unit: &Unit, new: &str) -> String {
+    let factory = match &unit.component.state {
+        Some(state) => pb2_class(state),
+        None if unit.keeps_its_own() => "lambda: _Kept(logic.new_state())".to_string(),
+        None => String::new(),
+    };
+    format!("\n\n{new}\n    _plain(logic)\n    rebuilder = _az.Rebuilder({factory})\n")
 }
 
-/// An aggregate's events table and `_wire`, and the opening of its
-/// `new_<component>_dispatch` (`new`): its rebuilder.
-fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
+/// An aggregate's dispatch: its rebuilder of folds, a decision per command
+/// and a record per fact.
+fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
     let component = &unit.component;
     let mut out = table(
         "Each event's plain type, and its converter to the wire.",
@@ -310,39 +377,6 @@ fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
         &component.events,
     );
     out.push_str(WIRE_EVENTS);
-    let opening = format!(
-        "\n\n{new}\n    rebuilder = _az.Rebuilder({})\n",
-        state_class(unit)
-    );
-    (out, opening)
-}
-
-/// An aggregate's folds, each registered with its rebuilder; one that declares
-/// no state is told of each event and folds nothing.
-fn folds(unit: &Unit) -> String {
-    let events = unit.component.events.iter();
-    let Some(state) = &unit.component.state else {
-        return events
-            .map(|event| {
-                format!(
-                    "    rebuilder.apply_with_context(\n        \
-                     \"{}\", lambda state, payload, ctx: None\n    )\n",
-                    event.full_name()
-                )
-            })
-            .collect();
-    };
-    let (state_to, state_from) = converters(state);
-    events
-        .map(|event| fold_handler(event, &state_to, &state_from))
-        .collect()
-}
-
-/// An aggregate's dispatch: its rebuilder of folds, a decision per command
-/// and a record per fact.
-fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
-    let component = &unit.component;
-    let (mut out, opening) = rebuilder(unit, new);
     let mut refusals: Vec<MessageDescriptor> = Vec::new();
     for refusal in component.inputs.iter().flat_map(|i| &i.refuses) {
         if !refusals.contains(refusal) {
@@ -357,12 +391,20 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         ));
         out.push_str(DECIDED);
     }
-    // The state argument of its decisions, when it declares one.
-    let state = (component.state.as_ref()).map_or(String::new(), |state| {
-        format!(", {}(state)", converters(state).0)
-    });
-    out.push_str(&opening);
-    out.push_str(&folds(unit));
+    if unit.keeps_its_own() {
+        out.push_str(KEPT);
+    }
+    // What the client's rebuilder hands its decisions, and their argument of it, when it
+    // has a state.
+    let (held, state) = match &component.state {
+        Some(state) => ("state", format!(", {}(state)", converters(state).0)),
+        None if unit.keeps_its_own() => ("kept", ", kept.state".to_string()),
+        None => ("state", String::new()),
+    };
+    out.push_str(&rebuilder(unit, new));
+    for event in &component.events {
+        out.push_str(&fold_handler(event, component.state.as_ref()));
+    }
     out.push('\n');
     out.push_str(&call(
         4,
@@ -370,30 +412,35 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
     ));
     for input in &component.inputs {
-        out.push_str(&input_handler(input, &state));
+        out.push_str(&input_handler(input, held, &state));
     }
     out
 }
 
-/// An aggregate's fold of `event` through its logic, `state_to` and
-/// `state_from` its state's converters, registered with its rebuilder.
-fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
+/// An aggregate's fold of `event` through its logic, registered with its rebuilder: into
+/// the `state` that its proto declares, or the logic's own.
+fn fold_handler(event: &MessageDescriptor, state: Option<&MessageDescriptor>) -> String {
     let method = method("apply_", event);
-    let (event_to, _) = converters(event);
-    let mut out = format!(
-        "\n    def _{method}(state, payload, ctx):\n        \
-         event = {event_to}(_decode({}(), payload))\n        \
-         folded = logic.{method}({state_to}(state), event)\n        \
-         state.CopyFrom({state_from}(folded))\n\n",
-        pb2_class(event),
-    );
+    let read = read(event);
+    let mut out = match state.map(converters) {
+        Some((state_to, state_from)) => format!(
+            "\n    def _{method}(state, payload, page):\n{read}        \
+             folded = _given(logic.{method}({state_to}(state), event, page))\n        \
+             state.CopyFrom({state_from}(folded))\n\n",
+        ),
+        None => format!(
+            "\n    def _{method}(kept, payload, page):\n{read}        \
+             kept.state = _given(logic.{method}(kept.state, event, page))\n\n",
+        ),
+    };
     out.push_str(&register("rebuilder.apply_with_context", event, &method));
     out
 }
 
-/// An aggregate's decision of a command, or record of a fact, handed `state`,
-/// its state's argument (empty for none): each returns the events it records.
-fn input_handler(input: &Input, state: &str) -> String {
+/// An aggregate's decision of a command, or record of a fact, handed `state`, the
+/// argument that is its state of what the client `held` (empty for none): each returns the
+/// events it records.
+fn input_handler(input: &Input, held: &str, state: &str) -> String {
     let method = method("", &input.message);
     let (input_to, _) = converters(&input.message);
     let class = pb2_class(&input.message);
@@ -402,10 +449,12 @@ fn input_handler(input: &Input, state: &str) -> String {
         (false, true) => ("cmd", "_wire", "dispatch.on_command"),
         (false, false) => ("cmd", "_decided", "dispatch.on_command"),
     };
+    // Its proto names no event, so that nothing is what it answers.
+    let nothing = if input.emits.is_empty() { " or ()" } else { "" };
     let mut out = format!(
-        "\n    def _on_{method}(payload, state, cctx):\n        \
+        "\n    def _on_{method}(payload, {held}, ctx):\n        \
          {param} = {input_to}(_decode({class}(), payload))\n        \
-         return {answer}(logic.{method}({param}{state}, cctx))\n\n"
+         return {answer}(logic.{method}({param}{state}, ctx){nothing})\n\n"
     );
     out.push_str(&register(
         registrar,
@@ -415,106 +464,180 @@ fn input_handler(input: &Input, state: &str) -> String {
     out
 }
 
+/// The line that declares what a policy or a reactor sends, as its descriptor does; none
+/// for one that sends nothing.
+fn sending(unit: &Unit) -> String {
+    let sends = &unit.component.sends;
+    if sends.is_empty() {
+        return String::new();
+    }
+    let sends: Vec<String> = sends.iter().map(|s| format!("{s:?}")).collect();
+    call(4, "dispatch.sending", &sends.join(", "))
+}
+
+/// The aggregate whose events a policy or a reactor follows.
+fn source(unit: &Unit) -> &str {
+    unit.component.sources.first().map_or("", String::as_str)
+}
+
 /// A policy's dispatch: a reaction per event of its source, its outputs
 /// each in the arm its destination declares (decision 14.69), and, when a
 /// command it sends can refuse, its one refusal callback (decisions 14.89,
-/// 14.140), answering outputs as a reaction does.
+/// 14.140).
 fn policy_dispatch(unit: &Unit, new: &str) -> String {
-    let component = &unit.component;
+    let source = source(unit);
     let mut out = outputs(unit);
-    out.push_str(&format!("\n\n{new}\n"));
-    out.push_str(&call(
-        4,
-        "dispatch = _az.PolicyDispatch",
-        &format!("name, \"{}\"", unit.first_target),
+    out.push_str(&format!(
+        "\n\n{new}\n    _plain(logic)\n    dispatch = _az.PolicyDispatch(name)\n{}",
+        sending(unit)
     ));
-    let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
-    out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
-    let source = component.sources.first().map_or("", String::as_str);
-    for event in &component.events {
-        let method = method("", event);
-        let (event_to, _) = converters(event);
+    let mut reaction = |event: &str, method: &str, read: &str, takes: &str| {
         out.push_str(&format!(
-            "\n    def _on_{method}(payload, ctx):\n        \
-             event = {event_to}(_decode({}(), payload))\n        \
-             source = ctx.cover.root.value if ctx.cover is not None else b\"\"\n        \
-             return _outputs(logic.{method}(event, source, ctx))\n\n",
-            pb2_class(event),
+            "\n    def _on_{method}(payload, ctx):\n{read}        \
+             return _outputs(logic.{method}({takes}ctx))\n\n",
         ));
-        out.push_str(&call(
-            4,
-            "dispatch.on_event",
-            &format!("\"{source}\", \"{}\", _on_{method}", event.full_name()),
-        ));
+        let named = format!("\"{source}\", \"{event}\", _on_{method}");
+        out.push_str(&call(4, "dispatch.on_event", &named));
+    };
+    for event in &unit.component.events {
+        let method = method("", event);
+        reaction(event.full_name(), &method, &read(event), "event, ");
     }
     for (event, method) in ENDS {
-        out.push_str(&format!(
-            "\n    def _on_{method}(payload, ctx):\n        \
-             source = ctx.cover.root.value if ctx.cover is not None else b\"\"\n        \
-             return _outputs(logic.{method}(source, ctx))\n\n",
-        ));
-        out.push_str(&call(
-            4,
-            "dispatch.on_event",
-            &format!("\"{source}\", \"{event}\", _on_{method}"),
-        ));
+        reaction(event, method, "", "");
     }
     if unit.refusal.is_some() {
         out.push_str(
             "\n    def _on_refused(command, refusal, ctx):\n        \
-             command = _sent_command(command)\n        \
-             typed = _typed_refusal(refusal)\n        \
-             return _outputs(logic.refused(command, typed, ctx))\n\n    \
+             return _compensation(logic.refused(*_refused(command, refusal, ctx)))\n\n    \
              dispatch.on_refused(_on_refused)\n",
         );
     }
     out
 }
 
-/// A projector's dispatch: its sources, and a projection per event, each
-/// the logic's coroutine run on the dispatch's event loop.
-fn projector_dispatch(unit: &Unit, new: &str) -> String {
-    let component = &unit.component;
-    let mut out = EVENT_LOOP.to_string();
-    let class = pb2_class(&component.marker);
-    out.push_str(&format!("\n\n{new}\n"));
-    out.push_str(&call(
-        4,
-        "dispatch = _az.ProjectorDispatch",
-        &format!("name, {class}"),
+/// A reactor's dispatch: an act per event of its source, and, but where every act may be
+/// done again, the verdict before each; its outputs and its refusal callback as a policy's.
+fn reactor_dispatch(unit: &Unit, new: &str) -> String {
+    let judged = unit.is_judged();
+    let mut out = outputs(unit);
+    out.push_str(THEN);
+    if judged {
+        out.push_str(&verdict_of("_verdict", "_outputs(answer.owed or ())"));
+        if unit.refusal.is_some() {
+            out.push_str(&verdict_of(
+                "_refusal_verdict",
+                "_compensation(answer.owed)",
+            ));
+        }
+    }
+    let idempotent = if judged { "" } else { ", idempotent=True" };
+    out.push_str(&format!(
+        "\n\n{new}\n    dispatch = _az.ReactorDispatch(name{idempotent})\n{}",
+        sending(unit)
     ));
-    let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
-    out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
-    for event in &component.events {
-        let method = method("project_", event);
-        let (event_to, _) = converters(event);
-        let read = format!(
-            "        event = {event_to}(_decode({}(), payload))\n",
-            pb2_class(event)
-        );
-        out.push_str(&projection(&method, &read, "event, "));
-        out.push_str(&register(
-            "dispatch.on_event",
-            event,
-            &format!("on_{method}"),
-        ));
+    for event in &unit.component.events {
+        let method = method("", event);
+        let act = Act {
+            verdict: judged.then(|| verdict(&snake(event.name()))),
+            method,
+            read: read(event),
+            takes: "event, ",
+        };
+        out.push_str(&act.registered(source(unit), event.full_name()));
     }
     for (event, method) in ENDS {
-        out.push_str(&projection(method, "", ""));
-        out.push_str(&call(
-            4,
-            "dispatch.on_event",
-            &format!("\"{event}\", _on_{method}"),
-        ));
+        let act = Act {
+            verdict: judged.then(|| verdict(method)),
+            method: method.to_string(),
+            read: String::new(),
+            takes: "",
+        };
+        out.push_str(&act.registered(source(unit), event));
+    }
+    if unit.refusal.is_some() {
+        out.push_str(&refusal_act(judged));
     }
     out
 }
 
-/// The handler `_on_<method>` of a projector's dispatch: `read`, then the logic's
-/// `method` run with what it `takes`.
-fn projection(method: &str, read: &str, takes: &str) -> String {
-    let mut out = format!("\n    def _on_{method}(projection, payload, ctx):\n{read}");
-    out.push_str(&call(8, "_run", &format!("logic.{method}({takes}ctx)")));
+/// A reactor's act on an event: the logic's `method`, and its `verdict` where it has one,
+/// each run on what `read` reads, which it `takes`.
+struct Act {
+    method: String,
+    verdict: Option<String>,
+    read: String,
+    takes: &'static str,
+}
+
+impl Act {
+    /// Its functions, registered for `event` of the aggregate `source`.
+    fn registered(&self, source: &str, event: &str) -> String {
+        let Act {
+            method,
+            read,
+            takes,
+            ..
+        } = self;
+        let function = |of: &str, method: &str, convert: &str| {
+            let line = format!("logic.{method}({takes}ctx), {convert}");
+            let run = call(8, "return _then", &line);
+            format!("\n    def {of}{method}(payload, ctx):\n{read}{run}")
+        };
+        let mut out = function("_on_", method, "_outputs");
+        let mut named = format!("\"{source}\", \"{event}\", _on_{method}");
+        if let Some(verdict) = &self.verdict {
+            out.push_str(&function("_on_", verdict, "_verdict"));
+            named.push_str(&format!(", _on_{verdict}"));
+        }
+        out.push('\n');
+        out.push_str(&call(4, "dispatch.on_event", &named));
+        out
+    }
+}
+
+/// A reactor's act on a refusal, and its verdict where it is `judged`, registered.
+fn refusal_act(judged: bool) -> String {
+    let function = |method: &str, convert: &str| {
+        format!(
+            "\n    def _on_{method}(command, refusal, ctx):\n        \
+             args = _refused(command, refusal, ctx)\n        \
+             return _then(logic.{method}(*args), {convert})\n"
+        )
+    };
+    let mut out = function("refused", "_compensation");
+    let mut named = "_on_refused".to_string();
+    if judged {
+        out.push_str(&function("refused_verdict", "_refusal_verdict"));
+        named.push_str(", _on_refused_verdict");
+    }
     out.push('\n');
+    out.push_str(&call(4, "dispatch.on_refused", &named));
+    out
+}
+
+/// A projector's dispatch: its sources, and a projection per event. An `async` function's
+/// coroutine is the client's to run, on the one loop that they all share.
+fn projector_dispatch(unit: &Unit, new: &str) -> String {
+    let component = &unit.component;
+    // Its read model is its own: the client keeps nothing for it.
+    let mut out = format!("\n\n{new}\n    dispatch = _az.ProjectorDispatch(name, lambda: None)\n");
+    let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
+    out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
+    let mut projection = |event: &str, method: &str, read: &str, takes: &str| {
+        out.push_str(&format!(
+            "\n    def _on_{method}(projection, payload, ctx) -> _Any:\n{read}        \
+             return logic.{method}({takes}ctx)\n\n"
+        ));
+        let named = format!("\"{event}\", _on_{method}");
+        out.push_str(&call(4, "dispatch.on_event", &named));
+    };
+    for event in &component.events {
+        let method = method("", event);
+        projection(event.full_name(), &method, &read(event), "event, ");
+    }
+    for (event, method) in ENDS {
+        projection(event, method, "", "");
+    }
     out
 }

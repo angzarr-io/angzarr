@@ -115,30 +115,3 @@ fn an_application_lacking_the_source_of_a_policy_it_lists_is_told() {
         }]
     );
 }
-
-/// Why: an aggregate in Python has the state that its protos declare and no other, where
-/// one in Rust may keep its author's own. One that records events and declares none is
-/// named, in its own project alone; one that declares it, one that records nothing to
-/// know again, and a policy have nothing to be told.
-#[test]
-fn an_aggregate_in_python_that_records_events_and_declares_no_state_is_named() {
-    let told = |file: &str, name: &str| {
-        let app = angzarr_codegen::PythonApp {
-            aggregate: name.to_string(),
-            protos: angzarr_codegen::ProtoInput::Includes,
-            program_version: "0.1.0".to_string(),
-        };
-        angzarr_codegen::python_warnings(&common::descriptors(&[file]), &[file], &app).unwrap()
-    };
-    let stateless = |component: &str| {
-        vec![Warning::PythonStateless {
-            component: component.to_string(),
-        }]
-    };
-    assert_eq!(
-        told("lone/v1/lone.proto", "slots"),
-        stateless("lone.v1.Slot")
-    );
-    assert_eq!(told("pyimport/v1/lone.proto", "lone"), []);
-    assert_eq!(told("bare/v1/bare.proto", "bare"), []);
-}

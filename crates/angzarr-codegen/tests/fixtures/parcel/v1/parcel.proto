@@ -1,0 +1,125 @@
+// One of each kind of component that a Python project serves, on one stream: a parcel is
+// to be collected by a time. A reactor labels it, a policy sets the alarm for that time and
+// asks for the parcel once it is reached, the parcel is gone, and with that its stream ends.
+// A projector shows all of it.
+syntax = "proto3";
+package parcel.v1;
+
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/scheduler/v1/scheduler.proto";
+import "io/angzarr/v1/options.proto";
+
+message Parcel {
+  option (io.angzarr.v1.component) = {
+    component_name: "agg-parcel"
+    aggregate: {aggregate: "parcel"}
+  };
+  message Takes {
+    SendParcel send_parcel = 1;
+    ReturnParcel return_parcel = 2;
+    RecordLabel record_label = 3;
+    RecordLost record_lost = 4;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 5;
+  }
+  message RecordAlarm {
+    message Emits {
+      ParcelOverdue parcel_overdue = 1;
+    }
+  }
+}
+
+message SendParcel {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ParcelSent parcel_sent = 1;
+  }
+  google.protobuf.Timestamp collect_by = 1;
+}
+
+message ReturnParcel {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ParcelReturned parcel_returned = 1;
+  }
+  message Refuses {
+    ParcelGone parcel_gone = 1;
+  }
+}
+
+message RecordLabel {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ParcelLabelled parcel_labelled = 1;
+  }
+  string label = 1;
+}
+
+message RecordLost {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ParcelLost parcel_lost = 1;
+  }
+  string label = 1;
+}
+
+message ParcelSent {
+  google.protobuf.Timestamp collect_by = 1;
+}
+
+message ParcelLabelled {
+  string label = 1;
+}
+
+message ParcelOverdue {}
+
+message ParcelReturned {}
+
+message ParcelLost {
+  string label = 1;
+}
+
+message ParcelGone {
+  string label = 1;
+}
+
+message ParcelDeadline {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-parcel-deadline"
+    policy: {}
+  };
+  message Follows {
+    ParcelSent parcel_sent = 1;
+    ParcelOverdue parcel_overdue = 2;
+  }
+  message Sends {
+    io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1;
+    ReturnParcel return_parcel = 2;
+    RecordLost record_lost = 3;
+  }
+}
+
+message ParcelBoard {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-parcel-board"
+    projector: {}
+  };
+  message Follows {
+    ParcelSent parcel_sent = 1;
+    ParcelLabelled parcel_labelled = 2;
+    ParcelOverdue parcel_overdue = 3;
+    ParcelLost parcel_lost = 4;
+  }
+}
+
+message ParcelLabel {
+  option (io.angzarr.v1.component) = {
+    component_name: "reactor-parcel-label"
+    reactor: {}
+  };
+  message Follows {
+    ParcelSent parcel_sent = 1;
+  }
+  message Sends {
+    RecordLabel record_label = 1;
+  }
+}

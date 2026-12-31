@@ -91,7 +91,7 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
             assert_eq!(
                 rest,
                 "from . import cards_pb2 as c\n\
-             from angzarr_client.proto.io.angzarr.v1 import options_pb2 as o\n"
+             from angzarr.proto.io.angzarr.v1 import options_pb2 as o\n"
             );
 
             let ran = crate::disk::read_to_string(root.join("buf.ran")).unwrap();

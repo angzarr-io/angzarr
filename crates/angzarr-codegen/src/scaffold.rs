@@ -107,7 +107,7 @@ pub struct Notes {
 /// scaffold would: reported, the manifest never edited (item S Q8).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PinDrift {
-    /// The dependency, as the manifest names it (`angzarr-client`).
+    /// The dependency, as the manifest names it (`angzarr`).
     pub dependency: String,
     /// The revision the manifest pins.
     pub pinned: String,

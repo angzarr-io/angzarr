@@ -1,5 +1,5 @@
 //! The Python scaffold of every component kind (decision 14.50): a projector
-//! over several source aggregates with an async logic, a policy with its one
+//! over several source aggregates, a policy with its one
 //! refusal callback, typed refusals (several to a command, each an OK answer
 //! whose body is the refusal, the aggregate's rejection codes as a Reason enum)
 //! and each emits cardinality, the component's name from the proto
@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, UseError,
-    complete, refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
+    UseError, complete, refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -23,6 +23,8 @@ const TABLE: &str = "io/angzarr/examples/v1/table.proto";
 const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
 const BARE: &[&str] = &["bare/v1/bare.proto"];
+const OFFER: &[&str] = &["offer/v1/offer.proto"];
+const BOOKING: &[&str] = &["booking/v1/booking.proto"];
 const ADDRESSED: &[&str] = &["addressed/v1/addressed.proto"];
 
 fn app(aggregate: &str) -> PythonApp {
@@ -118,21 +120,22 @@ fn test_a_projector_is_scaffolded_under_its_component_name() {
 }
 
 #[test]
-fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() {
+fn test_a_projectors_logic_projects_each_event_of_every_source() {
     let files = view();
     let logic = source(&files, "/logic.py");
-    assert!(logic.contains("    PageContext,\n"), "{logic}");
+    assert!(logic.contains("    ProjectionContext,\n"), "{logic}");
     assert!(!logic.contains("CommandContext"), "{logic}");
     let domain = source(&files, "/domain.py");
-    let page = "from angzarr_client.router import PageContext as PageContext";
+    let page = "from angzarr.router import ProjectionContext as ProjectionContext";
     assert!(domain.contains(page), "{domain}");
     assert!(!domain.contains("CommandContext"), "{domain}");
     assert_has(
         logic,
         &[
             "class LedgerView(ABC):",
-            "async def project_posted(self, event: Posted, ctx: PageContext) -> None: ...",
-            "async def project_audited(self, event: Audited, ctx: PageContext) -> None: ...",
+            "_Answer = _T | _Awaitable[_T]",
+            "def posted(self, event: Posted, ctx: ProjectionContext) -> _Answer[None]: ...",
+            "def audited(self, event: Audited, ctx: ProjectionContext) -> _Answer[None]: ...",
         ],
     );
     let implementation = implementation(&files).source.as_str();
@@ -140,13 +143,13 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
         implementation,
         &[
             "class DefaultLedgerView(LedgerView):",
-            "async def project_posted(self, event: Posted, ctx: PageContext) -> None: \
+            "def posted(self, event: Posted, ctx: ProjectionContext) -> None: \
              raise NotImplementedError # TODO: project Posted",
-            "async def stream_deleted(self, ctx: PageContext) -> None: \
+            "def stream_deleted(self, ctx: ProjectionContext) -> None: \
              # Copies of a deleted stream are yours to erase. \
              raise NotImplementedError(\"Nothing to do on a delete? Delete this line.\") \
              return None",
-            "async def stream_ended(self, ctx: PageContext) -> None: \
+            "def stream_ended(self, ctx: ProjectionContext) -> None: \
              raise NotImplementedError(\"Nothing to do at an end? Delete this line.\") \
              return None",
         ],
@@ -160,7 +163,7 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
 fn test_complete_tells_a_delete_from_an_end() {
     let files = view();
     let fresh = implementation(&files);
-    let end = fresh.source.find("    async def stream_ended(").unwrap();
+    let end = fresh.source.find("    def stream_ended(").unwrap();
     let mine = &fresh.source[..end];
     let kept = complete(fresh, mine, Existing::Keep).unwrap();
     assert_eq!(kept.notes.lacks, ["stream_ended"]);
@@ -195,19 +198,18 @@ fn test_a_child_may_serve_its_component_under_another_name() {
 }
 
 #[test]
-fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
+fn test_a_projectors_dispatch_hands_its_logic_the_events_of_both_sources() {
     let files = view();
     let dispatch = source(&files, "ledger_view_angzarr.py");
     assert_has(
         dispatch,
         &[
             "def new_ledger_view_dispatch(logic: LedgerView, name: str = \"projector-ledger-view\") -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(name, _kinds_dot_v1_dot_kinds__pb2.LedgerView)",
+            "dispatch = _az.ProjectorDispatch(name, lambda: None)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
-            "_run(logic.project_posted(event, ctx))",
-            "dispatch.on_event(\"kinds.v1.Posted\", _on_project_posted)",
-            "dispatch.on_event(\"kinds.v1.Audited\", _on_project_audited)",
-            "return asyncio.run_coroutine_threadsafe(_kept_in(coroutine), _LOOP).result()",
+            "return logic.posted(event, ctx)",
+            "dispatch.on_event(\"kinds.v1.Posted\", _on_posted)",
+            "dispatch.on_event(\"kinds.v1.Audited\", _on_audited)",
         ],
     );
     let main = source(&files, "/main.py");
@@ -228,7 +230,7 @@ fn test_a_map_field_is_a_dict_of_its_plain_type() {
         &[
             "from dataclasses import dataclass, field as _field",
             "paths: dict[str, PathViews] = _field(default_factory=dict)",
-            "@dataclass(frozen=True) class PathViews:",
+            "@dataclass(frozen=True, kw_only=True) class PathViews:",
         ],
     );
     // A map's entry is no plain type of its own.
@@ -255,7 +257,7 @@ fn test_a_command_with_no_emits_returns_none_whatever_its_aggregates_events() {
     .unwrap();
     assert_has(
         source(&files, "/logic.py"),
-        &["def raw(self, cmd: Raw, ctx: CommandContext) -> None: ..."],
+        &["def raw(self, cmd: Raw, state: _State, ctx: CommandContext) -> None: ..."],
     );
 }
 
@@ -291,11 +293,16 @@ fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
         logic,
         &[
             "class WalletTablePolicy(ABC):",
-            "def captured(self, event: Captured, source: bytes, ctx: PageContext) \
-             -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
+            "def captured(self, event: Captured, ctx: PolicyContext) \
+             -> list[tuple[StreamRoot | UUID, SeatPlayer | RefundCaptured]]: ...",
+            "from uuid import UUID",
         ],
     );
-    for import in ["    SeatPlayer,\n", "    PageContext,\n", "    Captured,\n"] {
+    for import in [
+        "    SeatPlayer,\n",
+        "    PolicyContext,\n",
+        "    Captured,\n",
+    ] {
         assert!(logic.contains(import), "{import}:\n{logic}");
     }
     assert!(!logic.contains("JoinTable"), "{logic}");
@@ -304,8 +311,8 @@ fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
     assert_has(
         domain,
         &[
-            "@dataclass(frozen=True) class SeatPlayer:",
-            "from angzarr_client.router import PageContext as PageContext",
+            "@dataclass(frozen=True, kw_only=True) class SeatPlayer:",
+            "from angzarr.router import PolicyContext as PolicyContext",
         ],
     );
     assert!(!domain.contains("class JoinTable:"), "{domain}");
@@ -350,14 +357,12 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
     assert_has(
         dispatch,
         &[
-            "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t",
-            "dispatch = _az.PolicyDispatch(name, \"table\")",
+            "dispatch = _az.PolicyDispatch(name)",
             "dispatch.sending(\"buyin.v1.SeatPlayer\", \"buyin.v1.RefundCaptured\")",
-            "uuid = _t.UUID(value=root)",
-            "return _outputs(logic.captured(event, source, ctx))",
+            "return _outputs(logic.captured(event, ctx))",
             "_COMMANDS = {_d.SeatPlayer: _from_SeatPlayer,}",
-            "outputs.append(_az.command(uuid, to_wire(output)))",
-            "outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))",
+            "outputs.append(_az.command(root, _COMMANDS[kind](message)))",
+            "outputs.append(_az.fact(root, _SENT_FACTS[kind](message)))",
             "dispatch.on_event(\"wallet\", \"buyin.v1.Captured\", _on_captured)",
         ],
     );
@@ -374,9 +379,8 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
     assert_has(
         dispatch,
         &[
-            "dispatch = _az.PolicyDispatch(name, \"wallet\")",
             "dispatch.sending(\"buyin.v1.Hold\", \"buyin.v1.CaptureHeld\", \"buyin.v1.RecordHoldRefused\")",
-            "return _outputs(logic.buy_in_held(event, source, ctx))",
+            "return _outputs(logic.buy_in_held(event, ctx))",
             "_COMMANDS = {_d.Hold: _from_Hold,}",
             "_SENT_FACTS = {_d.CaptureHeld: _from_CaptureHeld, \
              _d.RecordHoldRefused: _from_RecordHoldRefused,}",
@@ -396,7 +400,8 @@ fn till() -> Vec<ScaffoldFile> {
 }
 
 /// A decision returns a list of its events (decision 14.75; C-0797) or one
-/// of its typed refusals, several to a command.
+/// of its typed refusals: where there are several of either, their choice has the name
+/// that Rust's has, and one alone its own.
 #[test]
 fn test_a_decision_returns_a_list_or_one_of_its_refusals() {
     let files = till();
@@ -405,17 +410,24 @@ fn test_a_decision_returns_a_list_or_one_of_its_refusals() {
         logic,
         &[
             "def charge(self, cmd: Charge, state: TillState, ctx: CommandContext) \
-             -> list[Charged] | TillRefused | CardDeclined: ...",
+             -> list[Charged] | ChargeRefuses: ...",
             "def refund(self, cmd: Refund, state: TillState, ctx: CommandContext) \
              -> list[Refunded] | TillRefused: ...",
             "def settle(self, cmd: Settle, state: TillState, ctx: CommandContext) \
-             -> list[Charged | Refunded]: ...",
+             -> list[SettleEmits]: ...",
             "def open(self, cmd: Open, state: TillState, ctx: CommandContext) \
-             -> list[Charged | Refunded]: ...",
+             -> list[OpenEmits]: ...",
             "def close(self, cmd: Close, state: TillState, ctx: CommandContext) \
-             -> list[Charged | Refunded] | Unbalanced: ...",
+             -> list[CloseEmits] | Unbalanced: ...",
             "def cash_counted(self, fact: CashCounted, state: TillState, ctx: CommandContext) \
              -> list[Refunded]: ...",
+        ],
+    );
+    assert_has(
+        source(&files, "/domain.py"),
+        &[
+            "ChargeRefuses = TillRefused | CardDeclined",
+            "SettleEmits = Charged | Refunded",
         ],
     );
 }
@@ -434,11 +446,11 @@ fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
             "to_wire = _REFUSALS.get(type(result))",
             "raise _az.Refused(to_wire(result))\n",
             "return _wire(result)",
-            "return _decided(logic.charge(cmd, _to_TillState(state), cctx))",
+            "return _decided(logic.charge(cmd, _to_TillState(state), ctx))",
             // A command refusing nothing answers its events as they are.
-            "return _wire(logic.settle(cmd, _to_TillState(state), cctx))",
+            "return _wire(logic.settle(cmd, _to_TillState(state), ctx))",
             // A fact answers the events it records, never a record of itself.
-            "return _wire(logic.cash_counted(fact, _to_TillState(state), cctx))",
+            "return _wire(logic.cash_counted(fact, _to_TillState(state), ctx))",
             "dispatch.on_fact(\"pyshop.v1.CashCounted\", _on_cash_counted)",
         ],
     );
@@ -602,14 +614,23 @@ fn test_the_spec_table_is_scaffolded() {
         logic,
         &[
             "def place_bet(self, cmd: PlaceBet, state: TableState, ctx: CommandContext) \
-             -> list[BetPlaced] | TableNotFound | NotSeated | RoundInProgress | AlreadyBet | InsufficientStack | BetOutOfRange | BetNotEven: ...",
+             -> list[BetPlaced] | PlaceBetRefuses: ...",
             "def confirm_seat(self, cmd: ConfirmSeat, state: TableState, ctx: CommandContext) \
              -> list[PlayerSeated] | SeatNotConfirmable: ...",
             // A fact: the buy-in's compensation (ruling 9, decision 14.69).
             "def release_seat(self, fact: ReleaseSeat, state: TableState, ctx: CommandContext) \
-             -> list[SeatReleased | SeatReleaseDue]: ...",
+             -> list[ReleaseSeatEmits]: ...",
             "def hit(self, cmd: Hit, state: TableState, ctx: CommandContext) \
-             -> list[CardDealt | TurnStarted | DealerPlayed | RoundSettled | SeatReleased] | TableNotFound | NoRoundInProgress | NotYourTurn: ...",
+             -> list[HitEmits] | HitRefuses: ...",
+        ],
+    );
+    assert_has(
+        source(&files, "/domain.py"),
+        &[
+            // Too long for a line: one type on each.
+            "PlaceBetRefuses = (TableNotFound | NotSeated | RoundInProgress | AlreadyBet \
+             | InsufficientStack | BetOutOfRange | BetNotEven)",
+            "HitRefuses = TableNotFound | NoRoundInProgress | NotYourTurn",
         ],
     );
     let dispatch = source(&files, "table_aggregate_angzarr.py");
@@ -696,44 +717,62 @@ fn test_a_projectors_sources_are_its_events_aggregates() {
 
 /// What the generated code may use of angzarr-client-python: its public
 /// API only, so a hand-written file in its place is written against the
-/// same. Each import of `angzarr_client`, and each attribute of the
+/// same. Each import of `angzarr`, and each attribute of the
 /// router (`_az.`), is one of these.
 const PUBLIC_IMPORTS: &[&str] = &[
-    "from angzarr_client import ComponentHost, configure_logging",
-    "from angzarr_client.child import run_child",
-    "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t",
-    "import angzarr_client.router as _az",
-    "from angzarr_client.router import Bug as Bug",
-    "from angzarr_client.router import CommandContext as CommandContext",
-    "from angzarr_client.router import PageContext as PageContext",
-    "from angzarr_client.router import Reaction as Reaction",
-    "from angzarr_client.router import RefusalContext as RefusalContext",
+    "from angzarr import ComponentHost, configure_logging",
+    "from angzarr.child import resolve_socket_path, run_child",
+    "from angzarr.proto.io.angzarr.scheduler.v1 import scheduler_pb2 as _s",
+    "from angzarr.proto.io.angzarr.v1 import types_pb2 as _t",
+    "import angzarr.router as _az",
 ];
-/// `angzarr_client.router.__all__` at the pinned client.
+/// `angzarr.router.__all__` at the pinned client.
 const ROUTER_ALL: &[&str] = &[
     "AggregateDispatch",
+    "Alarm",
     "Bug",
+    "CancelledAlarm",
     "CodedError",
     "CommandContext",
+    "Deliver",
+    "Delivery",
     "Emit",
+    "EventCall",
     "GrpcCode",
+    "HandleCall",
+    "History",
     "NotIdempotent",
     "PageContext",
+    "PolicyContext",
     "PolicyDispatch",
+    "ProjectionContext",
     "ProjectorDispatch",
-    "Reaction",
+    "ReactorContext",
+    "ReactorDispatch",
     "Rebuilder",
+    "RecordCall",
     "RefusalContext",
     "Refused",
     "RetryableBug",
+    "RetryableStatus",
     "Router",
+    "Skip",
+    "StreamRoot",
     "UnclassifiedError",
+    "UpcasterDispatch",
+    "alarm",
     "any_decode_error",
+    "cancel_alarm",
     "command",
     "current_cover",
     "current_page",
+    "end_stream",
     "fact",
+    "from_duration",
+    "from_timestamp",
     "pack",
+    "to_duration",
+    "to_timestamp",
 ];
 
 #[test]
@@ -746,16 +785,19 @@ fn test_the_generated_code_uses_only_the_clients_public_api() {
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),
         scaffold_python(&descriptors(ADDRESSED), ADDRESSED, &app("alarms")).unwrap(),
+        scaffold_python(&descriptors(OFFER), OFFER, &app("offer")).unwrap(),
+        scaffold_python(&descriptors(OFFER), OFFER, &app("policy-offer-deadline")).unwrap(),
+        scaffold_python(&descriptors(BOOKING), BOOKING, &app("shipment-booker")).unwrap(),
+        scaffold_python(&descriptors(BOOKING), BOOKING, &app("parcel-labeller")).unwrap(),
     ] {
         for f in files.iter().filter(|f| f.path.ends_with(".py")) {
             for line in f.source.lines() {
-                let import = line.starts_with("from angzarr_client")
-                    || line.starts_with("import angzarr_client");
-                assert!(
-                    !import || PUBLIC_IMPORTS.contains(&line),
-                    "{}: {line}",
-                    f.path
-                );
+                let import = line.starts_with("from angzarr") || line.starts_with("import angzarr");
+                let name = (line.strip_prefix("from angzarr.router import "))
+                    .and_then(|rest| rest.split(' ').next());
+                let public = PUBLIC_IMPORTS.contains(&line)
+                    || name.is_some_and(|name| ROUTER_ALL.contains(&name));
+                assert!(!import || public, "{}: {line}", f.path);
             }
             for (at, _) in f.source.match_indices("_az.") {
                 let name: String = f.source[at + 4..]
@@ -787,25 +829,42 @@ fn test_the_users_files_of_every_kind_name_nothing_of_the_harness() {
             .iter()
             .filter(|f| f.owner == Owner::User && f.path.ends_with(".py"))
         {
-            for harness in ["angzarr_client", "ComponentHost", "_az", "_pb2", "protobuf"] {
+            for harness in [
+                "angzarr.",
+                "import angzarr",
+                "ComponentHost",
+                "_az",
+                "_pb2",
+                "protobuf",
+            ] {
                 assert!(!f.source.contains(harness), "{} names {harness}", f.path);
             }
         }
     }
 }
 
+/// The names that a `domain.py` re-exports, in a module that stands in for the client's.
+pub(crate) const ROUTER: &str = "\
+class Bug(Exception): ...
+class RetryableBug(Exception): ...
+class RetryableStatus: ...
+class CommandContext: ...
+class PageContext: ...
+class PolicyContext: ...
+class RefusalContext: ...
+class StreamRoot: ...
+class CodedError(Exception): ...
+def end_stream(): ...
+";
+
 /// Runs `script` with python3 beside `domain` (a generated `domain.py`),
-/// an `angzarr_client.router` stub standing in for the client.
+/// an `angzarr.router` stub standing in for the client.
 fn run_domain(domain: &str, script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-components"));
-    let client = dir.join("angzarr_client");
+    let client = dir.join("angzarr");
     crate::common::create_dir_all(&client).unwrap();
     crate::common::write(client.join("__init__.py"), "").unwrap();
-    crate::common::write(
-        client.join("router.py"),
-        "class Bug(Exception): ...\nclass CommandContext: ...\nclass PageContext: ...\n",
-    )
-    .unwrap();
+    crate::common::write(client.join("router.py"), ROUTER).unwrap();
     crate::common::write(dir.join("domain.py"), domain).unwrap();
     let main = dir.join("check.py");
     crate::common::write(
@@ -892,16 +951,13 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
         "/proto/io/angzarr",
         "/proto/io/angzarr/v1",
     ] {
-        write(&format!("src/angzarr_client{package}/__init__.py"), "");
+        write(&format!("src/angzarr{package}/__init__.py"), "");
     }
-    write(
-        "src/angzarr_client/router.py",
-        "class Bug(Exception): ...\nclass CommandContext: ...\n",
-    );
+    write("src/angzarr/router.py", ROUTER);
     write("src/pb2.py", PB2);
     write("src/undefined.py", UNDEFINED);
     write(
-        "src/angzarr_client/proto/io/angzarr/v1/types_pb2.py",
+        "src/angzarr/proto/io/angzarr/v1/types_pb2.py",
         "from pb2 import message\n\
          UUID = message('UUID', value=b'')\n\
          Cover = message('Cover', aggregate='', root=UUID(), edition='')\n\
@@ -910,7 +966,7 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
     write(
         "src/angzarr_alarms/_gen/addressed/v1/addressed_pb2.py",
         "from pb2 import message\n\
-         from angzarr_client.proto.io.angzarr.v1.types_pb2 import Cover, Sequence\n\
+         from angzarr.proto.io.angzarr.v1.types_pb2 import Cover, Sequence\n\
          AlarmState = message('AlarmState', target=Cover())\n\
          Arm = message('Arm', target=Cover())\n\
          Armed = message('Armed', target=Cover(), previous=Cover(), copies=[], at_sequence=Sequence())\n",
@@ -919,7 +975,7 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
         "src/check.py",
         "import sys\n\
          sys.path.insert(0, sys.argv[1])\n\
-         from angzarr_client.proto.io.angzarr.v1 import types_pb2 as t\n\
+         from angzarr.proto.io.angzarr.v1 import types_pb2 as t\n\
          from angzarr_alarms._gen import domain as d\n\
          from angzarr_alarms._gen.addressed.v1 import addressed_pb2 as pb\n\
          from angzarr_alarms._gen.addressed.v1 import alarm_angzarr as dispatch\n\
@@ -954,119 +1010,6 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
-}
-
-/// What a handler that leaves its coroutine by a way that is no `Exception` does to a
-/// generated projector, run as it is written, each way twice and a sound event after it.
-const LEAVING: &str = "\
-import asyncio, faulthandler, sys
-
-faulthandler.dump_traceback_later(20, exit=True)
-sys.path.insert(0, sys.argv[1])
-from angzarr_projector_duo_view._gen.duo.v1.duo_view_angzarr import new_duo_view_dispatch
-
-
-async def leave(how):
-    raise how
-
-
-async def gathered(how):
-    await asyncio.gather(leave(how))
-
-
-class View:
-    how = None
-
-    async def project_left_moved(self, event, ctx):
-        way, how = self.how
-        await way(how)
-
-    async def project_right_moved(self, event, ctx):
-        print('projected', flush=True)
-
-
-class Payload:
-    type_url, value = '', b''
-
-
-view = View()
-handlers = new_duo_view_dispatch(view).handlers
-for way in (leave, gathered):
-    for how in (SystemExit(3), KeyboardInterrupt(), asyncio.CancelledError(), ValueError('its own')):
-        view.how = way, how
-        try:
-            handlers['duo.v1.LeftMoved'](None, Payload, None)
-        except Exception as crash:
-            print(type(crash).__name__, crash, flush=True)
-        handlers['duo.v1.RightMoved'](None, Payload, None)
-";
-
-/// Why: a `sys.exit()` or an interrupt in a projector's handler, or in a task that it
-/// started, ended the event loop that every handler shares: this event and each later one
-/// hung, while the health check said that it serves. Each is a crash of that one event, as
-/// is a cancellation that the handler raises itself; an ordinary exception stays itself;
-/// and the next event is projected.
-#[test]
-fn test_a_projectors_handler_that_exits_crashes_its_event_and_the_next_is_projected() {
-    const DUO: &[&str] = &[
-        "duo/v1/left.proto",
-        "duo/v1/right.proto",
-        "duo/v1/view.proto",
-    ];
-    let files = scaffold_python(&descriptors(DUO), DUO, &app("projector-duo-view")).unwrap();
-    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-leaving"));
-    let write = |path: &str, text: &str| {
-        let path = dir.join(path);
-        crate::common::create_dir_all(path.parent().unwrap()).unwrap();
-        crate::common::write(path, text).unwrap();
-    };
-    let written = |f: &&ScaffoldFile| matches!(f.owner, Owner::User | Owner::Generated);
-    for file in files.iter().filter(written) {
-        write(&file.path, &file.source);
-    }
-    write("src/angzarr_client/__init__.py", "");
-    write(
-        "src/angzarr_client/router.py",
-        "class Bug(Exception): ...\n\
-         class PageContext: ...\n\
-         class ProjectorDispatch:\n\
-         \x20   def __init__(self, name, view): self.handlers = {}\n\
-         \x20   def for_aggregates(self, *names): ...\n\
-         \x20   def on_event(self, name, handler): self.handlers[name] = handler\n",
-    );
-    for (module, message) in [
-        ("left", "LeftMoved"),
-        ("right", "RightMoved"),
-        ("view", "DuoView"),
-    ] {
-        write(
-            &format!("src/angzarr_projector_duo_view/_gen/duo/v1/{module}_pb2.py"),
-            &format!("class {message}:\n    def ParseFromString(self, value): ...\n"),
-        );
-    }
-    write("src/check.py", LEAVING);
-    let out = std::process::Command::new("python3")
-        .arg("-I")
-        .arg(dir.join("src/check.py"))
-        .arg(dir.join("src"))
-        .output()
-        .expect("python3 on PATH");
-    let crashes = [
-        "RuntimeError the logic left its event loop: SystemExit(3)",
-        "RuntimeError the logic left its event loop: KeyboardInterrupt()",
-        "RuntimeError the logic left its event loop: CancelledError()",
-        "ValueError its own",
-    ];
-    let once: String = (crashes.iter())
-        .map(|crash| format!("{crash}\nprojected\n"))
-        .collect();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        once.repeat(2),
-        "{said}"
-    );
-    assert!(out.status.success(), "{said}");
 }
 
 /// buf generates every proto the reached ones import, used or not: a
@@ -1119,7 +1062,7 @@ fn test_a_map_converts_each_value_by_its_kind() {
     assert_has(
         dispatch,
         &[
-            "drawers={k: _d.Drawer(v) for k, v in pb.drawers.items()},",
+            "drawers={k: _member(_d.Drawer, v, \"pyshop.v1.TillState.drawers\") for k, v in pb.drawers.items()},",
             "drawers={k: int(v) for k, v in value.drawers.items()},",
             "floats=dict(pb.floats)",
             "floats=dict(value.floats)",
@@ -1132,7 +1075,7 @@ fn test_a_map_converts_each_value_by_its_kind() {
     );
 }
 
-/// Why: a field whose type has no form in Python yet, a time first of all, was written as
+/// Why: a field whose type has no form in Python was written as
 /// a name that nothing defines, and the scaffold said that it was done. It is refused,
 /// whatever holds it, and the author is told which field it is; and so are two types
 /// that would be one class, of which the second replaced the first in silence.
@@ -1148,10 +1091,6 @@ fn test_a_type_that_has_no_form_in_python_is_refused_by_its_field() {
             type_name: format!("google.protobuf.{type_name}"),
         })
     };
-    let time = unwritten("Reading", "taken_at", "Timestamp");
-    assert_eq!(refused("kettle"), time);
-    let map = unwritten("Bake", "steps", "Duration");
-    assert_eq!(refused("oven"), map);
     let choice = unwritten("Seared", "nothing", "NullValue");
     assert_eq!(refused("grill"), choice);
     let taken = CodegenError::Use(UseError::PythonNameTaken {
@@ -1160,8 +1099,8 @@ fn test_a_type_that_has_no_form_in_python_is_refused_by_its_field() {
         second: "pytypes.v1.StackRow".to_string(),
     });
     assert_eq!(refused("rack"), taken);
-    let protos = angzarr_codegen::python_protos(&set, &[FILE], &app("oven"));
-    assert_eq!(protos, Err(map));
+    let protos = angzarr_codegen::python_protos(&set, &[FILE], &app("grill"));
+    assert_eq!(protos, Err(choice));
 }
 
 /// Why: a field named as a word of Python's, `from` or `in`, can stand neither behind a
@@ -1185,24 +1124,92 @@ fn test_a_field_named_as_a_python_word_is_read_and_set_by_its_name() {
     }
 }
 
-/// Why: the class of a projector's marker, and of an aggregate that declares no state, is
-/// used by its dispatch from the file that declares it, which its events need not reach:
-/// that file's message types are generated and imported too.
+/// Why: a projector may be declared in a file of its own, which names its events and none
+/// of whose messages reaches the wire: no message types are made of it.
 #[test]
-fn test_a_projector_declared_in_a_file_of_its_own_finds_its_marker() {
+fn test_a_projector_needs_only_the_files_of_its_events() {
     const DUO: &[&str] = &[
         "duo/v1/left.proto",
         "duo/v1/right.proto",
         "duo/v1/view.proto",
     ];
     let set = descriptors(DUO);
-    let view = app("projector-duo-view");
-    let files = scaffold_python(&set, DUO, &view).unwrap();
-    let dispatch = source(&files, "duo_view_angzarr.py");
-    let import = "from . import view_pb2 as _duo_dot_v1_dot_view__pb2\n";
-    assert!(dispatch.contains(import), "{dispatch}");
-    let protos = angzarr_codegen::python_protos(&set, DUO, &view).unwrap();
-    assert!(protos.contains(&DUO[2].to_string()), "{protos:?}");
+    let protos = angzarr_codegen::python_protos(&set, DUO, &app("projector-duo-view")).unwrap();
+    assert_eq!(protos, DUO[..2]);
+}
+
+/// Why: Python has types of its own for a time and a span, which every author knows. A
+/// field is one of them whatever holds it, and goes through the library's conversion, which
+/// refuses a time without its zone.
+#[test]
+fn test_a_time_and_a_span_are_pythons_own_in_every_shape() {
+    const FILE: &str = "p/box.proto";
+    let source_ = "syntax = \"proto3\"; package p; import \"io/angzarr/v1/options.proto\";\n\
+         import \"google/protobuf/timestamp.proto\"; import \"google/protobuf/duration.proto\";\n\
+         message Box { option (io.angzarr.v1.component) = \
+         {component_name: \"box\" aggregate: {aggregate: \"box\"}};\n\
+         message Takes { Put put = 1; } }\n\
+         message Put { option (io.angzarr.v1.command) = {};\n\
+         google.protobuf.Timestamp datetime = 1; repeated google.protobuf.Timestamp all = 2;\n\
+         map<string, google.protobuf.Duration> steps = 3; google.protobuf.Duration timedelta = 4; }\n";
+    let set = descriptors_of(&[(FILE, source_)], &[FILE]);
+    let files = scaffold_python(&set, &[FILE], &app("box")).unwrap();
+    assert_has(
+        source(&files, "/domain.py"),
+        &[
+            "from datetime import datetime as _datetime",
+            "from datetime import timedelta as _timedelta",
+            "datetime: _datetime | None = None",
+            "all: tuple[_datetime, ...] = ()",
+            "steps: dict[str, _timedelta] = _field(default_factory=dict)",
+            "timedelta: _timedelta | None = None",
+        ],
+    );
+    assert_has(
+        source(&files, "box_angzarr.py"),
+        &[
+            "datetime=_az.from_timestamp(pb.datetime) if pb.HasField(\"datetime\") else None,",
+            "datetime=None if value.datetime is None else _az.to_timestamp(value.datetime),",
+            "all=tuple(_az.from_timestamp(v) for v in pb.all),",
+            "all=[_az.to_timestamp(v) for v in value.all],",
+            "steps={k: _az.from_duration(v) for k, v in pb.steps.items()},",
+            "steps={k: _az.to_duration(v) for k, v in value.steps.items()},",
+        ],
+    );
+}
+
+/// Why: what the library gives the logic stands beside the author's types in one module,
+/// where one of the same name would replace the other. Which names those are depends on
+/// what the component does: an author's `Skip` is his own but in a reactor's project.
+#[test]
+fn test_a_message_named_as_what_the_library_gives_is_refused_where_it_does() {
+    const FILE: &str = "p/skips.proto";
+    let named = |name: &str| {
+        let text = format!(
+            "syntax = \"proto3\"; package p; import \"io/angzarr/v1/options.proto\";\n\
+             message Till {{ option (io.angzarr.v1.component) = \
+             {{component_name: \"till\" aggregate: {{aggregate: \"till\"}}}};\n\
+             message Takes {{ Put put = 1; }} }}\n\
+             message Put {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ {name} did = 1; }} }}\n\
+             message {name} {{}}\n\
+             message Acts {{ option (io.angzarr.v1.component) = \
+             {{component_name: \"acts\" reactor: {{}}}};\n\
+             message Follows {{ {name} did = 1; }} message Sends {{ Put put = 1; }} }}\n"
+        );
+        descriptors_of(&[(FILE, &text)], &[FILE])
+    };
+    for name in ["Skip", "Deliver", "StreamRoot", "ReactorContext", "UUID"] {
+        let set = named(name);
+        assert!(
+            scaffold_python(&set, &[FILE], &app("till")).is_ok(),
+            "{name}"
+        );
+        let refused = CodegenError::Proto(ProtoError::ReservedName {
+            message: format!("p.{name}"),
+            name: name.to_string(),
+        });
+        assert_eq!(scaffold_python(&set, &[FILE], &app("acts")), Err(refused));
+    }
 }
 
 /// A policy whose target takes facts only sends those facts, each as a
@@ -1214,15 +1221,13 @@ fn test_a_policy_whose_target_takes_facts_only_sends_its_facts() {
     let files = scaffold_python(&descriptors(&[FILE]), &[FILE], &app("policy-pages-tally"))
         .unwrap_or_else(|e| panic!("{e:?}"));
     let logic = source(&files, "/logic.py");
-    assert_has(logic, &["-> list[tuple[bytes, Tallied]]: ..."]);
+    assert_has(logic, &["-> list[tuple[StreamRoot | UUID, Tallied]]: ..."]);
     let dispatch = source(&files, "pages_tally_policy_angzarr.py");
     assert_has(
         dispatch,
         &[
             "_COMMANDS = {}",
             "_SENT_FACTS = {_d.Tallied: _from_Tallied,}",
-            "to_wire = _COMMANDS.get(type(output))",
-            "outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))",
             "dispatch.sending(\"pyshop.v1.Tallied\")",
         ],
     );
@@ -1316,9 +1321,9 @@ fn test_an_aggregate_is_handed_no_pass_through_refusal() {
 /// the command refused and the refusal, each a choice (a union a type
 /// checker holds exhaustive) of the commands it sends that can refuse (a
 /// SeatPlayer, never the unsent JoinTable) and of their refusal messages,
-/// each once, and its `RefusalContext`; it answers outputs as a reaction
-/// does, anything its sends lists, of any aggregate (decision 14.140). It
-/// cannot decline: no None.
+/// each once, the event that led to the command (ruling 678), and its
+/// `RefusalContext`. The library takes one fact for the stream of that event, or
+/// nothing: never a list, nor a command.
 #[test]
 fn test_a_policy_must_answer_each_refused_command() {
     let files = buyin_python("policy-wallet-table");
@@ -1328,26 +1333,25 @@ fn test_a_policy_must_answer_each_refused_command() {
         logic,
         &[
             "@abstractmethod def refused(self, command: SeatPlayer, refusal: TableFull, \
-             ctx: RefusalContext) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
-            "Its one ``refused`` callback takes the command refused and the refusal",
+             event: Captured | None, ctx: RefusalContext) -> RefundCaptured | None: ...",
+            "Its one ``refused`` callback takes the command refused, the refusal,",
         ],
     );
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");
     assert!(!logic.contains("_refused("), "{logic}");
-    assert!(!logic.contains("| None"), "{logic}");
     let implementation = implementation(&files).source.as_str();
     assert_has(
         implementation,
         &[
-            "def refused(self, command: SeatPlayer, refusal: TableFull, ctx: RefusalContext) \
-             -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: \
+            "def refused(self, command: SeatPlayer, refusal: TableFull, \
+             event: Captured | None, ctx: RefusalContext) -> RefundCaptured | None: \
              raise NotImplementedError # TODO: answer the refusal",
         ],
     );
     assert_eq!(implementation.matches("def refused(").count(), 1);
     let domain = source(&files, "/domain.py");
     assert!(
-        domain.contains("from angzarr_client.router import RefusalContext as RefusalContext"),
+        domain.contains("from angzarr.router import RefusalContext as RefusalContext"),
         "{domain}"
     );
     for gone in ["CommandContext", "Reaction"] {
@@ -1360,15 +1364,12 @@ fn test_a_policy_must_answer_each_refused_command() {
             "_SENT_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buyin_dot_v1_dot_buy__in__pb2.SeatPlayer, _to_SeatPlayer),}",
             "_TYPED_REFUSALS = {\"buyin.v1.TableFull\": (_buyin_dot_v1_dot_buy__in__pb2.TableFull, _to_TableFull),}",
             "def _on_refused(command, refusal, ctx):",
-            "command = _sent_command(command)",
-            "typed = _typed_refusal(refusal)",
-            "return _outputs(logic.refused(command, typed, ctx))",
+            "return _compensation(logic.refused(*_refused(command, refusal, ctx)))",
             "dispatch.on_refused(_on_refused)",
             // A refusal that is not a typed one of a command it sends is a
             // bug, never a declined answer.
-            "raise _az.Bug(\"refused-command-unknown\")",
-            "raise _az.Bug(\"refusal-without-object\")",
-            "raise _az.Bug(\"refusal-unknown\")",
+            "_unpacked(_SENT_COMMANDS, command, \"refused-command-unknown\")",
+            "_unpacked(_TYPED_REFUSALS, refusal, \"refusal-unknown\")",
             "The refusal of a command it sent is converted into its one callback's arguments",
         ],
     );
@@ -1379,12 +1380,11 @@ fn test_a_policy_must_answer_each_refused_command() {
     assert_parses("logic.py", logic);
 }
 
-/// A policy's refusal callback answers anything its sends lists (decision
-/// 14.140), here the wallet's RefundCaptured beside the table's
-/// SeatPlayer, never only one of its source's facts; the dispatch
-/// registers its one callback once, for every command it sends.
+/// What answers a refusal goes to the stream whose event led to it, so it is a fact that
+/// the followed aggregate takes, here the wallet's RefundCaptured and not the table's
+/// SeatPlayer; the dispatch registers its one callback once, for every command it sends.
 #[test]
-fn test_a_policys_refusal_callback_answers_anything_it_sends() {
+fn test_a_policys_refusal_callback_answers_a_fact_of_its_source_alone() {
     let files = buyin_python("policy-wallet-table");
     let logic = source(&files, "/logic.py");
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");
@@ -1392,8 +1392,8 @@ fn test_a_policys_refusal_callback_answers_anything_it_sends() {
     assert_has(
         logic,
         &[
-            "ctx: PageContext) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
-            "ctx: RefusalContext) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]: ...",
+            "ctx: PolicyContext) -> list[tuple[StreamRoot | UUID, SeatPlayer | RefundCaptured]]: ...",
+            "ctx: RefusalContext) -> RefundCaptured | None: ...",
         ],
     );
     for foreign in ["RecordBuyInRefused", "CaptureHeld"] {
@@ -1402,7 +1402,7 @@ fn test_a_policys_refusal_callback_answers_anything_it_sends() {
     let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert_has(
         dispatch,
-        &["_SENT_FACTS = {_d.RefundCaptured: _from_RefundCaptured,}"],
+        &["_COMPENSATIONS = {_d.RefundCaptured: _from_RefundCaptured,}"],
     );
     assert_eq!(
         dispatch.matches("dispatch.on_refused(").count(),
@@ -1426,10 +1426,9 @@ fn implementation(files: &[ScaffoldFile]) -> &ScaffoldFile {
         .expect("default_<component>.py")
 }
 
-/// A callback answers anything its policy sends: the audit's command and
-/// the ledger's fact, each with its root.
+/// A callback takes the choice of the refusals that its command names.
 #[test]
-fn test_a_callback_returns_a_choice_of_what_its_policy_sends() {
+fn test_a_callback_takes_a_choice_of_the_refusals_of_what_its_policy_sends() {
     let files = scaffold_python(
         &descriptors(&[KINDS]),
         &[KINDS],
@@ -1442,13 +1441,13 @@ fn test_a_callback_returns_a_choice_of_what_its_policy_sends() {
         source(&files, "/logic.py"),
         &[
             "def refused(self, command: RunAudit, refusal: PostRefused | Unreasoned, \
-             ctx: RefusalContext) -> list[tuple[bytes, RunAudit | Arrived]]: ...",
+             event: Noted | None, ctx: RefusalContext) -> Arrived | None: ...",
         ],
     );
     let implementation = implementation(&files);
     assert_has(
         &implementation.source,
-        &["ctx: RefusalContext) -> list[tuple[bytes, RunAudit | Arrived]]:"],
+        &["ctx: RefusalContext) -> Arrived | None:"],
     );
 }
 
@@ -1459,7 +1458,7 @@ fn test_a_callback_returns_a_choice_of_what_its_policy_sends() {
 #[test]
 fn test_complete_finds_a_policys_refusal_callback_by_its_name() {
     let fresh = implementation(&buyin_python("policy-wallet-table")).clone();
-    let callback = "    def refused(\n        self, command: SeatPlayer, refusal: TableFull, ctx: RefusalContext\n    ) -> list[tuple[bytes, SeatPlayer | RefundCaptured]]:\n        raise NotImplementedError  # TODO: answer the refusal\n";
+    let callback = "    def refused(\n        self,\n        command: SeatPlayer,\n        refusal: TableFull,\n        event: Captured | None,\n        ctx: RefusalContext,\n    ) -> RefundCaptured | None:\n        raise NotImplementedError  # TODO: answer the refusal\n";
     assert!(fresh.source.contains(callback), "{}", fresh.source);
     let without = fresh.source.replace(&format!("\n{callback}"), "");
     assert_ne!(without, fresh.source);
@@ -1467,8 +1466,8 @@ fn test_complete_finds_a_policys_refusal_callback_by_its_name() {
     let added = added.completed.expect("the callback is added");
     assert_eq!(added, format!("{without}\n{callback}"));
     let aliased = fresh.source.replace(
-        "command: SeatPlayer, refusal: TableFull,",
-        "command: TableCommand, refusal: TableRefusal,",
+        "command: SeatPlayer,\n        refusal: TableFull,",
+        "command: TableCommand,\n        refusal: TableRefusal,",
     );
     assert_ne!(aliased, fresh.source);
     let kept = complete(&fresh, &aliased, Existing::Complete).unwrap();
@@ -1492,7 +1491,7 @@ fn test_a_policy_whose_target_cannot_refuse_has_no_refusal_callback() {
         ("/logic.py", "refused("),
         ("/default_order_to_inventory_policy.py", "refused("),
         ("order_to_inventory_policy_angzarr.py", "on_refused"),
-        ("order_to_inventory_policy_angzarr.py", "_typed_refusal"),
+        ("order_to_inventory_policy_angzarr.py", "_refused"),
         ("/domain.py", "RefusalContext"),
     ] {
         let found = source(&files, suffix);

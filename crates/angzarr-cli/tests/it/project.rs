@@ -425,7 +425,7 @@ fn an_application_with_a_part_in_python_is_written_with_its_project() {
     assert_eq!(disk::read(&logic), mine);
 }
 
-/// Why: a time has no form in Python yet. The author is told so, by the field, and finds
+/// Why: a null has no form in Python. The author is told so, by the field, and finds
 /// no half of a project, whichever command he wrote it by.
 #[test]
 fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
@@ -433,8 +433,8 @@ fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
     let include = fixtures.display().to_string();
     for command in [
-        "scaffold python --component kettle",
-        "scaffold app --lang rust --lang kettle=python",
+        "scaffold python --component grill",
+        "scaffold app --lang rust --lang grill=python",
     ] {
         let line = command
             .split(' ')
@@ -444,33 +444,9 @@ fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
             .collect();
         let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
         assert_eq!(exit, Some(48), "{err}");
-        let told = "the field taken_at of pytypes.v1.Reading is a google.protobuf.Timestamp";
+        let told = "the field nothing of pytypes.v1.Seared is a google.protobuf.NullValue";
         assert!(err.contains(told), "{err}");
         assert!(!dir.path().join("made").exists(), "{command}");
-    }
-}
-
-/// Why: in Rust an aggregate's state is its author's own. In Python the one he declares
-/// is all there is, and without it his commands are decided on nothing: he was not told,
-/// and looked for the functions that bring a state up to date. Whichever command he wrote
-/// the project by, he is.
-#[test]
-fn an_aggregate_in_python_that_declares_no_state_is_warned_of() {
-    let dir = TestDir::new("angzarr-cli-python-stateless");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
-    let include = fixtures.display().to_string();
-    let told = "lone.v1.Slot declares no state, so in Python it has none";
-    for command in [
-        "scaffold python --component slots --no-lock",
-        "scaffold app --lang rust --lang slots=python",
-    ] {
-        let line = command
-            .split(' ')
-            .chain(["--format", "text", "--dir", "made", "-I"]);
-        let line: Vec<&str> = line.chain([&*include, "lone/v1/lone.proto"]).collect();
-        let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
-        assert_eq!(exit, Some(0), "{err}");
-        assert_eq!(err.matches(told).count(), 1, "{err}");
     }
 }
 
@@ -571,7 +547,7 @@ fn buf_generates_the_messages_of_protos_that_import_angzarrs() {
         assert_eq!(exit, Some(0), "{project}: {err}");
         let messages = format!("{project}/src/angzarr_wallet/_gen/buyin/v1/wallet_pb2.py");
         let messages = disk::read(&dir.path().join(messages));
-        assert!(messages.contains("angzarr_client.proto"), "{messages}");
+        assert!(messages.contains("angzarr.proto"), "{messages}");
     }
 }
 

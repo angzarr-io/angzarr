@@ -18,10 +18,10 @@ pub(crate) fn complete(
         path: fresh.path.clone(),
         component: fresh.component.clone(),
     };
-    let Some(fresh_class) = class(&fresh.source, None) else {
+    let Some(fresh_class) = class(&fresh.source, &|name| name.starts_with("Default")) else {
         return Ok(Completion::default());
     };
-    let user_class = class(existing, Some(&fresh_class.name)).ok_or_else(not_found)?;
+    let user_class = class(existing, &|name| name == fresh_class.name).ok_or_else(not_found)?;
     let found = |c: &Class| -> Vec<Found> {
         c.methods
             .iter()
@@ -59,8 +59,8 @@ pub(crate) fn complete(
 }
 
 /// Whether `method` is a handler the scaffold writes, named as it names one
-/// for the message it takes: a decision or a reaction (`<message>`), a fold
-/// (`apply_<message>`), a projection (`project_<message>`) or one of
+/// for the message it takes: a decision or an answer to an event (`<message>`), a fold
+/// (`apply_<message>`), a verdict (`<message>_verdict`) or one of
 /// [`NAMED`]. Any other method is the user's own.
 fn handles(method: &Found) -> bool {
     // An underscore after either is Python's ([`super::names`]).
@@ -69,16 +69,21 @@ fn handles(method: &Found) -> bool {
     [
         message.clone(),
         format!("apply_{message}"),
-        format!("project_{message}"),
+        super::names::verdict(&message),
     ]
     .contains(&bare(&method.name))
 }
 
-/// The methods read by their names alone, not by the type of their input: a policy's one
-/// refusal callback, handed a choice of the commands it sends, which a user may name
-/// with an alias of their own, and the answers to a delete and an end, handed no
-/// message. So each is told of ([`handles`]) once it is no longer declared.
-const NAMED: [&str; 3] = ["refused", crate::model::ENDS[0].1, crate::model::ENDS[1].1];
+/// The methods read by their names alone, not by the type of their input: the one
+/// refusal callback of a policy or a reactor and the verdict on it, handed a choice of the
+/// commands it sends, which a user may name with an alias of their own, and the answers to a
+/// delete and an end, handed no message. So each is told of ([`handles`]) once it is no longer declared.
+const NAMED: [&str; 4] = [
+    "refused",
+    "refused_verdict",
+    crate::model::ENDS[0].1,
+    crate::model::ENDS[1].1,
+];
 
 /// A class of a Python module: its name, its methods and where its body
 /// ends (the byte after its last non-blank line).
@@ -98,8 +103,8 @@ struct PyMethod {
     span: (usize, usize),
 }
 
-/// The first top-level class of `source` (named `name` when given).
-fn class(source: &str, name: Option<&str>) -> Option<Class> {
+/// The first top-level class of `source` whose name is `wanted`.
+fn class(source: &str, wanted: &dyn Fn(&str) -> bool) -> Option<Class> {
     let mut offset = 0;
     let lines: Vec<(usize, &str)> = source
         .split_inclusive('\n')
@@ -115,7 +120,7 @@ fn class(source: &str, name: Option<&str>) -> Option<Class> {
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            name.is_none_or(|n| n == found)
+            wanted(&found)
         })
     })?;
     let class_name: String = lines[start]
