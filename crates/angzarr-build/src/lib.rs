@@ -236,15 +236,16 @@ fn wire_only() -> coded_diagnostic::Report {
 }
 
 /// The startup of an angzarr-embedded application (see
-/// `angzarr_codegen::app`) under `root`, the crate root: `Cargo.toml` and
+/// `angzarr_codegen::app`) under `root`, the crate root: `Cargo.toml`, `src/lib.rs` and
 /// `src/main.rs`, and `angzarr.yaml` and `src/driver.rs` where it needs a host config,
 /// written once from `seed` and the user's from then on; `build.rs` the CLI's,
 /// rewritten from the protos and the `angzarr.yaml` and `Cargo.toml` on disk on every
 /// run. With
-/// a new `src/main.rs` comes the first implementation of each component it
+/// a new `src/main.rs` comes the first implementation of each component that `src/lib.rs`
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
-/// one that its author deleted cannot be told from a new one. Where `protos` are all
+/// one that its author deleted cannot be told from a new one; nor a library, where he keeps
+/// it all in his main. Where `protos` are all
 /// that the project's own `proto/` holds, the build script names none. A config with
 /// lints is refused and nothing is written.
 pub fn app_scaffold_into(
@@ -279,6 +280,8 @@ pub fn app_scaffold_into(
     if !exists(fs, &root.join(MAIN))? {
         let first = implementations(&bytes, protos, &files)?;
         files.extend(first);
+    } else if !exists(fs, &root.join(LIB))? {
+        files.retain(|file| file.path != LIB);
     }
     // The last written: until it is there, a run that was cut short is one
     // that the next run finishes, implementations included.
@@ -288,10 +291,12 @@ pub fn app_scaffold_into(
 
 /// An application's main, from its root.
 const MAIN: &str = "src/main.rs";
+/// Its library, from its root.
+const LIB: &str = "src/lib.rs";
 
 /// The first implementation of each component that the application of `startup`, its
 /// startup files, a host config among them or not, runs in process: under `src`,
-/// where the startup's main.rs declares its module.
+/// where the startup's lib.rs declares its module.
 fn implementations(
     descriptor_set: &[u8],
     protos: &[&str],

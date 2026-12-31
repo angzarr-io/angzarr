@@ -109,10 +109,14 @@ fn an_application_with_such_a_policy_takes_the_scheduler() {
 #[test]
 fn the_main_with_alarms_is_code_this_workspace_compiles() {
     let of = |main: &str| {
-        let from = main.find("/// Starts the application").expect("its main");
+        let from = main.find("\nuse ").expect("what it takes of the library");
         main[from..].to_string()
     };
-    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed(), None, None).unwrap();
+    let seed = AppSeed {
+        name: "angzarr-build-alarms-app".to_string(),
+        ..seed()
+    };
+    let files = app(&descriptors(&[OFFER]), &[OFFER], &seed, None, None).unwrap();
     let main = source(&files, "src/main.rs");
     let compiled = include_str!("../../../angzarr-build-alarms-app/src/main.rs");
     assert_eq!(of(main), of(compiled));

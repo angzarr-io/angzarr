@@ -93,20 +93,21 @@ const CONFIGURED: &[&str] = &[
     "angzarr.yaml",
     "build.rs",
     "src/driver.rs",
+    "src/lib.rs",
     "src/main.rs",
 ];
-const ON_FILE: &[&str] = &["Cargo.toml", "build.rs", "src/main.rs"];
+const ON_FILE: &[&str] = &["Cargo.toml", "build.rs", "src/lib.rs", "src/main.rs"];
 
 /// Every file of `files`, which are those at `expected`, is `app`'s golden (rewritten
 /// under `ANGZARR_BLESS`), and owned as the split says: the host config, the
-/// manifest, main.rs and the driver the user's, build.rs the CLI's (item S
+/// manifest, lib.rs, main.rs and the driver the user's, build.rs the CLI's (item S
 /// Q7).
 fn assert_golden(app: &str, files: &[ScaffoldFile], expected: &[&str]) {
     assert_eq!(paths(files), expected);
     for f in files {
         let owner = match f.path.as_str() {
-            "angzarr.yaml" | "Cargo.toml" | "src/driver.rs" | "src/main.rs" => Owner::User,
-            _ => Owner::Generated,
+            "build.rs" => Owner::Generated,
+            _ => Owner::User,
         };
         assert_eq!(f.owner, owner, "{}", f.path);
         if std::env::var_os("ANGZARR_BLESS").is_some() {
@@ -203,10 +204,10 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
     };
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
     assert_golden("blackjack-domain-crate", &files, CONFIGURED);
-    let main = &file(&files, "src/main.rs").source;
+    let lib = &file(&files, "src/lib.rs").source;
     assert!(
-        main.contains("angzarr_embedded::include_generated!();"),
-        "{main}"
+        lib.contains("angzarr_embedded::include_generated!();"),
+        "{lib}"
     );
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
@@ -467,14 +468,14 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
         "{header}"
     );
     assert!(
-        header.contains("src/main.rs is written once and is yours"),
+        header.contains("src/lib.rs and src/main.rs are written once and are yours"),
         "{header}"
     );
     assert!(!header.contains("regenerates"), "{header}");
     assert_eq!(file(&files, "src/main.rs").owner, Owner::User);
     assert_eq!(file(&files, "build.rs").owner, Owner::Generated);
-    let main = &file(&files, "src/main.rs").source;
-    let header: Vec<&str> = main
+    let lib = &file(&files, "src/lib.rs").source;
+    let header: Vec<&str> = lib
         .lines()
         .map(|line| line.trim_start_matches("//! "))
         .collect();
@@ -556,36 +557,76 @@ fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs(
         "buyin/v1/buy_in.proto",
         "buyin/v1/policies.proto",
     ];
+    // What the author's driver does in its `work`, and the lines between.
+    let its = ["mod driver;", "driver::", "let _ = app;", "terminated()"];
     let of = |main: &str| {
-        let from = main.find("/// Starts the application").expect("its main");
+        let from = main.find("\nuse ").expect("what it takes of the library");
         let main = main[from..].lines();
-        let work = |line: &&str| {
-            let its = ["driver::", "let _ = app;", "terminated()"];
-            its.iter().any(|one| line.contains(one))
-        };
-        let kept: Vec<&str> = main.filter(|line| !work(line)).collect();
-        kept.join("\n")
+        let kept =
+            main.filter(|line| !line.is_empty() && !its.iter().any(|one| line.contains(one)));
+        kept.collect::<Vec<_>>().join("\n")
     };
-    let files = app(&descriptors(BUYIN), BUYIN, &seed("buyin"), None, None).unwrap();
+    let seed = seed("angzarr-build-buyin-app");
+    let files = app(&descriptors(BUYIN), BUYIN, &seed, None, None).unwrap();
     let generated = of(&file(&files, "src/main.rs").source);
     let compiled = include_str!("../../../angzarr-build-buyin-app/src/on_file.rs");
     assert_eq!(generated, of(compiled));
 }
 
+/// Why: a second program of the application's, and a test of the whole of it, reach its
+/// types and its components only by a library. So those stand in `lib.rs`, and `main.rs`
+/// takes them from there, by the name that Cargo gives the library, which is the
+/// package's in the manifest that is there.
 #[test]
-fn main_declares_only_the_in_process_components_implementations() {
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+fn the_types_and_the_components_are_a_librarys_which_the_main_uses() {
+    let used = |seed: &AppSeed, manifest: Option<&str>| {
+        let files = app(&descriptors(SHOP), SHOP, seed, None, manifest).unwrap();
+        let lib = &file(&files, "src/lib.rs").source;
+        let has = "angzarr_embedded::include_generated!();\n\npub mod default_cart;\n";
+        assert!(lib.contains(has), "{lib}");
+        let main = file(&files, "src/main.rs").source.clone();
+        assert!(!main.contains("include_generated"), "{main}");
+        assert!(!main.contains("pub mod"), "{main}");
+        let line = main.lines().find(|line| line.starts_with("use "));
+        line.expect("what it takes of the library").to_string()
+    };
+    let of = |library: &str| format!("use {library}::{{Components, default_cart}};");
+    assert_eq!(used(&seed("Corner Shop"), None), of("corner_shop"));
+    let mine = "[package]\nname = \"my-shop\"\n";
+    assert_eq!(used(&seed("shop"), Some(mine)), of("my_shop"));
+    let named = format!("{mine}\n[lib]\nname = \"till\"\n");
+    assert_eq!(used(&seed("shop"), Some(&named)), of("till"));
+}
+
+/// Why: where every component is a child process's, the program still starts them.
+#[test]
+fn a_main_without_a_component_of_its_own_takes_only_components() {
+    let seeded = AppSeed {
+        languages: vec![("carts".to_string(), "python".to_string())],
+        ..seed("shop")
+    };
+    let files = app(&descriptors(SHOP), SHOP, &seeded, None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
+    assert!(
+        main.contains("\nuse shop::Components;\n\nmod driver;\n"),
+        "{main}"
+    );
+}
+
+#[test]
+fn the_library_declares_only_the_in_process_components_implementations() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let lib = &file(&files, "src/lib.rs").source;
     for module in [
         "pub mod default_table_aggregate;",
         "pub mod default_table_player_policy;",
         "pub mod default_player_table_policy;",
     ] {
-        assert!(main.contains(module), "{module}:\n{main}");
+        assert!(lib.contains(module), "{module}:\n{lib}");
     }
     // The player is the Python child's.
     let absent = "pub mod default_player_aggregate";
-    assert!(!main.contains(absent), "{absent}:\n{main}");
+    assert!(!lib.contains(absent), "{absent}:\n{lib}");
 }
 
 #[test]
@@ -661,9 +702,9 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     let config = file(&files, "angzarr.yaml");
     assert_eq!(config.owner, Owner::User);
     assert_eq!(config.source, mine, "the config on disk is passed through");
-    let main = &file(&files, "src/main.rs").source;
-    assert!(main.contains("pub mod default_player_aggregate;"), "{main}");
-    assert!(!main.contains("pub mod default_table_aggregate;"), "{main}");
+    let lib = &file(&files, "src/lib.rs").source;
+    assert!(lib.contains("pub mod default_player_aggregate;"), "{lib}");
+    assert!(!lib.contains("pub mod default_table_aggregate;"), "{lib}");
 }
 
 #[test]
@@ -1332,12 +1373,12 @@ fn a_seed_puts_each_component_it_names_in_its_language() {
         entry(config, "policy-player-table"),
         "  - name: policy-player-table\n    kind: policy\n    language: rust"
     );
-    // The Python policy is the child's: no module of it in main.rs.
-    let main = &file(&files, "src/main.rs").source;
-    assert!(!main.contains("pub mod table_player_policy"), "{main}");
+    // The Python policy is the child's: no module of it in lib.rs.
+    let lib = &file(&files, "src/lib.rs").source;
+    assert!(!lib.contains("default_table_player_policy"), "{lib}");
     assert!(
-        main.contains("pub mod default_player_table_policy;"),
-        "{main}"
+        lib.contains("pub mod default_player_table_policy;"),
+        "{lib}"
     );
 }
 

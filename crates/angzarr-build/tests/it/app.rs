@@ -34,6 +34,7 @@ const APP_FILES: &[&str] = &[
     "angzarr.yaml",
     "build.rs",
     "src/driver.rs",
+    "src/lib.rs",
     "src/main.rs",
 ];
 
@@ -131,37 +132,38 @@ fn implementations(root: &Path, done: &[Scaffolded]) -> Vec<String> {
         .collect()
 }
 
-/// One run writes a project that builds: main.rs declares a module for each
-/// in-process component, so a run that left their files to a second command
+/// One run writes a project that builds: lib.rs declares a module for each
+/// in-process component, and main.rs its driver, so a run that left their files to a second command
 /// would leave a project that does not compile.
 #[test]
-fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
+fn scaffolding_an_app_writes_its_startup_and_each_module_it_declares() {
     let root = empty_dir();
     let done = actions(&root, &scaffold(&root, BUYIN, &configured()));
     assert!(done.iter().all(|(_, action)| *action == "created"));
     for path in APP_FILES {
         assert!(done.iter().any(|(written, _)| written == path), "{path}");
     }
-    let main = read(&root, "src/main.rs");
-    let declared: Vec<String> = main
+    let sources = read(&root, "src/lib.rs") + &read(&root, "src/main.rs");
+    let declared: Vec<String> = sources
         .lines()
-        .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
+        .filter_map(|line| line.trim_start_matches("pub ").strip_prefix("mod "))
+        .filter_map(|line| line.strip_suffix(';'))
         .map(|module| format!("src/{module}.rs"))
         .collect();
-    assert!(declared.len() > 2, "{main}");
+    assert!(declared.len() > 2, "{sources}");
     for path in &declared {
         assert!(done.iter().any(|(written, _)| written == path), "{path}");
     }
     let sources = done.iter().filter(|(path, _)| path.starts_with("src/"));
     assert_eq!(
         sources.count(),
-        declared.len() + 1,
-        "main.rs and its modules"
+        declared.len() + 2,
+        "lib.rs, main.rs and their modules"
     );
 }
 
 /// A run that stops part way (a full disk, a kill) is finished by the next
-/// one, wherever it stopped: a main.rs that declares a module with no file is a
+/// one, wherever it stopped: a lib.rs that declares a module with no file is a
 /// project that neither compiles nor can be repaired by the command.
 #[test]
 fn a_run_cut_short_after_any_file_is_finished_by_the_next() {
@@ -212,7 +214,7 @@ fn a_dangling_link_at_a_file_of_the_authors_is_refused_and_left() {
     assert!(!crate::disk::exists(root.join("Cargo.toml")));
 }
 
-/// A component that a child process serves has no module in main.rs, so no
+/// A component that a child process serves has no module in lib.rs, so no
 /// Rust file is written for it: it would be a file nothing compiles.
 #[test]
 fn scaffolding_an_app_writes_no_implementation_of_a_childs_component() {
@@ -239,6 +241,20 @@ fn rescaffolding_an_app_does_not_bring_back_an_implementation_its_author_deleted
     assert!(!crate::disk::exists(root.join("src/default_wallet.rs")));
 }
 
+/// Why: an application whose author keeps it all in main.rs has no library, and wants
+/// none: a run would add one that repeats his types, and that he then has to delete at
+/// each run.
+#[test]
+fn rescaffolding_an_app_that_has_its_main_adds_no_library() {
+    let root = empty_dir();
+    scaffold(&root, SHOP, &seed());
+    crate::disk::remove_file(root.join("src/lib.rs")).unwrap();
+    let done = actions(&root, &scaffold(&root, SHOP, &seed()));
+    let kept = ["Cargo.toml", "build.rs", "src/main.rs"];
+    assert_eq!(done, kept.map(|path| (path.to_string(), "kept")));
+    assert!(!crate::disk::exists(root.join("src/lib.rs")));
+}
+
 #[test]
 fn rescaffolding_an_app_unchanged_keeps_every_file_byte_for_byte() {
     let root = empty_dir();
@@ -259,10 +275,12 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
     let config = read(&root, "angzarr.yaml").replace("max_retries: 3", "max_retries: 9");
     assert!(config.contains("max_retries: 9"), "{config}");
     let driver = "// mine\npub async fn drive(_: &angzarr_app::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
-    let main = format!("{}\npub mod mine;\n", read(&root, "src/main.rs"));
+    let main = format!("{}\nmod mine;\n", read(&root, "src/main.rs"));
+    let lib = format!("{}\npub mod mine;\n", read(&root, "src/lib.rs"));
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     crate::disk::write(root.join("src/driver.rs"), driver).unwrap();
     crate::disk::write(root.join("src/main.rs"), &main).unwrap();
+    crate::disk::write(root.join("src/lib.rs"), &lib).unwrap();
     let build = read(&root, "build.rs");
     crate::disk::write(root.join("build.rs"), format!("{build}// edited\n")).unwrap();
 
@@ -282,9 +300,11 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
             ("angzarr.yaml".to_string(), "kept"),
             ("build.rs".to_string(), "regenerated"),
             ("src/driver.rs".to_string(), "kept"),
+            ("src/lib.rs".to_string(), "kept"),
             ("src/main.rs".to_string(), "kept"),
         ]
     );
+    assert_eq!(read(&root, "src/lib.rs"), lib);
     assert_eq!(read(&root, "angzarr.yaml"), config);
     assert_eq!(read(&root, "src/driver.rs"), driver);
     assert_eq!(read(&root, "src/main.rs"), main);
@@ -316,25 +336,22 @@ fn a_build_script_without_the_marker_is_refused() {
     assert_eq!(read(&root, "build.rs"), "// mine\nfn main() {}\n");
 }
 
-/// The application's main is the user's, written once with a module per
-/// in-process component's implementation (item S Q7): an edit to the
-/// config is followed by the build's generated layer, never by a rewrite
-/// of main.
+/// The application's library and its main are the user's, written once, the library
+/// with a module per in-process component's implementation (item S Q7): an edit to
+/// the config is followed by the build's generated layer, never by a rewrite of
+/// either.
 #[test]
-fn main_is_written_once_with_the_in_process_implementations() {
+fn the_library_is_written_once_with_the_in_process_implementations() {
     let root = empty_dir();
     scaffold(&root, BUYIN, &configured());
     let main = read(&root, "src/main.rs");
-    for module in [
-        "pub mod default_buy_in;",
-        "pub mod default_wallet;",
-        "pub mod driver;",
-    ] {
-        assert!(main.contains(module), "{module}:\n{main}");
+    let lib = read(&root, "src/lib.rs");
+    for module in ["pub mod default_buy_in;", "pub mod default_wallet;"] {
+        assert!(lib.contains(module), "{module}:\n{lib}");
     }
     assert!(
-        main.contains("angzarr_embedded::include_generated!();"),
-        "{main}"
+        lib.contains("angzarr_embedded::include_generated!();"),
+        "{lib}"
     );
     let config = read(&root, "angzarr.yaml").replace(
         "  - name: buyin\n    kind: aggregate\n    language: rust\n",
@@ -345,6 +362,7 @@ fn main_is_written_once_with_the_in_process_implementations() {
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     scaffold(&root, BUYIN, &configured());
     assert_eq!(read(&root, "src/main.rs"), main);
+    assert_eq!(read(&root, "src/lib.rs"), lib);
 }
 
 /// A manifest is the user's: its pins that are not this CLI's are
@@ -502,6 +520,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
             ("angzarr.yaml".to_string(), "kept"),
             ("build.rs".to_string(), "regenerated"),
             ("src/driver.rs".to_string(), "kept"),
+            ("src/lib.rs".to_string(), "kept"),
             ("src/main.rs".to_string(), "kept"),
         ]
     );
@@ -661,11 +680,12 @@ fn a_scaffolded_application_has_its_reactors() {
         "stock.rs",
     ];
     assert_eq!(written, all);
+    let lib = read(&root, "src/lib.rs");
     let main = read(&root, "src/main.rs");
     for reactor in ["shipment_booker", "parcel_labeller"] {
         assert!(
-            main.contains(&format!("pub mod default_{reactor};")),
-            "{main}"
+            lib.contains(&format!("pub mod default_{reactor};")),
+            "{lib}"
         );
         assert!(
             main.contains(&format!("{reactor}: default_{reactor}::")),
@@ -685,11 +705,12 @@ fn an_application_in_rust_alone_is_written_without_a_config() {
         "Cargo.toml",
         "build.rs",
         "src/default_cart.rs",
+        "src/lib.rs",
         "src/main.rs",
     ];
     assert_eq!(done, files.map(|path| (path.to_string(), "created")));
     let again = actions(&root, &scaffold(&root, SHOP, &seed()));
-    let kept = ["Cargo.toml", "build.rs", "src/main.rs"];
+    let kept = ["Cargo.toml", "build.rs", "src/lib.rs", "src/main.rs"];
     assert_eq!(again, kept.map(|path| (path.to_string(), "kept")));
 }
 
