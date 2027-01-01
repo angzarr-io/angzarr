@@ -43,7 +43,7 @@ use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
-use crate::common::snake;
+use crate::common::{root_type_name, snake};
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile, application};
@@ -1043,8 +1043,11 @@ fn commands(served: &[&Component], doc: &str) -> String {
         .map(|c| {
             format!(
                 "\n{doc} Its commands: `{}Client::new(app)`, then the function named after\n\
-                 {doc} the command, a step for each of its fields, and `send(id)`.",
-                c.name
+                 {doc} the command, a step for each of its fields, and `send(id)`, with the 16\n\
+                 {doc} bytes of a UUID that is new for each command. Which stream it is for says\n\
+                 {doc} `{}::natural(\"a key\")?`, with the trait `AggregateRoot` in scope.",
+                c.name,
+                root_type_name(c)
             )
         })
         .unwrap_or_default()
