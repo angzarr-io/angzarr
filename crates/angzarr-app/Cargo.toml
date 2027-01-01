@@ -41,8 +41,6 @@ delete = ["angzarr-embedded-host/delete", "angzarr-store-sqlite/delete"]
 [dev-dependencies]
 # A whole application, generated, to start: its components and its clients.
 angzarr-build-buyin-app = { path = "../angzarr-build-buyin-app" }
-# One whose policy sets alarms.
-angzarr-build-alarms-app = { path = "../angzarr-build-alarms-app" }
 # Its `test-support`: a clock that a test moves.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # A client in another program: a channel, and the services' clients.

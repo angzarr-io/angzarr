@@ -212,9 +212,6 @@ pub enum HostError {
         address: String,
         ext_err_txt: String,
     },
-    /// `component` sets alarms, which are commands of the scheduler's, and the application
-    /// has no scheduler.
-    NoScheduler { component: String },
     /// The host was given no spawner and was not awaited on a tokio
     /// runtime: it has no executor of its own to hand its supervisors to.
     /// `ANGZARR_REASON_NO_EXECUTOR`.
@@ -359,7 +356,6 @@ impl Diagnostic for HostError {
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
             HostError::NoDir { .. } => return code!("no-dir"),
-            HostError::NoScheduler { .. } => return code!("no-scheduler"),
             HostError::ExitedEarly { .. } => return code!("exited-early"),
             HostError::NeverReady { .. } => return code!("never-ready"),
             HostError::ProbeStopped { .. } => return code!("probe-stopped"),
@@ -454,9 +450,6 @@ impl Diagnostic for HostError {
                 ("cause", Arg::nested(cause)),
             ],
             HostError::NoRuntime => Vec::new(),
-            HostError::NoScheduler { component: c } => {
-                vec![component(c), ("entry", "agg-scheduler: {}".into())]
-            }
             HostError::ProbeRefused {
                 component: c,
                 type_url,
@@ -730,9 +723,6 @@ fn host_samples() -> Vec<HostError> {
         HostError::NeverReady {
             component: "player".to_string(),
             status: "none".to_string(),
-        },
-        HostError::NoScheduler {
-            component: "player".to_string(),
         },
         HostError::ProbeStopped {
             component: "player".to_string(),

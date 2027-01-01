@@ -56,7 +56,7 @@ impl Sending {
     }
 }
 
-/// The runtime that sends, where `told` has an address: one of its own, for all applications
+/// The runtime that sends, where `told` has an address and does not turn it off: one of its own, for all applications
 /// of the program and until its end. The author's waits at its end for a name that is still
 /// looked up, however long the name's server is silent.
 fn runtime(told: &BTreeMap<String, String>) -> Handle {
@@ -65,8 +65,10 @@ fn runtime(told: &BTreeMap<String, String>) -> Handle {
         let of = name.strip_prefix("OTEL_EXPORTER_OTLP_");
         of.is_some_and(|of| of.ends_with("ENDPOINT"))
     };
+    let off = told.get("OTEL_SDK_DISABLED");
+    let is_off = off.is_some_and(|held| held.eq_ignore_ascii_case("true"));
     let mut told = told.iter();
-    if !told.any(|(name, held)| is_address(name) && !held.is_empty()) {
+    if is_off || !told.any(|(name, held)| is_address(name) && !held.is_empty()) {
         return Handle::current();
     }
     let own = OWN.get_or_init(|| {

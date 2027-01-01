@@ -35,6 +35,8 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 [dev-dependencies]
 # The catalog's parity with the errors.
 coded-diagnostic = { workspace = true, features = ["build"] }
+# A policy that sets alarms, and one that sets none.
+angzarr-build-alarms-app = { path = "../angzarr-build-alarms-app" }
 # A client in another program: a channel, and the services' clients.
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }

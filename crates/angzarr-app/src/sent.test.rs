@@ -27,12 +27,15 @@ fn a_look_up_that_hangs_holds_up_no_end() {
     ended.expect("it ends while the name is looked up");
 }
 
-/// Why (ruling 736): who told no address has no thread more for it.
+/// Why (ruling 736): who told no address, or turned it off, has no thread more for it.
 #[tokio::test]
-async fn without_an_address_there_is_no_runtime_more() {
+async fn what_sends_nothing_has_no_runtime_more() {
     let is_own = |name, held| runtime(&told(name, held)).id() != Handle::current().id();
     assert!(is_own("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a"));
     assert!(is_own("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://a"));
     assert!(!is_own("OTEL_EXPORTER_OTLP_ENDPOINT", ""));
     assert!(!is_own("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"));
+    let mut off = told("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a");
+    off.extend(told("OTEL_SDK_DISABLED", "True"));
+    assert_eq!(runtime(&off).id(), Handle::current().id(), "turned off");
 }

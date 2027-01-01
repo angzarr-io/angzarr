@@ -52,6 +52,9 @@ fn said(logged: &Logged) -> Vec<String> {
 /// Why (rulings 736 and 738): what an author is promised with one variable set. His
 /// collector has the application under its name, each command with all that followed from it
 /// in one trace, and the measures; and nothing of where the program was built.
+///
+/// Run by nextest (`just test-pkg angzarr-app`), a process for each test: a process has one
+/// listener for `tracing`, and under `cargo test` another test's is there already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_collector_has_the_steps_in_one_trace_and_the_measures() {
     let (at, got) = collector().await;
@@ -104,6 +107,9 @@ async fn a_collector_has_the_steps_in_one_trace_and_the_measures() {
 
 /// Why: whoever looks for why his application does not start has the steps until then at his
 /// collector, and not only what a start that succeeded sends.
+///
+/// Run by nextest (`just test-pkg angzarr-app`), a process for each test: a process has one
+/// listener for `tracing`, and under `cargo test` another test's is there already.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_that_fails_sends_its_last_too() {
     let (at, got) = collector().await;

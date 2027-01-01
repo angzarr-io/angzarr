@@ -252,7 +252,6 @@ fn about(error: &HostError) -> About<'_> {
         // The host's own, which no setting that a variable gives decides; or told already.
         E::NotRegistered { .. }
         | E::NotListed { .. }
-        | E::NoScheduler { .. }
         | E::ProbeStopped { .. }
         | E::ExitStatus { .. }
         | E::NotExited { .. }

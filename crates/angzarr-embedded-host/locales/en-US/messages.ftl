@@ -24,7 +24,6 @@ probe-refused = the probe's command to component "{ $component }" was refused ({
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
 port = the port that { $setting } names, { $address }, could not be opened: { $ext_err_txt }
 store = the store { $store } could not be opened: { $cause }
-no-scheduler = "{ $component }" sets alarms, and nothing would let them go off. For the program angzarr-app, list the scheduler under `components:` too, as `{ $entry }`; in a `main` of your own, start it by `.with_package(angzarr_scheduler::package)`
 # $variables gave settings that $cause may be about, which has a variable's name for what
 # it held.
 by-variable = this may be due to what the environment sets ({ $variables }): { $cause }
