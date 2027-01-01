@@ -26,6 +26,11 @@ git clone https://github.com/angzarr-io/angzarr-project target/angzarr-project
 git -C target/angzarr-project checkout "$(sed -n 's/^angzarr-project = .*rev = "\([^"]*\)".*/\1/p' Cargo.toml)"
 ```
 
+**An application on one machine** takes the same calls on the port that it is given by
+[`ANGZARR_MANAGEMENT_LISTEN`](../docs/embedded/configuration.md#ports), such as
+`127.0.0.1:50052`. It needs no `kubectl`. For the protos, go to the commit that you installed
+`angzarr-app` from in place of the release, run the last two lines above, and leave out the next step.
+
 In a terminal of its own, which stays open. It ends with the pod: begin it again after a release.
 
 ```bash

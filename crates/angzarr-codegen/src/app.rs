@@ -43,7 +43,7 @@ use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
-use crate::common::snake;
+use crate::common::{root_type_name, snake};
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile, application};
@@ -57,7 +57,7 @@ use crate::warnings::Warning;
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "6666e4649d6990879b05716a9e049afe50edc948";
+pub const ANGZARR_EMBEDDED_REV: &str = "5f4d414017b7e12ee40951a81cc2d29f824bcc25";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -68,7 +68,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "6666e4649d6990879b05716a9e049afe50edc948";
+pub const ANGZARR_BUILD_REV: &str = "5f4d414017b7e12ee40951a81cc2d29f824bcc25";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`). An aggregate that says none is reached as far as the
@@ -1043,8 +1043,11 @@ fn commands(served: &[&Component], doc: &str) -> String {
         .map(|c| {
             format!(
                 "\n{doc} Its commands: `{}Client::new(app)`, then the function named after\n\
-                 {doc} the command, a step for each of its fields, and `send(id)`.",
-                c.name
+                 {doc} the command, a step for each of its fields, and `send(id)`, with the 16\n\
+                 {doc} bytes of a UUID that is new for each command. Which stream it is for says\n\
+                 {doc} `{}::natural(\"a key\")?`, with the trait `AggregateRoot` in scope.",
+                c.name,
+                root_type_name(c)
             )
         })
         .unwrap_or_default()
