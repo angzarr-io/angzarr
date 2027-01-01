@@ -3,9 +3,7 @@
 # their cost (angzarr-build's local apps build and run against angzarr-embedded
 # fetched from github.com) or their needs (the full history), so no push runs
 # them; this is what does. The image's uv is for angzarr-codegen's generated Python
-# project, run against the client it pins, on the projects' Python floor. The
-# ones needing a host's own setup (the Python player's checkout) are left out
-# by the recipe (`ignored_needs_host`).
+# project, run against the client it pins, on the projects' Python floor.
 #
 # Every action is pinned to a commit, its release in the comment; every tool
 # to a version (.devcontainer/Containerfile).

@@ -1,0 +1,52 @@
+// The policies: the depot and the carrier send to each other, and the depot to the
+// pick-up, whose file a test may leave out. What the depot refuses of the carrier's comes
+// back to the carrier as a fact.
+syntax = "proto3";
+
+package courier.v1;
+
+import "courier/v1/carrier.proto";
+import "courier/v1/depot.proto";
+import "courier/v1/views.proto";
+import "io/angzarr/v1/options.proto";
+
+message DepotCarrierPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-depot-carrier"
+    policy: {}
+  };
+  message Follows {
+    StopReached stop_reached = 1;
+  }
+  message Sends {
+    PlanStop plan_stop = 1;
+  }
+}
+
+message CarrierDepotPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-carrier-depot"
+    policy: {}
+  };
+  message Follows {
+    StopPlanned stop_planned = 1;
+  }
+  message Sends {
+    HandOver hand_over = 1;
+    TakeBack take_back = 2;
+    RecordPlanRefused record_plan_refused = 3;
+  }
+}
+
+message DepotPickUpPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-depot-pick-up"
+    policy: {}
+  };
+  message Follows {
+    BayConfirmed bay_confirmed = 1;
+  }
+  message Sends {
+    RecordBay record_bay = 1;
+  }
+}

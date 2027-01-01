@@ -9,22 +9,26 @@ use angzarr_build::{
 };
 use test_dir::TestDir;
 
-/// The player's project written into `root` by the protoc `program`, whose work is done in
+/// The carrier's project written into `root` by the protoc `program`, whose work is done in
 /// `scratch`.
 fn written(root: &Path, scratch: &Path, program: &Path) -> Result<(), BuildError> {
     let spec = angzarr_project::proto_dir().display().to_string();
+    let own = [concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../angzarr-codegen/tests/fixtures"
+    )];
     let protoc = Protoc {
-        includes: Includes::vendored(&[], &spec),
+        includes: Includes::vendored(&own, &spec),
         scratch,
         program,
     };
     let app = PythonApp {
-        aggregate: "player".to_string(),
+        aggregate: "carrier".to_string(),
         program_version: "0.1.0".to_string(),
     };
-    let player = ["io/angzarr/examples/v1/player.proto"];
+    let carrier = ["courier/v1/carrier.proto"];
     let fs = crate::disk::real();
-    scaffold_python_into(&fs, root, &player, &protoc, &app, Existing::Keep).map(drop)
+    scaffold_python_into(&fs, root, &carrier, &protoc, &app, Existing::Keep).map(drop)
 }
 
 /// A protoc in `dir` that says it is `version`, and is the one on the `PATH` but where it
@@ -49,18 +53,18 @@ fn dir(name: &str) -> TestDir {
 fn the_message_types_are_protocs_headed_and_rerooted() {
     let (root, scratch) = (dir("messages"), dir("messages-scratch"));
     written(&root, &scratch, Path::new("protoc")).unwrap();
-    let v1 = root.join("src/angzarr_player/_gen/io/angzarr/examples/v1");
-    for module in ["player_pb2.py", "player_pb2.pyi", "cards_pb2.py"] {
+    let v1 = root.join("src/angzarr_carrier/_gen/courier/v1");
+    for module in ["carrier_pb2.py", "carrier_pb2.pyi", "parcels_pb2.py"] {
         let text = crate::disk::read_to_string(v1.join(module)).unwrap();
         let header = text.lines().next().unwrap();
         assert!(angzarr_codegen::is_generated(header), "{module}: {text}");
     }
-    let player = crate::disk::read_to_string(v1.join("player_pb2.py")).unwrap();
+    let carrier = crate::disk::read_to_string(v1.join("carrier_pb2.py")).unwrap();
     for import in [
-        "\nfrom . import cards_pb2 as ",
+        "\nfrom . import parcels_pb2 as ",
         "\nfrom angzarr.proto.io.angzarr.v1 import options_pb2 as ",
     ] {
-        assert!(player.contains(import), "{import}: {player}");
+        assert!(carrier.contains(import), "{import}: {carrier}");
     }
     assert!(!crate::disk::exists(v1.join("../../v1/options_pb2.py")));
     let left = crate::disk::entries(&scratch).unwrap();

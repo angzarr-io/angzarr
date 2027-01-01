@@ -1,0 +1,189 @@
+// The depot: a command of one refusal that has a field, one of seven, whose choice is too
+// long for a line, and a fact with two events.
+syntax = "proto3";
+
+package courier.v1;
+
+import "courier/v1/parcels.proto";
+import "io/angzarr/v1/options.proto";
+
+message DepotAggregate {
+  option (io.angzarr.v1.component) = {
+    component_name: "depot"
+    aggregate: {aggregate: "depot"}
+  };
+  message Takes {
+    OpenDepot open_depot = 1;
+    LoadBay load_bay = 2;
+    ConfirmBay confirm_bay = 3;
+    HandOver hand_over = 4;
+    TakeBack take_back = 5;
+    ReleaseBay release_bay = 6;
+  }
+  message Keeps {
+    DepotState state = 1;
+  }
+}
+
+message OpenDepot {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    DepotOpened depot_opened = 1;
+    BaysNumbered bays_numbered = 2;
+  }
+  message Refuses {
+    DepotAlreadyOpen depot_already_open = 1;
+    DepotPlanInvalid depot_plan_invalid = 2;
+  }
+  string name = 1;
+  int32 bays = 2;
+}
+
+message LoadBay {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    BayLoaded bay_loaded = 1;
+  }
+  message Refuses {
+    DepotNotFound depot_not_found = 1;
+    BayNotHeld bay_not_held = 2;
+    TourUnderWay tour_under_way = 3;
+    BayAlreadyLoaded bay_already_loaded = 4;
+    NoRoomLeft no_room_left = 5;
+    WeightOutOfRange weight_out_of_range = 6;
+    HandlingNotOffered handling_not_offered = 7;
+  }
+  int32 bay = 1;
+  repeated Parcel parcels = 2;
+}
+
+message ConfirmBay {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    BayConfirmed bay_confirmed = 1;
+  }
+  message Refuses {
+    BayNotConfirmable bay_not_confirmable = 1;
+  }
+  bytes pick_up_id = 1;
+  int32 bay = 2;
+}
+
+message HandOver {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ParcelsHandedOver parcels_handed_over = 1;
+    StopReached stop_reached = 2;
+  }
+  message Refuses {
+    DepotNotFound depot_not_found = 1;
+    NoTourUnderWay no_tour_under_way = 2;
+    NotTheStop not_the_stop = 3;
+  }
+  int32 stop = 1;
+}
+
+message TakeBack {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ParcelsTakenBack parcels_taken_back = 1;
+    StopReached stop_reached = 2;
+  }
+  message Refuses {
+    NoTourUnderWay no_tour_under_way = 1;
+    NotTheStop not_the_stop = 2;
+  }
+  int32 stop = 1;
+}
+
+message ReleaseBay {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BayReleased bay_released = 1;
+    BayReleaseDue bay_release_due = 2;
+  }
+  bytes pick_up_id = 1;
+  string reason = 2;
+}
+
+message DepotAlreadyOpen {
+  string name = 1;
+}
+message DepotPlanInvalid {
+  string rule = 1;
+}
+message DepotNotFound {}
+message BayNotHeld {
+  int32 bay = 1;
+}
+message TourUnderWay {}
+message BayAlreadyLoaded {
+  int32 bay = 1;
+}
+message NoRoomLeft {}
+message WeightOutOfRange {
+  int64 least = 1;
+  int64 most = 2;
+}
+message HandlingNotOffered {}
+message BayNotConfirmable {
+  string reason = 1;
+}
+message NoTourUnderWay {}
+message NotTheStop {
+  int32 stop = 1;
+}
+
+message DepotOpened {
+  string name = 1;
+}
+message BaysNumbered {
+  int32 bays = 1;
+}
+message BayLoaded {
+  int32 bay = 1;
+  repeated Parcel parcels = 2;
+}
+message BayConfirmed {
+  bytes pick_up_id = 1;
+  int32 bay = 2;
+}
+message StopReached {
+  uint32 tour = 1;
+  int32 stop = 2;
+  bytes carrier_root = 3;
+  repeated Parcel parcels = 4;
+  Parcel heaviest = 5;
+}
+message ParcelsHandedOver {
+  int32 stop = 1;
+}
+message ParcelsTakenBack {
+  int32 stop = 1;
+}
+message BayReleased {
+  bytes pick_up_id = 1;
+  string reason = 2;
+}
+message BayReleaseDue {
+  bytes pick_up_id = 1;
+}
+
+// A state with an enum has no default as a plain type, so an implementation in Rust keeps
+// the wire's.
+message DepotState {
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    PHASE_LOADING = 1;
+    PHASE_ON_TOUR = 2;
+  }
+  string name = 1;
+  uint32 tour = 2;
+  map<int32, Bay> bays = 3;
+  Phase phase = 4;
+}
+
+message Bay {
+  bytes pick_up_id = 1;
+  repeated Parcel parcels = 2;
+}

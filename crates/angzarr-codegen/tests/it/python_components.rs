@@ -17,9 +17,9 @@ use common::*;
 
 use test_dir::TestDir;
 
-const LEDGER: &str = "io/angzarr/examples/v1/ledger.proto";
-const POLICIES: &str = "io/angzarr/examples/v1/policies.proto";
-const TABLE: &str = "io/angzarr/examples/v1/table.proto";
+const VIEWS: &str = "courier/v1/views.proto";
+const POLICIES: &str = "courier/v1/policies.proto";
+const DEPOT: &str = "courier/v1/depot.proto";
 const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
 const BARE: &[&str] = &["bare/v1/bare.proto"];
@@ -34,8 +34,8 @@ fn app(aggregate: &str) -> PythonApp {
     }
 }
 
-fn blackjack(file: &str, aggregate: &str) -> Vec<ScaffoldFile> {
-    scaffold_python(&descriptors(BLACKJACK), &[file], &app(aggregate))
+fn courier(file: &str, aggregate: &str) -> Vec<ScaffoldFile> {
+    scaffold_python(&descriptors(COURIER), &[file], &app(aggregate))
         .unwrap_or_else(|e| panic!("{file} as {aggregate}: {e:?}"))
 }
 
@@ -78,10 +78,10 @@ fn assert_has(text: &str, expected: &[&str]) {
 
 // ------------------------------------------------------------ projector
 
-/// The wallet ledger: a projector of the wallet's events, named by its
-/// `component_name` (decision 14.96: a spec projector has one source).
-fn ledger() -> Vec<ScaffoldFile> {
-    blackjack(LEDGER, "projector-wallet-ledger")
+/// The carrier's board: a projector of one aggregate's events, named by its
+/// `component_name`.
+fn board() -> Vec<ScaffoldFile> {
+    courier(VIEWS, "projector-carrier-board")
 }
 
 /// The kinds' ledger view: one projector of two source aggregates, its sources
@@ -97,19 +97,19 @@ fn view() -> Vec<ScaffoldFile> {
 
 #[test]
 fn test_a_projector_is_scaffolded_under_its_component_name() {
-    let files = ledger();
-    let package = "src/angzarr_projector_wallet_ledger";
+    let files = board();
+    let package = "src/angzarr_projector_carrier_board";
     for (path, owner) in [
         (format!("{package}/_gen/logic.py"), Owner::Generated),
         (
-            format!("{package}/default_wallet_ledger_projector.py"),
+            format!("{package}/default_carrier_board_projector.py"),
             Owner::User,
         ),
         (format!("{package}/_gen/domain.py"), Owner::Generated),
         (format!("{package}/_gen/main.py"), Owner::Generated),
         (format!("{package}/__main__.py"), Owner::User),
         (
-            format!("{package}/_gen/io/angzarr/examples/v1/wallet_ledger_projector_angzarr.py"),
+            format!("{package}/_gen/courier/v1/carrier_board_projector_angzarr.py"),
             Owner::Generated,
         ),
     ] {
@@ -192,7 +192,7 @@ fn test_a_child_may_serve_its_component_under_another_name() {
     );
     let started = source(&files, "/__main__.py");
     assert_has(started, &["run(ledger_view=DefaultLedgerView())"]);
-    let aggregate = blackjack("io/angzarr/examples/v1/player.proto", "player");
+    let aggregate = courier("courier/v1/carrier.proto", "carrier");
     assert!(!source(&aggregate, "/_gen/main.py").contains("name: str"));
 }
 
@@ -274,10 +274,10 @@ fn test_a_command_with_no_emits_of_an_aggregate_with_no_events_returns_none() {
 
 // --------------------------------------------------------------- policy
 
-/// table -> player: each TurnStarted becomes the player's commands, each
+/// depot -> carrier: each StopReached becomes the carrier's commands, each
 /// its target root.
-fn table_player() -> Vec<ScaffoldFile> {
-    blackjack(POLICIES, "policy-table-player")
+fn depot_carrier() -> Vec<ScaffoldFile> {
+    courier(POLICIES, "policy-depot-carrier")
 }
 
 /// A policy's reaction answers exactly what it declares it sends
@@ -317,18 +317,18 @@ fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
     assert!(!domain.contains("class JoinTable:"), "{domain}");
 }
 
-/// A type its events and its target's commands both reach (`Card`, its
-/// `Suit`) is declared, and converted, once: the commands are read from
+/// A type its events and its target's commands both reach (`Parcel`, its
+/// `Handling`) is declared, and converted, once: the commands are read from
 /// the same protos as the events.
 #[test]
 fn test_a_policys_shared_types_are_declared_and_converted_once() {
-    let files = table_player();
+    let files = depot_carrier();
     let domain = source(&files, "/domain.py");
-    for class in ["class Card:", "class Suit(enum.IntEnum):"] {
+    for class in ["class Parcel:", "class Handling(enum.IntEnum):"] {
         assert_eq!(domain.matches(class).count(), 1, "{class}:\n{domain}");
     }
-    let dispatch = source(&files, "table_player_policy_angzarr.py");
-    for converter in ["def _to_Card(pb)", "def _from_Card(value"] {
+    let dispatch = source(&files, "depot_carrier_policy_angzarr.py");
+    for converter in ["def _to_Parcel(pb)", "def _from_Parcel(value"] {
         assert_eq!(
             dispatch.matches(converter).count(),
             1,
@@ -606,36 +606,36 @@ fn test_a_refusals_key_is_the_same_in_python_as_in_rust() {
 }
 
 #[test]
-fn test_the_spec_table_is_scaffolded() {
-    let files = blackjack(TABLE, "table");
+fn test_an_aggregate_of_every_number_of_refusals_is_scaffolded() {
+    let files = courier(DEPOT, "depot");
     let logic = source(&files, "/logic.py");
     assert_has(
         logic,
         &[
-            "def place_bet(self, cmd: PlaceBet, state: TableState, ctx: CommandContext) \
-             -> list[BetPlaced] | PlaceBetRefuses: ...",
-            "def confirm_seat(self, cmd: ConfirmSeat, state: TableState, ctx: CommandContext) \
-             -> list[PlayerSeated] | SeatNotConfirmable: ...",
-            // A fact: the buy-in's compensation (ruling 9, decision 14.69).
-            "def release_seat(self, fact: ReleaseSeat, state: TableState, ctx: CommandContext) \
-             -> list[ReleaseSeatEmits]: ...",
-            "def hit(self, cmd: Hit, state: TableState, ctx: CommandContext) \
-             -> list[HitEmits] | HitRefuses: ...",
+            "def load_bay(self, cmd: LoadBay, state: DepotState, ctx: CommandContext) \
+             -> list[BayLoaded] | LoadBayRefuses: ...",
+            "def confirm_bay(self, cmd: ConfirmBay, state: DepotState, ctx: CommandContext) \
+             -> list[BayConfirmed] | BayNotConfirmable: ...",
+            // A fact, which nothing refuses (ruling 9, decision 14.69).
+            "def release_bay(self, fact: ReleaseBay, state: DepotState, ctx: CommandContext) \
+             -> list[ReleaseBayEmits]: ...",
+            "def hand_over(self, cmd: HandOver, state: DepotState, ctx: CommandContext) \
+             -> list[HandOverEmits] | HandOverRefuses: ...",
         ],
     );
     assert_has(
         source(&files, "/domain.py"),
         &[
             // Too long for a line: one type on each.
-            "PlaceBetRefuses = (TableNotFound | NotSeated | RoundInProgress | AlreadyBet \
-             | InsufficientStack | BetOutOfRange | BetNotEven)",
-            "HitRefuses = TableNotFound | NoRoundInProgress | NotYourTurn",
+            "LoadBayRefuses = (DepotNotFound | BayNotHeld | TourUnderWay | BayAlreadyLoaded \
+             | NoRoomLeft | WeightOutOfRange | HandlingNotOffered)",
+            "HandOverRefuses = DepotNotFound | NoTourUnderWay | NotTheStop",
         ],
     );
-    let dispatch = source(&files, "table_aggregate_angzarr.py");
+    let dispatch = source(&files, "depot_aggregate_angzarr.py");
     assert_has(
         dispatch,
-        &["_az.AggregateDispatch(\"table\", \"table\", rebuilder)"],
+        &["_az.AggregateDispatch(\"depot\", \"depot\", rebuilder)"],
     );
 }
 
@@ -645,15 +645,15 @@ fn test_the_spec_table_is_scaffolded() {
 fn test_each_component_takes_its_name_from_the_proto() {
     for (files, dispatch, name) in [
         (
-            ledger(),
-            "wallet_ledger_projector_angzarr.py",
-            "projector-wallet-ledger",
+            board(),
+            "carrier_board_projector_angzarr.py",
+            "projector-carrier-board",
         ),
         (view(), "ledger_view_angzarr.py", "projector-ledger-view"),
         (
-            table_player(),
-            "table_player_policy_angzarr.py",
-            "policy-table-player",
+            depot_carrier(),
+            "depot_carrier_policy_angzarr.py",
+            "policy-depot-carrier",
         ),
         (till(), "till_angzarr.py", "till"),
     ] {
@@ -778,9 +778,9 @@ const ROUTER_ALL: &[&str] = &[
 #[test]
 fn test_the_generated_code_uses_only_the_clients_public_api() {
     for files in [
-        ledger(),
+        board(),
         view(),
-        table_player(),
+        depot_carrier(),
         till(),
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),
@@ -818,9 +818,9 @@ fn test_the_generated_code_uses_only_the_clients_public_api() {
 #[test]
 fn test_the_users_files_of_every_kind_name_nothing_of_the_harness() {
     for files in [
-        ledger(),
+        board(),
         view(),
-        table_player(),
+        depot_carrier(),
         till(),
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),

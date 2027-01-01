@@ -9,7 +9,6 @@ use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::Deadline;
 
 use super::*;
-use crate::config::ComponentConfig;
 use crate::fake_child::{self, aggregate, config, in_program, mode, with, Entry, SOCKETS};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
@@ -144,10 +143,7 @@ fn a_command_round_trips_through_the_child() {
     let host = started(vec![player(mode::SERVE)]);
     let handler = host.handler("player").unwrap();
     let response = handler
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited()
         .expect("dispatched");
     assert_eq!(accepted_events(&response), [fake_child::noted(0)]);
@@ -167,10 +163,7 @@ fn dispatch_works_inside_a_tokio_runtime() {
         .unwrap();
     let response = runtime.block_on(async {
         handler
-            .handle(
-                &command("player", "/examples.blackjack.SitDown"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
             .await
     });
     assert!(response.is_ok(), "{response:?}");
@@ -184,10 +177,7 @@ fn a_refusal_comes_back_as_the_refused_answer() {
     let host = started(vec![player(mode::SERVE)]);
     let handler = host.handler("player").unwrap();
     let refused = handler
-        .handle(
-            &command("player", "/examples.blackjack.Refuse"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.Refuse"), Deadline::NONE)
         .awaited()
         .expect("refused is an answer, not an error");
     assert_eq!(
@@ -213,10 +203,7 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
     let answered = host
         .handler("player")
         .unwrap()
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited();
     hold.notify_one();
     assert!(answered.is_ok(), "{answered:?}");
@@ -231,10 +218,7 @@ fn a_dead_child_is_retryable_then_restarted() {
     let handler = host.handler("player").unwrap();
     let first = pid_of(&handler);
     let died = handler
-        .handle(
-            &command("player", "/examples.blackjack.Die"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.Die"), Deadline::NONE)
         .awaited()
         .expect_err("the child died mid-call");
     assert!(is_retryable(&died), "{died:?}");
@@ -263,10 +247,7 @@ fn a_dead_child_is_retryable_then_restarted() {
         });
     assert_eq!(restarted, Ok(true), "the child was restarted");
     let answered = handler
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited()
         .expect("the restarted child answers");
     assert!(answered.program_version.starts_with("pid-"));
@@ -288,10 +269,7 @@ fn a_child_that_exits_is_restarted_at_once() {
     let handler = host.handler("player").unwrap();
     let mut generations = handler.generations();
     handler
-        .handle(
-            &command("player", "/examples.blackjack.Die"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.Die"), Deadline::NONE)
         .awaited()
         .expect_err("the child died mid-call");
     // Awaited, not polled for; the timeout is a safety net for a restart
@@ -340,10 +318,7 @@ fn a_hung_child_times_out_retryably() {
     let handler = host.handler("player").unwrap();
     let started = Instant::now();
     let hung = handler
-        .handle(
-            &command("player", "/examples.blackjack.Hang"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.Hang"), Deadline::NONE)
         .awaited()
         .expect_err("timed out");
     assert!(started.elapsed() >= Duration::from_millis(300));
@@ -355,10 +330,7 @@ fn a_hung_child_times_out_retryably() {
         Some(crate::remote::causes::TIMEOUT)
     );
     assert!(handler
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited()
         .is_ok());
     host.shutdown_blocking();
@@ -373,10 +345,7 @@ fn stdout_ending_is_not_the_child_ending() {
     let handler = host.handler("player").unwrap();
     for _ in 0..3 {
         let response = handler
-            .handle(
-                &command("player", "/examples.blackjack.SitDown"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
             .awaited()
             .expect("still serving");
         assert_eq!(response.program_version, pid_of(&handler));
@@ -552,42 +521,6 @@ fn a_configured_socket_dir_overrides_the_given_one() {
     host.shutdown_blocking();
 }
 
-/// The real Python player (client-python's harness, examples-python's
-/// player bot), launched by its default: `uv run --locked angzarr-player`.
-/// Ignored by default: it needs uv, the player's checkout, and its locked
-/// dependencies. `ANGZARR_PLAYER_DIR` names the checkout's `player`
-/// directory; `~/workspace/worktrees/examples-python--player-bot/player`
-/// otherwise.
-#[test]
-#[ignore = "needs uv and the Python player's checkout"]
-fn the_python_player_comes_up_by_its_launch() {
-    let dir = std::env::var_os("ANGZARR_PLAYER_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join("workspace/worktrees/examples-python--player-bot/player")
-        });
-    let launch = ["uv", "run", "--locked", "angzarr-player"];
-    let player = ComponentConfig {
-        launch: Some(launch.map(str::to_string).to_vec()),
-        dir: Some(dir),
-        ..ComponentConfig::default()
-    };
-    let mut config = config(vec![("player".to_string(), player)]);
-    config.supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
-    let host = Host::start_blocking(config).expect("the player comes up");
-    let handler = host.handler("player").unwrap();
-    assert_eq!(
-        angzarr_embedded::kind_of(&handler.descriptor()),
-        pb::ComponentKind::Aggregate
-    );
-    assert!(!handler.descriptor().name.is_empty());
-    assert_eq!(
-        host.shutdown_blocking(),
-        vec![("player".to_string(), ChildExit::Exited(Some(0)))]
-    );
-}
-
 /// A child's stdout is its own output, never read: chatter there, before
 /// it serves or after, changes nothing.
 #[test]
@@ -596,10 +529,7 @@ fn stdout_is_never_read() {
     assert!(host
         .handler("player")
         .unwrap()
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited()
         .is_ok());
     host.shutdown_blocking();
@@ -885,10 +815,7 @@ fn host_on_the_callers_runtime() {
         let answered = host
             .handler("player")
             .unwrap()
-            .handle(
-                &command("player", "/examples.blackjack.SitDown"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
             .await;
         assert!(answered.is_ok(), "{answered:?}");
         let gained: Vec<String> = threads().difference(&threads_before).cloned().collect();
@@ -1567,10 +1494,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let pid = pid_of(&handler);
     let sit = || {
         handler
-            .handle(
-                &command("player", "/examples.blackjack.SitDown"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
             .awaited()
     };
     let mut turned = |status: &[u8]| {
@@ -1839,10 +1763,7 @@ impl OnTheClock {
 
     fn sit(&self) -> Result<cpb::HandleResponse, angzarr_router::error::CodedError> {
         self.handler()
-            .handle(
-                &command("player", "/examples.blackjack.SitDown"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
             .awaited()
     }
 }
@@ -1972,7 +1893,7 @@ fn a_call_after_the_connection_ended_is_not_sent_into_what_is_left_of_the_proces
     });
     let handler = supervised.handler();
     let open = std::thread::spawn(move || {
-        let hangs = command("player", "/examples.blackjack.Hang");
+        let hangs = command("player", "/test.seat.v1.Hang");
         handler.handle(&hangs, Deadline::NONE).awaited()
     });
     let mut said = [0];
@@ -2056,7 +1977,7 @@ fn a_child_that_lets_no_connection_grow_old_is_connected_to_again() {
     let handler = host.handler("player").unwrap();
     let first = pid_of(&handler);
     let generations = handler.generations();
-    let sit = command("player", "/examples.blackjack.SitDown");
+    let sit = command("player", "/test.seat.v1.SitDown");
     for connection in 2..=4 {
         let connected = fake_child::eventually(Duration::from_secs(20), || {
             let _ = handler.handle(&sit, Deadline::NONE).awaited();
@@ -2285,7 +2206,7 @@ fn past_its_restart_limit_a_child_stays_down() {
 #[test]
 fn a_child_that_crashes_is_a_loss_and_on_record_with_the_launch_after_it() {
     let supervised = OnTheClock::start(player(mode::SERVE), 3);
-    let dies = command("player", "/examples.blackjack.Die");
+    let dies = command("player", "/test.seat.v1.Die");
     let died = supervised.handler().handle(&dies, Deadline::NONE).awaited();
     died.expect_err("the child died mid-call");
     supervised.came_up(2);
@@ -2542,10 +2463,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let handler = supervised.handler();
     let in_flight = std::thread::spawn(move || {
         handler
-            .handle(
-                &command("player", "/examples.blackjack.Hang"),
-                Deadline::NONE,
-            )
+            .handle(&command("player", "/test.seat.v1.Hang"), Deadline::NONE)
             .awaited()
     });
     fake.set_read_timeout(Some(Duration::from_secs(20)))
@@ -2572,10 +2490,10 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let hung: Vec<&str> = logged.lines().filter(|l| l.contains("Hang")).collect();
     assert_eq!(
         hung,
-        [format!("handle /examples.blackjack.Hang {first}")],
+        [format!("handle /test.seat.v1.Hang {first}")],
         "sent once, to the first child: {logged}"
     );
-    assert!(logged.contains(&format!("handle /examples.blackjack.SitDown {second}")));
+    assert!(logged.contains(&format!("handle /test.seat.v1.SitDown {second}")));
     supervised.host.shutdown_blocking();
 }
 
@@ -2999,10 +2917,7 @@ fn a_child_serving_check_but_no_watch_comes_up() {
     let answered = host
         .handler("player")
         .expect("its handler")
-        .handle(
-            &command("player", "/examples.blackjack.SitDown"),
-            Deadline::NONE,
-        )
+        .handle(&command("player", "/test.seat.v1.SitDown"), Deadline::NONE)
         .awaited();
     assert!(answered.is_ok(), "{answered:?}");
     host.shutdown_blocking();

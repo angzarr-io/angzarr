@@ -6,7 +6,7 @@
 use angzarr_codegen::{Owner, PythonApp, ScaffoldFile, scaffold_python};
 use test_dir::TestDir;
 
-use crate::common::{self, BLACKJACK, descriptors};
+use crate::common::{self, COURIER, descriptors};
 
 const LIBRARY: &str = include_str!("../python_check/library.py");
 const BELL: &[&str] = &["bell/v1/bell.proto"];
@@ -250,15 +250,15 @@ assert told == ('FUNCTION_ASYNC', {'function': 'Late.offer_accepted'}), told
     run(OFFER, "policy-offer-deadline", policy);
     let aggregate = "\
 import inspect
-late = type('Late', (logic.PlayerAggregate,), {
-    name: (lambda self, *args: ...) for name in vars(logic.PlayerAggregate) if name[0] != '_'
+late = type('Late', (logic.CarrierAggregate,), {
+    name: (lambda self, *args: ...) for name in vars(logic.CarrierAggregate) if name[0] != '_'
 })
 async def apply(self, state, event, page): ...
-late.apply_move_decided = apply
-told = fails(dispatch.new_player_aggregate_dispatch, late())
-assert told == ('FUNCTION_ASYNC', {'function': 'Late.apply_move_decided'}), told
+late.apply_stop_planned = apply
+told = fails(dispatch.new_carrier_aggregate_dispatch, late())
+assert told == ('FUNCTION_ASYNC', {'function': 'Late.apply_stop_planned'}), told
 ";
-    run(BLACKJACK, "player", aggregate);
+    run(COURIER, "carrier", aggregate);
 }
 
 /// Why: an alarm is the library's to address, so that a cancel finds its alarm: the
@@ -435,14 +435,14 @@ assert table.on['booking.v1.OrderPlaced'](Payload('booking.v1.OrderPlaced'), 'ct
 #[test]
 fn a_number_that_an_enum_does_not_know_makes_its_message_unreadable() {
     run(
-        BLACKJACK,
-        "player",
+        COURIER,
+        "carrier",
         "\
-known = dispatch._to_Card(library.Message(rank=1, suit=2))
-assert known == d.Card(rank=1, suit=d.Suit.DIAMONDS), known
-code, extras = fails(dispatch._to_Card, library.Message(rank=1, suit=9))
+known = dispatch._to_Parcel(library.Message(weight=1, handling=2))
+assert known == d.Parcel(weight=1, handling=d.Handling.UPRIGHT), known
+code, extras = fails(dispatch._to_Parcel, library.Message(weight=1, handling=9))
 assert code == 'undecodable', code
-assert extras == {'/io.angzarr.examples.v1.Card': 'suit: 9 is not a valid Suit'}, extras
+assert extras == {'/courier.v1.Parcel': 'handling: 9 is not a valid Handling'}, extras
 ",
     );
 }

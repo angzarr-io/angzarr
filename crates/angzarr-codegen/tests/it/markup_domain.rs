@@ -377,26 +377,6 @@ fn test_markup_domain_gives_a_typed_refusal_its_diagnostic() {
     )));
 }
 
-#[test]
-fn test_markup_domain_maps_a_nested_enum_after_its_message() {
-    const FILES: &[&str] = &[
-        "io/angzarr/examples/v1/table.proto",
-        "io/angzarr/examples/v1/player.proto",
-    ];
-    let generated = markup_domain(
-        &descriptors(BLACKJACK),
-        FILES,
-        &[("io.angzarr.examples.v1", "crate::wire")],
-    )
-    .expect("SeatOutcome.Outcome is mapped");
-    let file = syn::parse_file(&generated[0].source).unwrap();
-    assert!(
-        items(&file).contains(&"SeatOutcomeOutcome".to_string()),
-        "{:?}",
-        items(&file)
-    );
-}
-
 /// A domain type derives `Default` when every field has one: a closed
 /// enum has none (its zero is no value), so a type holding one singular
 /// has none either; a list of them, or an `Option`, has.

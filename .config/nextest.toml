@@ -14,12 +14,12 @@ final-status-level = "fail"
 success-output = "never"
 failure-output = "final"
 
-# Each of these builds a program `blackjack` into the one target directory that the
+# Each of these builds a program `courier` into the one target directory that the
 # generated applications share, and then starts it: one at a time, or a test could start
 # another's.
 [test-groups]
-blackjack-program = { max-threads = 1 }
+courier-program = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "package(angzarr-build) & test(/_as_an_app_/)"
-test-group = "blackjack-program"
+test-group = "courier-program"

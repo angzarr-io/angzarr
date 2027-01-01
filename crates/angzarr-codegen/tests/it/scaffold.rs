@@ -396,54 +396,56 @@ fn adapters_of_buyin() -> String {
     adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap()
 }
 
-// --------------------------------------------------------------- blackjack
+// --------------------------------------------------------------- courier
 
 #[test]
 fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere() {
-    // policies.proto alone is scaffolded: the table and the player owning
+    // policies.proto alone is scaffolded: the depot and the carrier owning
     // the policies' aggregates, and the events they react to, are declared in
     // other files, as the domain layer's interfaces are.
-    const POLICIES: &str = "io/angzarr/examples/v1/policies.proto";
-    let files = scaffold(&descriptors(BLACKJACK), &[POLICIES]).unwrap();
-    file_at(&files, "default_player_table_policy.rs");
-    let source = layer(BLACKJACK, "io.angzarr.examples.v1");
-    let player_table = &source[source.find("pub trait PlayerTablePolicy").unwrap()..];
-    assert!(player_table.contains("fn move_decided("), "{player_table}");
-    // What it sends the table: its `Outputs`, held to its sends, commands
+    const POLICIES: &str = "courier/v1/policies.proto";
+    let files = scaffold(&descriptors(COURIER), &[POLICIES]).unwrap();
+    file_at(&files, "default_carrier_depot_policy.rs");
+    let source = layer(COURIER, "courier.v1");
+    let carrier_depot = &source[source.find("pub trait CarrierDepotPolicy").unwrap()..];
+    assert!(
+        carrier_depot.contains("fn stop_planned("),
+        "{carrier_depot}"
+    );
+    // What it sends the depot: its `Outputs`, held to its sends, commands
     // and facts alike (decisions 14.69, 14.126).
     assert!(
-        player_table.contains("Result<Outputs<PlayerTablePolicySends>, Bug>"),
-        "{player_table}"
+        carrier_depot.contains("Result<Outputs<CarrierDepotPolicySends>, Bug>"),
+        "{carrier_depot}"
     );
 }
 
 #[test]
 fn test_a_decision_returns_its_commands_emits() {
-    const TABLE: &str = "io/angzarr/examples/v1/table.proto";
-    let source = layer(BLACKJACK, "io.angzarr.examples.v1");
-    let table = &source[source.find("pub trait TableAggregate:").unwrap()..];
+    const DEPOT: &str = "courier/v1/depot.proto";
+    let source = layer(COURIER, "courier.v1");
+    let depot = &source[source.find("pub trait DepotAggregate:").unwrap()..];
     // Every handling returns its input's emits enum (the owner's ruling "R9
-    // generated API"), and the table refuses with the choice of its
+    // generated API"), and the depot refuses with the choice of its
     // command's refusal types.
     for expected in [
-        "        cmd: &PlaceBet,\n        ctx: &Context,\n    ) -> Result<PlaceBetEmits<Self>, Failed<PlaceBetRefuses>>;",
-        "        cmd: &Hit,\n        ctx: &Context,\n    ) -> Result<HitEmits<Self>, Failed<HitRefuses>>;",
-        "        cmd: &CreateTable,\n        ctx: &Context,\n    ) -> Result<CreateTableEmits<Self>, Failed<CreateTableRefuses>>;",
-        "        cmd: &DealRound,\n        ctx: &Context,\n    ) -> Result<DealRoundEmits<Self>, Failed<DealRoundRefuses>>;",
-        "        cmd: &ConfirmSeat,\n        ctx: &Context,\n    ) -> Result<ConfirmSeatEmits<Self>, Failed<SeatNotConfirmable>>;",
-        // ReleaseSeat is a fact (ruling 9, decision 14.69): recorded, never
+        "        cmd: &LoadBay,\n        ctx: &Context,\n    ) -> Result<LoadBayEmits<Self>, Failed<LoadBayRefuses>>;",
+        "        cmd: &HandOver,\n        ctx: &Context,\n    ) -> Result<HandOverEmits<Self>, Failed<HandOverRefuses>>;",
+        "        cmd: &OpenDepot,\n        ctx: &Context,\n    ) -> Result<OpenDepotEmits<Self>, Failed<OpenDepotRefuses>>;",
+        "        cmd: &ConfirmBay,\n        ctx: &Context,\n    ) -> Result<ConfirmBayEmits<Self>, Failed<BayNotConfirmable>>;",
+        // ReleaseBay is a fact (ruling 9, decision 14.69): recorded, never
         // refused.
-        "fn release_seat(&self, fact: &ReleaseSeat, ctx: &Context) -> Result<ReleaseSeatEmits, Bug>;",
+        "fn release_bay(&self, fact: &ReleaseBay, ctx: &Context) -> Result<ReleaseBayEmits, Bug>;",
     ] {
         assert!(
-            flat(table).contains(&flat(expected)),
-            "{expected}:\n{table}"
+            flat(depot).contains(&flat(expected)),
+            "{expected}:\n{depot}"
         );
     }
-    let files = scaffold(&descriptors(BLACKJACK), &[TABLE]).unwrap();
-    let state = &file_at(&files, "default_table_aggregate.rs").source;
+    let files = scaffold(&descriptors(COURIER), &[DEPOT]).unwrap();
+    let state = &file_at(&files, "default_depot_aggregate.rs").source;
     assert!(
-        state.contains("pub state: crate::wire::TableState,"),
+        state.contains("pub state: crate::wire::DepotState,"),
         "{state}"
     );
 }

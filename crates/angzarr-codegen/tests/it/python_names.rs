@@ -15,7 +15,7 @@ use angzarr_codegen::{
 use coded_diagnostic::Diagnostic;
 use test_dir::TestDir;
 
-use crate::common::{self, BLACKJACK, descriptors};
+use crate::common::{self, descriptors};
 
 /// The answer of `checker` on the modules below `root`.
 fn checked(checker: &str, root: &Path) -> Output {
@@ -139,7 +139,6 @@ pub(crate) fn sets() -> Vec<Vec<String>> {
         })
         .partition(whole);
     sets.extend(alone.into_iter().flatten().map(|file| vec![file]));
-    sets.push(BLACKJACK.iter().map(|file| file.to_string()).collect());
     sets
 }
 

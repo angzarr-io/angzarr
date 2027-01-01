@@ -56,10 +56,10 @@ fn every_rust_scaffold_file_is_headed() {
 #[test]
 fn every_python_scaffold_file_is_headed() {
     let app = PythonApp {
-        aggregate: "player".to_string(),
+        aggregate: "carrier".to_string(),
         program_version: "0.1.0".to_string(),
     };
-    assert_headed(&scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &app).unwrap());
+    assert_headed(&scaffold_python(&descriptors(COURIER), &[CARRIER], &app).unwrap());
 }
 
 #[test]
