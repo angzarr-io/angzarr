@@ -35,6 +35,11 @@ fn value_type(types: &Types, kind: &Kind) -> (String, Option<String>) {
     }
 }
 
+/// What stands before the first time of a message that always has it.
+const ALWAYS_THERE: &str = "    \
+    # Always there, as its proto does not say `optional`. A time that is added to a message\n    \
+    # whose events are stored already needs that: one without it cannot be read.\n";
+
 /// A field's plain type and its default; none of one that its message always has, which
 /// whoever makes the message gives.
 fn field_type(types: &Types, field: &prost_reflect::FieldDescriptor) -> (String, Option<String>) {
@@ -430,7 +435,11 @@ impl<'a> Classes<'a> {
         if fields.is_empty() && !refuses {
             out.push_str("    pass\n");
         }
-        for (f, name) in fields {
+        let first = fields.iter().position(|(f, _)| types.always_there(f));
+        for (at, (f, name)) in fields.into_iter().enumerate() {
+            if first == Some(at) {
+                out.push_str(ALWAYS_THERE);
+            }
             let (ty, default) = field_type(types, &f);
             let default = default.map_or(String::new(), |default| format!(" = {default}"));
             out.push_str(&format!("    {name}: {ty}{default}\n"));

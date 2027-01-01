@@ -18,7 +18,7 @@ from angzarr import (
 )
 from angzarr.proto.io.angzarr.transport.distributed.v1 import query_pb2 as _q
 from angzarr.proto.io.angzarr.v1 import types_pb2 as _t
-from angzarr.router import Bug, PageContext
+from angzarr.router import Bug, CodedError, PageContext
 
 EventT = TypeVar("EventT", covariant=True)
 ClientT = TypeVar("ClientT", bound="Client")
@@ -93,7 +93,7 @@ class Envelope(Generic[EventT]):
 
     event: EventT
     page: PageContext = PageContext()
-    """What an ``apply_`` function is given beside it. It names no stream."""
+    """What an ``apply_`` function is given beside it, its stream among it."""
 
     @property
     def sequence(self) -> int:
@@ -219,7 +219,7 @@ class Client:
         books = self._calls.query.get_events(query, timeout)
         # What angzarr itself put there, a delete or an end, is no event of the aggregate.
         return tuple(
-            _envelope(page, events)
+            _envelope(book, page, events)
             for book in books
             for page in book.pages
             if page.HasField("event") and not _is_a_delete(page.event)
@@ -230,8 +230,8 @@ def _is_a_delete(packed: Any) -> bool:
     return packed.type_url.rpartition("/")[2] == "io.angzarr.v1.StreamDeleted"
 
 
-def _envelope(page: _t.EventPage, messages: Messages) -> Envelope[Any]:
-    """The event of ``page``, with what every recorded event has."""
+def _envelope(book: _t.EventBook, page: _t.EventPage, messages: Messages) -> Envelope[Any]:
+    """The event of ``page`` of ``book``, with what every recorded event has."""
     at = page.sequence.sequence
     recorded = {
         "causation": len(_cause(page.meta).value) == 16,
@@ -242,7 +242,8 @@ def _envelope(page: _t.EventPage, messages: Messages) -> Envelope[Any]:
         if not there:
             raise Bug("event-incomplete", field=field, sequence=at)
     event = plain(page.event, messages, sequence=at)
-    return Envelope(event, PageContext.of(None, page))
+    cover = book.cover if book.HasField("cover") else None
+    return Envelope(event, PageContext.of(cover, page))
 
 
 def _cause(meta: _t.EventMeta) -> Any:
@@ -256,13 +257,18 @@ def _cause(meta: _t.EventMeta) -> Any:
 
 
 def plain(packed: Any, messages: Messages, **place: int) -> Any:
-    """The message that ``packed`` holds, one of ``messages``; one that is not is told
-    with its ``place``."""
+    """The message that ``packed`` holds, one of ``messages``; one that is not, or that
+    lacks what it always has, is told with its ``place``."""
     name = packed.type_url.rpartition("/")[2]
     if name not in messages:
         raise Bug("message-unknown", type=name, **place)
     wire, to_plain = messages[name]
-    return to_plain(wire.FromString(packed.value))
+    message = wire.FromString(packed.value)
+    try:
+        return to_plain(message)
+    except CodedError as error:
+        told = {name: str(at) for name, at in place.items()}
+        raise CodedError(error.code, error.grpc, {**error.extras, **told}) from error
 
 
 def stream_of(aggregate: str, named: Any) -> tuple[str, UUID]:

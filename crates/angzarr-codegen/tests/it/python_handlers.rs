@@ -159,6 +159,8 @@ except TypeError as missing:
     assert 'open_until' in str(missing)
 else:
     raise AssertionError('an offer without its time')
+told = fails(dispatch._from_OfferMade, d.OfferMade(open_until=None))
+assert told == ('field-empty', {'field': 'offer.v1.OfferMade.open_until'}), told
 ",
     );
     let source = "syntax = \"proto3\"; package box.v1;\n\
@@ -187,6 +189,11 @@ else:
         ("    at: _datetime | None = None\n", 1),
         ("    first: _datetime | None = None\n", 1),
         ("    at: _datetime\n", 1),
+        // Whoever looks why he is asked for it finds the word that lets it be left out.
+        (
+            "    # Always there, as its proto does not say `optional`.",
+            1,
+        ),
     ] {
         assert_eq!(domain.matches(field).count(), times, "{field} in {domain}");
     }

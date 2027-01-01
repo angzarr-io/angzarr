@@ -37,7 +37,9 @@ mail, and is asked first whether that was done before.
 
 A program of yours, or a test, reads a stream by the client's `read_stream`, which gives its
 events in order, each with when it was recorded. The `fold` of the aggregate's own class
-makes the state of them, by the functions that it decides with.
+makes the state of them, by the functions that it decides with. **Warning:** a stream that
+`expose` in `angzarr.yaml` keeps from the caller reads as one that nobody wrote to: it has no
+events, and there is no error.
 
 - `{protos}/` has the messages and says which component takes which.
 - `src/{package}/__main__.py` says what each component is made with.
@@ -46,7 +48,9 @@ makes the state of them, by the functions that it decides with.
 {scheduler}
 ## Change a message
 
-1. Change the `.proto` file.
+1. Change the `.proto` file. A time or a duration is always there, unless the proto says
+   `optional`. One that you add to a message whose events are stored already needs that: an
+   event without its time cannot be read.
 2. Is there a new component? Add its line to `angzarr.yaml`. The command below says which,
    if it is not there.
 3. In this folder run:

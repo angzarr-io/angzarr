@@ -218,9 +218,10 @@ fn fold(unit: &Unit, state: &str) -> Option<Method> {
         "        \"\"\"The state after ``events``, those that a client's ``read_stream`` gives.\"\"\"\n        \
          state = {fresh}\n        for recorded in events:\n{}            else:\n                \
          given = type(recorded.event).__name__\n                \
-         raise {}(\"event-not-declared\", type=given)\n        return state\n",
+         raise {bug}(\"event-not-declared\", type=given)\n            \
+         if state is None:\n                raise {bug}(\"no-answer\")\n        return state\n",
         arms.collect::<String>(),
-        given(unit, "Bug"),
+        bug = given(unit, "Bug"),
     );
     Some(Method {
         name: "fold".to_string(),

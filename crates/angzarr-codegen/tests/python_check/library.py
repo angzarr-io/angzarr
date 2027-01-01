@@ -55,8 +55,9 @@ class Payload:
 
 
 class CodedError(Exception):
-    def __init__(self, code, extras=None):
-        super().__init__(code, extras or {})
+    def __init__(self, code, grpc=None, extras=None):
+        self.code, self.grpc, self.extras = code, grpc, extras or {}
+        super().__init__(code, self.extras)
 
 
 class Bug(Exception):
@@ -150,7 +151,7 @@ def _router(module):
     of |= {
         "command": lambda root, message: ("command", root, message),
         "fact": lambda root, message: ("fact", root, message),
-        "any_decode_error": lambda url, why: CodedError("undecodable", {url: str(why)}),
+        "any_decode_error": lambda url, why: CodedError("undecodable", None, {url: str(why)}),
         "end_stream": lambda: _class(TYPES, "StreamEnded")(),
         "alarm": lambda target, name, at: Alarm(name),
         "cancel_alarm": lambda target, name: CancelledAlarm(name),
