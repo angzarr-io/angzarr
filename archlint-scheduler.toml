@@ -9,9 +9,10 @@
 
 [[rule]]
 name = "the-scheduler-can-be-taken-out"
-why = "alarms are an application's choice: nothing else of angzarr's depends on angzarr-scheduler but the program that is its pod"
+why = "alarms are an application's choice: nothing else of angzarr's depends on angzarr-scheduler but the programs that have it inside"
 from = ["**"]
 except = [
+    "angzarr_app_program::**",
     "angzarr_build_alarms_app::**",
     "angzarr_component_serve_app::**",
     "angzarr_component_serve_deadline_app::**",

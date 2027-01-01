@@ -3,6 +3,7 @@
 
 mod child;
 mod disk;
+mod library;
 mod probe;
 mod project;
 

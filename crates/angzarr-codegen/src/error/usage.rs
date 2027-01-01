@@ -27,6 +27,13 @@ pub enum UseError {
     /// The protos declare no component of the aggregate, or of the name,
     /// asked for.
     PythonNoAggregate { aggregate: String },
+    /// An application in Python with an ingester, which the Python client does not serve.
+    PythonIngester { component: String },
+    /// Components of the protos that the `angzarr.yaml` of the application in Python does
+    /// not list, each by the line to add to it.
+    PythonUnlisted { lines: String },
+    /// An application in Python whose protos declare no component.
+    PythonNoComponent,
     /// A policy asked for in Python whose Sends names a fact that any
     /// aggregate may take, or a delete: the Python client has no output that
     /// names the aggregate.
@@ -89,6 +96,9 @@ impl Diagnostic for UseError {
             UseError::UnparsablePath { .. } => code!("unparsable-path"),
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
+            UseError::PythonIngester { .. } => code!("python-ingester"),
+            UseError::PythonUnlisted { .. } => code!("python-unlisted"),
+            UseError::PythonNoComponent => code!("python-no-component"),
             UseError::PythonUnsendable { .. } => code!("python-unsendable"),
             UseError::PythonTypeUnwritten { .. } => code!("python-type-unwritten"),
             UseError::PythonNameUnusable { .. } => code!("python-name-unusable"),
@@ -107,6 +117,9 @@ impl Diagnostic for UseError {
             E::UnparsablePath { package, path } => texts![package, path],
             E::NoDomainPath { package, message } => texts![package, message],
             E::PythonNoAggregate { aggregate } => texts![aggregate],
+            E::PythonIngester { component } => texts![component],
+            E::PythonUnlisted { lines } => texts![lines],
+            E::PythonNoComponent => vec![],
             E::PythonUnsendable { component, sends } => texts![component, sends],
             E::PythonTypeUnwritten {
                 message,
@@ -165,6 +178,13 @@ pub(super) fn samples() -> Vec<UseError> {
         E::PythonNoAggregate {
             aggregate: text("aggregate"),
         },
+        E::PythonUnlisted {
+            lines: text("lines"),
+        },
+        E::PythonIngester {
+            component: text("component"),
+        },
+        E::PythonNoComponent,
         E::PythonUnsendable {
             component: text("component"),
             sends: text("sends"),

@@ -9,8 +9,8 @@ publish = false
 rust-version = "1.96"
 
 # The one crate that makes an application's choices, which angzarr's others leave to
-# their host: so it names the kernel, the App and the store that it puts together, and
-# nothing else.
+# their host: so it names the kernel, the App, the store, and the log and the measures that
+# it puts together, and nothing else.
 [dependencies]
 # The two ports, where the settings name them: the calls that a coordinator serves, over an
 # application (-serve); the server that they are put on (-grpc); and the gate that asks
@@ -21,10 +21,21 @@ angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 angzarr-embedded = { path = "../angzarr-embedded" }
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# Measures and traces, sent where the standard's variables say (ruling 736).
+angzarr-otel = { path = "../angzarr-otel", optional = true }
+# The log, on stderr, and the program's one listener, which hears the steps too (736).
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+# What hears the signals that end the program, and what sends, each on a thread of its own.
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "signal", "sync"] }
 
+[features]
+default = ["opentelemetry"]
+# OpenTelemetry in the program: ON by default (ruling 736), and sending nothing until a
+# variable says where. Without it `Starting::observed` writes the log alone.
+opentelemetry = ["dep:angzarr-otel"]
 # Deleting a stream for good: the core's, and the store's that this crate opens. OFF by
 # default: a delete is then refused, and nothing that removes history is compiled in.
-[features]
 delete = ["angzarr-embedded-host/delete", "angzarr-store-sqlite/delete"]
 
 [dev-dependencies]
@@ -38,7 +49,8 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 angzarr-store-remote = { path = "../angzarr-store-remote" }
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
 test-dir.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# `io-util` and `net`: the collector of the tests.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

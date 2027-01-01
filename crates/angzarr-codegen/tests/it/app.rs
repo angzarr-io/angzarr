@@ -513,7 +513,8 @@ fn every_generated_main_hands_the_environment_over() {
     ] {
         let files = app(&descriptors(protos), protos, &seed, None, None, false).unwrap();
         let main = &file(&files, "src/main.rs").source;
-        let given = format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n");
+        let given =
+            format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n        .observed(\"");
         assert!(main.contains(&given), "{main}");
     }
 }
@@ -545,7 +546,7 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
 }
 
 /// The generated main's own code, from its first function on, is the
-/// buy-in app's `src/main.rs` to the letter, but for the components listed: that app is a member of this
+/// buy-in app's `src/main.rs` to the letter, but for the components listed and its name: that app is a member of this
 /// workspace, compiled and run by its tests, so a change of the host's
 /// interface that the template does not follow breaks the build here, not
 /// an application's first one. (The generated application itself is built
@@ -557,7 +558,9 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
         let main = main[from..].lines();
         // `field: default_field::DefaultField,`, and `::default()` where it has a state.
         let component = |line: &&str| line.contains(": default_") && line.ends_with(',');
-        let kept: Vec<&str> = main.filter(|line| !component(line)).collect();
+        let named = |line: &&str| line.contains(".observed(\"");
+        let kept = main.filter(|line| !component(line) && !named(line));
+        let kept: Vec<&str> = kept.collect();
         kept.join("\n")
     };
     let files = app(
@@ -625,18 +628,19 @@ fn the_types_and_the_components_are_a_librarys_which_the_main_uses() {
 }
 
 /// Why: a part that no Python project can serve was found out only once the application
-/// was written around it. The cart's state holds a time, which has no form in Python yet.
+/// was written around it. The grill's event holds a null, which has no form in Python.
 #[test]
 fn a_seed_with_a_part_in_python_that_cannot_be_written_is_refused() {
     let seeded = AppSeed {
-        languages: vec![("carts".to_string(), "python".to_string())],
-        ..seed("shop")
+        languages: vec![("grill".to_string(), "python".to_string())],
+        ..seed("grill")
     };
-    let refused = app(&descriptors(SHOP), SHOP, &seeded, None, None, false);
+    const FILE: &[&str] = &["pytypes/v1/unwritten.proto"];
+    let refused = app(&descriptors(FILE), FILE, &seeded, None, None, false);
     let unwritten = UseError::PythonTypeUnwritten {
-        message: "shop.v1.CartState".to_string(),
-        field: "opened_at".to_string(),
-        type_name: "google.protobuf.Timestamp".to_string(),
+        message: "pytypes.v1.Seared".to_string(),
+        field: "nothing".to_string(),
+        type_name: "google.protobuf.NullValue".to_string(),
     };
     assert_eq!(refused, Err(CodegenError::Use(unwritten)));
 }

@@ -7,8 +7,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Completion, Existing, Notes, Owner, ProtoError, ProtoInput, PythonApp,
-    ScaffoldFile, UseError, complete, python_reroots, reroot_python, scaffold_python,
+    CodegenError, Completion, Existing, Notes, Owner, ProtoInput, PythonApp, ScaffoldFile,
+    UseError, complete, python_reroots, reroot_python, scaffold_python,
 };
 use common::*;
 
@@ -61,6 +61,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         ("pyproject.toml".to_string(), Owner::User),
         ("src/angzarr_player/__init__.py".to_string(), Owner::User),
         ("src/angzarr_player/__main__.py".to_string(), Owner::User),
+        ("src/angzarr_player/pod.py".to_string(), Owner::User),
         (IMPL.to_string(), Owner::User),
         ("tests/__init__.py".to_string(), Owner::User),
     ];
@@ -72,6 +73,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/examples/v1/__init__.py",
         "io/angzarr/examples/v1/player_aggregate_angzarr.py",
         "_descriptor.py",
+        "_log.py",
         "_version.py",
         "domain.py",
         "logic.py",
@@ -166,6 +168,23 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
     );
 }
 
+/// Why: nobody holds a pod's standard input open, and a child ends as its own is closed.
+/// So a pod is started by a script of its own, which ends at the signal alone.
+#[test]
+fn test_a_pod_is_started_by_a_script_of_its_own() {
+    let files = player();
+    let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
+    let served =
+        "    host(player_aggregate=player_aggregate).run(f\"unix:{resolve_socket_path()}\")\n";
+    assert!(main.contains(served), "{main}");
+    let pod = &file(&files, "src/angzarr_player/pod.py").source;
+    let run = "    run_in_pod(player_aggregate=DefaultPlayerAggregate())\n";
+    assert!(pod.contains(run), "{pod}");
+    let pyproject = &file(&files, "pyproject.toml").source;
+    let script = "angzarr-player-pod = \"angzarr_player.pod:main\"";
+    assert!(pyproject.contains(script), "{pyproject}");
+}
+
 /// The interface is an ABC of the required methods, so an implementation
 /// lacking one fails to instantiate. An aggregate has no optional methods: a
 /// refusal of a command its policies send is theirs to translate, so the
@@ -203,7 +222,7 @@ fn test_scaffold_python_pins_the_client_by_the_one_constant() {
     let pyproject = &file(&files, "pyproject.toml").source;
     assert!(
         pyproject.contains(&format!(
-            "angzarr-client = {{ git = \"{}\", rev = \"{}\" }}",
+            "angzarr = {{ git = \"{}\", rev = \"{}\" }}",
             angzarr_codegen::CLIENT_PYTHON_GIT,
             angzarr_codegen::CLIENT_PYTHON_REV
         )),
@@ -218,7 +237,7 @@ const PLAYER_TESTS: &str = include_str!("../python_run/test_player.py");
 
 /// What compiles the project's message types in place of buf's
 /// `protocolbuffers/python` plugin: grpcio-tools' protoc, in the range
-/// angzarr-client builds its own with, which writes protobuf 7's gencode as
+/// the angzarr package builds its own with, which writes protobuf 7's gencode as
 /// the plugin's v35.1 does.
 const GRPCIO_TOOLS: &str = "grpcio-tools>=1.84,<1.85";
 
@@ -259,7 +278,7 @@ fn buf_modules(files: &[ScaffoldFile]) -> Vec<String> {
 /// buf's message types for `modules`, compiled into `root`'s `_gen` from
 /// the spec's protos (the ones the scaffold's descriptors are built from)
 /// and rerooted as angzarr-build's `proto_gen_python` reroots them: the
-/// project's relative, angzarr's from `angzarr_client.proto`.
+/// project's relative, angzarr's from `angzarr.proto`.
 fn write_message_types(root: &std::path::Path, modules: &[String]) {
     let spec = spec().display().to_string();
     let protos: Vec<String> = modules.iter().map(|m| format!("{m}.proto")).collect();
@@ -317,7 +336,7 @@ fn write_player_project(root: &std::path::Path) {
 
 /// The codegen contract, proved from angzarr's side (owner
 /// ruling: proved on both sides). The player's project, generated,
-/// runs its user's tests in an environment of its own, angzarr-client
+/// runs its user's tests in an environment of its own, the angzarr package
 /// installed there from the commit its pyproject.toml pins
 /// ([`angzarr_codegen::CLIENT_PYTHON_REV`]): a pinned client lacking or
 /// reshaping what the generated code imports or calls fails it, and so does
@@ -335,17 +354,20 @@ fn test_the_generated_project_runs_its_tests_against_the_pinned_client() {
 
 #[test]
 fn test_the_users_files_name_nothing_of_the_harness() {
-    // pyproject.toml depends on angzarr-client and protobuf; the user's code
+    // pyproject.toml depends on angzarr and protobuf; the user's code
     // names neither.
     for f in player()
         .iter()
         .filter(|f| f.owner == Owner::User && f.path.ends_with(".py"))
     {
         for harness in [
-            "angzarr_client",
+            "from angzarr",
+            "import angzarr",
+            "angzarr.",
             "ComponentHost",
             "_az",
             "run_child",
+            "resolve_socket_path",
             "_pb2",
             "protobuf",
         ] {
@@ -372,7 +394,7 @@ fn test_the_users_files_name_nothing_of_the_harness() {
     }
 }
 
-/// A decision fails in one class of angzarr-client-python's, re-exported by
+/// A decision fails in one class of the angzarr package, re-exported by
 /// the domain module: `Bug`, a defect the runtime alerts and dead-letters
 /// (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the cause), a diagnostic
 /// key and its args, never text. A business "no" is a returned typed
@@ -383,8 +405,8 @@ fn test_domain_py_gives_the_logic_its_bug_and_no_untyped_rejection() {
     let domain = &file(&files, "src/angzarr_player/_gen/domain.py").source;
     for expected in [
         "# - Bug(key, **args):",
-        "from angzarr_client.router import Bug as Bug\n",
-        "from angzarr_client.router import CommandContext as CommandContext\n",
+        "from angzarr.router import Bug as Bug\n",
+        "from angzarr.router import CommandContext as CommandContext\n",
     ] {
         assert!(domain.contains(expected), "{expected}:\n{domain}");
     }
@@ -399,37 +421,26 @@ fn test_domain_py_gives_the_logic_its_bug_and_no_untyped_rejection() {
     }
 }
 
-/// A message named as one of the names `domain.py` gives the harness's
-/// types (`CommandContext`, `Refused`) is refused, never renamed.
+/// Why: `Bug` and `Context` are business words, and the author's to use. What the library
+/// has of one of those names takes another beside them; where Rust reserves a name, Python
+/// need not.
 #[test]
-fn test_scaffold_python_refuses_a_message_named_as_a_reserved_name() {
-    const FILE: &str = "bad/v1/reserved_name.proto";
-    let app = PythonApp {
-        aggregate: "things".to_string(),
-        ..player_app()
+fn test_a_message_keeps_its_name_beside_what_the_library_calls_so() {
+    let things = |file: &str| {
+        let app = PythonApp {
+            aggregate: "things".to_string(),
+            ..player_app()
+        };
+        scaffold_python(&descriptors(&[file]), &[file], &app).unwrap_or_else(|e| panic!("{e:?}"))
     };
-    let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
-    assert!(
-        matches!(&refused, Err(CodegenError::Proto(ProtoError::ReservedName { message, name }))
-            if message == "bad.v1.Context" && name == "Context"),
-        "{refused:?}"
-    );
-}
-
-/// `Bug`, the class `domain.py` re-exports for a defect, is reserved too.
-#[test]
-fn test_scaffold_python_refuses_a_message_named_bug() {
-    const FILE: &str = "bad/v1/reserved_bug.proto";
-    let app = PythonApp {
-        aggregate: "things".to_string(),
-        ..player_app()
-    };
-    let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
-    assert!(
-        matches!(&refused, Err(CodegenError::Proto(ProtoError::ReservedName { message, name }))
-            if message == "bad.v1.Bug" && name == "Bug"),
-        "{refused:?}"
-    );
+    let of_bug = things("bad/v1/reserved_bug.proto");
+    let domain = &file(&of_bug, "src/angzarr_things/_gen/domain.py").source;
+    assert!(domain.contains("import Bug as AngzarrBug\n"), "{domain}");
+    assert!(domain.contains("\nclass Bug:\n"), "{domain}");
+    let of_context = things("bad/v1/reserved_name.proto");
+    let domain = &file(&of_context, "src/angzarr_things/_gen/domain.py").source;
+    assert!(domain.contains("\nclass Context:\n"), "{domain}");
+    assert!(domain.contains("import Bug as Bug\n"), "{domain}");
 }
 
 /// The dispatch hands each decision the harness's context of the command;
@@ -444,7 +455,7 @@ fn test_the_dispatch_hands_each_decision_its_context() {
     assert!(
         dispatch
             .source
-            .contains("return _wire(logic.decide_move(cmd, _to_PlayerState(state), cctx))"),
+            .contains("return _wire(logic.decide_move(cmd, _to_PlayerState(state), ctx))"),
         "{}",
         dispatch.source
     );
@@ -505,15 +516,22 @@ def helper() -> int:
 "#;
 
 /// `--missing` adds the required methods the class lacks at its end, in
-/// the scaffold's order, and nothing of the user's text changes.
+/// the scaffold's order, and after the user's imports what they name and he has
+/// not imported: an editor would underline each of them. Nothing of the user's text
+/// changes.
 #[test]
 fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     let fresh = file(&player(), IMPL).clone();
     let completion = complete(&fresh, USER_IMPL, Existing::Complete).unwrap();
-    let fold = "\n    def apply_move_decided(self, state: PlayerState, event: MoveDecided) \
+    let fold = "\n    def apply_move_decided(\n        self, state: PlayerState, event: MoveDecided, page: PageContext\n    ) \
                 -> PlayerState:\n        raise NotImplementedError  # TODO: fold MoveDecided into the state\n";
     assert!(fresh.source.contains(fold), "{}", fresh.source);
     let expected = USER_IMPL.replace("        return 0\n", &format!("        return 0\n{fold}"));
+    let imports = "from ._gen.logic import PlayerAggregate\n";
+    let expected = expected.replace(
+        imports,
+        &format!("{imports}from ._gen.domain import (\n    PageContext,\n)\n"),
+    );
     assert_eq!(completion.completed, Some(expected));
     assert_eq!(completion.notes.lacks, Vec::<String>::new());
     // The user's helper is not the scaffold's; a fold of a message the
@@ -573,7 +591,7 @@ fn test_complete_refuses_a_python_file_without_the_class() {
 // --------------------------------------------------------------- reroot
 
 /// buf's message types are headed with the generated marker, angzarr's own
-/// imports taken from `angzarr_client.proto`, and the project's made
+/// imports taken from `angzarr.proto`, and the project's made
 /// relative within `_gen`: from the importing module's own package.
 #[test]
 fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() {
@@ -593,8 +611,8 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
         "from google.protobuf import descriptor as _descriptor\n\
          from . import cards_pb2 as io_dot_angzarr_dot_examples_dot_v1_dot_cards__pb2\n\
          from ..v2 import deck_pb2 as _deck\n\
-         from angzarr_client.proto.io.angzarr.v1 import options_pb2 as io_dot_angzarr_dot_v1_dot_options__pb2\n\
-         import angzarr_client.proto.io.angzarr.v1.types_pb2\n\
+         from angzarr.proto.io.angzarr.v1 import options_pb2 as io_dot_angzarr_dot_v1_dot_options__pb2\n\
+         import angzarr.proto.io.angzarr.v1.types_pb2\n\
          from . import table_pb2\n\
          x = 'from io.angzarr.v1 import y'\n"
     );
@@ -630,7 +648,7 @@ fn test_reroot_python_reroots_a_module_in_no_folder_and_one_of_a_python_word() {
              from {up}my_shop import a_pb2 as a\n\
              import enum\n\
              {imp}\n\
-             t = importlib.import_module('angzarr_client.proto.io.angzarr.v1.types_pb2')\n\
+             t = importlib.import_module('angzarr.proto.io.angzarr.v1.types_pb2')\n\
              other = importlib.import_module('other_pb2.x')\n"
         );
         assert_eq!(rest, expected, "{package}");
@@ -661,18 +679,18 @@ fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
         "the context comes through the generated domain module:\n{logic}"
     );
     assert!(
-        logic.contains("self, state: PlayerState, event: MoveDecided\n    ) -> PlayerState: ..."),
+        logic.contains("self, state: PlayerState, event: MoveDecided, page: PageContext\n    ) -> PlayerState: ..."),
         "a fold: the state and the event in, the next state out:\n{logic}"
     );
     let domain = &file(&files, "src/angzarr_player/_gen/domain.py").source;
     assert!(
-        domain.contains("from angzarr_client.router import CommandContext as CommandContext\n"),
+        domain.contains("from angzarr.router import CommandContext as CommandContext\n"),
         "domain.py re-exports the harness's context:\n{domain}"
     );
     for plain in [
         "class MoveAction(enum.IntEnum):",
         "    DOUBLE_DOWN = 3",
-        "@dataclass(frozen=True)\nclass DecideMove:",
+        "@dataclass(frozen=True, kw_only=True)\nclass DecideMove:",
         "    dealer_up: Card | None = None",
         "    cards: tuple[Card, ...] = ()",
         "    action: MoveAction = MoveAction.UNSPECIFIED",
@@ -687,12 +705,12 @@ fn test_reroot_python_takes_the_longest_package_a_line_names() {
         ("io".to_string(), "wrong.io".to_string()),
         (
             "io.angzarr.v1".to_string(),
-            "angzarr_client.proto.io.angzarr.v1".to_string(),
+            "angzarr.proto.io.angzarr.v1".to_string(),
         ),
     ];
     let rerooted = reroot_python("from io.angzarr.v1 import options_pb2\n", &rules, "");
     assert!(
-        rerooted.ends_with("\nfrom angzarr_client.proto.io.angzarr.v1 import options_pb2\n"),
+        rerooted.ends_with("\nfrom angzarr.proto.io.angzarr.v1 import options_pb2\n"),
         "{rerooted}"
     );
 }
@@ -873,13 +891,13 @@ fn test_scaffold_python_converts_an_optional_scalar_absent_as_none() {
 
 /// An `optional` enum keeps its absence the same way: unset on the wire
 /// is None, not the zero member, and None back to the wire stays None
-/// rather than raising in `int()`.
+/// rather than being refused as no member.
 #[test]
 fn test_scaffold_python_converts_an_optional_enum_absent_as_none() {
     let dispatch = basket_file(DISPATCH);
     for expected in [
-        "feeling=_d.Mood(pb.feeling) if pb.HasField(\"feeling\") else None,",
-        "feeling=None if value.feeling is None else int(value.feeling),",
+        "feeling=_member(_d.Mood, pb.feeling, \"pyshop.v1.BasketState.feeling\") if pb.HasField(\"feeling\") else None,",
+        "feeling=None if value.feeling is None else _number(_d.Mood, value.feeling, \"pyshop.v1.BasketState.feeling\"),",
     ] {
         assert!(dispatch.contains(expected), "{expected}:\n{dispatch}");
     }
@@ -945,10 +963,12 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     for line in &doc {
         assert!(line.len() <= 79, "{line}");
     }
-    assert!(
-        doc[..doc.len() - 1].iter().all(|l| l.len() > 60),
-        "{doc:#?}"
-    );
+    // Each line but a paragraph's last is full: the next word would not fit.
+    for pair in doc.windows(2).filter(|pair| !pair[0].is_empty()) {
+        if let Some(next) = pair[1].split(' ').next().filter(|word| !word.is_empty()) {
+            assert!(pair[0].len() + 1 + next.len() > 79, "{doc:#?}");
+        }
+    }
 }
 
 /// A command declaring a typed refusal is scaffolded: its decision returns
@@ -1000,7 +1020,7 @@ fn test_domain_py_gives_an_event_its_commands_from_command() {
     let domain = &file(&files, PLAYER_DOMAIN).source;
     let class = domain
         .split("\n\n\n")
-        .find(|c| c.starts_with("@dataclass(frozen=True)\nclass MoveDecided:"))
+        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass MoveDecided:"))
         .expect("class MoveDecided");
     assert!(
         // The class's last newline is the split's.
@@ -1010,7 +1030,7 @@ fn test_domain_py_gives_an_event_its_commands_from_command() {
     // A command gets none: only an emitted event does.
     let command = domain
         .split("\n\n\n")
-        .find(|c| c.starts_with("@dataclass(frozen=True)\nclass DecideMove:"))
+        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass DecideMove:"))
         .expect("class DecideMove");
     assert!(!command.contains("from_"), "{command}");
 }
@@ -1043,17 +1063,13 @@ fn test_an_event_several_commands_emit_gets_a_helper_named_for_each() {
 }
 
 /// Runs `script` with python3 beside the player's `domain.py`, an
-/// `angzarr_client.router` stub standing in for the client.
+/// `angzarr.router` stub standing in for the client.
 fn run_player_aggregate(script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-from-command"));
-    let client = dir.join("angzarr_client");
+    let client = dir.join("angzarr");
     crate::common::create_dir_all(&client).unwrap();
     crate::common::write(client.join("__init__.py"), "").unwrap();
-    crate::common::write(
-        client.join("router.py"),
-        "class Bug(Exception): ...\nclass CommandContext: ...\nclass Rejection(Exception): ...\n",
-    )
-    .unwrap();
+    crate::common::write(client.join("router.py"), crate::python_components::ROUTER).unwrap();
     crate::common::write(
         dir.join("domain.py"),
         &file(&player(), PLAYER_DOMAIN).source,
@@ -1078,11 +1094,11 @@ fn run_player_aggregate(script: &str) -> std::process::Output {
 #[test]
 fn test_from_command_copies_the_shared_fields_and_takes_the_rest() {
     let out = run_player_aggregate(
-        "cmd = DecideMove(table_root=b't', round=2, seat=3, cards=(Card(1, Suit.CLUBS),), \
-         total=11, soft=True, dealer_up=Card(5, Suit.HEARTS), can_double=True, stack=9, wager=4)\n\
+        "cmd = DecideMove(table_root=b't', round=2, seat=3, cards=(Card(rank=1, suit=Suit.CLUBS),), \
+         total=11, soft=True, dealer_up=Card(rank=5, suit=Suit.HEARTS), can_double=True, stack=9, wager=4)\n\
          e = MoveDecided.from_command(cmd, action=MoveAction.HIT)\n\
          assert e == MoveDecided(table_root=b't', round=2, seat=3, action=MoveAction.HIT, \
-         cards=(Card(1, Suit.CLUBS),), total=11, soft=True, dealer_up=Card(5, Suit.HEARTS)), e\n\
+         cards=(Card(rank=1, suit=Suit.CLUBS),), total=11, soft=True, dealer_up=Card(rank=5, suit=Suit.HEARTS)), e\n\
          for bad in ({}, {'action': MoveAction.HIT, 'total': 12}, {'action': MoveAction.HIT, 'nope': 1}):\n\
          \x20   try:\n\
          \x20       MoveDecided.from_command(cmd, **bad)\n\

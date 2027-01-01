@@ -66,6 +66,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-component-serve-deadline-app` | test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-app` | starts an application written in Rust, with the usual choices made |
+| `angzarr-app-program` | the `angzarr-app` program: starts an application whose components are all launched, in Python say, with the scheduler of its alarms inside |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
@@ -106,6 +107,14 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-bus-nats` | the NATS adapter: over JetStream, the publish side and an event hub's feed (native only) |
 | `angzarr-bus-rabbitmq` | the RabbitMQ adapter: the publish side and the feed of an event hub, over quorum queues (native only) |
 <!-- END licences.sh -->
+
+### OpenTelemetry is on by default
+
+An application started as `angzarr scaffold app` writes it, or by the program `angzarr-app`,
+sends measures and traces once `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as does every such
+program started from that shell; until then nothing. It never sends what a message says, but
+it does send roots and ids. Off: `OTEL_SDK_DISABLED=true`, or build `angzarr-app` with
+`default-features = false`. More: [the ready-made start](docs/embedded/README.md).
 
 ## Building
 
@@ -272,10 +281,10 @@ angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto
 # The part in Python again, once its protos have changed.
 angzarr scaffold python -I protos --dir till/cart --component agg-cart shop/v1/cart.proto
 # That child, launched as the application launches it and taken through the child
-# protocol. For a Python child this ends in a failed `serving` step, exit code 32: the
-# angzarr-client that the project is pinned to does not serve the health name
-# `angzarr-readiness`, which the protocol asks for.
+# protocol.
 angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
+# A policy, a projector or a reactor is handed an event; the last two do their work for real.
+angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
 An application's parts are a library (`lib.rs`), so that a second program and a test in
@@ -333,9 +342,12 @@ earlier runtime, on another design, is kept in the archive under the tag
 Business logic in other languages is planned. The contract that a component in any
 language meets is the specification's gRPC services, and its handler-contract
 features are what every language's router is held to. Python comes first:
-its generator and its client library
-([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) are begun, and
-not usable yet. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
+`angzarr scaffold python` writes the project of one component, of any kind but an ingester,
+which an application launches beside its parts in Rust, and `angzarr scaffold app shop --lang python`
+a whole application in Python, which `angzarr-app` (the crate `angzarr-app-program`) starts: an
+example to run and change, or your own protos'. The library that it stands on
+([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) is installed from
+its repository, at one commit. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
 packages named `angzarr-client` on crates.io and PyPI, are for an earlier angzarr and do
 not work with this one.
 

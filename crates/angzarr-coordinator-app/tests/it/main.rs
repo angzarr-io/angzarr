@@ -31,6 +31,9 @@ mod program;
 #[cfg(feature = "server")]
 mod receipts;
 #[cfg(feature = "server")]
+#[path = "../../../angzarr-otel/tests/it/received.rs"]
+mod received;
+#[cfg(feature = "server")]
 #[path = "../../../angzarr-otel/tests/it/receiver.rs"]
 mod receiver;
 #[cfg(feature = "server")]

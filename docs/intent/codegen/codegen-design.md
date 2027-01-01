@@ -130,7 +130,7 @@ declared for that handler. Several events are answered as the list that they sta
 events is no answer. Two commands, or two facts, of one aggregate that record the same events have one type of answer, if
 neither command can be refused or both with the same single refusal; one with several refusals has a type of its own. It is named after the one that the aggregate takes first; the other's name is another name of it. What a handler answers to a refusal, its [compensation](../../prior-art.md#compensating-transaction), is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
 Any answer of an aggregate may also end its stream, or be the end alone, and nothing can be added after that; no message
-declares it. The generated Python has no function for it *(planned)*.
+declares it. In Python it is `end_stream()`, last of the events in the list.
 - **In a language that is checked before it runs**, a wrong or a missing answer does not build.
 - **In any other**, such as Python, a missing function stops the component from starting `[inferred]`. A function that
   ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which

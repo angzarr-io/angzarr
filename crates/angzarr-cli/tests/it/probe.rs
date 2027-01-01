@@ -17,7 +17,7 @@ fn a_child_that_exits_is_said_to_have_exited_and_with_what() {
     let (exit, out, _) = ended(&mut angzarr(dir.path(), &line));
     assert_eq!(exit, Some(32));
     assert!(
-        out.contains("exited before it reported SERVING (status 3)"),
+        out.contains("ended (status 3) before it was ready"),
         "{out}"
     );
 }

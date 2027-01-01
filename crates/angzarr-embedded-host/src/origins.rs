@@ -209,6 +209,7 @@ fn about(error: &HostError) -> About<'_> {
             &[("program", "launch")],
             runs(aggregate, &["supervision.socket_dir"]),
         ),
+        E::NoDir { aggregate, .. } => with(&[("dir", "dir")], runs(aggregate, &[])),
         E::Describe { aggregate, .. } | E::DescribeUnreached { aggregate, .. } => {
             runs(aggregate, &["supervision.call_timeout_ms"])
         }
@@ -220,6 +221,7 @@ fn about(error: &HostError) -> About<'_> {
             ),
         ),
         E::ExitedEarly { component, .. }
+        | E::NeverReady { component, .. }
         | E::Descriptor {
             aggregate: component,
             ..
@@ -234,17 +236,13 @@ fn about(error: &HostError) -> About<'_> {
             made_of: &[(reason_args::SOCKET_DIR, "supervision.socket_dir")],
             ..About::default()
         },
-        E::Port { setting, .. } => match *setting {
-            "listen" => About {
-                whole: &["listen"],
-                made_of: &[("address", "listen")],
-                ..About::default()
+        // Its address is told: a number and a port, which can hold nothing else.
+        E::Port { setting, .. } => About {
+            whole: match *setting {
+                "listen" => &["listen"],
+                _ => &["management_listen"],
             },
-            _ => About {
-                whole: &["management_listen"],
-                made_of: &[("address", "management_listen")],
-                ..About::default()
-            },
+            ..About::default()
         },
         E::Store { .. } => About {
             whole: &["store.path", "store.in_memory"],

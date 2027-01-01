@@ -23,7 +23,18 @@ fn samples() -> Vec<CliError> {
         CliError::LanguageOfPartTwice {
             name: "counter".to_string(),
         },
-        CliError::LanguageNotWhole,
+        CliError::LanguageMixed { name: text("name") },
+        CliError::OptionOfOther {
+            option: text("option"),
+            language: text("language"),
+        },
+        CliError::ComponentsNotInPython,
+        CliError::ProtosUnsaid,
+        CliError::AppNamedTwice {
+            first: text("first"),
+            second: text("second"),
+        },
+        CliError::AppWithoutProtos { path: text("path") },
         CliError::LanguageOfPart { name: text("name") },
         CliError::Lints {
             config: text("config"),
@@ -65,7 +76,6 @@ fn samples() -> Vec<CliError> {
 fn every_failure_has_a_message_that_uses_exactly_its_args() {
     let fixes = [
         code!("expose-malformed-fix"),
-        code!("language-not-whole-fix"),
         code!("package-malformed-fix"),
         code!("probe-no-input-fix"),
         code!("options-without-effect-fix"),
@@ -124,7 +134,12 @@ fn a_refusal_a_finding_and_a_breakage_end_the_program_differently() {
             | CliError::LanguageUnknown { .. }
             | CliError::LanguageTwice
             | CliError::LanguageOfPartTwice { .. }
-            | CliError::LanguageNotWhole
+            | CliError::LanguageMixed { .. }
+            | CliError::OptionOfOther { .. }
+            | CliError::ComponentsNotInPython
+            | CliError::ProtosUnsaid
+            | CliError::AppNamedTwice { .. }
+            | CliError::AppWithoutProtos { .. }
             | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }

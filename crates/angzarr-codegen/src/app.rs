@@ -285,7 +285,7 @@ fn in_python(descriptor_set: &[u8], files: &[&str], seed: &AppSeed) -> Result<()
 }
 
 /// The host config `text`, refused where it has lints.
-fn linted(text: &str, components: &[Component]) -> Result<HostConfig, AppError> {
+pub(crate) fn linted(text: &str, components: &[Component]) -> Result<HostConfig, AppError> {
     let host = read(FILE_NAME, text)?;
     let mut lints = lint(&host, components).into_iter();
     match lints.next() {
@@ -720,8 +720,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
 /// --component` names it); one in a language that no project is written in has a `launch`
 /// of nothing, for the lint to name.
 fn entry(component: &Component, seed: &AppSeed) -> (String, Value) {
-    let aggregate = component.kind == ComponentKind::Aggregate;
-    let by = match aggregate {
+    let by = match component.kind == ComponentKind::Aggregate {
         true => &component.aggregate,
         false => &component.component_name,
     };
@@ -738,16 +737,23 @@ fn entry(component: &Component, seed: &AppSeed) -> (String, Value) {
         }
         Some(_) => fields.push(pair("launch", Value::Seq(Vec::new()))),
     }
-    let mut exposed = seed.expose.iter();
-    let exposed = match exposed.find(|(name, _)| *name == component.component_name) {
-        Some((_, Exposure::Loopback)) => Some(Expose::Loopback),
-        Some((_, Exposure::Ip)) => Some(Expose::Ip),
-        // Where one is named, an aggregate that is not is kept back.
-        None if aggregate && !seed.expose.is_empty() => Some(Expose::None),
-        None => None,
-    };
-    fields.extend(exposed.map(|how| pair("expose", Value::scalar(how.as_str()))));
+    fields.extend(exposed(component, seed));
     pair(&component.component_name, Value::Map(fields))
+}
+
+/// The `expose` of `component` that `seed` says; of an aggregate that it does not name,
+/// where it names one, that it is kept back.
+fn exposed(component: &Component, seed: &AppSeed) -> Option<(String, Value)> {
+    let mut exposed = seed.expose.iter();
+    let how = match exposed.find(|(name, _)| *name == component.component_name) {
+        Some((_, Exposure::Loopback)) => Expose::Loopback,
+        Some((_, Exposure::Ip)) => Expose::Ip,
+        None if component.kind == ComponentKind::Aggregate && !seed.expose.is_empty() => {
+            Expose::None
+        }
+        None => return None,
+    };
+    Some(pair("expose", Value::scalar(how.as_str())))
 }
 
 /// The host config a seed makes for `components` ([`listed_ones`]),
@@ -766,6 +772,44 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     );
     let entries = listed_ones(components).into_iter();
     let entries = entries.map(|component| entry(component, seed)).collect();
+    header + &written(entries, seed)
+}
+
+/// The host config of an application whose `components` are all in the Python package
+/// `package`, each launched by its name, a reactor too; and with the scheduler, which is in
+/// the program that reads it, where one sets alarms.
+pub(crate) fn python_config(components: &[&Component], seed: &AppSeed, package: &str) -> String {
+    let header = "\
+        # The application: each component by its name, and the line that starts it.\n\
+        # Written once by `angzarr scaffold app` and yours from then on. `angzarr-app`\n\
+        # reads it, `angzarr lint app` checks it against the protos.\n";
+    let launched = |component: &&Component| {
+        let name = component.component_name.as_str();
+        let launch = Value::Seq(launch(package, name).map(Value::scalar).to_vec());
+        let mut fields = vec![pair("launch", launch)];
+        fields.extend(exposed(component, seed));
+        pair(name, Value::Map(fields))
+    };
+    let mut entries: Vec<(String, Value)> = components.iter().map(launched).collect();
+    if sets_alarms(components) {
+        entries.push(pair(SCHEDULER, Value::Map(Vec::new())));
+    }
+    header.to_string() + &written(entries, seed)
+}
+
+/// The line of `angzarr.yaml`, below `components:`, that has the component `name` of the
+/// application of `package` launched.
+pub fn python_launch_line(package: &str, name: &str) -> String {
+    format!("{name}: {{launch: [{}]}}", launch(package, name).join(", "))
+}
+
+/// What launches the component `name` of the application of `package`.
+fn launch<'a>(package: &'a str, name: &'a str) -> [&'a str; 7] {
+    ["uv", "run", "--locked", "python", "-m", package, name]
+}
+
+/// A host config of `entries`, its components, with what `seed` says beside them.
+fn written(entries: Vec<(String, Value)>, seed: &AppSeed) -> String {
     let current = angzarr_embedded_host_config::CURRENT.to_string();
     let mut root = vec![
         pair(KEY, Value::scalar(&current)),
@@ -792,7 +836,7 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     root.push(pair("store", Value::Map(vec![store])));
     // Collections of scalars nested three deep (a component's `launch`) are
     // written on one line.
-    header + &angzarr_yaml::write(&Value::Map(root), 3)
+    angzarr_yaml::write(&Value::Map(root), 3)
 }
 
 /// A key and its value, as a map's field.
@@ -895,8 +939,6 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
-         # The log of the application and of angzarr, which its main writes to stderr.\n\
-         tracing-subscriber = {{ version = \"0.3\", default-features = false, features = [\"fmt\"] }}\n\
          \n\
          # For the tests of your logic: `angzarr_embedded::testing`.\n\
          [dev-dependencies]\n\
@@ -1028,7 +1070,7 @@ fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> 
 }
 
 /// Whether one of `served` sets alarms, which go off by the scheduler alone.
-fn sets_alarms(served: &[&Component]) -> bool {
+pub(crate) fn sets_alarms(served: &[&Component]) -> bool {
     served.iter().any(|component| !component.alarms.is_empty())
 }
 
@@ -1158,17 +1200,16 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
          /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
          /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`\n\
          /// or `trace`.\n\
+         ///\n\
+         /// **OpenTelemetry is on by default:** if `OTEL_EXPORTER_OTLP_ENDPOINT` is set, in this\n\
+         /// shell for instance, measures and traces are sent there: times, names, ids and roots,\n\
+         /// never what a message says. Off: `OTEL_SDK_DISABLED=true`, or angzarr-app with\n\
+         /// `default-features = false`. To do it your way, leave out the line `.observed(..)`.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
-             // The log, on stderr, from the level that ANGZARR_LOG names on.\n    \
-             let least = std::env::var(\"ANGZARR_LOG\").unwrap_or_default();\n    \
-             let least = if least.is_empty() {{ \"info\" }} else {{ &least }};\n    \
-             let least: tracing_subscriber::filter::LevelFilter = least.parse()?;\n    \
-             let log = tracing_subscriber::fmt().with_max_level(least);\n    \
-             let log = log.without_time().with_ansi(false);\n    \
-             log.with_writer(std::io::stderr).init();\n    \
              let app = {on}\n        \
                  .env(std::env::vars_os())\n        \
+                 .observed(\"{called}\") // its log, and OpenTelemetry: left out, there is neither\n        \
                  .with(Components {{{given}}})\n\
          {package}        \
                  .start()\n        \
@@ -1178,7 +1219,8 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
              done\n\
          }}\n\
          {work}",
-        name = seed.name
+        name = seed.name,
+        called = package_name(&seed.name),
     )
 }
 

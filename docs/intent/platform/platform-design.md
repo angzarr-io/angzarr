@@ -86,7 +86,7 @@ In the last form nothing stands between the logic and angzarr. Logic that ends t
 
 **One shell, driven in two ways.** The App is the one Rust shell around all components.
 - **In code**, by a Rust application, with its own components inside and children beside them.
-- **From a file** *(planned)*, by **the supplied program**, for whoever writes no Rust. The file names what the table above asks for, and for each component the command that launches its business process, or its address. *Shreds* and the scheduler are built in; the file switches the scheduler on.
+- **From a file**, by **the supplied program**, `angzarr-app`, for whoever writes no Rust. The file names what the table above asks for, and for each component the command that launches its business process, or *(planned)* its address. The scheduler is built in, and the file switches it on; *shreds* are to be *(planned)*.
 
 **The supplied program is installed** *(planned)* with an author's own tools, and he needs no Rust: for Python it is the package `angzarr-app` on PyPI, a finished program for Linux and macOS, Intel and Arm. An image may follow. A name in the file is the component's own, the one that it was declared under or that the program gave it, or the application does not start.
 

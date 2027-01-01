@@ -32,11 +32,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 # "<crates>|<cargo arguments>": clippy runs once per group. Off here:
-# `delete` everywhere, angzarr-embedded's `opentelemetry` and
+# `delete` everywhere, `opentelemetry` of angzarr-embedded and angzarr-app, and
 # angzarr-coordinator-grpc's `tls` and `subscribe`.
 groups=(
     "angzarr-ports angzarr-store-sqlite angzarr-store-postgres angzarr-embedded angzarr-embedded-host|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory"
     "angzarr-coordinator-grpc|"
+    "angzarr-app|--no-default-features"
 )
 
 format=json-diagnostic-short

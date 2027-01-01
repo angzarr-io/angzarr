@@ -8,7 +8,8 @@ use tracing::{debug_span, info, info_span};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::listener::{ORDER, heard, lines, telemetry, telemetry_on};
-use crate::receiver::{Collector, Does, Got, until};
+use crate::received::Got;
+use crate::receiver::{Collector, Does, until};
 
 const LONG: Duration = Duration::from_secs(20);
 const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -63,6 +64,10 @@ async fn a_collector_receives_the_steps_and_the_measures() {
         let step = got.iter().flat_map(Got::steps).next().expect("one");
         assert_eq!(step.attributes["root"], "order-1");
         assert_eq!(step.lines, 0);
+        assert_eq!(step.trace.len(), 16);
+        // The folders of whoever built the program, his name among them, are nobody's affair.
+        assert!(!got.iter().any(|got| got.holds(file!())), "{step:?}");
+        assert!(!step.attributes.keys().any(|key| key.starts_with("code.")));
         assert!(!got.iter().any(|got| got.holds("Mrs Miller")));
         for got in &got {
             let sender = got.sender();

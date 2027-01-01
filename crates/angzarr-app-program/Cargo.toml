@@ -1,0 +1,58 @@
+[package]
+name = "angzarr-app-program"
+version = "0.1.0"
+description = "The program `angzarr-app`: starts an application whose components are all launched, in Python say, from its angzarr.yaml, with the scheduler of its alarms inside. Nobody writes or builds Rust for it."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+# No documentation of its own: its name is the library angzarr-app's, which cannot have the
+# program in it, as a Rust application is built on that and chooses the scheduler itself.
+[[bin]]
+name = "angzarr-app"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+# All of the start and the stop.
+angzarr-app = { path = "../angzarr-app" }
+# The file read before the start, for what it lacks; and the package's registry.
+angzarr-embedded = { path = "../angzarr-embedded" }
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The alarms that a policy sets.
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+# Every error is a Diagnostic, told to a person by its message.
+coded-diagnostic.workspace = true
+# The runtime, which is the program's.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+# The crate's catalog, under its name.
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+# The catalog's parity with the errors.
+coded-diagnostic = { workspace = true, features = ["build"] }
+# A policy that sets alarms, and one that sets none.
+angzarr-build-alarms-app = { path = "../angzarr-build-alarms-app" }
+# A client in another program: a channel, and the services' clients.
+angzarr-proto = { path = "../angzarr-proto" }
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+prost.workspace = true
+prost-types.workspace = true
+test-dir.workspace = true
+# The signals that end the program, sent to it.
+libc.workspace = true
+# An application with each part in Python: the projects' generator, the spec's protos, which
+# it reads, and the host's files, which it writes them on.
+angzarr-build.workspace = true
+angzarr-project.workspace = true
+file-system.workspace = true
+os.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "time"] }
+
+[lints]
+workspace = true

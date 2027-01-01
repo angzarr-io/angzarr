@@ -19,17 +19,16 @@ use angzarr_build_alarms_app::{Components, default_offer, default_offer_deadline
 /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.
 /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`
 /// or `trace`.
+///
+/// **OpenTelemetry is on by default:** if `OTEL_EXPORTER_OTLP_ENDPOINT` is set, in this
+/// shell for instance, measures and traces are sent there: times, names, ids and roots,
+/// never what a message says. Off: `OTEL_SDK_DISABLED=true`, or angzarr-app with
+/// `default-features = false`. To do it your way, leave out the line `.observed(..)`.
 #[tokio::main]
 async fn main() -> Result<(), angzarr_app::AppError> {
-    // The log, on stderr, from the level that ANGZARR_LOG names on.
-    let least = std::env::var("ANGZARR_LOG").unwrap_or_default();
-    let least = if least.is_empty() { "info" } else { &least };
-    let least: tracing_subscriber::filter::LevelFilter = least.parse()?;
-    let log = tracing_subscriber::fmt().with_max_level(least);
-    let log = log.without_time().with_ansi(false);
-    log.with_writer(std::io::stderr).init();
     let app = angzarr_app::on_file("angzarr.yaml")
         .env(std::env::vars_os())
+        .observed("angzarr-build-alarms-app") // its log, and OpenTelemetry: left out, there is neither
         .with(Components {
             offer: default_offer::DefaultOffer::default(),
             offer_deadline: default_offer_deadline::DefaultOfferDeadline,

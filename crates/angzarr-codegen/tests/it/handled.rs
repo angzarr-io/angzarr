@@ -105,14 +105,14 @@ fn a_python_handlers_delete_and_end_fail_as_unwritten_until_written() {
     let logic = ending(&policy, "_gen/logic.py");
     let script = "\
 class Written(logic.OrderOpeningPolicy):
-    def order_placed(self, event, source, ctx):
+    def order_placed(self, event, ctx):
         return []
 for answer, event in (
     (Written().stream_deleted, 'io.angzarr.v1.StreamDeleted'),
     (Written().stream_ended, 'io.angzarr.v1.StreamEnded'),
 ):
     try:
-        answer(b'', None)
+        answer(None)
     except NotImplementedError as unwritten:
         assert unwritten.args == (event,), unwritten.args
     else:
@@ -214,12 +214,12 @@ fn a_python_policy_sending_what_the_client_cannot_carry_is_refused() {
 /// `logic`; it must succeed.
 fn run_logic(domain: &str, logic: &str, script: &str) {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-handled"));
-    for package in ["angzarr_client", "handler"] {
+    for package in ["angzarr", "handler"] {
         common::create_dir_all(dir.join(package)).unwrap();
         common::write(dir.join(package).join("__init__.py"), "").unwrap();
     }
-    let router = "class Bug(Exception): ...\nclass PageContext: ...\n";
-    common::write(dir.join("angzarr_client/router.py"), router).unwrap();
+    let router = crate::python_components::ROUTER;
+    common::write(dir.join("angzarr/router.py"), router).unwrap();
     common::write(dir.join("handler/domain.py"), domain).unwrap();
     common::write(dir.join("handler/logic.py"), logic).unwrap();
     let check = dir.join("check.py");

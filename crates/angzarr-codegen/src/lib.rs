@@ -31,7 +31,7 @@ pub use app::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppLint,
     AppSeed, DomainCrate, Exposure, Linted, PROTO_DIR, RetrySeed, app, app_lint_samples,
     dependencies_lacked, in_process_components, launched_components, lint_app,
-    manifest_domain_crate, workspace_member,
+    manifest_domain_crate, python_launch_line, workspace_member,
 };
 pub use common::refusal_key;
 pub use descriptor::{Descriptor, descriptors, descriptors_rs};
@@ -114,8 +114,9 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 pub use python::{
-    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_protos, python_reroots,
-    python_warnings, reroot_python, scaffold_python,
+    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, PYTHON_EXAMPLE_PROTOS, ProtoInput, PythonApp, python_app,
+    python_app_modules, python_app_protos, python_example, python_protos, python_reroots,
+    reroot_python, scaffold_python,
 };
 pub use register::{register, register_only, register_with};
 pub use scaffold::{
