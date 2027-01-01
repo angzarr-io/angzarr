@@ -13,6 +13,7 @@ use crate::angzarr_router::error::{Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::toys::cover;
 use crate::{Registry, Remote, StoreError};
+use angzarr_bus::Outcome;
 use angzarr_ports::faulty::Fault;
 use angzarr_ports::{BoxFuture, Cause};
 use angzarr_proto::unreachable;
@@ -766,6 +767,23 @@ async fn a_look_for_a_save_with_no_known_outcome_is_alerted_and_ends() {
         assert_eq!(told, Some(before));
         assert_eq!(world.stands_at(1), before + u64::from(lands));
     }
+}
+
+/// Why (C-2288): where the handler stands could not be read for a moment. The host hears of
+/// it as of any failure, and nobody is called: it went on by itself.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn one_failed_read_of_the_position_is_told_and_raises_no_alert() {
+    let world = World::usual([to_its_stock()]);
+    world.records("order", 1, 9).await;
+    let live = world.started().await;
+    world.store.fail_read(2);
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    let told = world.reports.failed();
+    let outcomes: Vec<_> = told.iter().map(|failed| failed.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Held { alert: false }]);
+    assert_eq!(world.stands_at(1), 2);
 }
 
 /// Why (C-1526): a write larger than the store takes is refused every
