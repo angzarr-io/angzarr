@@ -4,7 +4,10 @@
 
 use crate::common;
 
-use angzarr_codegen::{CodegenError, Generated, ProtoError, adapters, markup_domain, scaffold};
+use angzarr_codegen::{
+    AppSeed, CodegenError, Generated, ProtoError, RetrySeed, adapters, app, markup_domain,
+    register, scaffold,
+};
 use common::*;
 
 const KEYWORDS: &str = "keywords/type/v1/keywords.proto";
@@ -141,9 +144,9 @@ fn fields_and_messages_that_prost_gives_one_name_are_refused() {
         taken("pick", ["Make.pick", "Make.Pick"])
     );
     assert_eq!(layer("MAKE", ""), taken("Make", ["Make", "MAKE"]));
-    let nameless = ProtoError::ReservedName {
-        message: "cased.v1.Make.__".to_string(),
-        name: "__".to_string(),
+    let nameless = ProtoError::NoLetter {
+        declared: "cased.v1.Make.__".to_string(),
+        file: "cased/v1/cased.proto".to_string(),
     };
     for fields in ["string __ = 1;", "oneof pick { string __ = 1; }"] {
         assert_eq!(
@@ -312,16 +315,56 @@ fn of_a_desk(desk: &str, value: &str) -> Result<String, CodegenError> {
 }
 
 /// Why: a component named by a keyword, as `message async`, ended the build in a panic of
-/// the generator, which named no proto. Its interface is escaped as any message is.
+/// the generator, which named no proto. One that begins as a type does is escaped as any
+/// message is.
 #[test]
 fn a_component_named_by_a_keyword_is_escaped() {
-    for (desk, name) in [("async", "r#async"), ("Self", "Self_"), ("_", "__")] {
-        let source = of_a_desk(desk, "KIND_NEW").unwrap();
-        let first = format!("impl {name} for Default{desk}");
-        for expected in [&format!("pub trait {name}:"), &first] {
-            assert!(source.contains(expected), "{expected}:\n{source}");
-        }
+    let source = of_a_desk("Self", "KIND_NEW").unwrap();
+    for expected in ["pub trait Self_:", "impl Self_ for DefaultSelf"] {
+        assert!(source.contains(expected), "{expected}:\n{source}");
     }
+}
+
+/// Why: a component's adapter is a tuple struct, whose name no variable may have, and the
+/// generated functions have variables such as `first`. Each of these was blamed by rustc on
+/// code that the author never wrote.
+#[test]
+fn a_component_that_begins_with_a_lower_case_letter_is_refused() {
+    for desk in ["first", "async", "_desk"] {
+        let error = ProtoError::ComponentLowerCase {
+            component: format!("desk.v1.{desk}"),
+            file: "desk/v1/desk.proto".to_string(),
+        };
+        let of = of_a_desk(desk, "KIND_NEW");
+        assert_eq!(of, Err(CodegenError::Proto(error)), "{desk}");
+    }
+}
+
+/// Why: `message Match` gives the component a field `match` in the application's main, which
+/// is a keyword there: the first build of a new application failed in a file just written.
+#[test]
+fn the_main_of_an_application_names_such_a_component_as_its_components_do() {
+    let set = descriptors(&[KEYWORDS]);
+    let seed = AppSeed {
+        name: "words".to_string(),
+        includes: Vec::new(),
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: false,
+        angzarr_build: None,
+        domain: None,
+    };
+    let files = app(&set, &[KEYWORDS], &seed, None, None, false).unwrap();
+    let main = files.iter().find(|file| file.path == "src/main.rs");
+    let main = &main.unwrap().source;
+    let given = "            r#match: default_match::DefaultMatch::default(),\n";
+    assert!(main.contains(given), "{main}");
+    let register = register(&set, &[KEYWORDS], &[], "1.0.0").unwrap();
+    assert!(
+        register.contains("pub r#match: crate::default_match::DefaultMatch"),
+        "{register}"
+    );
 }
 
 /// Why: an enum's value that has no letter beside the enum's name has no variant of its
@@ -329,9 +372,9 @@ fn a_component_named_by_a_keyword_is_escaped() {
 #[test]
 fn an_enum_value_without_a_letter_of_its_own_is_refused() {
     for value in ["KIND__", "_", "KIND_"] {
-        let error = ProtoError::ReservedName {
-            message: format!("desk.v1.{value}"),
-            name: value.to_string(),
+        let error = ProtoError::NoLetter {
+            declared: format!("desk.v1.{value}"),
+            file: "desk/v1/desk.proto".to_string(),
         };
         let of = of_a_desk("Desk", value);
         assert_eq!(of, Err(CodegenError::Proto(error)), "{value}");

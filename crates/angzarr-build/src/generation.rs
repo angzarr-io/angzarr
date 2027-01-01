@@ -143,6 +143,8 @@ impl Generation {
         let handed = Handed::of(of.handed);
         let read = Read::of(self, out, of, &handed)?;
         let app = App::of(out.fs, of.dir)?;
+        angzarr_codegen::prost_names(&read.bytes, &strs(&read.protos))
+            .map_err(BuildError::Codegen)?;
         let layout = Layout::of(self, (out.fs, of), &read, &handed, &app)?;
         let mut told = read.told.clone();
         tell(&mut told, app.told.clone());

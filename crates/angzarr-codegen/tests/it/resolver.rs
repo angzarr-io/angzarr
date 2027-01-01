@@ -605,3 +605,70 @@ fn a_file_that_is_named_twice_is_read_once() {
     let of = |files: &[&str]| descriptors(&set, files, VERSION).unwrap().len();
     assert_eq!(of(&[OWN, OWN]), of(&[OWN]));
 }
+
+/// Why: a fact that any aggregate may take goes to the one that the sender names, by its
+/// name alone. Where only the imported order takes it, it would be put to the application's
+/// own, which refuses it. Where the application has a taker it may go there.
+#[test]
+fn a_fact_that_only_an_imported_aggregate_of_the_name_takes_is_not_sent() {
+    let desk = |takes: &str| {
+        format!(
+            r#"message Desk {{
+              option (io.angzarr.v1.component) = {{component_name: "desk" aggregate: {{aggregate: "desk"}}}};
+              message Takes {{ Open open = 1; {takes} }}
+              {}
+            }}
+            message Open {{
+              option (io.angzarr.v1.command) = {{}};
+              message Emits {{ Opened opened = 1; }}
+            }}
+            message Opened {{}}"#,
+            match takes.is_empty() {
+                true => "",
+                false => "message Noted { message Emits { Opened opened = 1; } }",
+            }
+        )
+    };
+    let linted = |takes: &str| {
+        let shared = "syntax = \"proto3\"; package n.v1; import \"io/angzarr/v1/options.proto\"; \
+                      message Noted { option (io.angzarr.v1.fact) = {}; }";
+        let taker = r#"syntax = "proto3"; package a.v1;
+            import "io/angzarr/v1/options.proto"; import "n/v1/note.proto";
+            message Order {
+              option (io.angzarr.v1.component) = {component_name: "order" aggregate: {aggregate: "order"}};
+              message Takes { n.v1.Noted noted = 1; }
+              message Noted { message Emits { Kept kept = 1; } }
+            }
+            message Kept {}
+            message Money { int64 cents = 1; }"#;
+        let own = format!(
+            r#"syntax = "proto3"; package b.v1;
+            import "io/angzarr/v1/options.proto"; import "n/v1/note.proto"; import "{OTHERS}";
+            message Order {{
+              option (io.angzarr.v1.component) = {{component_name: "own-order" aggregate: {{aggregate: "order"}}}};
+              message Takes {{ Place place = 1; }}
+            }}
+            message Place {{
+              option (io.angzarr.v1.command) = {{}};
+              message Emits {{ Placed placed = 1; }}
+            }}
+            message Placed {{ a.v1.Money price = 1; }}
+            message Teller {{
+              option (io.angzarr.v1.component) = {{component_name: "policy-teller" policy: {{}}}};
+              message Follows {{ Placed placed = 1; }}
+              message Sends {{ n.v1.Noted noted = 1; }}
+            }}
+            {}"#,
+            desk(takes)
+        );
+        let sources = [("n/v1/note.proto", shared), (OTHERS, taker), (OWN, &own)];
+        warnings(&crate::common::descriptors_of(&sources, &[OWN]), &[OWN])
+    };
+    let twice = MarkupError::AggregateTwice {
+        aggregate: "order".to_string(),
+        first: "b.v1.Order".to_string(),
+        second: "a.v1.Order".to_string(),
+    };
+    assert_eq!(linted(""), Err(CodegenError::Markup(twice)));
+    linted("n.v1.Noted noted = 2;").unwrap();
+}

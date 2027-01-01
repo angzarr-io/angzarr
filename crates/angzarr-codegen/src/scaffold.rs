@@ -146,7 +146,7 @@ pub fn scaffold_with(
     let scaffolded: Vec<&Component> = (components.iter())
         .filter(|c| c.is_connected(&pool) && c.kind != ComponentKind::Ingester)
         .collect();
-    one_component_of_each_name(&scaffolded)?;
+    components_named_apart(&scaffolded)?;
     let mut out = Vec::new();
     for component in scaffolded {
         let home = implemented_in(component, &pool, &paths);
@@ -1343,8 +1343,12 @@ pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
 /// `components`' policies, reactors and ingesters each of a name of its own: another
 /// component of the name, declared in another package, would declare the items
 /// named after it (its adapter, its `register_<component>`, its first
-/// implementation) twice in one generation. Refused, naming the first two.
-pub(crate) fn one_component_of_each_name(components: &[&Component]) -> Result<(), UseError> {
+/// implementation) twice in one generation. Refused, naming the first two; and before them
+/// one whose own name its items cannot have ([`crate::named`]).
+pub(crate) fn components_named_apart(components: &[&Component]) -> Result<(), CodegenError> {
+    for component in components {
+        crate::named::component_named(component)?;
+    }
     for (at, second) in components.iter().enumerate() {
         let mut others = components[..at].iter();
         let first = others.find(|c| c.name == second.name && (c.is_wired() || second.is_wired()));
@@ -1353,7 +1357,8 @@ pub(crate) fn one_component_of_each_name(components: &[&Component]) -> Result<()
                 name: second.name.clone(),
                 first: first.marker.full_name().to_string(),
                 second: second.marker.full_name().to_string(),
-            });
+            }
+            .into());
         }
     }
     Ok(())
@@ -1401,7 +1406,7 @@ pub fn adapters_with(
     let components = &reach[..own];
     let paths = crate::Paths::of(&[], domain)?;
     let generated = application(components);
-    one_component_of_each_name(&generated)?;
+    components_named_apart(&generated)?;
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
@@ -2340,7 +2345,7 @@ pub fn markup_domain_with(
     let components = &reach[..own];
     let paths = crate::Paths::of(wire, domain)?;
     let generated = application(components);
-    one_component_of_each_name(&generated)?;
+    components_named_apart(&generated)?;
     for component in generated {
         let home = home(component, components, Generation::Ordinary);
         let layer = packages

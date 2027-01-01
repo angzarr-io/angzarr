@@ -7,6 +7,8 @@
 descriptors = the descriptor set does not decode: { $ext_err_txt }
 file-not-in-set = { $file } is not in the descriptor set
 member-taken = { $declared } would generate the name { $name } in { $item }, which has that name itself: rename it
+no-letter = { $declared }, in { $file }, has a name without a letter, an enum's value beside the name of its enum, and no Rust name can be made of it: rename it
+component-lower-case = { $component }, in { $file }, begins with a lower-case letter, as the variables of the generated Rust do: begin it with a capital
 not-rust = the code generated from your protos is no Rust: { $ext_err_txt }. This is a fault of angzarr, not of your protos: please report it with them
 no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path

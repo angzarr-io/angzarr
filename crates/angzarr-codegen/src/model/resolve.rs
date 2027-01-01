@@ -101,9 +101,21 @@ fn of_the_application(markers: &[Marker], inputs: &[Vec<Input>], files: &[&str])
             to_it || input.emits.iter().any(is_named)
         })
     };
-    (markers.iter().zip(inputs))
+    let mut of_it: Vec<bool> = (markers.iter().zip(inputs))
         .map(|(marker, taken)| declared(&marker) || reached(marker, taken))
-        .collect()
+        .collect();
+    // A fact that any may take goes to the one named: where none of these takes it, that is
+    // one that does.
+    let takes = |at: usize, fact: &str| {
+        (inputs[at].iter()).any(|input| input.fact && input.message.full_name() == fact)
+    };
+    for fact in &named {
+        let taken = (0..markers.len()).any(|at| of_it[at] && takes(at, fact));
+        for at in (0..markers.len()).filter(|_| !taken) {
+            of_it[at] |= takes(at, fact);
+        }
+    }
+    of_it
 }
 
 /// Two components of the application, its `markers`, never share a `component_name`, nor two

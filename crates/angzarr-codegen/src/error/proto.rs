@@ -71,6 +71,12 @@ pub enum ProtoError {
         name: String,
         item: String,
     },
+    /// `declared`, of the proto `file`, is called by no letter, an enum's value beside the
+    /// enum's own name: no Rust name can be made of it, by prost or here.
+    NoLetter { declared: String, file: String },
+    /// `component`, of the proto `file`, begins with a lower-case letter: its adapter is a
+    /// tuple struct, and would have the name of a variable in the generated functions.
+    ComponentLowerCase { component: String, file: String },
     /// What the generator wrote is no Rust (`ext_err_txt`, the parser's own words): a fault
     /// of angzarr, since a name or a path that no Rust can have is refused before.
     NotRust { ext_err_txt: String },
@@ -101,6 +107,8 @@ impl Diagnostic for ProtoError {
             | ProtoError::RefusalChoiceName { .. }
             | ProtoError::InterfaceName { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
             ProtoError::MemberTaken { .. } => code!("member-taken"),
+            ProtoError::NoLetter { .. } => code!("no-letter"),
+            ProtoError::ComponentLowerCase { .. } => code!("component-lower-case"),
             ProtoError::NotRust { .. } => code!("not-rust"),
             ProtoError::JsonFlatten { .. } => AngzarrReason::FlattenFieldUnusable.as_str_name(),
             ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
@@ -139,6 +147,8 @@ impl Diagnostic for ProtoError {
                 type_name,
             } => texts![message, field, type_name],
             E::EnumZero { enum_name, value } => texts![enum_name, value],
+            E::NoLetter { declared, file } => texts![declared, file],
+            E::ComponentLowerCase { component, file } => texts![component, file],
             E::ReservedName { message, name } => texts![message, name],
             E::MemberTaken {
                 declared,
@@ -155,6 +165,14 @@ pub(super) fn samples() -> Vec<ProtoError> {
     vec![
         E::Descriptors {
             ext_err_txt: text("ext_err_txt"),
+        },
+        E::NoLetter {
+            declared: text("declared"),
+            file: text("file"),
+        },
+        E::ComponentLowerCase {
+            component: text("component"),
+            file: text("file"),
         },
         E::NotRust {
             ext_err_txt: text("ext_err_txt"),

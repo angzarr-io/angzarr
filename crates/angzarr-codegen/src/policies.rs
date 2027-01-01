@@ -53,7 +53,7 @@ pub fn policies(
     let pool = model::pool_components(descriptor_set, files)?;
     let generated = |c: &&Component| c.is_wired() && !by_hand.contains(&c.component_name.as_str());
     let policies: Vec<&Component> = declared.iter().filter(generated).collect();
-    crate::scaffold::one_component_of_each_name(&policies)?;
+    crate::scaffold::components_named_apart(&policies)?;
     for policy in &policies {
         owned_ends(policy)?;
     }

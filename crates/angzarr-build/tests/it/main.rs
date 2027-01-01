@@ -9,6 +9,7 @@ mod disk;
 mod generation;
 mod local;
 mod lock_python;
+mod names;
 mod project;
 mod python_messages;
 mod refused;
