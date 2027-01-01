@@ -166,6 +166,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 45s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
             - name: ANGZARR_LOG
               value: debug
           ports:
@@ -359,6 +362,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 45s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
             - name: ANGZARR_LOG
               value: info
           ports:
@@ -474,6 +480,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 45s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
             - name: ANGZARR_LOG
               value: debug
           ports:
@@ -636,6 +645,9 @@ spec:
               value: "2027-01-01T00:00:00Z"
             - name: ANGZARR_STREAMS_AT_ONCE
               value: "20"
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
             - name: ANGZARR_LOG
               value: debug
           ports:

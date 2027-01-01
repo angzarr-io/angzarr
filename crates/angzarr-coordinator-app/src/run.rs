@@ -59,8 +59,8 @@ type Coordinator = Arc<App<Arc<PostgresStore>>>;
 /// How the component has its work.
 #[derive(Clone, Copy)]
 enum Has<'a> {
-    /// From whoever calls it, an aggregate.
-    Callers,
+    /// From whoever calls it, an aggregate, for the streams of this name.
+    Callers(&'a str),
     /// From the events of these aggregates.
     Events(&'a [String]),
     /// From an outside source, which its own program reads.
@@ -450,12 +450,22 @@ impl Has<'_> {
             Some(Kind::Projector(projector)) => Has::Events(&projector.input_aggregates),
             Some(Kind::Reactor(reactor)) => Has::Events(&reactor.input_aggregates),
             Some(Kind::Ingester(_)) => Has::Source,
-            _ => Has::Callers,
+            Some(Kind::Aggregate(owns)) => Has::Callers(&owns.aggregate),
+            _ => Has::Callers(&descriptor.name),
         }
     }
 
     fn is_called(self) -> bool {
-        matches!(self, Has::Callers)
+        matches!(self, Has::Callers(_))
+    }
+
+    /// Who may reach it from other pods: whoever calls an aggregate names its streams, and
+    /// not the component.
+    fn exposure(self) -> Exposure {
+        match self {
+            Has::Callers(aggregate) => Exposure::new([(aggregate, Reach::Ip)]),
+            Has::Events(_) | Has::Source => Exposure::default(),
+        }
     }
 
     /// `registry` told where the aggregates of other pods are, as `settings` say: those
@@ -471,7 +481,7 @@ impl Has<'_> {
         let elsewhere = Elsewhere::at(at, on.time.clone());
         let inputs = match self {
             Has::Events(inputs) => inputs,
-            Has::Callers | Has::Source => &[],
+            Has::Callers(_) | Has::Source => &[],
         };
         for aggregate in inputs {
             let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
@@ -560,7 +570,7 @@ async fn has_its_work(
     let joined = opened.joined()?;
     let Has::Events(inputs) = has else {
         let builder = builder.publish_to(Arc::clone(&joined.publishes));
-        return Ok(builder.exposed(Exposure::new([(name, Reach::Ip)])));
+        return Ok(builder.exposed(has.exposure()));
     };
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     joined.watch(name.to_string());

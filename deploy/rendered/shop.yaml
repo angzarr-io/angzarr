@@ -252,6 +252,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -439,6 +442,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -551,6 +557,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -712,6 +721,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -875,6 +887,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -1038,6 +1053,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -1235,6 +1253,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051
@@ -1396,6 +1417,9 @@ spec:
               value: "default_shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
+            # Whose measures and traces they are: others have components of the same names.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=default_shop
           ports:
             - name: calls
               containerPort: 50051

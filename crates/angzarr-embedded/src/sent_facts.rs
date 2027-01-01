@@ -26,11 +26,24 @@ impl Kernel {
             checked.map_err(KernelError::Malformed)
         };
         let fact = tries.trying(kept).await?.identify();
+        let sent = self.fact_kept_sent(store, &fact, tries).await;
+        let met = sent.as_ref().err().map_or(Some(Met::Taken), Met::of);
+        tries.at.met(fact.aggregate(), met);
+        sent
+    }
+
+    /// `fact`, sent a few times.
+    async fn fact_kept_sent<S: Store>(
+        &self,
+        store: &S,
+        fact: &Identified,
+        tries: &Attempts<'_>,
+    ) -> Result<(), Ended> {
         let mut port = self.port(store);
         let mut run = Run::new(self, self.time().now());
         let mut sending = tries.sending(Some(fact.command_id()));
         loop {
-            let sent = run.fact_sent(&mut port, &fact);
+            let sent = run.fact_sent(&mut port, fact);
             match sent.instrument(tries.at.step()).await {
                 Ok(Sent::Over(error)) => return Err(tries.over(error)),
                 Ok(_) => return Ok(()),

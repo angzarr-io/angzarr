@@ -14,6 +14,7 @@ use angzarr_bus::event_hub::{Answer, AnyFeed, Brought, Feed, Feeds, Notice, Stre
 use angzarr_bus::Publish as _;
 use angzarr_bus::Scope;
 use angzarr_ports::faulty::{At, Fault};
+use angzarr_ports::metrics::Recorder;
 
 use angzarr_ports::{
     BoxFuture, Cause, EventRead, Head, RuntimeStore as _, Slice, Store as _, StoreError, StreamRef,
@@ -29,6 +30,7 @@ use super::direct_tests::{
 };
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::angzarr_router::{cpb, Deadline};
+use crate::event_handler::tests::Clock;
 use crate::event_handlers::EventHandlers;
 use crate::testing::{FaultyStore, MemoryStore};
 use crate::toys::Declares as _;
@@ -333,12 +335,23 @@ fn here_reading(
     broker: &Broker,
     rule: Rule,
 ) -> World {
+    here_set(events, retries, (there, broker), rule, |settings| settings)
+}
+
+/// [`here_reading`], its platform setting what `set` does too.
+fn here_set(
+    events: impl EventRead + 'static,
+    retries: u32,
+    (there, broker): (&Arc<World>, &Broker),
+    rule: Rule,
+    set: impl FnOnce(Settings) -> Settings,
+) -> World {
     let remote = Remote::new(Process(Arc::clone(there))).events(events);
     let mut registry = Registry::new();
     registry.remote("bank", remote).expect("registered");
     let feeds = Arc::new(broker.clone());
     let set = |settings: Settings| {
-        let settings = settings.fed_by(&["bank"], feeds);
+        let settings = set(settings.fed_by(&["bank"], feeds));
         settings.traces(Arc::new(OpenTelemetry))
     };
     World::set(registry, retries, [rule], set)
@@ -1314,4 +1327,74 @@ async fn an_old_event_waits_for_the_handlers_upcaster() {
             assert_eq!(given.of(4), [NEW], "{name}, {was_there}");
         }
     }
+}
+
+/// [`Clock`], its day so many seconds after the epoch, and going on.
+struct OfDay(i64, tokio::time::Instant);
+
+impl crate::Time for OfDay {
+    fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
+        Clock.sleep(span)
+    }
+
+    fn draw(&self) -> f64 {
+        Clock.draw()
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        at(self.0) + self.1.elapsed()
+    }
+
+    fn steady(&self) -> Duration {
+        Clock.steady()
+    }
+}
+
+/// What a collection is told of [`POLICY`], once the one before it had the store read: how
+/// many events wait in the store, and the age of the oldest that waits.
+async fn told_of_waiting(recorder: &Recorder) -> (u64, u64) {
+    recorder.waits();
+    tokio::time::sleep(Duration::from_nanos(1)).await;
+    let waits = recorder.waits();
+    let of: Vec<_> = waits.iter().filter(|one| one.handler == POLICY).collect();
+    let [wait] = of[..] else {
+        panic!("one of it: {waits:?}");
+    };
+    (wait.entries, wait.oldest_age.as_secs())
+}
+
+/// Why (C-2606, ruling 870): nothing of a broker's is in the store, so of one stream that
+/// waits for an hour, while all others get on, nobody would hear: the target works, and
+/// there is no dead letter.
+// @spec MANAGE-MEASURE-003
+#[tokio::test(start_paused = true)]
+async fn the_age_of_the_oldest_event_that_waits_is_told_behind_a_broker_too() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let recorder = Arc::new(Recorder::new());
+    let day = Arc::new(OfDay(2_000, tokio::time::Instant::now()));
+    let set = |set: Settings| set.metrics(Arc::clone(&recorder) as _).time_with(day);
+    let sends = |value, stream: &Cover| match *stream == cover("bank", 3) {
+        true => vec![notes("stock", 7, value)],
+        false => vec![notes("stock", 8, value)],
+    };
+    let rule = Rule::new((POLICY, "bank"), sends);
+    let events = Arc::clone(&there.store);
+    let here = here_set(events, 0, (&there, &broker), rule, set);
+    let away = std::iter::repeat_n(Does::Away, 1000);
+    here.desk.answers(&cover("stock", 7), away);
+    let (banks, live) = (there.started().await, here.started().await);
+    assert_eq!(told_of_waiting(&recorder).await, (0, 0), "nothing waits");
+    // Recorded 690 seconds before the first moment here, and 591.
+    there.records("bank", 3, 10).await;
+    there.records("bank", 4, 9).await;
+    banks.quiet().await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(here.recorded("stock", 8), [9], "the other stream got on");
+    assert_eq!(told_of_waiting(&recorder).await, (0, 3600 + 690));
+
+    here.desk.answers(&cover("stock", 7), []);
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.recorded("stock", 7), [10]);
+    assert_eq!(told_of_waiting(&recorder).await, (0, 0));
 }

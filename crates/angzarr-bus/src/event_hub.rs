@@ -187,7 +187,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Mark, MaybeSend, MaybeSync, SignedDuration, Spawn, StoreError,
-    Time, Touched,
+    Time, Timestamp, Touched,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -808,6 +808,14 @@ impl<H: Handler> Hub<H> {
     /// their end.
     pub fn lost(&self) -> usize {
         self.running.lost()
+    }
+
+    /// When the oldest event was recorded that a broker brought and that this copy still
+    /// has: one that waits for its turn, that the handler is at, or whose stream is held.
+    /// What the broker has yet to bring, or was given back, nobody here knows; and where no
+    /// broker brings the events, the store says what waits.
+    pub fn oldest(&self) -> Option<Timestamp> {
+        locked(&self.mail).oldest()
     }
 
     /// A broker brings the events from here on ([`Book::is_brokered`]), though no feed of

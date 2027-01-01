@@ -4,7 +4,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 
 ## What It Is
 
-You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
+You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs. When a part of your code goes down, angzarr stays up: the other parts go on, whoever sends that part a command is told to try again, and events for it wait until it is back ([where this ends](docs/intent/platform/platform-design.md#one-process-or-many)).
 
 - **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
@@ -66,6 +66,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-component-serve-deadline-app` | test-only: the example shop's policy that sets an alarm for each order to be paid in time, a program |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-app` | starts an application written in Rust, with the usual choices made |
+| `angzarr-app-program` | the `angzarr-app` program: starts an application whose components are all launched, in Python say, with the scheduler of its alarms inside |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
@@ -134,11 +135,13 @@ machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
 
 `deploy/` holds what distributed mode runs as: the Containerfile, a target for each
 program; the Helm chart `angzarr` (`deploy/chart`), a pod for each component, its program
-beside angzarr's coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
+beside angzarr's coordinator; the chart `angzarr-alerts-prometheus` (`deploy/alerts-prometheus`),
+the alert rules, which whoever runs Prometheus installs once; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
 docker, by `CONTAINER_ENGINE=docker`), kind, kubectl and Helm 3.19 or 4 on the machine:
 
 ```bash
 just deploy::check   # what this machine lacks for the cluster, in sentences
+just deploy::alerts-test  # the alert rules, by Prometheus' own rule tester
 just deploy::test    # images, cluster, servers and chart, each tried; then all taken down
 just --list deploy   # the steps, one by one
 ```
@@ -232,6 +235,14 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.
+
+An application's chart installs no alerts. With the Prometheus Operator, and applications that
+send their measures (`OTEL_EXPORTER_OTLP_ENDPOINT` in `coordinator.env`), whoever runs Prometheus
+installs them, with thresholds of their own: `helm install angzarr-alerts deploy/alerts-prometheus`.
+They fall silent with an application or a collector that has ended: Kubernetes' own alerts tell of that.
+What each tells is in `docs/intent/management/management-design.md`. How an operator then lists the
+dead letters, puts one back, sees how a component stands and resumes it:
+[deploy/README.md](deploy/README.md#what-an-operator-calls).
 
 ## The `angzarr` command
 

@@ -69,12 +69,8 @@ impl Inside for Player {
     }
 }
 
-/// Why: whoever looks at a trace goes from the name in it to the service of that name, and
-/// a dashboard joins the two. An aggregate's component may be named otherwise than its
-/// streams, and the others know the streams' name alone.
-// @spec MANAGE-MEASURE-007
-#[tokio::test]
-async fn an_aggregate_is_told_of_by_the_name_that_the_others_find_it_by() {
+/// The descriptor of [`Player`], as the program registers it.
+async fn player() -> ComponentDescriptor {
     let store = "postgres://nobody@localhost:1/nothing";
     let told = BTreeMap::from([
         (name::STORE_URL.to_string(), store.to_string()),
@@ -94,7 +90,26 @@ async fn an_aggregate_is_told_of_by_the_name_that_the_others_find_it_by() {
     let component = Component::of(&settings, &on, rerouted);
     let registered = component.registered(&mut registry, tables).await;
     assert!(registered.is_ok());
-    let sent_as = sent_as(&registry.descriptors()[0]);
+    registry.descriptors()[0].clone()
+}
+
+/// Why: whoever calls an aggregate knows the name of its streams alone. Opened under its
+/// component's name, a pod whose two names differ, as the scheduler's do, starts, says that
+/// it is ready and refuses every call as one for an aggregate that nobody has.
+#[tokio::test]
+async fn an_aggregate_is_reached_by_the_name_of_its_streams() {
+    let descriptor = player().await;
+    let exposure = Has::of(&descriptor).exposure();
+    assert_eq!(exposure, Exposure::new([(STREAMS, Reach::Ip)]));
+}
+
+/// Why: whoever looks at a trace goes from the name in it to the service of that name, and
+/// a dashboard joins the two. An aggregate's component may be named otherwise than its
+/// streams, and the others know the streams' name alone.
+// @spec MANAGE-MEASURE-007
+#[tokio::test]
+async fn an_aggregate_is_told_of_by_the_name_that_the_others_find_it_by() {
+    let sent_as = sent_as(&player().await);
 
     let (addresses, _) = Addresses::told(&BTreeMap::new());
     let found = addresses.of(STREAMS).expect("an address");

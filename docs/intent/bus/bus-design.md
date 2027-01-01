@@ -201,6 +201,9 @@ corrected release runs. Nothing else in that program works meanwhile. In a progr
 panic of a handler does this. Nothing prevents it, and it is seen at once. In a process of its own, only that process goes down:
 the event is a dead letter after its tries, and everything else goes on.
 
+**When business code crashes**, angzarr's library catches the panic, answers for it with a reason of its own, and reports it by OpenTelemetry (Management); the program lives on. That holds for a handler's event and for an aggregate's command or fact alike. Not to catch it would end nothing: tokio, on which the program runs, keeps it alive all the same. But the caller would see
+a broken connection and no more, and could not tell a mistake in the code from the network, so neither the count of an event's crashes nor the alert would work. An author who wants the program to end instead sets `panic = "abort"` in his own Cargo.toml: every other call under way breaks off with it, and whoever runs the program, such as Kubernetes, starts it again and counts that ([for authors](../../embedded/configuration.md#when-your-code-crashes)).
+
 **A call given up** at its deadline may still be running.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,
   and the event goes on the DLQ at once.

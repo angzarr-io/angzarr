@@ -8,6 +8,9 @@
 //! is told of so, though no event comes for it. The reading is one task on the host's
 //! executor, one read at a time: whoever asks meanwhile asks together for one more.
 //!
+//! Behind a broker a handler has nothing in the store, so its oldest event is the oldest that
+//! this copy has of the broker's, as of now ([`Hub::oldest`](angzarr_bus::event_hub::Hub)).
+//!
 //! A read that fails leaves the numbers as they are, and the ages go on, until they were
 //! read more than an hour ago ([`KEPT`]): nothing is told then, for a 0 that nobody can
 //! vouch for says that all is well. A read that has not come back after a minute
@@ -15,9 +18,10 @@
 //! No clock is waited on for either. The log is told of the first failure, and of no
 //! other until a read has succeeded.
 
+use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use angzarr_bus::StopHandle;
@@ -29,6 +33,7 @@ use futures_util::future::{select, Either};
 use futures_util::task::AtomicWaker;
 
 use super::log;
+use crate::event_handlers::Runs;
 use crate::publish::PUBLISHER;
 
 /// How long after they were read the numbers are told: as long as a store may be out of
@@ -65,7 +70,15 @@ struct Read {
     asked: AtomicBool,
     reader: AtomicWaker,
     time: Arc<dyn Time>,
+    holds: Holds,
 }
+
+/// Each handler as it runs, which knows what a broker brought it. They are not kept from
+/// their end.
+type Holds = HashMap<String, Weak<dyn Runs>>;
+
+/// Who measures, and the time.
+type Measures = (Arc<dyn Metrics>, Arc<dyn Time>);
 
 impl Read {
     fn last(&self) -> MutexGuard<'_, Option<(Duration, Vec<Backlog>)>> {
@@ -122,10 +135,13 @@ impl OutboxWaits for Read {
             let age = since.and_then(|since| Duration::try_from(now.duration_since(since)).ok());
             age.unwrap_or_default()
         };
+        // What a broker brought is in no store: only who has it knows of it.
+        let on_hold = |handler: &str| self.holds.get(handler)?.upgrade()?.oldest();
+        let oldest = |one: &Backlog| one.oldest.into_iter().chain(on_hold(&one.hearer)).min();
         let wait = |one: Backlog| OutboxWait {
+            oldest_age: age(oldest(&one)),
             handler: one.hearer,
             entries: one.entries,
-            oldest_age: age(one.oldest),
             dead_letters: one.dead_letters,
             oldest_dead_letter_age: age(one.oldest_dead_letter),
         };
@@ -224,12 +240,13 @@ impl Drop for End {
 }
 
 impl Measured {
-    /// What `store` holds for `ingesters`, in its buffer, and for `handlers`, for `metrics` to
-    /// ask, read on `spawn`; none of nobody.
+    /// What `store` holds for `ingesters`, in its buffer, and for `handlers`, and what each
+    /// of those has that a broker brought (`holds`), for `metrics` to ask, read on `spawn`;
+    /// none of nobody.
     pub(crate) fn start<S: Store + Buffer + 'static>(
         store: Arc<S>,
         (ingesters, handlers): (Vec<String>, Vec<String>),
-        (metrics, time): (Arc<dyn Metrics>, Arc<dyn Time>),
+        ((metrics, time), holds): (Measures, Holds),
         spawn: &dyn Spawn,
     ) -> Option<Measured> {
         if handlers.is_empty() && ingesters.is_empty() {
@@ -240,6 +257,7 @@ impl Measured {
             asked: AtomicBool::new(false),
             reader: AtomicWaker::new(),
             time,
+            holds,
         });
         let (ending, stop) = angzarr_bus::stop();
         let (last, ended) = angzarr_bus::stop();

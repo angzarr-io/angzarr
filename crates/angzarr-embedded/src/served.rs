@@ -147,3 +147,7 @@ mod compensated_tests;
 #[cfg(test)]
 #[path = "hops.test.rs"]
 mod hops_tests;
+
+#[cfg(test)]
+#[path = "targets.test.rs"]
+mod targets_tests;
