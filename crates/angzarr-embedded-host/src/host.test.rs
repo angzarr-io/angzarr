@@ -539,6 +539,20 @@ fn a_childs_socket_is_known_by_its_name() {
     assert!(is_childs_socket(&fresh), "{}", fresh.display());
     let alone = private_folder(&crate::disk::real(), &given).unwrap();
     assert!(is_childs_socket(&alone.join(ALONE)), "{}", alone.display());
+    // Never to change: a program is built apart from its host, and with another release of
+    // angzarr. Under any other name it would outlive a host that is killed.
+    let pid = std::process::id();
+    let numbered = |path: &Path, end: &str| {
+        let name = path.strip_prefix(&*given).unwrap().to_str().unwrap();
+        let n = name.strip_prefix(&format!("angzarr-{pid}-")).unwrap();
+        let n = n.strip_suffix(end).unwrap();
+        assert!(n.parse::<u64>().is_ok(), "{name}");
+    };
+    numbered(&fresh, ".sock");
+    numbered(&alone.join(ALONE), "/sock");
+    for named in ["/tmp/angzarr-4711-0.sock", "/tmp/angzarr-4711-12/sock"] {
+        assert!(is_childs_socket(Path::new(named)), "{named}");
+    }
     let others = [
         "/run/angzarr/order.sock",
         "/run/angzarr/sock",

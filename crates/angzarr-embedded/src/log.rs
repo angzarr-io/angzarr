@@ -171,9 +171,10 @@
 //!   allows, once, at error, for none is launched again: each naming the component
 //!   ([`COMPONENT`]).
 //!
-//! - a program that a host launched and that outlived it, killed for instance: at warn
-//!   under [`CHILD`], naming its component ([`COMPONENT`]), as it ends. Where the program
-//!   installs no subscriber, the line goes to its stderr: nobody else is left to say it.
+//! - a program that a host launched, as it ends because its host closed its input or is
+//!   gone, which it cannot tell apart: at info under [`CHILD`], naming its component
+//!   ([`COMPONENT`]). Where the program installs no subscriber, the line goes to its
+//!   stderr: nobody else may be left to say it.
 //!
 //! - a copy of a host's child's output into the host's writer that
 //!   failed (decision 14.164's child supervision): the copy ends, closing
@@ -1195,15 +1196,18 @@ pub fn child_ended(component: &str, reason: &str) {
     );
 }
 
-/// The host that launched this program of `component`'s is gone, so the program ends, under
-/// [`CHILD`]; on stderr if no subscriber is installed.
+/// The host that launched this program of `component`'s closed its input, as at a stop in
+/// order, or is gone, so the program ends, under [`CHILD`]; on stderr if no subscriber is
+/// installed. Its host may have been who read the log: a subscriber that panics then, as
+/// `tracing_subscriber`'s does, is let go of.
 pub fn host_gone(component: &str) {
-    const WHY: &str = "its host is gone, so the program ends";
+    const WHY: &str = "its host closed its input or is gone, so the program ends";
     if !tracing::dispatcher::has_been_set() {
-        // Its host may have been who read it.
         let _ = writeln!(std::io::stderr(), "component {component}: {WHY}");
     }
-    tracing::warn!(target: CHILD, parent: None, component = %component, "{WHY}");
+    let _ = std::panic::catch_unwind(|| {
+        tracing::info!(target: CHILD, parent: None, component = %component, "{WHY}");
+    });
 }
 
 /// `component`'s child ended for `reason` as often as its restart limit allows, at error

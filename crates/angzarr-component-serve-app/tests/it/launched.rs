@@ -1,7 +1,7 @@
 //! A component's program launched by a host, in place of Kubernetes: the host is a process
 //! too, this binary started again, and is killed for real.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -23,6 +23,9 @@ const SAFETY_NET: Duration = Duration::from_secs(20);
 
 /// Set, in the process that is the host, to the folder of its sockets.
 const HOST: &str = "ANGZARR_SERVE_APP_HOST";
+
+/// Why a program says that it ends, where nobody told it to.
+const WHY: &str = "its host closed its input or is gone";
 
 /// The order's program.
 const ORDER: &str = env!("CARGO_BIN_EXE_agg-order");
@@ -127,28 +130,74 @@ async fn a_killed_host_leaves_no_part_behind() {
     }
     let test = "launched::a_killed_host_leaves_no_part_behind";
     let said = killed(&folder(), test, 1);
-    let why = said
-        .lines()
-        .filter(|line| line.contains("its host is gone"));
+    let why = said.lines().filter(|line| line.contains(WHY));
     assert_eq!(why.count(), 1, "{said}");
 }
 
 /// This binary as an order's program whose `rest` comes after it was served, and as the host
-/// that launches it, which is killed: `test` is run again for both.
-async fn goes_on(test: &str, rest: impl Future<Output = ()>) {
+/// that launches it, which is killed: `test` is run again for both. The folder that the
+/// program had, once it is gone.
+async fn goes_on(test: &str, rest: impl Future<Output = ()>) -> Option<TestDir> {
     if let Some(at) = std::env::var_os("ANGZARR_SOCKET") {
         let order = Component::registered(adapters::Order(DefaultOrder::default()));
         let order = order.expect("one").stop_within(Duration::from_millis(100));
         let served = order.serve(Some(at), terminated().expect("heard")).await;
         served.expect("served");
-        return rest.await;
+        rest.await;
+        return None;
     }
     if let Some(folder) = std::env::var_os(HOST) {
         let me = std::env::current_exe().expect("this binary");
         let me = me.to_str().expect("text");
-        return hosts(folder.as_ref(), &[me, "--nocapture", "--exact", test]).await;
+        hosts(folder.as_ref(), &[me, "--nocapture", "--exact", test]).await;
     }
-    killed(&folder(), test, 1);
+    let folder = folder();
+    killed(&folder, test, 1);
+    Some(folder)
+}
+
+/// Where the log of a program goes whose outputs died with its host: what was told is in
+/// the file, and the next moment the program panics, as `tracing_subscriber` does that can
+/// neither write a line nor say so.
+struct Dead(PathBuf);
+
+impl Write for Dead {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        std::fs::write(&self.0, line).expect("written");
+        panic!("nobody reads it");
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why: a log that nobody reads any more can panic. The work under way would be cut off
+/// with it, without the time that it has to end. What is logged is no alarm: a host that
+/// stops in order closes the input too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_died_with_the_host_cuts_no_work_off() {
+    let test = "launched::a_log_that_died_with_the_host_cuts_no_work_off";
+    let folder = std::env::var_os(HOST).map(PathBuf::from);
+    if let Some(folder) = folder.clone().filter(|_| is_launched()) {
+        let log = move || Dead(folder.join("log"));
+        let log = tracing_subscriber::fmt().with_ansi(false).with_writer(log);
+        log.init();
+    }
+    let ended = async {
+        let folder = folder.expect("the host's");
+        std::fs::write(folder.join("ended"), "").expect("written");
+    };
+    if let Some(folder) = goes_on(test, ended).await {
+        assert!(folder.join("ended").exists(), "it was served to the end");
+        let log = std::fs::read_to_string(folder.join("log")).expect("it says why");
+        assert!(log.contains(" INFO ") && log.contains(WHY), "{log}");
+    }
+}
+
+/// Whether this process is the program that the host launched.
+fn is_launched() -> bool {
+    std::env::var_os("ANGZARR_SOCKET").is_some()
 }
 
 /// Why: work that blocks its thread cannot be ended, and the end of the program waits for

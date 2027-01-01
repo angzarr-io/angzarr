@@ -52,6 +52,8 @@ angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["delete
 # SIGTERM, as Kubernetes stops a program.
 libc.workspace = true
 test-dir.workspace = true
+# The log of a program whose outputs died with its host.
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 # The address of a program on TCP.
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
 

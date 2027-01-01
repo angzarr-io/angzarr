@@ -189,9 +189,9 @@ impl Component {
         tokio::select! {
             () = stop => {}
             () = host_gone => {
-                log::host_gone(&component);
                 let grace = self.stop_within.into();
                 launched::end_after(grace, &TokioSpawn::current(), TokioTime::new());
+                log::host_gone(&component);
             }
         }
         let stopped = running.shutdown_within(self.stop_within).await;
