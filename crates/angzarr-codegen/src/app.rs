@@ -43,7 +43,7 @@ use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
-use crate::common::{root_type_name, snake};
+use crate::common::root_type_name;
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile, application};
@@ -1182,7 +1182,7 @@ fn main_rs(
     taken.extend(modules(served));
     let taken = using(library, &taken);
     let given = served.iter().map(|c| {
-        let field = snake(&c.name);
+        let field = c.field();
         // An aggregate's is its state, which gets fields; as the scaffold wrote any
         // other, it is a unit.
         let made = match c.kind {

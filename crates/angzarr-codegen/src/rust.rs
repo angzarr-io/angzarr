@@ -219,7 +219,7 @@ fn choices_of_refusals(component: &crate::model::Component) -> TokenStream {
 
 /// The names that a layer calls the language's own types and traits by, and its one
 /// module: an item of such a name would take their place in it.
-const OF_RUST: &[&str] = &[
+pub(crate) const OF_RUST: &[&str] = &[
     "FnOnce",
     "From",
     "Into",
@@ -243,29 +243,26 @@ const OF_RUST: &[&str] = &[
     "wire_settings",
 ];
 
-/// `package`'s layer with names that compile. Refused: a type, or a component's
-/// interface, with a name of [`OF_RUST`]; and what prost, casing names, gives no name
+/// `package`'s layer with names that compile. Refused: a type with a name of [`OF_RUST`]; and what prost, casing names, gives no name
 /// of its own: two fields of a message, or two messages in one place, of one name
 /// ([`prost_field`], [`prost_type`]), or one of no letter; and an enum's value that
 /// has none beside the enum's own name.
 pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
-    let components = package.components.iter().map(|c| &c.marker);
-    let components = components.map(|m| (m.full_name().to_string(), m.name().to_string()));
-    let mut named = package.names().into_iter().chain(components);
+    for message in &package.messages {
+        crate::named::message_lettered(message)?;
+    }
+    for e in &package.enums {
+        let mut values = e.values().filter(|v| v.number() != 0);
+        let file = e.parent_file();
+        values.try_for_each(|v| {
+            crate::named::lettered(v.full_name(), wire_name(e, v.name()), file.name())
+        })?;
+    }
+    let mut named = package.names().into_iter();
     if let Some((message, name)) = named.find(|(_, name)| OF_RUST.contains(&name.as_str())) {
         return Err(ProtoError::ReservedName { message, name });
     }
     package.messages.iter().try_for_each(members_cased_apart)?;
-    let unnamed = |e: &EnumDescriptor| {
-        let mut values = e.values().filter(|v| v.number() != 0);
-        values.find(|v| wire_name(e, v.name()).trim_matches('_').is_empty())
-    };
-    if let Some(value) = package.enums.iter().find_map(unnamed) {
-        return Err(ProtoError::ReservedName {
-            message: value.full_name().to_string(),
-            name: value.name().to_string(),
-        });
-    }
     let mut places: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for message in &package.messages {
         let (full, name) = (message.full_name(), message.name());
@@ -297,18 +294,15 @@ fn named_in(message: &MessageDescriptor) -> impl Iterator<Item = (String, String
 }
 
 /// `named`, each a full name and its last part, with a name of its own each as
-/// `cased`.
+/// `cased`, which each has a letter for ([`crate::named`]).
 pub(crate) fn cased_apart(
     named: impl IntoIterator<Item = (String, String)>,
     cased: fn(&str) -> syn::Ident,
 ) -> Result<(), ProtoError> {
     let named = named
         .into_iter()
-        .map(|(message, name)| match name.trim_matches('_').is_empty() {
-            true => Err(ProtoError::ReservedName { message, name }),
-            false => Ok((message, cased(&name).to_string())),
-        });
-    crate::model::refuse_taken(&named.collect::<Result<Vec<_>, _>>()?)
+        .map(|(message, name)| (message, cased(&name).to_string()));
+    crate::model::refuse_taken(&named.collect::<Vec<_>>())
 }
 
 /// Whether `field` is an arm of a oneof, which prost has in the choice.

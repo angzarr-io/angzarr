@@ -268,9 +268,9 @@ fn a_name_without_a_letter_is_refused_in_json() {
     ] {
         let source = format!("syntax = \"proto3\"; package cased.v1; {body}");
         let set = descriptors_of(&[(FILE, &source)], &[FILE]);
-        let error = ProtoError::ReservedName {
-            message: at.to_string(),
-            name: "_".to_string(),
+        let error = ProtoError::NoLetter {
+            declared: at.to_string(),
+            file: FILE.to_string(),
         };
         let json = json(&set, &[FILE], &[("cased.v1", "crate::wire")]);
         assert_eq!(json, Err(CodegenError::Proto(error)), "{body}");

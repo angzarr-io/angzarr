@@ -273,6 +273,7 @@ pub fn app_scaffold_into(
     let config = on_disk("angzarr.yaml")?;
     let manifest = on_disk(MANIFEST)?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
+    angzarr_codegen::prost_names(&bytes, protos).map_err(BuildError::Codegen)?;
     let mut seed = seed.clone();
     if seed.includes == [angzarr_codegen::PROTO_DIR] && generation::are_all(fs, root, protos) {
         seed.includes.clear();
@@ -286,6 +287,7 @@ pub fn app_scaffold_into(
         in_workspace(fs, root),
     );
     let mut files = files.map_err(BuildError::Codegen)?;
+    angzarr_codegen::rust_names(&bytes, protos).map_err(BuildError::Codegen)?;
     let library = on_disk(LIB)?;
     let mut lacks = Vec::new();
     if !exists(fs, &root.join(MAIN))? {
@@ -432,7 +434,7 @@ pub enum Scaffolded {
 /// required, a policy's refusal callback too). An absent file is
 /// written; an existing one is the user's, kept, or completed with
 /// `Existing::Complete`. Every file is decided before any is written, so a
-/// refusal writes none.
+/// refusal writes none; what the build of these protos will refuse for its name is refused.
 pub fn scaffold_into(
     fs: &dyn Fs,
     src: &Path,
@@ -467,6 +469,7 @@ pub fn scaffold_with_into(
     layers: &LayerPaths<'_>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
+    angzarr_codegen::rust_names(&bytes, protos).map_err(BuildError::Codegen)?;
     let files = scaffold_files(&bytes, protos, layers)?;
     write_scaffold(fs, src, files, existing)
 }

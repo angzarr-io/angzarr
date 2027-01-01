@@ -14,6 +14,7 @@ mod error;
 mod json;
 mod kernel;
 mod model;
+mod named;
 mod names;
 mod options;
 mod policies;
@@ -133,6 +134,7 @@ pub const EN_US: (&str, &str) = (
     env!("CARGO_PKG_NAME"),
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
+pub use named::{prost_names, rust_names};
 pub use python::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, PYTHON_PROTOC, PythonApp, python_app, python_app_modules,
     python_app_protos, python_modules, python_protos, python_reroots, reroot_python,

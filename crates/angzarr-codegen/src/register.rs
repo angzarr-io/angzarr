@@ -15,7 +15,6 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::common::snake;
 use crate::error::CodegenError;
 use crate::model::{Component, ComponentKind};
 use crate::rust::{ident, printed, root};
@@ -127,7 +126,7 @@ fn registration(
     // An ingester is given to no registry: it runs beside a coordinator of its own.
     let given = |c: &&Component| c.kind != ComponentKind::Ingester && keep(c);
     let kept: Vec<&Component> = generated.into_iter().filter(given).collect();
-    crate::scaffold::one_component_of_each_name(&kept)?;
+    crate::scaffold::components_named_apart(&kept)?;
     let table = (!kept.is_empty()).then(|| {
         let table = format_ident!("{TABLE}");
         let entries = descriptors
@@ -172,7 +171,7 @@ fn everything(kept: &[&Component]) -> TokenStream {
         .iter()
         .map(|component| {
             let name = ident(&component.name);
-            let field = ident(&snake(&component.name));
+            let field = component.field();
             let module = format_ident!("{}", component.default_module());
             let default = format_ident!("{}", component.default_impl());
             let doc = format!(" `{}`.", component.component_name);

@@ -77,8 +77,7 @@ pub fn json(
 fn named_by_prost(message: &MessageDescriptor) -> Result<(), ProtoError> {
     let mut at = Some(message.clone());
     while let Some(m) = at {
-        let named = (m.full_name().to_string(), m.name().to_string());
-        crate::rust::cased_apart([named], prost_type)?;
+        crate::named::message_lettered(&m)?;
         at = m.parent_message();
     }
     crate::rust::members_cased_apart(message)

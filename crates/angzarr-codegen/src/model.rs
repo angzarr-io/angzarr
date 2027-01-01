@@ -226,6 +226,12 @@ impl Component {
         format!("Default{}", self.name)
     }
 
+    /// Its field in the generated `Components`, which a program gives it by (`wallet`,
+    /// `r#match`).
+    pub fn field(&self) -> syn::Ident {
+        crate::rust::ident(&crate::common::snake(&self.name))
+    }
+
     /// The module of its first implementation, `default_<snake name>`
     /// (`default_wallet`, in `default_wallet.rs`).
     pub fn default_module(&self) -> String {
