@@ -665,7 +665,7 @@ fn gen_dirs(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Deletes each file under `dir` that carries the generated marker and is
 /// not one of `ours` (this run's): an orphan of a component, or a proto, no
-/// longer scaffolded (item S Q9). A file without the marker is never
+/// longer scaffolded (item S Q9), and each folder that is then empty. A file without the marker is never
 /// touched, nor is anything that is not text.
 fn sweep(
     fs: &dyn Fs,
@@ -680,6 +680,7 @@ fn sweep(
         let path = dir.join(&entry.name);
         if entry.kind == Kind::Dir {
             sweep(fs, &path, ours, done)?;
+            remove_emptied(fs, &path)?;
             continue;
         }
         let orphan = !ours.contains(&path)
@@ -692,6 +693,16 @@ fn sweep(
         }
     }
     Ok(())
+}
+
+/// Removes `dir` if there is nothing in it, or nothing but what Python compiled of what
+/// was: a folder in `_gen` is a package, which a reader takes for a component.
+fn remove_emptied(fs: &dyn Fs, dir: &Path) -> Result<(), BuildError> {
+    let entries = fs.read_dir(dir).map_err(|e| io(dir, &e))?;
+    match entries.iter().all(|entry| entry.name == "__pycache__") {
+        true => fs.remove_dir_all(dir).map_err(|e| io(dir, &e)),
+        false => Ok(()),
+    }
 }
 
 /// The message types of a scaffolded Python project: `buf generate` run in
@@ -1220,6 +1231,14 @@ fn catalog_of(refusal: &dyn Diagnostic) -> &'static str {
 
 impl std::error::Error for BuildError {}
 
+/// Where `program`, one that a Python project is made with, is to be had.
+fn address_of(program: &str) -> &'static str {
+    match program {
+        "uv" => "https://docs.astral.sh/uv/getting-started/installation/",
+        _ => "https://buf.build/docs/cli/installation/",
+    }
+}
+
 impl Diagnostic for BuildError {
     fn code(&self) -> &str {
         match self {
@@ -1266,7 +1285,10 @@ impl Diagnostic for BuildError {
             BuildError::OutDirNotAbsolute { path }
             | BuildError::GeneratedUnmarked { path }
             | BuildError::NoProtos { path } => vec![("path", path.as_str().into())],
-            BuildError::NotInstalled { program } => vec![("program", program.as_str().into())],
+            BuildError::NotInstalled { program } => vec![
+                ("program", program.as_str().into()),
+                ("url", address_of(program).into()),
+            ],
             BuildError::NoVendoredOptions { root }
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
                 vec![("root", root.as_str().into())]

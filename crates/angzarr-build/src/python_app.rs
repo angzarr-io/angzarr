@@ -90,13 +90,18 @@ fn example(
 }
 
 /// Every proto below each of `includes`, by the name that another imports it by, but for
-/// those of a folder with angzarr's own; none below one that is not there.
+/// those of a folder with angzarr's own; none of one that has none, or is not there.
 pub fn proto_names(fs: &dyn Fs, includes: &[String]) -> Result<Vec<String>, BuildError> {
     let mut names = Vec::new();
     for include in includes.iter().map(Path::new) {
         let angzarrs = include.join("io/angzarr/v1/options.proto");
-        if exists(fs, include)? && !exists(fs, &angzarrs)? {
-            names.extend(generation::below(fs, include)?);
+        if exists(fs, &angzarrs)? {
+            continue;
+        }
+        match generation::below(fs, include) {
+            Ok(found) => names.extend(found),
+            Err(BuildError::NoProtos { .. }) => {}
+            Err(error) => return Err(error),
         }
     }
     names.sort();

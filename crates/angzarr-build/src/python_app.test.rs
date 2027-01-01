@@ -50,7 +50,9 @@ fn the_protos_of_the_folders_that_are_named_are_all_his_own() {
     ] {
         write_creating(&fs, Path::new(file), "").unwrap();
     }
-    let all = ["/mine", "/spec", "/more", "/none"].map(String::from);
+    fs.create_dir_all(Path::new("/empty/deep"), file_system::Mode::DIR)
+        .unwrap();
+    let all = ["/mine", "/spec", "/empty", "/more", "/none"].map(String::from);
     assert_eq!(proto_names(&fs, &all).unwrap(), ["a.proto", "b/b.proto"]);
 }
 

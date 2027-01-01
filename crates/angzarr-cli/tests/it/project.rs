@@ -574,17 +574,70 @@ fn a_folder_of_protos_is_an_application_of_these() {
     let again = format!("--missing -I ../protos {}", sorted(PROTOS).join(" "));
     assert!(read("README.md").contains(&again), "{}", read("README.md"));
     assert!(!dir.path().join("till/proto").exists());
-    let none = "--format text scaffold app shop --lang python -I proto";
-    let (exit, _, err) = run(none);
-    assert_eq!(exit, Some(48), "{err}");
-    assert!(err.contains("proto has no .proto file"), "{err}");
-    assert!(!dir.path().join("shop").exists());
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    for none in ["proto", "empty"] {
+        let (exit, _, err) = run(&format!(
+            "--format text scaffold app shop --lang python -I {none}"
+        ));
+        assert_eq!(exit, Some(48), "{err}");
+        let told = format!("{none} has no .proto file");
+        assert!(err.contains(&told) && !err.contains("build.rs"), "{err}");
+        assert!(!dir.path().join("shop").exists());
+    }
 }
 
 fn sorted<'a>(names: &[&'a str]) -> Vec<&'a str> {
     let mut names = names.to_vec();
     names.sort_unstable();
     names
+}
+
+/// Why: the example's folders are gone from `_gen` with it. One that stays, empty or with
+/// what Python compiled, is a package that reads as a component still there.
+#[test]
+fn nothing_of_the_example_stays_once_it_is_replaced() {
+    let dir = workspace();
+    let run = |line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
+        assert_eq!(exit, Some(0), "{err}");
+    };
+    run("scaffold app shop --lang python");
+    let shop = dir.path().join("shop");
+    disk::write(&shop.join("src/shop/_gen/order/__pycache__/x.pyc"), "x");
+    for gone in ["angzarr.yaml", "src/shop/__main__.py"] {
+        std::fs::remove_file(shop.join(gone)).unwrap();
+    }
+    run("scaffold app --lang python --dir shop -I protos");
+    let folders = std::fs::read_dir(shop.join("src/shop/_gen")).unwrap();
+    let folders = folders.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<String> = folders.filter(|name| name.starts_with("order")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(shop.join("src/shop/_gen/wallet/domain.py").exists());
+}
+
+/// Why: a program that is not there is told by where to get it: an author who starts with
+/// Python has heard of neither.
+#[test]
+fn a_program_that_is_not_there_is_told_with_its_address() {
+    let dir = workspace();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let mut protoc = std::env::split_paths(&path).map(|at| at.join("protoc"));
+    let protoc = protoc.find(|at| at.exists()).unwrap();
+    std::os::unix::fs::symlink(protoc, tools.join("protoc")).unwrap();
+    let told = |address: &str| {
+        let line = [
+            "--format", "text", "scaffold", "app", "shop", "--lang", "python",
+        ];
+        let mut command = angzarr(dir.path(), &line);
+        let (_, _, err) = ended(command.env("PATH", &tools));
+        assert!(err.contains(address), "{err}");
+    };
+    told("https://buf.build/docs/cli/installation/");
+    disk::write_script(&tools.join("buf"), "");
+    told("https://docs.astral.sh/uv/");
 }
 
 /// Why: a folder without a proto has no application to write anew, and a line that names
