@@ -15,7 +15,7 @@
 //! | `ANGZARR_MANAGEMENT_LISTEN` | Where health and an operator's calls are answered | `0.0.0.0:50052` |
 //! | `ANGZARR_DRAINED_LISTEN` | Where a `preStop` hook of the business process waits until the coordinator is drained, by an HTTP GET | `0.0.0.0:50053` |
 //! | `ANGZARR_EVENT_BUS_NAME` | The JetStream stream and subjects, or the exchange and the queues, of this application: another name for each application on one broker | `angzarr` |
-//! | `ANGZARR_STORE_SCHEMA` | The schema of that database that holds this component's tables, and nothing of another's; `migrate` makes it. The address then says none | the one that the address leads to |
+//! | `ANGZARR_STORE_SCHEMA` | The schema of that database that holds this component's tables, and nothing of another's; `migrate` makes it. The address then says none. Behind a connection pooler it has to be set, for a schema that the address names can become another component's there; the start warns of that | the one that the address leads to |
 //! | `ANGZARR_STORE_CONNECTIONS` | The most connections to the database | 10 |
 //! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
@@ -323,8 +323,7 @@ fn store(from: &mut Reading<'_>) -> Option<Store> {
         _ => Asked::Postgres,
     };
     let at = from.one((name::STORE_URL, asked), None, secret::postgres);
-    let is_said = at.as_ref().and_then(|at| at.0.get_options());
-    let is_said = is_said.is_some_and(|options| options.contains("search_path"));
+    let is_said = at.as_ref().is_some_and(|at| has_schema(&at.0));
     let asked = match is_said {
         true => Asked::OneSchema,
         false => Asked::Schema,
@@ -341,6 +340,11 @@ fn store(from: &mut Reading<'_>) -> Option<Store> {
         schema,
         connections: connections?,
     })
+}
+
+/// Whether the address `at` names a schema itself.
+pub fn has_schema(at: &PgConnectOptions) -> bool {
+    (at.get_options()).is_some_and(|options| options.contains("search_path"))
 }
 
 /// Whether `value` is a name of letters, digits, `-` and `_`.

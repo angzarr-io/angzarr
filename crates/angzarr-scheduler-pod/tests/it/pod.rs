@@ -36,6 +36,35 @@ pub async fn database() -> String {
     database
 }
 
+/// The schema that the chart gives the scheduler.
+const SCHEMA: &str = "agg-scheduler";
+
+/// A place for a copy whose tables are in [`SCHEMA`] of a new database, which its
+/// `migrate` made, both through a PgBouncer that lends by transaction.
+pub async fn through_a_pooler() -> Place {
+    let port = std::env::var("ANGZARR_TEST_PGBOUNCER_TRANSACTION_PORT");
+    let port = port.expect("`just test-postgres`");
+    let mut place = Place::on(&server::database().await);
+    place.told.extend([
+        ("ANGZARR_STORE_URL".to_string(), at(&port, &place.database)),
+        ("ANGZARR_STORE_SCHEMA".to_string(), SCHEMA.to_string()),
+    ]);
+    let mut migrate = Command::new(POD);
+    let migrate = migrate.arg("migrate").envs(&place.told);
+    let mut migrates = Program::started(migrate, &Lines::default());
+    assert!(migrates.ended().await.success());
+    place
+}
+
+/// The schemas that have tables in the database of `place`, as the server itself says.
+pub async fn schemas(place: &Place) -> Vec<String> {
+    let pool = server::pool(&place.database).await;
+    let schemas = "SELECT DISTINCT schemaname::text FROM pg_tables \
+                   WHERE schemaname NOT IN ('pg_catalog', 'information_schema')";
+    let schemas = sqlx::query_scalar(schemas).fetch_all(&pool).await;
+    schemas.expect("read")
+}
+
 /// How many alarms are on the list in `database`.
 pub async fn listed(database: &str) -> i64 {
     let pool = server::pool(database).await;
@@ -159,12 +188,16 @@ impl Unread {
     }
 }
 
+/// The address of `database` by what answers at `port`.
+fn at(port: &str, database: &str) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/{database}") // gitleaks:allow
+}
+
 /// Where `database` is, and a broker that is nowhere.
 fn on(database: &str) -> BTreeMap<String, String> {
     let port = std::env::var("ANGZARR_TEST_POSTGRES_PORT").expect("`just test-postgres`");
-    let store = format!("postgres://postgres:postgres@127.0.0.1:{port}/{database}"); // gitleaks:allow
     BTreeMap::from([
-        ("ANGZARR_STORE_URL".to_string(), store),
+        ("ANGZARR_STORE_URL".to_string(), at(&port, database)),
         (
             "ANGZARR_EVENT_BUS_URL".to_string(),
             "nats://127.0.0.1:1".to_string(),

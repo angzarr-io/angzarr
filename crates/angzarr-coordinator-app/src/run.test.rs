@@ -85,7 +85,7 @@ async fn player() -> ComponentDescriptor {
         time: Arc::new(TokioTime::new()),
     };
     let (rerouted, _refused) = mpsc::unbounded_channel();
-    let tables = store::tables(&store::pool(&settings.store), on.time.clone());
+    let tables = store::tables(&store::pool(&settings.store), None, on.time.clone());
     let mut registry = Registry::new();
     let component = Component::of(&settings, &on, rerouted);
     let registered = component.registered(&mut registry, tables).await;

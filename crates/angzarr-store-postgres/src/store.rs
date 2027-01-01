@@ -22,7 +22,8 @@
 //!
 //! A read of more than one statement, and a read unit, run in one
 //! `REPEATABLE READ READ ONLY` transaction, one moment; a read of one statement
-//! runs by itself.
+//! runs by itself, or where the schema is named
+//! ([`PostgresConnections::in_schema`]) in a transaction that says it.
 //!
 //! A commit is handed to the followers of every store over the same connections,
 //! in this process only ([`CommitNotify`]).
@@ -147,6 +148,8 @@ pub struct PostgresConnections {
     pool: PgPool,
     time: Arc<dyn Time>,
     signal: CommitSignal,
+    /// The schema of the tables; `None` leaves it to the database.
+    schema: Option<Arc<str>>,
 }
 
 impl PostgresConnections {
@@ -159,6 +162,21 @@ impl PostgresConnections {
             pool,
             time,
             signal: CommitSignal::new(),
+            schema: None,
+        }
+    }
+
+    /// The same, for the tables in the database's schema `name` and no others. Each
+    /// transaction is told the name as it begins, in the message that begins it, and a
+    /// read is a transaction too. So it holds whichever server connection a pooler
+    /// between, such as PgBouncer, gives the transaction, and nothing of it stays there
+    /// for the pooler's next client. Not said once as a connection begins: a pooler
+    /// forgets that, or leaves it to another component.
+    #[must_use]
+    pub fn in_schema(self, name: &str) -> PostgresConnections {
+        PostgresConnections {
+            schema: Some(name.into()),
+            ..self
         }
     }
 
@@ -167,7 +185,17 @@ impl PostgresConnections {
         &self.pool
     }
 
-    /// A connection of the pool.
+    /// The host's.
+    pub(crate) fn time(&self) -> &Arc<dyn Time> {
+        &self.time
+    }
+
+    /// The schema that they are for, if one is named.
+    pub(crate) fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+
+    /// A connection of the pool, which knows nothing of the schema.
     pub(crate) async fn acquire(&self, settings: &Settings) -> Result<Lent, StoreError> {
         let taken = self.pool.acquire().await;
         let taken = taken.map_err(|error| self.unconnected(error))?;
@@ -181,8 +209,21 @@ impl PostgresConnections {
         settings: &Settings,
     ) -> Result<Lent, StoreError> {
         let mut conn = self.acquire(settings).await?;
+        let begin = match self.schema() {
+            Some(name) => format!("{begin}; SET LOCAL search_path = {}", quoted(name)),
+            None => begin,
+        };
         conn.begin(begin).await.map_err(unavailable)?;
         Ok(conn)
+    }
+
+    /// A connection for one statement that only reads: in a transaction, where it has to
+    /// be told its schema.
+    pub(crate) async fn one_read(&self, settings: &Settings) -> Result<Lent, StoreError> {
+        match self.schema {
+            Some(_) => self.begin("BEGIN READ ONLY".to_string(), settings).await,
+            None => self.acquire(settings).await,
+        }
     }
 
     fn unconnected(&self, error: sqlx::Error) -> StoreError {
@@ -211,6 +252,11 @@ const READ_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 /// it, whatever isolation the database gives a transaction that names none. A
 /// longer moment would be the one from before the wait for the locks.
 const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/// `name` as an identifier of Postgres's, whatever is in it.
+pub(crate) fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
 
 /// The `BEGIN` of a migrator: it waits as long as the writes before it take.
 pub(crate) fn begin_migrating() -> String {
@@ -405,7 +451,7 @@ impl Conn {
 
     /// A connection of the pool, outside any transaction.
     async fn exec(&self) -> Result<Exec<'_>, StoreError> {
-        Ok(self.on(self.held.acquire(&self.settings).await?))
+        Ok(self.on(self.held.one_read(&self.settings).await?))
     }
 
     async fn begin(&self, begin: String) -> Result<Within<'_>, StoreError> {
