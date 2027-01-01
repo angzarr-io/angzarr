@@ -8,7 +8,7 @@
 use crate::common;
 
 use angzarr_codegen::{
-    Descriptor, LICENCE_HEADER, ProtoInput, PythonApp, descriptors, descriptors_rs, scaffold_python,
+    Descriptor, LICENCE_HEADER, PythonApp, descriptors, descriptors_rs, scaffold_python,
 };
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{ComponentDescriptor, StateDescriptor};
@@ -267,7 +267,6 @@ fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
 fn order_app() -> PythonApp {
     PythonApp {
         aggregate: "order".to_string(),
-        protos: ProtoInput::Includes,
         program_version: VERSION.to_string(),
     }
 }

@@ -3,7 +3,7 @@
 //! stands in for the angzarr library; that the dispatch fits the library itself is proved
 //! by the projects that run on it.
 
-use angzarr_codegen::{Owner, ProtoInput, PythonApp, ScaffoldFile, scaffold_python};
+use angzarr_codegen::{Owner, PythonApp, ScaffoldFile, scaffold_python};
 use test_dir::TestDir;
 
 use crate::common::{self, BLACKJACK, descriptors};
@@ -21,7 +21,6 @@ const DUO: &[&str] = &[
 fn project(files: &[&str], component: &str) -> Vec<ScaffoldFile> {
     let app = PythonApp {
         aggregate: component.to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     scaffold_python(&descriptors(files), files, &app).unwrap_or_else(|e| panic!("{e:?}"))
@@ -176,7 +175,6 @@ assert told == ('field-empty', {'field': 'offer.v1.OfferMade.open_until'}), told
         message Filled { google.protobuf.Timestamp at = 1; }\n";
     let app = PythonApp {
         aggregate: "box".to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     let files = ["box.proto"];

@@ -343,7 +343,7 @@ by kind and then language, as in `src/client/python`. Each such directory is an 
 version** covers it all, so one number means one contract in every language.
 
 **Without Rust** *(planned)*. The generator is a finished program, which an author installs with his own language's tools: for Python the package `angzarr-cli` on PyPI, for Linux and macOS, Intel and Arm. It is also to come as a container image that
-holds `buf` and every other tool that writing a project needs, so that its user installs nothing but a container runtime. The image comes after the generator writes whole Python projects, which settles what the tools are.
+holds `protoc`, `uv` and every other tool that writing a project needs, so that its user installs nothing but a container runtime. The image comes after the generator writes whole Python projects, which settles what the tools are.
 
 **In Python** the library is `angzarr`, installed and imported under that name. angzarr's own messages are at `angzarr.proto` in it, since their first folder, `io`, is a module of Python's own.
 

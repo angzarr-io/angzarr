@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// A file lone.proto imports and none of whose messages it reaches: buf
+// A file lone.proto imports and none of whose messages it reaches: protoc
 // must still generate it, since lone's pb2 module imports it.
 // tests/it/python_components.rs.
 package pyimport.v1;

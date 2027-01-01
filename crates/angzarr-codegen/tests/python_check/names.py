@@ -13,7 +13,7 @@ With the standard library alone, so that it needs nothing installed:
 
 Of the modules of the project, one that is not there is a fault too, and so is one of
 its message types that is not imported as the project's. A folder without message types
-is one that buf has not run in: there theirs are passed over.
+is one that protoc has written none for: there theirs are passed over.
 """
 
 import ast
@@ -122,7 +122,7 @@ def taken(tree, path):
                 yield aliases[node.value.id], node.attr
 
 
-def missing(tree, path, buf_ran):
+def missing(tree, path, has_classes):
     """Each module of the project that is imported and is not there."""
     for node in ast.walk(tree):
         found = imported_by_name(node, path)
@@ -133,9 +133,9 @@ def missing(tree, path, buf_ran):
             leaves = [alias.name for alias in node.names]
             parts = [folder / f"{leaf}.py" for leaf in leaves] if folder.is_dir() else []
             for module in parts or [folder.with_suffix(".py")]:
-                if not there(module, buf_ran):
+                if not there(module, has_classes):
                     yield module.stem
-        elif found and not there(found, buf_ran):
+        elif found and not there(found, has_classes):
             yield found.stem
 
 
@@ -156,13 +156,13 @@ def absolute(node):
     return None
 
 
-def there(module, buf_ran):
-    if module.stem.endswith("_pb2") and not buf_ran:
+def there(module, has_classes):
+    if module.stem.endswith("_pb2") and not has_classes:
         return True
     return module.exists() or module.with_suffix("").is_dir()
 
 
-def wrong(path, defined, buf_ran):
+def wrong(path, defined, has_classes):
     """What is wrong with the module at ``path``, a line for each."""
     try:
         source = path.read_text(encoding="utf-8")
@@ -171,7 +171,7 @@ def wrong(path, defined, buf_ran):
         known = ALWAYS | defined(path)
     except SyntaxError as error:
         return [f"line {error.lineno}: {error.msg}"]
-    lines = [f"no such module: {name}" for name in missing(tree, path, buf_ran)]
+    lines = [f"no such module: {name}" for name in missing(tree, path, has_classes)]
     if path.stem.endswith("_pb2"):
         # protoc's: its names are made as it runs.
         return lines
@@ -202,11 +202,11 @@ def main(root):
                 found[path] = set()
         return found[path]
 
-    buf_ran = any(root.rglob("*_pb2.py"))
+    has_classes = any(root.rglob("*_pb2.py"))
     lines = [
         f"{path.relative_to(root)}: {line}"
         for path in sorted(root.rglob("*.py"))
-        for line in wrong(path, defined, buf_ran)
+        for line in wrong(path, defined, has_classes)
     ]
     print("\n".join(lines))
     return bool(lines)

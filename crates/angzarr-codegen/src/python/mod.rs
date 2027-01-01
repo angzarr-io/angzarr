@@ -20,8 +20,7 @@
 //!   an `abc.ABC` of the required methods), `main.py` (the component's host, given
 //!   the logic), `_log.py` (how it logs), `_version.py`, `_descriptor.py`, the packages'
 //!   `__init__.py`, the dispatch, which converts the router binding's wire
-//!   calls to calls on the logic, and buf's message types; and the
-//!   project's `buf.gen.yaml`.
+//!   calls to calls on the logic, and protoc's message types.
 //!
 //! Inside `_gen` every import of the project's own is relative, and nothing
 //! there imports a user module: the user's `__main__.py` hands `_gen` the
@@ -33,7 +32,7 @@
 //! Every name in them is [`names`]'. One module per artefact: [`domain`] (`domain.py`), [`convert`] (the
 //! wire converters), [`dispatch`], [`logic`] (the interface and its
 //! implementation), [`project`] (`main.py`, `__main__.py`, `pod.py`, `pyproject.toml`,
-//! `buf.gen.yaml`, `_descriptor.py`), [`complete`] (`--missing`), and
+//! `_descriptor.py`), [`complete`] (`--missing`), and
 //! [`layout`], black's line layout they share.
 
 mod app;
@@ -61,7 +60,7 @@ use dispatch::dispatch;
 use domain::domain_py;
 use logic::{implementation, interface};
 use names::{file_module, folder};
-use project::{Start, buf_gen, descriptor_py, main_py, proto_paths, pyproject, started};
+use project::{Start, descriptor_py, main_py, proto_paths, pyproject, started};
 
 pub use app::{python_app, python_app_modules, python_app_protos};
 pub(crate) use complete::complete;
@@ -72,6 +71,14 @@ pub use project::{python_reroots, reroot_python};
 pub const CLIENT_PYTHON_REV: &str = "f534555609ed8e121d65e381e0ed5f508ad4c4fe";
 /// Where [`CLIENT_PYTHON_REV`] is fetched from.
 pub const CLIENT_PYTHON_GIT: &str = "https://github.com/angzarr-io/angzarr-client-python";
+
+/// The protobuf that a project takes, whose Python the library's own message types are.
+const PROTOBUF: &str = ">=7.35.1,<8";
+/// The releases of protoc whose message types [`PROTOBUF`] takes, as (major, minor). The
+/// first is 3.20, before which protoc wrote another form of them; protobuf reads that form
+/// at least until its version 8 (<https://protobuf.dev/support/cross-version-runtime-guarantee/>).
+/// The end is the first release that writes for version 8.
+pub const PYTHON_PROTOC: std::ops::Range<(u32, u32)> = (20, 0)..(38, 0);
 
 /// The proto packages angzarr-client-python ships generated, imported from
 /// `angzarr.proto` and never generated into a project: the four of
@@ -105,18 +112,6 @@ pub(crate) const GENERATED: &str = concat!(
 /// gate of a project excludes.
 const GEN: &str = "_gen";
 
-/// Where `buf generate` reads the aggregate's protos from.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum ProtoInput {
-    /// A git repository at a revision, the protos under its `proto`, as
-    /// angzarr-project lays them out.
-    Git { url: String, rev: String },
-    /// The protos of each `angzarr scaffold python` run, as protoc read them
-    /// from its includes: the run hands them to buf, with angzarr's own,
-    /// which buf could not find beside protos that only import them.
-    Includes,
-}
-
 /// One Python component's project.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PythonApp {
@@ -126,7 +121,6 @@ pub struct PythonApp {
     /// `angzarr_<aggregate>`, the distribution and its script
     /// `angzarr-<aggregate>`.
     pub aggregate: String,
-    pub protos: ProtoInput,
     /// The build version the component reports as its program_version.
     pub program_version: String,
 }
@@ -343,6 +337,11 @@ pub fn python_protos(
     Ok(proto_paths(&units).into_iter().collect())
 }
 
+/// Where protoc's modules go in `app`'s project, relative to its root.
+pub fn python_modules(app: &PythonApp) -> String {
+    format!("src/{}/{GEN}", app.package())
+}
+
 /// What `app`'s project serves, of the components declared in `files`.
 fn served_units(
     descriptor_set: &[u8],
@@ -474,7 +473,7 @@ impl<'a> Project<'a> {
         )
     }
 
-    /// The files of the project as a whole: its manifest, buf config, entry
+    /// The files of the project as a whole: its manifest, entry
     /// points and descriptor module; and the files an earlier scaffold
     /// wrote beside the user's, which this one writes under `_gen`
     /// ([`Owner::Obsolete`]).
@@ -492,11 +491,6 @@ impl<'a> Project<'a> {
                 "pyproject.toml".to_string(),
                 pyproject(app, served, units),
                 Owner::User,
-            ),
-            file(
-                "buf.gen.yaml".to_string(),
-                buf_gen(app, served, units),
-                Owner::Generated,
             ),
             file(format!("{src}/__init__.py"), String::new(), Owner::User),
             file(
@@ -534,7 +528,7 @@ impl<'a> Project<'a> {
             ),
             file("tests/__init__.py".to_string(), String::new(), Owner::User),
         ];
-        // buf's message types, written after these: each module's pb2 and
+        // protoc's message types, written after these: each module's pb2 and
         // its stub.
         for proto in proto_paths(units) {
             let module = file_module(&proto).join("/");

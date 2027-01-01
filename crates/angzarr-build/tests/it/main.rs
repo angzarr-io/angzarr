@@ -10,7 +10,7 @@ mod generation;
 mod local;
 mod lock_python;
 mod project;
-mod proto_gen_python;
+mod python_messages;
 mod refused;
 mod rooted;
 mod scaffold;

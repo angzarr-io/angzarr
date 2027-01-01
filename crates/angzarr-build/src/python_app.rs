@@ -1,6 +1,6 @@
 //! An application in Python written to disk: `angzarr scaffold app --lang python`. What is
 //! in it is angzarr-codegen's to say ([`angzarr_codegen::python_app`]); here protoc reads
-//! its protos, its files are written, and buf writes its message types.
+//! its protos, its files are written, and protoc writes its message types.
 
 use std::path::{Path, PathBuf};
 
@@ -10,15 +10,17 @@ use angzarr_codegen::{
 };
 use file_system::{Fs, Kind};
 
+use crate::python_messages::message_types;
 use crate::{
-    BuildError, Existing, Protoc, Scaffolded, exists, generation, message_types, read_text,
+    BuildError, Existing, Protoc, Scaffolded, exists, generation, python_protoc_fits, read_text,
     scaffold_descriptors, write_scaffold,
 };
 
 /// The application `seed` of every component in `protos`, under `root`: a file of its
 /// author's is written once, a generated one every time, as [`crate::scaffold_into`] has
-/// them, and then the message types, which takes `buf` and the network. A project that is
-/// there keeps its package, whatever `seed` calls it.
+/// them, and then the message types. A project that is there keeps its package, whatever
+/// `seed` calls it. A protoc whose message types the project could not use is refused
+/// first ([`python_protoc_fits`]).
 ///
 /// A component that is new to the project is not in two files of the author's: what
 /// `angzarr.yaml` and `__main__.py` lack is in their notes.
@@ -34,6 +36,7 @@ pub fn python_app_into(
     (program_version, existing): (&str, Existing),
     begun: impl FnOnce(Vec<ScaffoldFile>) -> Vec<ScaffoldFile>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
+    python_protoc_fits(fs, root, protoc.program)?;
     let seed = of_package(fs, root, seed)?;
     let config = root.join(HOST_CONFIG);
     let config = match exists(fs, &config)? {
@@ -84,7 +87,7 @@ fn written(
     }
     let paths = python_app_protos(bytes, protos).map_err(BuildError::Codegen)?;
     let modules = root.join(python_app_modules(&seed.name));
-    message_types(fs, root, &modules, (bytes, &paths), protoc)?;
+    message_types(fs, &modules, (bytes, &paths), protoc)?;
     Ok(done)
 }
 

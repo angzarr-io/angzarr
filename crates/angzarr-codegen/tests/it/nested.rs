@@ -7,9 +7,7 @@ use crate::common;
 
 use std::collections::BTreeSet;
 
-use angzarr_codegen::{
-    ProtoInput, PythonApp, adapters, markup_domain, register, scaffold, scaffold_python,
-};
+use angzarr_codegen::{PythonApp, adapters, markup_domain, register, scaffold, scaffold_python};
 use common::*;
 
 const FILES: &[&str] = &["nested/v1/nested.proto"];
@@ -75,7 +73,6 @@ fn python_names_a_nested_event_and_refusal_as_the_layer_declares_them() {
     for component in ["vault", "policy-vault", "projector-vault-board"] {
         let app = PythonApp {
             aggregate: component.to_string(),
-            protos: ProtoInput::Includes,
             program_version: "0.1.0".to_string(),
         };
         for file in scaffold_python(&descriptors(FILES), FILES, &app).unwrap() {

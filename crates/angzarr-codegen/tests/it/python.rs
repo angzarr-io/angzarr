@@ -7,8 +7,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Completion, Existing, Notes, Owner, ProtoInput, PythonApp, ScaffoldFile,
-    UseError, complete, python_reroots, reroot_python, scaffold_python,
+    CodegenError, Completion, Existing, Notes, Owner, PythonApp, ScaffoldFile, UseError, complete,
+    python_reroots, reroot_python, scaffold_python,
 };
 use common::*;
 
@@ -19,10 +19,6 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/python/p
 fn player_app() -> PythonApp {
     PythonApp {
         aggregate: "player".to_string(),
-        protos: ProtoInput::Git {
-            url: "https://github.com/angzarr-io/angzarr-project".to_string(),
-            rev: "ef975bcf6fd6a0207476667d18ddc7bb29a10ab4".to_string(),
-        },
         program_version: "0.1.0".to_string(),
     }
 }
@@ -46,7 +42,7 @@ const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
 
 /// The package's root holds the user's files alone, written once; every
 /// generated module is under `_gen` (the one path a gate excludes), and
-/// buf's message types beside them are its own; the modules an earlier
+/// protoc's message types beside them are its own; the modules an earlier
 /// scaffold generated beside the user's are reported, never written
 /// (item S).
 #[test]
@@ -57,7 +53,6 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
     let gen_dir = "src/angzarr_player/_gen";
     let v1 = format!("{gen_dir}/io/angzarr/examples/v1");
     let mut expected: Vec<(String, Owner)> = vec![
-        ("buf.gen.yaml".to_string(), Owner::Generated),
         ("pyproject.toml".to_string(), Owner::User),
         ("src/angzarr_player/__init__.py".to_string(), Owner::User),
         ("src/angzarr_player/__main__.py".to_string(), Owner::User),
@@ -235,10 +230,8 @@ fn test_scaffold_python_pins_the_client_by_the_one_constant() {
 /// pins.
 const PLAYER_TESTS: &str = include_str!("../python_run/test_player.py");
 
-/// What compiles the project's message types in place of buf's
-/// `protocolbuffers/python` plugin: grpcio-tools' protoc, in the range
-/// the angzarr package builds its own with, which writes protobuf 7's gencode as
-/// the plugin's v35.1 does.
+/// What compiles the project's message types: grpcio-tools' protoc, in the range
+/// the angzarr package builds its own with.
 const GRPCIO_TOOLS: &str = "grpcio-tools>=1.84,<1.85";
 
 /// Where the player's project keeps its generated modules.
@@ -261,10 +254,10 @@ fn uv(dir: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// The protos buf compiles for the project of `files`, each named by the
-/// message module the scaffold leaves to buf: `io/angzarr/examples/v1/player`
+/// The protos protoc compiles for the project of `files`, each named by the
+/// message module the scaffold leaves to protoc: `io/angzarr/examples/v1/player`
 /// for `<_gen>/io/angzarr/examples/v1/player_pb2.py`.
-fn buf_modules(files: &[ScaffoldFile]) -> Vec<String> {
+fn proto_modules(files: &[ScaffoldFile]) -> Vec<String> {
     files
         .iter()
         .filter(|f| f.owner == Owner::External)
@@ -275,9 +268,9 @@ fn buf_modules(files: &[ScaffoldFile]) -> Vec<String> {
         .collect()
 }
 
-/// buf's message types for `modules`, compiled into `root`'s `_gen` from
+/// protoc's message types for `modules`, compiled into `root`'s `_gen` from
 /// the spec's protos (the ones the scaffold's descriptors are built from)
-/// and rerooted as angzarr-build's `proto_gen_python` reroots them: the
+/// and rerooted as angzarr-build's `scaffold_python_into` reroots them: the
 /// project's relative, angzarr's from `angzarr.proto`.
 fn write_message_types(root: &std::path::Path, modules: &[String]) {
     let spec = spec().display().to_string();
@@ -318,7 +311,7 @@ fn write_message_types(root: &std::path::Path, modules: &[String]) {
 }
 
 /// The player's project in `root` as `angzarr scaffold python` leaves it
-/// (the scaffold's files, then buf's message types), and the user's tests
+/// (the scaffold's files, then protoc's message types), and the user's tests
 /// in its `tests`.
 fn write_player_project(root: &std::path::Path) {
     let files = player();
@@ -330,7 +323,7 @@ fn write_player_project(root: &std::path::Path) {
         crate::common::create_dir_all(path.parent().unwrap()).unwrap();
         crate::common::write(path, &f.source).unwrap();
     }
-    write_message_types(root, &buf_modules(&files));
+    write_message_types(root, &proto_modules(&files));
     crate::common::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
 }
 
@@ -590,7 +583,7 @@ fn test_complete_refuses_a_python_file_without_the_class() {
 
 // --------------------------------------------------------------- reroot
 
-/// buf's message types are headed with the generated marker, angzarr's own
+/// protoc's message types are headed with the generated marker, angzarr's own
 /// imports taken from `angzarr.proto`, and the project's made
 /// relative within `_gen`: from the importing module's own package.
 #[test]
@@ -817,7 +810,6 @@ const BASKET: &[&str] = &["pyshop/v1/mood.proto", "pyshop/v1/basket.proto"];
 fn basket_app() -> PythonApp {
     PythonApp {
         aggregate: "store".to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     }
 }
@@ -901,16 +893,6 @@ fn test_scaffold_python_converts_an_optional_enum_absent_as_none() {
     ] {
         assert!(dispatch.contains(expected), "{expected}:\n{dispatch}");
     }
-}
-
-/// buf is handed each run's protos: a directory would have to hold angzarr's
-/// protos beside the author's for buf to find what they import. So the file
-/// names no input, and says where one comes from.
-#[test]
-fn test_a_project_of_local_protos_names_no_input_of_bufs() {
-    let buf = basket_file("buf.gen.yaml");
-    assert!(!buf.contains("inputs:"), "{buf}");
-    assert!(buf.contains("# them to buf: run that again"), "{buf}");
 }
 
 #[test]

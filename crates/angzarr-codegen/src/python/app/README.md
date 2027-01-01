@@ -4,10 +4,11 @@ An [angzarr](https://angzarr.io) application in Python.
 
 ## What you need
 
-- [uv](https://docs.astral.sh/uv/), which gets Python and the libraries.
+- [uv](https://docs.astral.sh/uv/), which gets Python and the libraries, angzarr's with
+  [git](https://git-scm.com/downloads).
 - `angzarr-app`, the program that runs the application, on your `PATH`.
-- Only to change a message: `angzarr`, [buf](https://buf.build/docs/cli/installation/) and
-  [protoc](https://protobuf.dev/installation/), on your `PATH` too.
+- Only to change a message: `angzarr` and [protoc](https://protobuf.dev/installation/), 3.20 or
+  newer, on your `PATH` too. Debian 12, Ubuntu 24.04 and what came after them have one that does.
 
 `angzarr-app` and `angzarr` are built from their source, which takes
 [Rust](https://rustup.rs) and protoc:

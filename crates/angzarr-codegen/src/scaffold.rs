@@ -74,7 +74,7 @@ pub enum Owner {
     /// interface now generated elsewhere): reported where it is, never
     /// written or deleted.
     Obsolete,
-    /// A generated file another tool writes in the same run (buf's message
+    /// A generated file another tool writes in the same run (protoc's message
     /// types): never written here, and never swept as an orphan.
     External,
 }

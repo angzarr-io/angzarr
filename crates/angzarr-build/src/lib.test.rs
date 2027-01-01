@@ -3,8 +3,8 @@ use file_system::Fs;
 use test_dir::TestDir;
 
 use super::{
-    AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples,
-    rerun_directives, with_angzarr, with_siblings, write_creating,
+    AngzarrProtos, BuildError, EN_US, English, Includes, error_samples, rerun_directives,
+    with_angzarr, with_siblings, write_creating,
 };
 
 /// The real filesystem the tests' paths are on, a relative one resolved
@@ -193,22 +193,4 @@ fn with_siblings_adds_each_other_proto_of_the_directory_once() {
             "shop/v1/b.proto",
         ]
     );
-}
-
-/// The Python modules of a tree are its `.py` and `.pyi` files, at any
-/// depth, and nothing else.
-#[test]
-fn collect_python_finds_py_and_pyi_files_at_any_depth_and_nothing_else() {
-    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-collect"));
-    for path in ["a.py", "b.pyi", "c.pyc", "d.txt", "pkg/e.py", "pkg/f.rs"] {
-        write_creating(&real_fs(), &dir.join(path), "").unwrap();
-    }
-    let mut found = Vec::new();
-    collect_python(&real_fs(), dir.path(), &mut found).unwrap();
-    let mut names: Vec<String> = found
-        .iter()
-        .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["a.py", "b.pyi", "pkg/e.py"]);
 }

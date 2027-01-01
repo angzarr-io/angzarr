@@ -123,33 +123,6 @@ fn a_projects_name_is_its_directorys() {
     assert_eq!(name("/"), "application");
 }
 
-/// buf is handed what the project was scaffolded from, unless a repository is
-/// named.
-#[test]
-fn a_python_projects_protos_are_the_repository_named_or_the_includes() {
-    let mut args = Python {
-        protos: crate::args::Protos {
-            protos: vec!["p.proto".to_string()],
-            includes: vec!["protos".to_string(), "more".to_string()],
-        },
-        component: "player".to_string(),
-        dir: PathBuf::from("player"),
-        proto_git: None,
-        proto_ref: None,
-        program_version: "1".to_string(),
-        missing: false,
-        no_lock: true,
-    };
-    assert_eq!(proto_input(&args), ProtoInput::Includes);
-    args.proto_git = Some("https://example.org/protos".to_string());
-    args.proto_ref = Some("abc".to_string());
-    let git = ProtoInput::Git {
-        url: "https://example.org/protos".to_string(),
-        rev: "abc".to_string(),
-    };
-    assert_eq!(proto_input(&args), git);
-}
-
 /// An include that holds angzarr's own protos is where they are read from:
 /// protoc refuses two copies.
 #[test]

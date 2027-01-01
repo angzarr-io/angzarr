@@ -1,5 +1,5 @@
 //! The project's harness files: `_descriptor.py`, `main.py`,
-//! `pyproject.toml` and `buf.gen.yaml`, and the rerooting of the generated
+//! `pyproject.toml`, and the rerooting of the generated
 //! pb2 modules' imports.
 
 use prost_reflect::FileDescriptor;
@@ -13,8 +13,8 @@ use super::layout::{head, wrap};
 use super::logic::{default_class, logic_name};
 use super::names::{argument, by_call, import_as, import_of, relative};
 use super::{
-    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, ProtoInput, PythonApp,
-    Unit, capital, dispatch_module, is_foreign, roots,
+    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, FRAMEWORK_PACKAGES, GENERATED, PROTOBUF, PythonApp, Unit,
+    capital, dispatch_module, is_foreign, roots,
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
@@ -232,7 +232,7 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
          version = \"0.1.0\"\n\
          description = \"{Served}, served to angzarr\"\n\
          requires-python = \">=3.11\"\n\
-         dependencies = [\"angzarr\", \"protobuf>=7.35.1,<8\"]\n\n\
+         dependencies = [\"angzarr\", \"protobuf{PROTOBUF}\"]\n\n\
          [project.scripts]\n\
          {script} = \"{package}.__main__:main\"\n\
          {pod_script} = \"{package}.pod:main\"\n\n\
@@ -282,37 +282,6 @@ pub(super) fn proto_files(units: &[Unit]) -> Vec<FileDescriptor> {
 pub(super) fn proto_paths(units: &[Unit]) -> Vec<String> {
     let files = proto_files(units);
     files.iter().map(|file| file.name().to_string()).collect()
-}
-
-pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
-    let package = app.package();
-    let inputs = match &app.protos {
-        ProtoInput::Git { url, rev } => {
-            let paths: String = (proto_paths(units).iter())
-                .map(|p| format!("      - {p}\n"))
-                .collect();
-            format!(
-                "inputs:\n  - git_repo: {url}\n    ref: {rev}\n    subdir: proto\n    paths:\n{paths}"
-            )
-        }
-        ProtoInput::Includes => "\
-             # Its input is the protos that `angzarr scaffold python` read, which hands\n\
-             # them to buf: run that again after a change of them.\n"
-            .to_string(),
-    };
-    format!(
-        "{GENERATED}#\n\
-         # {}'s message types (pb2 and pyi) into\n\
-         # src/{package}/_gen: its protos and the ones they import, never\n\
-         # angzarr's own (those are angzarr.proto's). The dispatch beside them\n\
-         # is the angzarr CLI's, and so is the rerooting of their imports.\n\
-         version: v2\n\
-         {inputs}\
-         plugins:\n\
-         \x20 - remote: buf.build/protocolbuffers/python:v35.1\n    out: src/{package}/_gen\n\
-         \x20 - remote: buf.build/protocolbuffers/pyi:v35.1\n    out: src/{package}/_gen\n",
-        capital(served),
-    )
 }
 
 /// The import rules for generated message types: angzarr's framework

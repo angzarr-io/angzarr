@@ -6,10 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use angzarr_app::TokioTime;
-use angzarr_build::{
-    Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
-    scaffold_python_into,
-};
+use angzarr_build::{Existing, Includes, Protoc, PythonApp, lock_python, scaffold_python_into};
 use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
 use angzarr_proto::v1::{CommandBook, Cover, FactOrigin, FactPage, ReferenceBook, Uuid, fact_page};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -76,11 +73,9 @@ fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) {
     };
     let app = PythonApp {
         aggregate: name.to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     scaffold_python_into(&fs, &root, &[PROTO], &protoc, &app, Existing::Keep).unwrap();
-    proto_gen_python(&fs, &root, &[PROTO], &protoc, &app).unwrap();
     lock_python(&fs, &root).unwrap();
     installed(&root);
     let package = format!("src/angzarr_{}", name.replace('-', "_"));
@@ -206,7 +201,7 @@ async fn rung(board: &Path) -> String {
 /// that answered it, and the end of the stream. The other reactor sends nothing, as most do:
 /// what it did it did once.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
+#[ignore = "needs uv and the network: the angzarr package from GitHub, the rest from PyPI"]
 async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     let folder = TestDir::new("angzarr-app-program-python");
     let board = folder.join("shown");

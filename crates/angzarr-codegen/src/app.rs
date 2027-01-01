@@ -276,7 +276,6 @@ fn in_python(descriptor_set: &[u8], files: &[&str], seed: &AppSeed) -> Result<()
     for (name, _) in seed.languages.iter().filter(python) {
         let app = crate::PythonApp {
             aggregate: name.clone(),
-            protos: crate::ProtoInput::Includes,
             program_version: String::new(),
         };
         crate::python::servable(descriptor_set, files, &app)?;

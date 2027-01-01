@@ -265,7 +265,8 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 
 For Python, install `angzarr-app-program` in the same way: it is the program `angzarr-app`,
 which starts the application. Such a project also needs [`uv`](https://docs.astral.sh/uv/),
-which brings Python, and [`buf`](https://buf.build/docs/cli/installation/).
+which brings Python, and a `protoc` of 3.20 or newer, which Debian's and Ubuntu's packages are
+since Debian 12 and Ubuntu 24.04.
 
 ```bash
 # An application in Python: angzarr.yaml, which lists its processes, and a project to fill in.
@@ -289,7 +290,7 @@ angzarr scaffold components --lang rust -I protos --dir shop shop/v1/cart.proto 
 angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package shop.v1=::shop --dir tell tell/v1/board.proto
 
 # One in Rust with a component in Python: a child process, in a project of its own beside the host
-# config (angzarr.yaml), which buf and uv are run for.
+# config (angzarr.yaml), which uv is run for.
 angzarr scaffold app --lang rust --lang agg-cart=python -I protos --dir till shop/v1/cart.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto

@@ -32,12 +32,9 @@ use super::logic::{default_class, implementation, interface, logic_name};
 use super::names::{self, class, enum_class, file_module};
 use super::project::{add, descriptor_py, proto_paths};
 use super::{
-    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, GEN, GENERATED, LOG, PB, Place, Types, Unit, reached,
-    refuse_unwritten_types, unit,
+    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, GEN, GENERATED, LOG, PB, PROTOBUF, Place, Types, Unit,
+    reached, refuse_unwritten_types, unit,
 };
-
-/// The version of protoc's own Python that the message types are generated for.
-const PROTOBUF: &str = ">=7.35.1,<8";
 
 /// The project of the application `seed`, every component declared in `files`, whose
 /// program version is `program_version`: the files listed in the module's doc, their paths
@@ -465,12 +462,6 @@ impl App {
                 "_messages",
                 messages_py(&self.types, &self.messages, &self.enums),
             ),
-            ScaffoldFile::new(
-                String::new(),
-                "buf.gen.yaml".to_string(),
-                self.filled(&format!("{GENERATED}{BUF_GEN}")),
-                Owner::Generated,
-            ),
         ];
         // protoc's message types, written after these: each module and its stub.
         for proto in proto_paths(&self.units) {
@@ -656,7 +647,6 @@ fn shared(messages: &[MessageDescriptor], enums: &[EnumDescriptor]) -> BTreeSet<
     names.filter(|name| !known.insert(name.clone())).collect()
 }
 
-const BUF_GEN: &str = include_str!("app/buf.gen.yaml");
 const CONFTEST: &str = include_str!("app/conftest.py");
 const GITIGNORE: &str = include_str!("app/gitignore");
 const MAIN: &str = include_str!("app/main.py");

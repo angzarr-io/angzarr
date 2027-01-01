@@ -119,10 +119,6 @@ fn test_a_failing_build_script_prints_the_errors_english() {
             BuildError::Prost { ext_err_txt: s() },
             "prost-build failed: x y",
         ),
-        (
-            BuildError::Buf { ext_err_txt: s() },
-            "buf generate failed: x y",
-        ),
         (BuildError::Uv { ext_err_txt: s() }, "uv failed: x y"),
         (
             BuildError::Codegen(angzarr_codegen::CodegenError::Use(
@@ -138,7 +134,7 @@ fn test_a_failing_build_script_prints_the_errors_english() {
     }
 }
 
-/// Why: the text protoc, prost-build, buf, uv or the OS gives is a third
+/// Why: the text protoc, prost-build, uv or the OS gives is a third
 /// party's, carried verbatim under the platform's one arg for it,
 /// `ext_err_txt`, so a catalog renders every such text alike and none is
 /// mistaken for angzarr's own words.
@@ -152,7 +148,6 @@ fn test_a_third_partys_text_is_its_ext_err_txt() {
         },
         BuildError::Protoc { ext_err_txt: s() },
         BuildError::Prost { ext_err_txt: s() },
-        BuildError::Buf { ext_err_txt: s() },
         BuildError::Uv { ext_err_txt: s() },
     ] {
         assert!(

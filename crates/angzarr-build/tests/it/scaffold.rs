@@ -223,11 +223,10 @@ fn spec() -> String {
     angzarr_project::proto_dir().display().to_string()
 }
 
-/// The player's Python project scaffolded into `root` (no buf, no lock).
+/// The player's Python project scaffolded into `root` (no lock).
 fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     let app = angzarr_build::PythonApp {
         aggregate: "player".to_string(),
-        protos: angzarr_build::ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     angzarr_build::scaffold_python_into(
@@ -311,7 +310,7 @@ fn test_an_earlier_clis_generated_file_at_a_users_path_becomes_the_users() {
 }
 
 /// Under `_gen`, a marked file this run does not write is an orphan and is
-/// deleted; buf's message types (written after) and anything without the
+/// deleted; protoc's message types (written after) and anything without the
 /// marker are kept (item S Q9).
 #[test]
 fn test_an_orphaned_generated_file_under_gen_is_deleted() {
@@ -335,7 +334,7 @@ fn test_an_orphaned_generated_file_under_gen_is_deleted() {
         "{done:?}"
     );
     assert!(!crate::disk::exists(&orphan));
-    assert!(crate::disk::exists(&pb2), "buf's own is not an orphan");
+    assert!(crate::disk::exists(&pb2), "protoc's own is not an orphan");
     assert!(
         crate::disk::exists(&notes),
         "an unmarked file is never deleted"

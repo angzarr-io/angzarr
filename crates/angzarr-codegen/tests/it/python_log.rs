@@ -1,6 +1,6 @@
 //! How a component in Python logs, as its generated `_gen/_log.py` has it.
 
-use angzarr_codegen::{ProtoInput, PythonApp, scaffold_python};
+use angzarr_codegen::{PythonApp, scaffold_python};
 use test_dir::TestDir;
 
 use crate::common::descriptors;
@@ -16,7 +16,6 @@ fn a_component_logs_by_name_as_text_in_a_terminal_and_else_as_json() {
     let file = "parcel/v1/parcel.proto";
     let app = PythonApp {
         aggregate: "agg-parcel".to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     let project = scaffold_python(&descriptors(&[file]), &[file], &app).unwrap();

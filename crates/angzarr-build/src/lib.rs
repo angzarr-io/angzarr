@@ -23,7 +23,7 @@
 //! syscalls and file modes): a function given a path takes the filesystem
 //! the path is on, and the entry point that writes to `OUT_DIR` uses the
 //! real one, relative paths resolved against the process's working
-//! directory. What opens files itself (protoc, prost-build, buf, uv, and
+//! directory. What opens files itself (protoc, prost-build, uv, and
 //! Cargo reading `rerun-if-changed`) is given where the filesystem puts
 //! them on disk (`Fs::real_path`); generated source never names a path.
 
@@ -39,14 +39,16 @@ use os::Mode;
 mod completed;
 mod generation;
 mod python_app;
+mod python_messages;
 
 pub use generation::{Crate, Generation};
 pub use python_app::{proto_names, python_app_into};
+pub use python_messages::python_protoc_fits;
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
-    Existing, Exposure, Linted, Notes, Owner, PROTO_DIR, PinDrift, ProtoInput, PythonApp,
-    RetrySeed, ScaffoldFile,
+    Existing, Exposure, Linted, Notes, Owner, PROTO_DIR, PinDrift, PythonApp, RetrySeed,
+    ScaffoldFile,
 };
 
 /// This crate's en-US messages: its package name, and its catalog, each id
@@ -490,7 +492,9 @@ fn scaffold_files(
 
 /// The uv project of one Python aggregate (see
 /// `angzarr_codegen::scaffold_python`) under `root`, as [`scaffold_into`]
-/// writes a Rust scaffold: a user's file once, a generated file every time.
+/// writes a Rust scaffold: a user's file once, a generated file every time; and its
+/// message types. A protoc whose message types the project could not use is refused first
+/// ([`python_protoc_fits`]).
 pub fn scaffold_python_into(
     fs: &dyn Fs,
     root: &Path,
@@ -499,10 +503,15 @@ pub fn scaffold_python_into(
     app: &PythonApp,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
+    python_protoc_fits(fs, root, protoc.program)?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files =
         angzarr_codegen::scaffold_python(&bytes, protos, app).map_err(BuildError::Codegen)?;
-    write_scaffold(fs, root, files, existing)
+    let paths = angzarr_codegen::python_protos(&bytes, protos, app).map_err(BuildError::Codegen)?;
+    let done = write_scaffold(fs, root, files, existing)?;
+    let gen_dir = root.join(angzarr_codegen::python_modules(app));
+    python_messages::message_types(fs, &gen_dir, (&bytes, &paths), protoc)?;
+    Ok(done)
 }
 
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto
@@ -706,139 +715,12 @@ fn remove_emptied(fs: &dyn Fs, dir: &Path) -> Result<(), BuildError> {
     }
 }
 
-/// The message types of a scaffolded Python project: `buf generate` run in
-/// `root` (its `buf.gen.yaml`), over what protoc reads of `protos` when they
-/// are the run's own ([`ProtoInput::Includes`]), then every generated module
-/// headed with the generated marker and its imports rerooted
-/// (`angzarr_codegen::reroot_python`): angzarr's own under
-/// `angzarr.proto`, the project's relative, within its `_gen`.
-pub fn proto_gen_python(
-    fs: &dyn Fs,
-    root: &Path,
-    protos: &[&str],
-    protoc: &Protoc<'_>,
-    app: &PythonApp,
-) -> Result<(), BuildError> {
-    let gen_dir = root
-        .join("src")
-        .join(format!("angzarr_{}", app.aggregate.replace('-', "_")))
-        .join("_gen");
-    match app.protos {
-        ProtoInput::Git { .. } => {
-            buf_generate(fs, root, &[])?;
-            reroot(fs, &gen_dir)
-        }
-        ProtoInput::Includes => {
-            let bytes = scaffold_descriptors(fs, protos, protoc)?;
-            let paths = angzarr_codegen::python_protos(&bytes, protos, app);
-            let paths = paths.map_err(BuildError::Codegen)?;
-            message_types(fs, root, &gen_dir, (&bytes, &paths), protoc)
-        }
-    }
-}
-
-/// The message types of the protos `paths` of the descriptor set `bytes`, written by buf,
-/// run in `root`, into `gen_dir`, as its `buf.gen.yaml` says.
-fn message_types(
-    fs: &dyn Fs,
-    root: &Path,
-    gen_dir: &Path,
-    (bytes, paths): (&[u8], &[String]),
-    protoc: &Protoc<'_>,
-) -> Result<(), BuildError> {
-    let work = scratch_dir(fs, protoc.scratch)?;
-    let generated = buf_generate_read(fs, root, (bytes, paths), &work);
-    let _ = fs.remove_dir_all(&work);
-    generated?;
-    reroot(fs, gen_dir)
-}
-
-/// Each module that buf wrote below `gen_dir`, headed with the generated marker and its
-/// imports rerooted.
-fn reroot(fs: &dyn Fs, gen_dir: &Path) -> Result<(), BuildError> {
-    let mut modules = Vec::new();
-    if exists(fs, gen_dir)? {
-        collect_python(fs, gen_dir, &mut modules)?;
-    }
-    // The packages buf generated: the directories holding a `_pb2` module.
-    let mut packages: Vec<String> = modules
-        .iter()
-        .filter(|m| {
-            m.file_name()
-                .is_some_and(|n| n.to_string_lossy().ends_with("_pb2.py"))
-        })
-        .filter_map(|m| m.parent()?.strip_prefix(gen_dir).ok())
-        .map(|dir| dir.to_string_lossy().replace(['/', '\\'], "."))
-        .collect();
-    packages.sort();
-    packages.dedup();
-    let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
-    let rules = angzarr_codegen::python_reroots(&packages);
-    for module in modules {
-        let source = read_text(fs, &module)?;
-        let package = module
-            .parent()
-            .and_then(|dir| dir.strip_prefix(gen_dir).ok())
-            .map(|dir| dir.to_string_lossy().replace(['/', '\\'], "."))
-            .unwrap_or_default();
-        let rerooted = angzarr_codegen::reroot_python(&source, &rules, &package);
-        if rerooted != source {
-            write(fs, &module, rerooted)?;
-        }
-    }
-    Ok(())
-}
-
-/// `buf generate` in `root`, over the protos `paths` of the descriptor set `bytes`, which is
-/// written in `work` and has every file they import: buf resolves no import itself, so it
-/// needs no directory that holds them all.
-fn buf_generate_read(
-    fs: &dyn Fs,
-    root: &Path,
-    (bytes, paths): (&[u8], &[String]),
-    work: &Path,
-) -> Result<(), BuildError> {
-    // buf tells an image by its extension.
-    let image = work.join("protos.binpb");
-    write(fs, &image, bytes)?;
-    let image = real(fs, &image)?.display().to_string();
-    let mut args = vec![image.as_str()];
-    for path in paths {
-        args.extend(["--path", path]);
-    }
-    buf_generate(fs, root, &args)
-}
-
-/// `buf generate` with `args`, in `root`.
-fn buf_generate(fs: &dyn Fs, root: &Path, args: &[&str]) -> Result<(), BuildError> {
-    let args: Vec<&str> = std::iter::once("generate")
-        .chain(args.iter().copied())
-        .collect();
-    run(fs, root, "buf", &args, |ext_err_txt| BuildError::Buf {
-        ext_err_txt,
-    })
-}
-
 /// `uv lock` in `root`: the `uv.lock` angzarr-embedded's `uv run --locked`
 /// needs.
 pub fn lock_python(fs: &dyn Fs, root: &Path) -> Result<(), BuildError> {
     run(fs, root, "uv", &["lock"], |ext_err_txt| BuildError::Uv {
         ext_err_txt,
     })
-}
-
-/// Every `.py` and `.pyi` file under `dir`.
-fn collect_python(fs: &dyn Fs, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), BuildError> {
-    let entries = fs.read_dir(dir).map_err(|e| io(dir, &e))?;
-    for entry in entries {
-        let path = dir.join(&entry.name);
-        if entry.kind == Kind::Dir {
-            collect_python(fs, &path, out)?;
-        } else if path.extension().is_some_and(|e| e == "py" || e == "pyi") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 /// `program args` in `dir` (where `fs` puts it on disk), its stderr the
@@ -1068,7 +950,7 @@ fn host_fs() -> Result<file_system::Os, BuildError> {
 }
 
 /// Where `fs` puts `path` on disk: for what opens it itself (protoc,
-/// prost-build, buf, uv, Cargo), never for generated source.
+/// prost-build, uv, Cargo), never for generated source.
 fn real(fs: &dyn Fs, path: &Path) -> Result<PathBuf, BuildError> {
     fs.real_path(path).map_err(|e| io(path, &e))
 }
@@ -1153,13 +1035,21 @@ pub enum BuildError {
     Protoc { ext_err_txt: String },
     /// prost-build failed.
     Prost { ext_err_txt: String },
-    /// `buf generate` could not run, or failed.
-    Buf { ext_err_txt: String },
     /// `uv` could not run, or failed.
     Uv { ext_err_txt: String },
-    /// `program`, a tool a Python project is made with (`buf`, `uv`), is not on
+    /// `program`, a tool a Python project is made with (`protoc`, `uv`), is not on
     /// `PATH`.
     NotInstalled { program: String },
+    /// The protoc that is there, of `version`, is none whose Python the library's protobuf
+    /// takes ([`angzarr_codegen::PYTHON_PROTOC`]).
+    ProtocUnfit { version: String },
+    /// The protoc that is there, of `version`, is newer than the protobuf that the lock of
+    /// the project at `path` has, `locked`, which so refuses what it writes.
+    ProtocAheadOfLock {
+        version: String,
+        locked: String,
+        path: String,
+    },
     /// A generated file's path holds a file without the generated marker:
     /// edited by hand, or written by hand in its place. Never overwritten.
     GeneratedUnmarked { path: String },
@@ -1236,7 +1126,7 @@ impl std::error::Error for BuildError {}
 fn address_of(program: &str) -> &'static str {
     match program {
         "uv" => "https://docs.astral.sh/uv/getting-started/installation/",
-        _ => "https://buf.build/docs/cli/installation/",
+        _ => "https://protobuf.dev/installation/",
     }
 }
 
@@ -1249,9 +1139,10 @@ impl Diagnostic for BuildError {
             BuildError::DanglingLink { .. } => code!("dangling-link"),
             BuildError::Protoc { .. } => code!("protoc"),
             BuildError::Prost { .. } => code!("prost"),
-            BuildError::Buf { .. } => code!("buf"),
             BuildError::Uv { .. } => code!("uv"),
             BuildError::NotInstalled { .. } => code!("not-installed"),
+            BuildError::ProtocUnfit { .. } => code!("protoc-unfit"),
+            BuildError::ProtocAheadOfLock { .. } => code!("protoc-ahead-of-lock"),
             BuildError::GeneratedUnmarked { .. } => code!("generated-unmarked"),
             BuildError::NoVendoredOptions { .. } => code!("no-vendored-options"),
             BuildError::OwnRootHoldsAngzarrOptions { .. } => {
@@ -1279,7 +1170,6 @@ impl Diagnostic for BuildError {
             ],
             BuildError::Protoc { ext_err_txt }
             | BuildError::Prost { ext_err_txt }
-            | BuildError::Buf { ext_err_txt }
             | BuildError::Uv { ext_err_txt } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
@@ -1289,6 +1179,16 @@ impl Diagnostic for BuildError {
             BuildError::NotInstalled { program } => vec![
                 ("program", program.as_str().into()),
                 ("url", address_of(program).into()),
+            ],
+            BuildError::ProtocUnfit { version } => python_messages::unfit_args(version),
+            BuildError::ProtocAheadOfLock {
+                version,
+                locked,
+                path,
+            } => vec![
+                ("version", version.as_str().into()),
+                ("locked", locked.as_str().into()),
+                ("path", path.as_str().into()),
             ],
             BuildError::NoVendoredOptions { root }
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
@@ -1350,9 +1250,14 @@ fn error_samples() -> Vec<BuildError> {
         },
         BuildError::Protoc { ext_err_txt: s() },
         BuildError::Prost { ext_err_txt: s() },
-        BuildError::Buf { ext_err_txt: s() },
         BuildError::Uv { ext_err_txt: s() },
         BuildError::NotInstalled { program: s() },
+        BuildError::ProtocUnfit { version: s() },
+        BuildError::ProtocAheadOfLock {
+            version: s(),
+            locked: s(),
+            path: s(),
+        },
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },

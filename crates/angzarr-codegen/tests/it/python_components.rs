@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, UseError,
-    complete, refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, PythonApp, ScaffoldFile, UseError, complete,
+    refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -30,7 +30,6 @@ const ADDRESSED: &[&str] = &["addressed/v1/addressed.proto"];
 fn app(aggregate: &str) -> PythonApp {
     PythonApp {
         aggregate: aggregate.to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     }
 }
@@ -1013,28 +1012,15 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
 }
 
-/// buf generates every proto the reached ones import, used or not: a
+/// protoc writes the classes of every proto the reached ones import, used or not: a
 /// pb2 module imports each of its file's imports (lone.proto imports
 /// unused.proto, none of whose messages the aggregate reaches).
 #[test]
-fn test_buf_generates_every_import_of_a_reached_proto() {
+fn test_the_protos_hold_every_import_of_a_reached_proto() {
     const LONE: &str = "pyimport/v1/lone.proto";
-    let git = PythonApp {
-        protos: ProtoInput::Git {
-            url: "https://example.org/protos".to_string(),
-            rev: "abc".to_string(),
-        },
-        ..app("lone")
-    };
     let set = descriptors(&[LONE]);
-    let protos = angzarr_codegen::python_protos(&set, &[LONE], &git).unwrap();
+    let protos = angzarr_codegen::python_protos(&set, &[LONE], &app("lone")).unwrap();
     assert_eq!(protos, [LONE, "pyimport/v1/unused.proto"]);
-    let files = scaffold_python(&set, &[LONE], &git).unwrap();
-    let buf = source(&files, "buf.gen.yaml");
-    for proto in protos {
-        assert!(buf.contains(&format!("      - {proto}\n")), "{buf}");
-    }
-    assert!(!buf.contains("io/angzarr/v1/"), "{buf}");
 }
 
 /// A projector naming its one source as `input_aggregate` reads that aggregate.

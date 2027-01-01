@@ -6,7 +6,7 @@
 use crate::common;
 
 use angzarr_codegen::{
-    AppSeed, LICENCE_HEADER, Owner, ProtoInput, PythonApp, RetrySeed, ScaffoldFile, adapters, app,
+    AppSeed, LICENCE_HEADER, Owner, PythonApp, RetrySeed, ScaffoldFile, adapters, app,
     descriptors_rs, markup_domain, register, register_only, scaffold, scaffold_python,
 };
 use common::*;
@@ -57,10 +57,6 @@ fn every_rust_scaffold_file_is_headed() {
 fn every_python_scaffold_file_is_headed() {
     let app = PythonApp {
         aggregate: "player".to_string(),
-        protos: ProtoInput::Git {
-            url: "https://github.com/angzarr-io/angzarr-project".to_string(),
-            rev: "ef975bcf6fd6a0207476667d18ddc7bb29a10ab4".to_string(),
-        },
         program_version: "0.1.0".to_string(),
     };
     assert_headed(&scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &app).unwrap());

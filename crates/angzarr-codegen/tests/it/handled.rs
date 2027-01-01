@@ -8,7 +8,7 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, ProtoInput, PythonApp, ScaffoldFile, UseError, adapters_with, markup_domain_with,
+    CodegenError, PythonApp, ScaffoldFile, UseError, adapters_with, markup_domain_with,
     scaffold_python,
 };
 use common::*;
@@ -40,7 +40,6 @@ fn adapters() -> String {
 fn python(component: &str) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let app = PythonApp {
         aggregate: component.to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     scaffold_python(&descriptors(FILES), &FILES[1..], &app)

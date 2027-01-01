@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Output;
 
 use angzarr_codegen::{
-    CodegenError, NameKind, Owner, ProtoInput, PythonApp, ScaffoldFile, UseError, component_names,
+    CodegenError, NameKind, Owner, PythonApp, ScaffoldFile, UseError, component_names,
     python_protos, python_reroots, reroot_python, scaffold_python,
 };
 use coded_diagnostic::Diagnostic;
@@ -166,7 +166,6 @@ fn every_python_project_that_is_written_defines_each_name_that_it_uses() {
         for component in names.into_iter().filter(|c| served(c.kind)) {
             let app = PythonApp {
                 aggregate: component.name,
-                protos: ProtoInput::Includes,
                 program_version: "0.1.0".to_string(),
             };
             match scaffold_python(&bytes, &files, &app) {
@@ -206,7 +205,6 @@ fn refusal(sources: &[(&str, &str)]) -> CodegenError {
     let files: Vec<&str> = sources.iter().map(|(file, _)| *file).collect();
     let app = PythonApp {
         aggregate: "box".to_string(),
-        protos: ProtoInput::Includes,
         program_version: "0.1.0".to_string(),
     };
     scaffold_python(&common::descriptors_of(sources, &files), &files, &app).unwrap_err()

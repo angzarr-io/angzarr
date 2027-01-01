@@ -29,19 +29,6 @@ fn a_probe_takes_a_command_or_an_event_and_not_both() {
     assert_eq!(refused(both), ErrorKind::ArgumentConflict);
 }
 
-/// A repository without a commit would be generated from whatever its branch
-/// holds that day.
-#[test]
-fn a_git_source_of_protos_needs_its_commit() {
-    let project = "angzarr scaffold python -I protos --component player p.proto";
-    assert!(parsed(project).is_ok());
-    let git = format!("{project} --proto-git https://example.org/protos");
-    assert_eq!(refused(&git), ErrorKind::MissingRequiredArgument);
-    let commit = format!("{project} --proto-ref abc");
-    assert_eq!(refused(&commit), ErrorKind::MissingRequiredArgument);
-    assert!(parsed(&format!("{git} --proto-ref abc")).is_ok());
-}
-
 /// The host refuses a command run no times, so no config is written with it.
 #[test]
 fn a_command_is_run_at_least_once() {

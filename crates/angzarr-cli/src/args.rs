@@ -157,14 +157,6 @@ pub(crate) struct Python {
     /// The project's directory.
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub(crate) dir: PathBuf,
-    /// The git repository that `buf generate` reads the protos from, under its
-    /// `proto`, which must hold angzarr's own too [default: what the includes
-    /// of each run hold].
-    #[arg(long, value_name = "URL", requires = "proto_ref")]
-    pub(crate) proto_git: Option<String>,
-    /// The commit of --proto-git.
-    #[arg(long, value_name = "REV", requires = "proto_git")]
-    pub(crate) proto_ref: Option<String>,
     /// The version that the component reports of itself.
     #[arg(long, value_name = "VERSION", default_value = PROGRAM_VERSION)]
     pub(crate) program_version: String,
