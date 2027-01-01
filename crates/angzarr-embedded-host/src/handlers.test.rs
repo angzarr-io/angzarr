@@ -275,6 +275,8 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
         .start()
         .await
         .expect("it starts");
+    // Its look at what a stop left is over: a late one gives an event that failed again.
+    app.quiet().await;
     seat(&app, 1).await;
     app.quiet().await;
 

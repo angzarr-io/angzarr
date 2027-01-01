@@ -129,6 +129,8 @@ async fn no_delete_goes_while_a_message_beside_it_failed() {
     let stock = cover("stock", 7);
     world.desk.answers(&stock, [Does::Late]);
     let live = world.started().await;
+    // Something is recorded, so the start did not wait for its look (`toys::looked`).
+    live.quiet().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(world.recorded("order", 1), [10]);
@@ -763,6 +765,8 @@ async fn refused(rule: Rule) -> World {
     let world = World::of([rule]);
     world.records("stock", 8, 5).await;
     let live = world.started().await;
+    // Something is recorded, so the start did not wait for its look (`toys::looked`).
+    live.quiet().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(world.recorded("stock", 8), [5]);

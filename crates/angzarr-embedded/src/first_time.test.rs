@@ -256,10 +256,20 @@ pub(super) fn trying(retries: u32, door: &Door, broker: &Broker, rule: Rule) -> 
 
 /// A store that a handler's records can be in.
 pub(super) trait Kept:
-    crate::Store + DeadLetterStore + Buffer + Delete + CommitNotify + 'static
+    crate::Store + crate::ListStreams + DeadLetterStore + Buffer + Delete + CommitNotify + 'static
 {
 }
-impl<S: crate::Store + DeadLetterStore + Buffer + Delete + CommitNotify + 'static> Kept for S {}
+impl<
+        S: crate::Store
+            + crate::ListStreams
+            + DeadLetterStore
+            + Buffer
+            + Delete
+            + CommitNotify
+            + 'static,
+    > Kept for S
+{
+}
 
 /// SQLite's stores, each in a file of its own.
 pub(super) struct Files(test_dir::TestDir, AtomicUsize);

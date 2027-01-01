@@ -322,6 +322,8 @@ async fn the_stream_goes_on_though_the_operator_leaves() {
 async fn a_letter_handled_is_told_so_before_what_is_away_for_the_next_letter() {
     let (_, world, first) = failed_once([bug()]).await;
     let handlers = world.running().await;
+    // Something is recorded, so the start did not wait for its look (`toys::looked`).
+    handlers.quiet().await;
     open_second(&world).await;
     handlers.quiet().await;
     drop(handlers);
