@@ -116,10 +116,7 @@ impl Running {
     /// The alarm was recorded as fired once, and the order heard of it once.
     async fn assert_fired_once(&self) {
         assert_eq!(self.events(&schedule()).await, ["AlarmArmed", "AlarmFired"]);
-        assert_eq!(
-            self.events(&order()).await,
-            ["OrderPlaced", "OrderCancelled"]
-        );
+        assert_eq!(self.events(&order()).await, ["OrderPlaced", "OrderLapsed"]);
     }
 
     async fn stops(self) {

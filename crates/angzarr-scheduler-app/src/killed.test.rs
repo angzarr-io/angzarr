@@ -231,7 +231,7 @@ fn waits() -> Holds {
 /// The alarm went off, and the order heard of it once.
 fn went_off() -> Holds {
     Holds {
-        order: named(&["OrderPlaced", "OrderCancelled"]),
+        order: named(&["OrderPlaced", "OrderLapsed"]),
         alarms: named(&["AlarmArmed", "AlarmFired"]),
         listed: Vec::new(),
         delivered: 2,
@@ -300,7 +300,7 @@ fn an_alarm_that_was_given_before_the_kill_is_held_once() {
     program.does("places");
     program.is_killed("ticks, and is killed as what was given is saved");
     let cut_off = held(&program);
-    assert_eq!(cut_off.order, ["OrderPlaced", "OrderCancelled"]);
+    assert_eq!(cut_off.order, ["OrderPlaced", "OrderLapsed"]);
     assert_eq!(cut_off.delivered, 1, "it is not saved");
     program.does("again");
     assert_eq!(held(&program), went_off());

@@ -40,7 +40,7 @@ async fn pass<const N: usize>(times: [&Clock; N], what: &str, mut seen: impl Asy
 /// the order elsewhere is told, but not before its instant; the scheduler's own word of
 /// it is kept with what is its own.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_order_nobody_pays_is_cancelled_at_its_instant() {
+async fn an_order_nobody_pays_lapses_at_its_instant() {
     let database = database().await;
     let place = Place::on(&database);
     let shop = Shop::with_alarms_at(place.at).await;
@@ -65,8 +65,8 @@ async fn an_order_nobody_pays_is_cancelled_at_its_instant() {
     assert_eq!(shop.events("order").await, ["OrderPlaced"]);
 
     time.pass(LAST);
-    passes(&time, "the order is cancelled", async || {
-        shop.events("order").await == ["OrderPlaced", "OrderCancelled"]
+    passes(&time, "the order has lapsed", async || {
+        shop.events("order").await == ["OrderPlaced", "OrderLapsed"]
     })
     .await;
     assert_eq!(place.records("order").await, ["AlarmArmed", "AlarmFired"]);

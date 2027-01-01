@@ -19,7 +19,7 @@ message Order {
   }
   message RecordAlarm {
     message Emits {
-      OrderCancelled order_cancelled = 1;
+      OrderLapsed order_lapsed = 1;
     }
   }
 }
@@ -45,7 +45,7 @@ message OrderPlaced {
 
 message OrderPaid {}
 
-message OrderCancelled {}
+message OrderLapsed {}
 
 // Another aggregate that takes alarms.
 message Payment {

@@ -21,6 +21,7 @@ from ._gen.order.domain import (
     RecordAlarm,
 )
 from ._gen.order.logic import Order
+from .order_deadline import PAYMENT
 
 A_DAY = timedelta(days=1)
 
@@ -59,8 +60,9 @@ class DefaultOrder(Order[State]):
     def record_alarm(
         self, fact: RecordAlarm, state: State, ctx: CommandContext
     ) -> list[OrderLapsed]:
-        # It may come after the payment: then it says nothing new.
-        if state.status is not OrderStatus.OPEN or fact.at != state.pay_by:
+        # It may come after the payment, or be another alarm: then it says nothing new.
+        of_this_order = fact.alarm_id == PAYMENT and fact.at == state.pay_by
+        if state.status is not OrderStatus.OPEN or not of_this_order:
             return []
         return [OrderLapsed()]
 

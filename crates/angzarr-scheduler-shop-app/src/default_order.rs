@@ -1,4 +1,4 @@
-//! DefaultOrder: an order that is placed waits to be paid, and is cancelled by
+//! DefaultOrder: an order that is placed waits to be paid, and lapses by
 //! the alarm for its deadline if nobody pays.
 
 use crate::PAYMENT;
@@ -36,7 +36,7 @@ impl Order for DefaultOrder {
         // alarm or for none: this one is old.
         let due = fact.alarm_id == PAYMENT && self.pay_by == Some(fact.at);
         Ok(match due {
-            true => OrderCancelled {}.into(),
+            true => OrderLapsed {}.into(),
             false => OrderRecordAlarmEmits::none(),
         })
     }
@@ -49,7 +49,7 @@ impl Order for DefaultOrder {
         state.pay_by = None;
     }
 
-    fn apply_order_cancelled(state: &mut Self, _event: &OrderCancelled, _page: &PageContext<'_>) {
+    fn apply_order_lapsed(state: &mut Self, _event: &OrderLapsed, _page: &PageContext<'_>) {
         state.pay_by = None;
     }
 }

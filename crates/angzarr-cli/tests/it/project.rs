@@ -927,5 +927,5 @@ fn the_python_application_that_the_scaffold_writes_passes_its_own_tests() {
         .env("PATH", std::env::join_paths(all).unwrap())
         .env_remove("VIRTUAL_ENV");
     let (_, told, err) = ended(tests);
-    assert!(told.contains("12 passed"), "{told}{err}");
+    assert!(told.contains("13 passed"), "{told}{err}");
 }
