@@ -407,13 +407,15 @@ mod shop {
         let mut world = World::open("caught", Broker::nats()).await;
         let collector = Collector::grpc(|usual| usual).await;
         world.settings = sent_to(&collector);
-        let lines = Lines::default();
-        world.restart_coordinator("order", &lines).await;
         world.stand_in("order", |registry: &mut Registry| {
             let order = descriptors::DESCRIPTORS.descriptor("order")?;
             registry.command_handler("order", PanicsOnce::default(), order)?;
             Ok(())
         });
+        // Ready once it has reached the stand-in: a command that came before would use up
+        // its tries.
+        let lines = Lines::default();
+        world.restart_coordinator("order", &lines).await;
         world.callers.orders(1, "lamp", 1).await;
         let ends = |got: &[Got]| {
             let points = got.iter().flat_map(Got::points);
