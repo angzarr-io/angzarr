@@ -20,7 +20,7 @@ trap 'pgbouncer_end "$engine" "$server"; "$engine" rm --force --volumes "$server
 for try in 1 2 3 4 5; do
     "$engine" run --detach --name "$server" --publish 127.0.0.1::5432 $pgbouncer_ports \
         --env POSTGRES_PASSWORD=postgres docker.io/library/postgres:16 \
-        -c max_connections=500 -c fsync=off && break
+        -c max_connections=1000 -c fsync=off && break
     "$engine" rm --force --volumes "$server"
     [ "$try" -lt 5 ] || exit 1
 done

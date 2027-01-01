@@ -39,7 +39,7 @@ admin_users = postgres
 pool_mode = $lends
 default_pool_size = $size
 max_client_conn = 5000
-server_idle_timeout = 5
+server_idle_timeout = 1
 $line
 INI
 exec pgbouncer /tmp/pgbouncer.ini" > /dev/null
