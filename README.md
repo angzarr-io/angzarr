@@ -271,12 +271,15 @@ which brings Python, and [`buf`](https://buf.build/docs/cli/installation/).
 # An application in Python: angzarr.yaml, which lists its processes, and a project to fill in.
 angzarr scaffold app --lang python -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # The same without protos: an example that runs, with an aggregate, a policy,
-# a projector, a reactor and their tests.
+# a projector, a reactor and their tests. shop/README.md says how to start it and send
+# it a command.
 angzarr scaffold app shop --lang python
 # What the protos gained later: files and functions that are lacking. Yours stay.
 angzarr scaffold app --lang python --missing -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 
-# One in Rust that builds: manifest, build script, library, main and components.
+# One in Rust that builds: manifest, build script, library, main and components. What you
+# have still to write is a warning of the build, and a command that needs it fails;
+# src/main.rs says how one is sent. The first build takes minutes.
 angzarr scaffold app --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A component that the protos gained later: its file, which you then declare in lib.rs
 # (in main.rs, where the application has no library), give to `Components` in main.rs,
@@ -298,6 +301,9 @@ angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
 # A policy, a projector or a reactor is handed an event; the last two do their work for real.
 angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
+
+A proto to begin with is that of the
+[example](crates/angzarr-codegen/src/python/example/order.proto).
 
 An application in Python is started by the program [`angzarr-app`](crates/angzarr-app-program),
 in the folder of its `angzarr.yaml`: `uv run angzarr-app`.
