@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use angzarr_app::TokioTime;
 use angzarr_build::{
-    AppSeed, Existing, Includes, ProtoInput, Protoc, PythonApp, RetrySeed, lock_python,
-    proto_gen_python, python_example_into, scaffold_python_into,
+    Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
+    scaffold_python_into,
 };
 use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
 use angzarr_proto::v1::{CommandBook, Cover, FactOrigin, FactPage, ReferenceBook, Uuid, fact_page};
@@ -240,51 +240,4 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     running.hears(libc::SIGTERM);
     running.sent(libc::SIGTERM);
     assert_eq!(running.ended(), Some(0), "stopped in order");
-}
-
-/// The program that an application's own tests start: this one, before any on the `PATH`.
-fn with_this_program(command: &mut std::process::Command) -> &mut std::process::Command {
-    let program = Path::new(env!("CARGO_BIN_EXE_angzarr-app"));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let here = std::iter::once(program.parent().expect("a folder").to_path_buf());
-    let all = std::env::join_paths(here.chain(std::env::split_paths(&path)));
-    command
-        .env("PATH", all.expect("a PATH"))
-        .env_remove("VIRTUAL_ENV")
-}
-
-/// Why: the first thing that an author in Python does is `angzarr scaffold app shop --lang
-/// python` and then the tests that it wrote. They start the application whole, send it
-/// commands by the generated client, and read what its projector and its reactor made of
-/// them, and what the clock did: each part of it is tested alone elsewhere.
-#[test]
-#[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
-fn the_application_that_the_scaffold_writes_passes_its_own_tests() {
-    let folder = TestDir::new("angzarr-app-program-example");
-    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let root = folder.join("shop");
-    let spec = angzarr_project::proto_dir().display().to_string();
-    let protoc = Protoc {
-        includes: Includes::vendored(&[], &spec),
-        scratch: &folder.join("protoc"),
-        program: Path::new("protoc"),
-    };
-    let seed = AppSeed {
-        name: "shop".to_string(),
-        includes: Vec::new(),
-        languages: Vec::new(),
-        expose: Vec::new(),
-        retry: RetrySeed::default(),
-        in_memory: false,
-        angzarr_build: None,
-        domain: None,
-    };
-    python_example_into(&fs, &root, &protoc, &seed, "0.1.0").unwrap();
-    lock_python(&fs, &root).unwrap();
-    installed(&root);
-    let mut tests = std::process::Command::new("uv");
-    let tests = tests.args(["run", "--locked", "pytest"]).current_dir(&root);
-    let told = with_this_program(tests).output().expect("uv on PATH");
-    let told = String::from_utf8_lossy(&told.stdout);
-    assert!(told.contains("12 passed"), "{told}");
 }

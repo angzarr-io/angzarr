@@ -1,14 +1,12 @@
 //! What a program of its own reads back: a stream by the generated client, and the state
-//! that the author's own functions make of it. The application is the example, run with
+//! that the author's own functions make of it. The application is a fixture, run with
 //! `tests/python_check/library.py` in the place of the angzarr library; that a running one
-//! answers so is proved by the example's own tests, weekly.
+//! answers so is proved weekly, by the tests of angzarr-cli's example.
 
-use angzarr_codegen::{
-    AppSeed, PYTHON_EXAMPLE_PROTOS, RetrySeed, ScaffoldFile, python_app, python_example,
-};
+use angzarr_codegen::{AppSeed, RetrySeed, ScaffoldFile, python_app};
 use test_dir::TestDir;
 
-use crate::common::{self, descriptors, descriptors_of};
+use crate::common::{self, descriptors};
 
 const LIBRARY: &str = include_str!("../python_check/library.py");
 
@@ -23,15 +21,6 @@ fn seed() -> AppSeed {
         angzarr_build: None,
         domain: None,
     }
-}
-
-/// The example, as its author starts with it.
-fn example() -> Vec<ScaffoldFile> {
-    let files: Vec<&str> = (PYTHON_EXAMPLE_PROTOS.iter())
-        .map(|(name, _)| *name)
-        .collect();
-    let bytes = descriptors_of(PYTHON_EXAMPLE_PROTOS, &files);
-    python_example(&bytes, &seed(), "0.1.0").unwrap()
 }
 
 /// The application of `files`.
@@ -96,6 +85,25 @@ def fails(run, *args):
     raise AssertionError('it did not fail')
 ";
 
+const PARCEL: &[&str] = &["parcel/v1/parcel.proto"];
+
+/// `script` beside the logic of a parcel: when it is to be collected, and its label.
+fn of_a_parcel(script: &str) -> String {
+    format!("{PARCELS}{script}")
+}
+
+const PARCELS: &str = "\
+from shop._gen.parcel.logic import Parcel
+class Mine(Parcel):
+    def new_state(self):
+        return (None, '')
+    def apply_parcel_sent(self, state, event, page):
+        return (event.collect_by, state[1])
+    def apply_parcel_labelled(self, state, event, page):
+        return (state[0], event.label)
+Mine.__abstractmethods__ = frozenset()
+";
+
 /// Why: a program of its own shows what became of a command, and a projector is a lot to
 /// write for that. It has each event as the author's own type, in order and with where
 /// and when it was recorded, over all the parts that the answer comes in; and the state is
@@ -103,29 +111,30 @@ def fails(run, *args):
 #[test]
 fn a_stream_is_read_as_the_authors_types_and_folded_by_his_functions() {
     run(
-        &example(),
-        "\
-from shop._gen.order.client import OrderClient
-from shop._gen.order.domain import OrderPaid, OrderPlaced, OrderStatus
-from shop.order import DefaultOrder, State
-placed = page(0, 'shop.v1.OrderPlaced', item='tea', quantity=2, pay_by=Message(at=AT))
-paid = page(1, 'shop.v1.OrderPaid', 'fact', item='tea', quantity=2)
-orders = OrderClient(Calls([placed], [paid]))
-events = orders.read_stream(ID)
-assert asked == [('order', ID, 30.0)], asked
+        &app(PARCEL),
+        &of_a_parcel(
+            "\
+from shop._gen.parcel.client import ParcelClient
+from shop._gen.parcel.domain import ParcelLabelled, ParcelSent
+sent = page(0, 'parcel.v1.ParcelSent', collect_by=Message(at=AT))
+labelled = page(1, 'parcel.v1.ParcelLabelled', 'fact', label='tea')
+parcels = ParcelClient(Calls([sent], [labelled]))
+events = parcels.read_stream(ID)
+assert asked == [('parcel', ID, 30.0)], asked
 assert [one.event for one in events] == [
-    OrderPlaced(item='tea', quantity=2, pay_by=AT), OrderPaid(item='tea', quantity=2)
+    ParcelSent(collect_by=AT), ParcelLabelled(label='tea')
 ]
 for at, one in enumerate(events):
     assert (one.sequence, one.recorded_at) == (at, AT), one
     assert (one.command_id, one.correlation_id) == (ID, ID), one
     assert one.program_version == '1.2.3' and one.meta.recorded_at.at == AT, one
-state = DefaultOrder().fold(events)
-assert state == State(status=OrderStatus.PAID, item='tea', quantity=2, pay_by=AT), state
-assert DefaultOrder().fold(events[:1]).status is OrderStatus.OPEN
-orders.read_stream(ID, timeout=2)
+state = Mine().fold(events)
+assert state == (AT, 'tea'), state
+assert Mine().fold(events[:1]) == (AT, '')
+parcels.read_stream(ID, timeout=2)
 assert asked[1][2] == 2
 ",
+        ),
     );
 }
 
@@ -134,18 +143,19 @@ assert asked[1][2] == 2
 #[test]
 fn a_stream_without_events_is_read_as_none() {
     run(
-        &example(),
-        "\
-from shop._gen.order.client import OrderClient
-from shop.order import DefaultOrder, State
-assert OrderClient(Calls()).read_stream(ID) == ()
+        &app(PARCEL),
+        &of_a_parcel(
+            "\
+from shop._gen.parcel.client import ParcelClient
+assert ParcelClient(Calls()).read_stream(ID) == ()
 deleted = page(2, 'io.angzarr.v1.StreamDeleted', 'request')
-assert OrderClient(Calls([deleted])).read_stream(ID) == ()
-ended = page(0, 'shop.v1.OrderPaid')
+assert ParcelClient(Calls([deleted])).read_stream(ID) == ()
+ended = page(0, 'parcel.v1.ParcelLabelled')
 ended.event = None
-assert OrderClient(Calls([ended])).read_stream(ID) == ()
-assert DefaultOrder().fold(()) == State()
+assert ParcelClient(Calls([ended])).read_stream(ID) == ()
+assert Mine().fold(()) == (None, '')
 ",
+        ),
     );
 }
 
@@ -155,27 +165,28 @@ assert DefaultOrder().fold(()) == State()
 #[test]
 fn an_event_that_cannot_be_read_is_never_left_out() {
     run(
-        &example(),
-        "\
+        &app(PARCEL),
+        &of_a_parcel(
+            "\
 from shop._gen._client import Envelope
-from shop._gen.order.client import OrderClient
-from shop.order import DefaultOrder
-newer = page(3, 'shop.v2.OrderPaid')
-told = fails(OrderClient(Calls([newer])).read_stream, ID)
-assert told == ('message-unknown', {'type': 'shop.v2.OrderPaid', 'sequence': 3}), told
+from shop._gen.parcel.client import ParcelClient
+newer = page(3, 'parcel.v2.ParcelLabelled')
+told = fails(ParcelClient(Calls([newer])).read_stream, ID)
+assert told == ('message-unknown', {'type': 'parcel.v2.ParcelLabelled', 'sequence': 3}), told
 none = Message(value=b'')
 for lost, left in ('correlation_id', none), ('recorded_at', None):
-    half = page(4, 'shop.v1.OrderPaid')
+    half = page(4, 'parcel.v1.ParcelLabelled')
     setattr(half.meta, lost, left)
-    told = fails(OrderClient(Calls([half])).read_stream, ID)
+    told = fails(ParcelClient(Calls([half])).read_stream, ID)
     assert told == ('event-incomplete', {'field': lost, 'sequence': 4}), told
-half = page(4, 'shop.v1.OrderPaid', 'command')
+half = page(4, 'parcel.v1.ParcelLabelled', 'command')
 half.meta.command.command_id = none
-told = fails(OrderClient(Calls([half])).read_stream, ID)
+told = fails(ParcelClient(Calls([half])).read_stream, ID)
 assert told == ('event-incomplete', {'field': 'causation', 'sequence': 4}), told
-told = fails(DefaultOrder().fold, [Envelope('no event')])
+told = fails(Mine().fold, [Envelope('no event')])
 assert told == ('event-not-declared', {'type': 'str'}), told
 ",
+        ),
     );
 }
 

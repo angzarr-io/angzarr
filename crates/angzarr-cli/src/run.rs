@@ -48,23 +48,40 @@ const SCHEDULER: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/scheduler.proto")),
 );
 
-/// This program's copy of the scheduler's proto, in a directory of its own while the
-/// command runs.
-struct Carried<'a> {
+/// Protos that this program has, in a directory of their own while the command runs.
+pub(crate) struct Carried<'a> {
     fs: &'a dyn Fs,
     root: PathBuf,
 }
 
 impl<'a> Carried<'a> {
-    fn below(fs: &'a dyn Fs, scratch: &Path) -> io::Result<Carried<'a>> {
+    /// `protos`, each by its import name and its text, below `scratch`.
+    pub(crate) fn below(
+        fs: &'a dyn Fs,
+        scratch: &Path,
+        protos: &[(&str, &str)],
+    ) -> Result<Carried<'a>, CliError> {
+        Carried::written(fs, scratch, protos).map_err(|error| CliError::Scratch {
+            path: scratch.display().to_string(),
+            ext_err_txt: error.to_string(),
+        })
+    }
+
+    fn written(fs: &'a dyn Fs, scratch: &Path, protos: &[(&str, &str)]) -> io::Result<Carried<'a>> {
         fs.create_dir_all(scratch, Mode::DIR)?;
         let root = fs.make_temp_dir(scratch, concat!(env!("CARGO_PKG_NAME"), "-"))?;
         let carried = Carried { fs, root };
-        let (name, text) = SCHEDULER;
-        let file = carried.root.join(name);
-        fs.create_dir_all(file.parent().unwrap_or(&carried.root), Mode::DIR)?;
-        fs.write_atomic(&file, text.as_bytes(), Perms::Exact(Mode::FILE))?;
+        for (name, text) in protos {
+            let file = carried.root.join(name);
+            fs.create_dir_all(file.parent().unwrap_or(&carried.root), Mode::DIR)?;
+            fs.write_atomic(&file, text.as_bytes(), Perms::Exact(Mode::FILE))?;
+        }
         Ok(carried)
+    }
+
+    /// The directory, an include.
+    pub(crate) fn include(&self) -> String {
+        self.root.display().to_string()
     }
 }
 
@@ -100,14 +117,9 @@ impl<'a> Imports<'a> {
             .collect();
         let carried = match includes.iter().any(|root| holds(root, SCHEDULER.0)) {
             true => None,
-            false => Some(
-                Carried::below(fs, scratch).map_err(|error| CliError::Scratch {
-                    path: scratch.display().to_string(),
-                    ext_err_txt: error.to_string(),
-                })?,
-            ),
+            false => Some(Carried::below(fs, scratch, &[SCHEDULER])?),
         };
-        own.extend(carried.iter().map(|c| c.root.display().to_string()));
+        own.extend(carried.iter().map(Carried::include));
         Ok(Imports {
             own,
             angzarr: angzarr.map(|at| includes[at].as_str()),

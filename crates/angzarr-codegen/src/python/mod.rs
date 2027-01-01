@@ -42,7 +42,6 @@ mod complete;
 mod convert;
 mod dispatch;
 mod domain;
-mod example;
 mod imports;
 mod layout;
 mod logic;
@@ -66,7 +65,6 @@ use project::{Start, buf_gen, descriptor_py, main_py, proto_paths, pyproject, st
 
 pub use app::{python_app, python_app_modules, python_app_protos};
 pub(crate) use complete::complete;
-pub use example::{PYTHON_EXAMPLE_PROTOS, python_example};
 pub use project::{python_reroots, reroot_python};
 
 /// The angzarr Python package (angzarr-client-python) the scaffold depends

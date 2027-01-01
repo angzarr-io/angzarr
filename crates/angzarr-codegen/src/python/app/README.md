@@ -1,6 +1,6 @@
 # {name}
 
-An [angzarr](https://angzarr.io) application in Python.{about}
+An [angzarr](https://angzarr.io) application in Python.
 
 ## What you need
 
@@ -19,7 +19,7 @@ An [angzarr](https://angzarr.io) application in Python.{about}
 
     uv run pytest                                    # the tests
     ANGZARR_LISTEN=127.0.0.1:1310 uv run angzarr-app # the application; Ctrl-C stops it
-{try}
+
 Its events are in `angzarr.db`, in this folder. **Warning:** the port is not encrypted, and
 nobody who calls it is asked who they are.
 
@@ -57,4 +57,3 @@ makes the state of them, by the functions that it decides with.
    fails until you write it. Nothing else of yours is changed: where it is not sure how a
    file of yours is to be completed, it says what to add.
 4. A new component also needs a line in `__main__.py`, which the command says too.
-{own}

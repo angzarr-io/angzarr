@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 
 use angzarr_codegen::{
-    AppSeed, HOST_CONFIG, PYTHON_EXAMPLE_PROTOS, ScaffoldFile, python_app, python_app_modules,
-    python_app_protos, python_example,
+    AppSeed, HOST_CONFIG, ScaffoldFile, headed_files, python_app, python_app_modules,
+    python_app_protos,
 };
 use file_system::{Fs, Kind};
 
 use crate::{
-    BuildError, Existing, Includes, Protoc, Scaffolded, exists, generation, message_types,
-    read_text, scaffold_descriptors, scratch_dir, write_creating, write_scaffold,
+    BuildError, Existing, Protoc, Scaffolded, exists, generation, message_types, read_text,
+    scaffold_descriptors, write_scaffold,
 };
 
 /// The application `seed` of every component in `protos`, under `root`: a file of its
@@ -22,12 +22,17 @@ use crate::{
 ///
 /// A component that is new to the project is not in two files of the author's: what
 /// `angzarr.yaml` and `__main__.py` lack is in their notes.
+///
+/// `begun` has the files before they are written and answers what is: an application that
+/// starts with logic of its caller's has it there in the place of the empty functions, and
+/// files of its own beside. Any other takes them as they are.
 pub fn python_app_into(
     fs: &dyn Fs,
     root: &Path,
     (protos, protoc): (&[&str], &Protoc<'_>),
     seed: &AppSeed,
     (program_version, existing): (&str, Existing),
+    begun: impl FnOnce(Vec<ScaffoldFile>) -> Vec<ScaffoldFile>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let seed = of_package(fs, root, seed)?;
     let config = root.join(HOST_CONFIG);
@@ -37,56 +42,8 @@ pub fn python_app_into(
     };
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files = python_app(&bytes, protos, &seed, program_version, config.as_deref());
-    let files = files.map_err(BuildError::Codegen)?;
+    let files = headed_files(begun(files.map_err(BuildError::Codegen)?));
     written(fs, root, (files, existing), (&bytes, protos, protoc), &seed)
-}
-
-/// As [`python_app_into`], the application `seed` of the example, one component of each
-/// kind with its logic and its tests: its protos are written too, below `proto/`.
-pub fn python_example_into(
-    fs: &dyn Fs,
-    root: &Path,
-    protoc: &Protoc<'_>,
-    seed: &AppSeed,
-    program_version: &str,
-) -> Result<Vec<Scaffolded>, BuildError> {
-    let seed = of_package(fs, root, seed)?;
-    let work = scratch_dir(fs, protoc.scratch)?;
-    let done = example(fs, root, (&work, protoc), &seed, program_version);
-    let _ = fs.remove_dir_all(&work);
-    done
-}
-
-/// [`python_example_into`], protoc reading the example's protos in the directory `work`.
-fn example(
-    fs: &dyn Fs,
-    root: &Path,
-    (work, protoc): (&Path, &Protoc<'_>),
-    seed: &AppSeed,
-    program_version: &str,
-) -> Result<Vec<Scaffolded>, BuildError> {
-    for (name, text) in PYTHON_EXAMPLE_PROTOS {
-        write_creating(fs, &work.join(name), text)?;
-    }
-    let here = work.display().to_string();
-    let own: Vec<&str> = std::iter::once(here.as_str())
-        .chain(protoc.includes.own.iter().copied())
-        .collect();
-    let protoc = &Protoc {
-        includes: Includes {
-            own: &own,
-            ..protoc.includes
-        },
-        ..*protoc
-    };
-    let protos: Vec<&str> = PYTHON_EXAMPLE_PROTOS
-        .iter()
-        .map(|(name, _)| *name)
-        .collect();
-    let bytes = scaffold_descriptors(fs, &protos, protoc)?;
-    let files = python_example(&bytes, seed, program_version).map_err(BuildError::Codegen)?;
-    let of = (files, Existing::Keep);
-    written(fs, root, of, (&bytes, &protos, protoc), seed)
 }
 
 /// Every proto below each of `includes`, by the name that another imports it by, but for

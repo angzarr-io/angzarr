@@ -521,6 +521,16 @@ fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_th
     let read = |path: &str| disk::read(&dir.path().join(path));
     assert!(read("shop/angzarr.yaml").contains("-m, shop, agg-order]"));
     assert!(!read("shop/src/shop/order.py").contains("NotImplementedError"));
+    let readme = read("shop/README.md");
+    let begins = "application in Python. It is an example to start from: the\norders of a shop";
+    for piece in [
+        begins,
+        "stops it\n\nThen, in a second",
+        "## Put your own in",
+    ] {
+        assert!(readme.contains(piece), "{piece}: {readme}");
+    }
+    assert!(read("shop/.gitignore").ends_with("angzarr.db*\norders.db*\nreceipts.txt\n"));
     assert_eq!(read("shop/uv.ran"), "lock\n");
     let handed = read("shop/buf.ran");
     assert!(handed.ends_with("--path shop/v1/order.proto\n"), "{handed}");
@@ -552,6 +562,28 @@ fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_th
     assert!(out.contains(&format!("lacks: {entry}")), "{out}");
     assert!(out.contains("lacks: order_gift=DefaultOrderGift,"), "{out}");
     assert!(!dir.path().join("store/src/store").exists());
+}
+
+/// Why: the example is the first code of angzarr's that a Python author reads and runs; one
+/// that is not code, or that says a name which is not there, is the last one. It is read
+/// and put together here, as what the generator writes is; it runs weekly.
+#[test]
+fn the_example_is_code_of_the_names_that_it_has() {
+    let dir = TestDir::new("angzarr-cli-python-example");
+    let line = ["scaffold", "app", "my-shop", "--lang", "python"];
+    let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
+    assert_eq!(exit, Some(0), "{err}");
+    std::fs::remove_dir_all(dir.path().join("bin")).unwrap();
+    // In the place of the messages' module, which buf would write.
+    let messages = "my-shop/src/my_shop/_gen/_pb/shop/v1/order_pb2.py";
+    disk::write(&dir.path().join(messages), "");
+    let checks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests");
+    for check in ["python_check/names.py", "python_check/run.py"] {
+        let mut python = Command::new("python3");
+        let python = python.arg("-I").arg(checks.join(check)).arg(dir.path());
+        let (exit, wrong, err) = ended(python);
+        assert_eq!((exit, (wrong + &err).trim()), (Some(0), ""), "{check}");
+    }
 }
 
 /// Why: whoever says where his protos are has his own application written, without the name
@@ -743,4 +775,34 @@ fn a_scaffolded_application_builds() {
         .env("CARGO_TARGET_DIR", target);
     let (exit, _, err) = ended(&mut build);
     assert_eq!(exit, Some(0), "{err}");
+}
+
+/// Why: the first thing that an author in Python does is `angzarr scaffold app shop --lang
+/// python` and then the tests that it wrote. They start the application whole, send it
+/// commands by the generated client, and read what its projector and its reactor made of
+/// them, and what the clock did: each part of it is tested alone elsewhere.
+#[test]
+#[ignore = "needs uv, buf and the network, and builds angzarr-app"]
+fn the_python_application_that_the_scaffold_writes_passes_its_own_tests() {
+    let dir = TestDir::new("angzarr-cli-python-shop");
+    let line = ["scaffold", "app", "shop", "--lang", "python"];
+    let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+    assert_eq!(exit, Some(0), "{err}");
+    let mut build = Command::new(env!("CARGO"));
+    let build = build
+        .args(["build", "--quiet", "--package", "angzarr-app-program"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    let (exit, _, err) = ended(build);
+    assert_eq!(exit, Some(0), "{err}");
+    let here = Path::new(env!("CARGO_BIN_EXE_angzarr")).parent().unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let all = std::iter::once(here.to_path_buf()).chain(std::env::split_paths(&path));
+    let mut tests = Command::new("uv");
+    let tests = tests
+        .args(["run", "--locked", "pytest"])
+        .current_dir(dir.path().join("shop"))
+        .env("PATH", std::env::join_paths(all).unwrap())
+        .env_remove("VIRTUAL_ENV");
+    let (_, told, err) = ended(tests);
+    assert!(told.contains("12 passed"), "{told}{err}");
 }

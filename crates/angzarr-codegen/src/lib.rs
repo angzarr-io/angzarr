@@ -87,8 +87,9 @@ pub(crate) fn headed(path: &str, source: String) -> String {
     line + &source
 }
 
-/// Every file of `files`, [`headed`].
-pub(crate) fn headed_files(files: Vec<ScaffoldFile>) -> Vec<ScaffoldFile> {
+/// Every file of `files` with [`LICENCE_HEADER`] first, once, where its kind has comments of
+/// `#` or `//`.
+pub fn headed_files(files: Vec<ScaffoldFile>) -> Vec<ScaffoldFile> {
     files
         .into_iter()
         .map(|f| ScaffoldFile {
@@ -114,9 +115,8 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 pub use python::{
-    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, PYTHON_EXAMPLE_PROTOS, ProtoInput, PythonApp, python_app,
-    python_app_modules, python_app_protos, python_example, python_protos, python_reroots,
-    reroot_python, scaffold_python,
+    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_app, python_app_modules,
+    python_app_protos, python_protos, python_reroots, reroot_python, scaffold_python,
 };
 pub use register::{register, register_only, register_with};
 pub use scaffold::{
