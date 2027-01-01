@@ -251,5 +251,5 @@ fn the_application_that_the_scaffold_writes_passes_its_own_tests() {
     let tests = tests.args(["run", "--locked", "pytest"]).current_dir(&root);
     let told = with_this_program(tests).output().expect("uv on PATH");
     let told = String::from_utf8_lossy(&told.stdout);
-    assert!(told.contains("11 passed"), "{told}");
+    assert!(told.contains("12 passed"), "{told}");
 }

@@ -35,6 +35,10 @@ A policy answers an event of one aggregate with commands or facts for others, an
 nothing else. A reactor does work outside the application for an event, such as sending a
 mail, and is asked first whether that was done before.
 
+A program of yours, or a test, reads a stream by the client's `read_stream`, which gives its
+events in order, each with when it was recorded. The `fold` of the aggregate's own class
+makes the state of them, by the functions that it decides with.
+
 - `{protos}/` has the messages and says which component takes which.
 - `src/{package}/__main__.py` says what each component is made with.
 - `angzarr.yaml` starts them, each as a process of its own.
