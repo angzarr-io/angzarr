@@ -248,11 +248,10 @@ async fn next(handled: &mut mpsc::UnboundedReceiver<Cover>, count: usize) -> Vec
 /// A reactor that comes late is given what was before it; it breaks, is suspended, and is
 /// let go on once it is mended, its dead letters after that.
 async fn a_handler_that_fails(world: &mut World, asked: &mut Asked) {
-    world.adds(RECEIPTS, RECEIPTS, Vec::new()).await;
     let (handled, mut handles) = mpsc::unbounded_channel();
     let (breaks, broken) = watch::channel(false);
-    world.stand_in(RECEIPTS, adapters::Receipts(Receipt { handled, broken }));
-    world.works(RECEIPTS).await;
+    let receipt = adapters::Receipts(Receipt { handled, broken });
+    world.adds_standing_in(RECEIPTS, receipt).await;
     let at = channel(world.management(RECEIPTS));
     let component = RECEIPTS.to_string();
 
