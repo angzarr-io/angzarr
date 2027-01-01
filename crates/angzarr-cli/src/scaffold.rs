@@ -228,7 +228,12 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
             false => |files| files,
         },
     );
-    let done = done.map_err(CliError::Build)?;
+    let mut done = done.map_err(CliError::Build)?;
+    // By name as ever, the deleted last, whichever was written first.
+    done.sort_by_key(|done| {
+        let gone = matches!(done, Scaffolded::Deleted(_));
+        (gone, File::of(done.clone()).path)
+    });
     angzarr_build::lock_python(world.fs, &dir).map_err(CliError::Build)?;
     Ok(Answer {
         notes: without_effect(args, &done),

@@ -81,6 +81,7 @@ pub(crate) fn begun(mut files: Vec<ScaffoldFile>) -> Vec<ScaffoldFile> {
     };
     let mut own = of(MODULES, &format!("src/{package}"));
     own.extend(of(TESTS, "tests"));
+    // The last that are written: until they are, the same command begins it again.
     let protos = PROTOS.iter();
     own.extend(protos.map(|(name, text)| (format!("{PROTO_DIR}/{name}"), text.to_string())));
     files.retain(|file| own.iter().all(|(path, _)| *path != file.path));
@@ -90,6 +91,5 @@ pub(crate) fn begun(mut files: Vec<ScaffoldFile>) -> Vec<ScaffoldFile> {
         source,
         owner: Owner::User,
     }));
-    files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }

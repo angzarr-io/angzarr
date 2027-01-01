@@ -570,6 +570,122 @@ fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_th
     assert!(!dir.path().join("store/src/store").exists());
 }
 
+/// Every file below `dir` but what the stand-ins for the tools wrote, with its text.
+fn files_of(dir: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(dir).unwrap().display().to_string();
+            match path.is_dir() {
+                true => folders.push(path),
+                false if name.ends_with(".ran") => {}
+                false => found.push((name, disk::read(&path))),
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Why: a machine goes down and a terminal is closed while the example is written. Where
+/// its proto was there already, the next run took it for the author's and wrote him empty
+/// functions, without a word. Until the example is whole the same command finishes it,
+/// wherever it was stopped; and one that protoc fails leaves nothing.
+#[test]
+fn an_example_that_was_stopped_is_finished_by_the_same_command() {
+    let dir = TestDir::new("angzarr-cli-python-stopped");
+    let line = ["scaffold", "app", "shop", "--lang", "python"];
+    let run = |at: &str, tool: Option<(&str, &str)>| {
+        let at = dir.path().join(at);
+        std::fs::create_dir_all(at.join("tmp")).unwrap();
+        let mut command = angzarr(&at, &line);
+        with_tools(&at, &mut command).env("TMPDIR", at.join("tmp"));
+        if let Some((tool, script)) = tool {
+            // buf is found on the PATH, and protoc where it is named.
+            let program = match tool {
+                "buf" => at.join("bin/buf"),
+                _ => at.join(tool),
+            };
+            disk::write_script(&program, script);
+            if tool == "protoc" {
+                command.env("PROTOC", program);
+            }
+        }
+        ended(&mut command).0
+    };
+    assert_eq!(run("whole", None), Some(0));
+    let whole = files_of(&dir.path().join("whole/shop"));
+    let stop = "kill -9 $PPID";
+    // Before the generator has its files, and after it, in the midst of them too.
+    for (at, tool, gone) in [
+        ("first", "protoc", &[][..]),
+        ("before", "protoc", &[]),
+        ("after", "buf", &[]),
+        (
+            "midst",
+            "buf",
+            &[
+                "proto/shop/v1/order.proto",
+                "src/shop/order.py",
+                "src/shop/_gen/order/logic.py",
+            ],
+        ),
+    ] {
+        assert_eq!(run(at, Some((tool, stop))), None, "{at}");
+        let shop = dir.path().join(at).join("shop");
+        for file in gone {
+            std::fs::remove_file(shop.join(file)).unwrap();
+        }
+        let left = if shop.exists() {
+            files_of(&shop)
+        } else {
+            Vec::new()
+        };
+
+        for (name, text) in &left {
+            let empty = name.starts_with("src/shop/order") && text.contains("NotImplementedError");
+            assert!(!empty, "{at}: {name}");
+        }
+        assert_eq!(run(at, None), Some(0), "{at}");
+        assert_eq!(files_of(&shop), whole, "{at}");
+    }
+    assert_eq!(run("none", Some(("protoc", "exit 1"))), Some(32));
+    assert!(!dir.path().join("none/shop").exists());
+}
+
+/// Why: whoever has a file where the example would have one wrote it, and it is not to be
+/// taken from him, nor added to, whether the example comes to something or not.
+#[test]
+fn a_file_that_was_there_is_not_the_examples() {
+    let dir = TestDir::new("angzarr-cli-python-mine");
+    let (readme, test) = (
+        dir.path().join("shop/README.md"),
+        dir.path().join("shop/tests/test_order.py"),
+    );
+    disk::write(&readme, "mine\n");
+    disk::write(&test, "mine\n");
+    let line = ["scaffold", "app", "shop", "--lang", "python"];
+    let fails = dir.path().join("fails");
+    disk::write_script(&fails, "exit 1");
+    for protoc in [Some(&fails), None] {
+        let mut command = angzarr(dir.path(), &line);
+        let command = with_tools(dir.path(), &mut command);
+        if let Some(protoc) = protoc {
+            command.env("PROTOC", protoc);
+        }
+        let (exit, _, err) = ended(command);
+        assert_eq!(exit == Some(0), protoc.is_none(), "{err}");
+        assert_eq!(
+            (disk::read(&readme), disk::read(&test)),
+            ("mine\n".into(), "mine\n".into())
+        );
+        let src = dir.path().join("shop/src");
+        assert_eq!(src.exists(), protoc.is_none());
+    }
+}
+
 /// Why: the example is the first code of angzarr's that a Python author reads and runs; one
 /// that is not code, or that says a name which is not there, is the last one. It is read
 /// and put together here, as what the generator writes is; it runs weekly.
