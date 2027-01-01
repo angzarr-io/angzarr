@@ -21,7 +21,7 @@ const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
 const POLICY: &str = "policy-order-stock";
 
-/// The tries of an event whose handler fails, until it is a dead letter.
+/// More tries than somebody is told after.
 const TRIES: usize = 4;
 
 /// Why: whoever runs angzarr chooses the broker, and what the business sees must not
@@ -54,7 +54,7 @@ async fn an_order_waits_for_a_stock_whose_program_comes_late() {
         line.contains(early)
     };
     let tried = async || (lines.all().iter().filter(refused).count() > TRIES).then_some(());
-    until("the order is tried more often than one that fails", tried).await;
+    until("the order is tried on", tried).await;
 
     world.stand_in("stock", adapters::Stock(DefaultStock::default()));
     assert_eq!(world.reserved("lamp", 1).await, [3]);
@@ -133,8 +133,11 @@ async fn a_release_under_load_loses_nothing(world: &mut World) {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     };
+    // The policy before the stock that it sends to: an order that waits for a stock which
+    // is away, as the policy's copy ends, comes back only after the broker's own pause of
+    // 10 minutes.
     let released = async {
-        for component in ["order", "stock", POLICY, "projector-stock-reservations"] {
+        for component in ["order", POLICY, "stock", "projector-stock-reservations"] {
             world.stop(component).await;
             world.start(component);
             world.works(component).await;
