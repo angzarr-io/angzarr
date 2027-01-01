@@ -14,6 +14,11 @@
 //! do, and no write lands meanwhile. The set has no down migration: an undo is
 //! refused as the port's `plan_undo` refuses an irreversible one. A backup before
 //! a migration is the operator's.
+//!
+//! No migration of the set changes a column's type. One that did would have to tell the
+//! operator to run `RECONNECT` at a PgBouncer that lends by transaction, after it: that
+//! one keeps the statements it has prepared, and the server refuses each of them ("cached
+//! plan must not change result type") until its connections are new.
 
 use std::collections::BTreeSet;
 

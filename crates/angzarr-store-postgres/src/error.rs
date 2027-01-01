@@ -170,9 +170,7 @@ impl Driven for sqlx::Error {
     /// By the server's routine: of its SQLSTATE (`0A000`) is whatever the server
     /// does not support, too.
     fn stale(&self) -> bool {
-        (self.as_database_error())
-            .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
-            .is_some_and(|error| error.routine() == Some("RevalidateCachedQuery"))
+        routine(self) == Some("RevalidateCachedQuery")
     }
 
     fn text(&self) -> String {
@@ -196,13 +194,10 @@ impl Driven for sqlx::Error {
         }
     }
 
-    /// The first four are four repairs, and an operator is told which. That a prepared
-    /// statement's name is taken, or unknown, is never so on a connection of one's own:
-    /// sqlx gives each name once, and uses none that it did not give.
+    /// The first four are four repairs, and an operator is told which.
     fn cause(&self) -> PgError {
         use std::io::ErrorKind::{ConnectionRefused, TimedOut};
-        // duplicate_prepared_statement, invalid_sql_statement_name.
-        if (self.sqlstate()).is_some_and(|state| ["42P05", "26000"].contains(&&*state)) {
+        if is_mixed(self) {
             return PgError::StatementsMixed;
         }
         let detail = self.text();
@@ -217,6 +212,26 @@ impl Driven for sqlx::Error {
                 detail,
             },
         }
+    }
+}
+
+/// The server's routine that raised `error`. A pooler's own error names none.
+fn routine(error: &sqlx::Error) -> Option<&str> {
+    (error.as_database_error())
+        .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
+        .and_then(PgDatabaseError::routine)
+}
+
+/// Whether a prepared statement's name is taken, or unknown, or is another statement's,
+/// one of other parameters. None is so on a connection of one's own: sqlx gives each name
+/// once, and uses none that it did not give.
+fn is_mixed(error: &sqlx::Error) -> bool {
+    match error.sqlstate().as_deref() {
+        // duplicate_prepared_statement, invalid_sql_statement_name.
+        Some("42P05" | "26000") => true,
+        // protocol_violation: PgBouncer's own timeouts and cuts have it too.
+        Some("08P01") => routine(error) == Some("exec_bind_message"),
+        _ => false,
     }
 }
 

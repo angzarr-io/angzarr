@@ -389,6 +389,56 @@ async fn a_statements_name_that_another_client_took_says_the_same() {
     }
 }
 
+/// Why: most often the name was this client's, and another took it since: the server then
+/// finds the wrong number of values. Told as some failure of the database's, it would come
+/// back on each try, and nobody would learn what to set.
+#[tokio::test]
+async fn a_statements_name_that_is_taken_while_in_use_says_the_same() {
+    let database = Database::new().await;
+    let one = component(Way::Untracked, &database, "public", 1);
+    let store = PostgresStore::open(one, Settings::default()).await;
+    let store = store.expect("with one connection nothing shows");
+    saved(&store, 0).await;
+    lengths(&store).await;
+
+    let another = through(Way::Untracked, &database);
+    let mut another = PgConnection::connect_with(&another)
+        .await
+        .expect("connects");
+    let names = (1..=100).map(|n| format!("PREPARE sqlx_s_{n} AS SELECT 1;"));
+    let takes = format!("DEALLOCATE ALL; {}", names.collect::<String>());
+    let taken = sqlx::raw_sql(sqlx::AssertSqlSafe(takes)).execute(&mut another);
+    taken.await.expect("the names are taken");
+
+    let stream = main_stream("same", 1);
+    for _ in 0..2 {
+        assert_eq!(code(store.head(stream).await), MIXED);
+        let pages = [page(1, 1)];
+        let write = store.write(Write::append("same", stream, 1, &pages));
+        assert_eq!(code(write.await), MIXED);
+    }
+}
+
+/// Why: a pooler ends a call that it lets wait for too long with the same SQLSTATE, and a
+/// setting for statements would not mend that. Here the server says it, for another reason.
+#[tokio::test]
+async fn the_sqlstate_alone_does_not_say_that_statements_are_mixed() {
+    let database = Database::new().await;
+    let store = made(Way::Direct, &database, "public", 1).await;
+    let mut direct = PgConnection::connect_with(&through(Way::Direct, &database))
+        .await
+        .expect("connects");
+    let fails = "CREATE FUNCTION fails() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '08P01'; END $$; \
+         CREATE TRIGGER fails BEFORE INSERT ON events EXECUTE FUNCTION fails()";
+    let ran = sqlx::raw_sql(fails).execute(&mut direct).await;
+    ran.expect("the trigger is made");
+
+    let pages = [page(0, 1)];
+    let write = store.write(Write::append("same", main_stream("same", 1), 0, &pages));
+    assert_eq!(code(write.await), "angzarr-store-postgres-unavailable");
+}
+
 /// The time as it passes.
 struct Passes;
 
