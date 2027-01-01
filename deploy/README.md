@@ -60,7 +60,8 @@ call DeadLetterQueueService/ListDeadLetters '{"handler": "projector-stock-reserv
 
 **Put one back**, by its id, once its cause is mended; or all of a component. Those under `putBack`
 have left the list, and their events are tried as any other. The answer does not wait for that: list
-again a little later, and one that failed for good again is there as a new dead letter. Under
+again a little later, and one that failed for good again is there as a new dead letter; one that
+makes your code crash is so only after its 16 crashes, about half an hour. Under
 `notPutBack` is why others stay: their component is suspended (resume it first), or runs nowhere.
 
 ```bash
