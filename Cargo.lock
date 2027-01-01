@@ -95,6 +95,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 name = "angzarr-app"
 version = "0.1.0"
 dependencies = [
+ "angzarr-build-alarms-app",
  "angzarr-build-buyin-app",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
@@ -118,7 +119,6 @@ version = "0.1.0"
 dependencies = [
  "angzarr-app",
  "angzarr-build",
- "angzarr-build-alarms-app",
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-project",

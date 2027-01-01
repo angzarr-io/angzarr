@@ -2791,21 +2791,46 @@ fn a_restarted_child_describing_another_component_is_refused() {
 }
 
 /// Why: a start that says nothing for half a minute looks like one that hangs, and whoever
-/// waits does not know for whom.
+/// waits does not know for whom. He is told once, after five seconds.
 #[test]
 fn a_child_that_takes_long_is_named_while_it_is_waited_for() {
-    let limit = Duration::from_secs(30);
+    const SECOND: Duration = Duration::from_secs(1);
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let sockets = for_sockets("angzarr-start-long");
+    let mut config = config(vec![player(mode::SILENT)]);
+    config.supervision.start_poll_ms = millis(SECOND);
+    config.supervision.handshake_timeout_ms = millis(HOUR);
+    let clock = crate::clock::ManualClock::new();
     let logged = angzarr_embedded::testing::Logged::new();
-    let told = |waited| {
-        let waits = || still_waited_for("player", waited, limit);
-        tracing::dispatcher::with_default(&logged.dispatch(), waits)
+    let hooks = Hooks {
+        clock: Some(clock.clone()),
+        logged: Some(logged.clone()),
+        ..Hooks::default()
     };
-    assert!(!told(Duration::from_secs(4)));
-    assert!(logged.of(angzarr_embedded::log::CHILD).is_empty());
-    assert!(told(Duration::from_secs(5)));
-    let lines = logged.of(angzarr_embedded::log::CHILD);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].field("component"), Some("player"));
+    let dir = sockets.to_path_buf();
+    let starting = std::thread::spawn(move || Host::start_with(config, &dir, hooks));
+    let waits = || {
+        let lines = logged.of(angzarr_embedded::log::CHILD).into_iter();
+        let waits = lines.filter(|line| line.field("waited_ms").is_some());
+        waits.collect::<Vec<_>>()
+    };
+    let began = Instant::now();
+    while waits().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "nobody is told");
+        clock.advance(SECOND);
+    }
+    clock.advance(SECOND);
+    clock.advance(HOUR);
+    let refused = starting.join().unwrap().err();
+    assert!(refused.is_some(), "it never serves");
+    let waits = waits();
+    assert_eq!(waits.len(), 1, "once");
+    assert_eq!(waits[0].field("component"), Some("player"));
+    let waited = waits[0].field("waited_ms").expect("how long");
+    assert!(
+        waited.parse::<u64>().expect("a number") >= 5_000,
+        "{waited}"
+    );
 }
 
 /// C-0870: a child that exits before it reports SERVING fails its start at

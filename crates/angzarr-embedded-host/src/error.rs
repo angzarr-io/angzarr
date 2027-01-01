@@ -75,7 +75,7 @@ pub enum HostError {
         kind: String,
         ext_err_txt: String,
     },
-    /// The `dir` that `aggregate`'s entry gives its `launch` is not there.
+    /// The `dir` that `aggregate`'s entry gives its `launch` is no folder that is there.
     NoDir { aggregate: String, dir: String },
     /// `ComponentService.Describe` failed; `grpc_code` is the status's wire
     /// code, and `cause` the child's status as the host reads any status of
@@ -212,6 +212,9 @@ pub enum HostError {
         address: String,
         ext_err_txt: String,
     },
+    /// `component` sets alarms, which are commands of the scheduler's, and the application
+    /// has no scheduler.
+    NoScheduler { component: String },
     /// The host was given no spawner and was not awaited on a tokio
     /// runtime: it has no executor of its own to hand its supervisors to.
     /// `ANGZARR_REASON_NO_EXECUTOR`.
@@ -232,12 +235,15 @@ impl fmt::Debug for HostError {
 
 /// `error` in English, from the catalog that has its code; one that none has, its code
 /// and args. Then whatever it has beside it that its own sentence does not tell: of a
-/// config that does not load, where and why. Of a child that did not serve that is all: how
-/// it ended, or that it runs, is the reason, and how long was waited is not.
+/// config that does not load, where and why. What is beside it is all where that is the whole
+/// reason: how a child ended that did not serve, not how long was waited; which variable holds
+/// what its setting does not take, which is in no file.
 fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let not_serving = EmbeddedReason::ChildNotServing.as_str_name();
-    if let ([why], true) = (&error.related()[..], error.code() == not_serving) {
-        return english(*why, f);
+    if let [why] = error.related()[..] {
+        let not_serving = error.code() == EmbeddedReason::ChildNotServing.as_str_name();
+        if not_serving || why.code().starts_with("angzarr-yaml-variable-") {
+            return english(why, f);
+        }
     }
     let line = format!("{} =", error.code());
     let catalogs = [
@@ -353,6 +359,7 @@ impl Diagnostic for HostError {
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
             HostError::NoDir { .. } => return code!("no-dir"),
+            HostError::NoScheduler { .. } => return code!("no-scheduler"),
             HostError::ExitedEarly { .. } => return code!("exited-early"),
             HostError::NeverReady { .. } => return code!("never-ready"),
             HostError::ProbeStopped { .. } => return code!("probe-stopped"),
@@ -447,6 +454,9 @@ impl Diagnostic for HostError {
                 ("cause", Arg::nested(cause)),
             ],
             HostError::NoRuntime => Vec::new(),
+            HostError::NoScheduler { component: c } => {
+                vec![component(c), ("entry", "agg-scheduler: {}".into())]
+            }
             HostError::ProbeRefused {
                 component: c,
                 type_url,
@@ -720,6 +730,9 @@ fn host_samples() -> Vec<HostError> {
         HostError::NeverReady {
             component: "player".to_string(),
             status: "none".to_string(),
+        },
+        HostError::NoScheduler {
+            component: "player".to_string(),
         },
         HostError::ProbeStopped {
             component: "player".to_string(),

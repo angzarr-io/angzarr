@@ -1,24 +1,4 @@
-use angzarr_build_alarms_app::adapters;
-use angzarr_build_alarms_app::default_offer::DefaultOffer;
-use angzarr_build_alarms_app::default_offer_deadline::DefaultOfferDeadline;
-
 use super::*;
-
-/// Why: an alarm that is set where no scheduler is goes nowhere, and only much later does
-/// somebody miss what it was to start. The application must not run without it, and one that
-/// sets none must run.
-#[test]
-fn only_what_sets_alarms_needs_the_scheduler() {
-    let mut registry = Registry::with_more_to_come();
-    registry
-        .with(adapters::Offer(DefaultOffer::default()))
-        .unwrap();
-    assert_eq!(sets_alarms(&registry), None);
-    registry
-        .with(adapters::OfferDeadline(DefaultOfferDeadline))
-        .unwrap();
-    assert_eq!(sets_alarms(&registry), Some("policy-offer-deadline"));
-}
 
 /// Why: a name that is misspelt starts with nothing said, or with the wrong file, unless
 /// what is not known is refused.

@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_app::{HostError, SqliteTables, Work, in_memory, on_file};
+use angzarr_build_alarms_app::adapters as alarms;
+use angzarr_build_alarms_app::default_offer::DefaultOffer;
+use angzarr_build_alarms_app::default_offer_deadline::DefaultOfferDeadline;
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_wallet::DefaultWallet;
 use angzarr_build_buyin_app::domain::WalletClient;
@@ -202,4 +205,23 @@ async fn a_package_that_does_not_fit_ends_the_start_by_name() {
     assert!(told.to_string().contains("wallet"), "{told}");
     let left: Vec<_> = std::fs::read_dir(folder.path()).unwrap().collect();
     assert_eq!(left.len(), 1, "no log beside the file: {left:?}");
+}
+
+/// Why: an alarm that is set where no scheduler is goes nowhere, and only much later does
+/// somebody miss what it was to start. It is told at the start, before a database is made;
+/// and an application that sets none is asked for nothing.
+#[tokio::test]
+async fn what_sets_alarms_does_not_start_without_the_scheduler() {
+    let folder = TestDir::new("angzarr-app-package");
+    let file = folder.join("angzarr.yaml");
+    let sets = alarms::OfferDeadline(DefaultOfferDeadline);
+    let starts = on_file(&file).with(alarms::Offer(DefaultOffer::default()));
+    let refused = starts.with(sets).start().await.err();
+    let component = "policy-offer-deadline".to_string();
+    assert_eq!(refused, Some(HostError::NoScheduler { component }));
+    let left = std::fs::read_dir(folder.path()).unwrap().count();
+    assert_eq!(left, 0, "no database");
+    let starts = on_file(&file).with(alarms::Offer(DefaultOffer::default()));
+    let app = starts.start().await.expect("it sets none");
+    app.stop().await.expect("stopped");
 }

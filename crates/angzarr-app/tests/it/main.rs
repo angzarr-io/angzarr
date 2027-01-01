@@ -5,6 +5,8 @@ mod choices;
 mod observed;
 mod package;
 mod ports;
+#[path = "../../../angzarr-otel/tests/it/received.rs"]
+mod received;
 mod run;
 mod settings;
 mod start;

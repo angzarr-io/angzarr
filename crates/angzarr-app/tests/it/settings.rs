@@ -225,7 +225,7 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
         (
             "ANGZARR_COMPONENTS_PLAYER_DIR",
             "secret/dir",
-            "is not there",
+            "is not a folder",
         ),
         (
             "ANGZARR_COMPONENTS_WALLET_UPCASTER_LAUNCH",

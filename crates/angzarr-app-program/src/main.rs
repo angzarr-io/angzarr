@@ -35,11 +35,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use angzarr_app::file_system::{Fs, Os};
-use angzarr_app::{App, HostConfig, SqliteTables, Work, os};
-use angzarr_embedded::{BoxFuture, Registry, v1::component_descriptor::Kind};
+use angzarr_app::{App, HostConfig, os};
 use angzarr_embedded_host::ComponentConfig;
 use angzarr_embedded_host::config::{File, InProgram};
-use coded_diagnostic::Report;
 use tokio::runtime::Runtime;
 
 use error::{Why, Wrong};
@@ -49,9 +47,6 @@ const FILE: &str = "angzarr.yaml";
 
 /// The entry of the scheduler, which is inside.
 const SCHEDULER: &str = "agg-scheduler";
-
-/// How the types of the messages begin that the scheduler takes.
-const ALARMS: &str = "io.angzarr.scheduler.";
 
 const HELP: &str = "\
 Starts an angzarr application whose components are programs of their own.
@@ -123,7 +118,7 @@ async fn run(file: &Path) -> Result<(), Why> {
         .observed(folder(&fs, file));
     let app = match config(&fs, file)?.component(SCHEDULER) {
         Some(_) => app.with_package(angzarr_scheduler::package),
-        None => app.with_package(no_alarms),
+        None => app,
     };
     let app = app.start().await?;
     let ended = ran(&app).await;
@@ -172,29 +167,6 @@ fn config(fs: &dyn Fs, file: &Path) -> Result<HostConfig, Why> {
         }
         None => Ok(read.config),
     }
-}
-
-/// In place of the scheduler: refuses a component that sets alarms, before the application
-/// takes a message.
-fn no_alarms(registry: &mut Registry, _: SqliteTables) -> BoxFuture<'_, Result<Work, Report>> {
-    let refused = sets_alarms(registry).map(|component| {
-        let component = component.to_string();
-        Report::of(&Wrong::NoScheduler { component })
-    });
-    let none: Work = Box::new(|_, _| Box::pin(std::future::ready(())));
-    Box::pin(std::future::ready(refused.map_or(Ok(none), Err)))
-}
-
-/// The first component of `registry` that sets alarms.
-fn sets_alarms(registry: &Registry) -> Option<&str> {
-    let sends = |sends: &[String]| sends.iter().any(|sent| sent.starts_with(ALARMS));
-    let mut all = registry.descriptors().iter();
-    let sets = all.find(|component| match &component.kind {
-        Some(Kind::Policy(policy)) => sends(&policy.sends),
-        Some(Kind::Reactor(reactor)) => sends(&reactor.sends),
-        _ => false,
-    });
-    sets.map(|component| component.name.as_str())
 }
 
 #[cfg(test)]

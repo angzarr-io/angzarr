@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -36,6 +37,9 @@ const LEVELS: &str = "error,warn,info,debug,trace,off";
 /// How long the last sending may hold up a stop.
 const LAST: Duration = Duration::from_secs(2);
 
+/// Whether the program's listener is one of [`Observed`]'s.
+static OURS: AtomicBool = AtomicBool::new(false);
+
 /// What an application is measured through, until it stops.
 #[derive(Default)]
 pub(crate) struct Observed(Mutex<Option<Sending>>);
@@ -59,7 +63,13 @@ impl Observed {
             .with_writer(std::io::stderr)
             .with_filter(least);
         let listener = tracing_subscriber::registry().with(steps).with(log);
-        if tracing::subscriber::set_global_default(listener).is_err() && traced {
+        if tracing::subscriber::set_global_default(listener).is_ok() {
+            OURS.store(true, Ordering::Relaxed);
+        } else if traced && OURS.load(Ordering::Relaxed) {
+            tracing::warn!(
+                "OpenTelemetry: another application of this program was observed before: the steps of this one are sent with that one's, under its name, until it stops"
+            );
+        } else if traced {
             tracing::warn!(
                 "OpenTelemetry: no trace is sent, as the program has a `tracing` listener already, without the layer that sends them: use angzarr-otel, whose `Telemetry::layer` it is, in place of `observed`, or let `observed` put in the listener"
             );

@@ -24,7 +24,12 @@ fn a_wrong_start_tells_what_to_mend() {
         (
             launched("[ls]\n    dir: nowhere"),
             vec![],
-            "nowhere, is not there",
+            "nowhere, is not a folder",
+        ),
+        (
+            launched("[ls]\n    dir: angzarr.yaml"),
+            vec![],
+            "angzarr.yaml, is not a folder",
         ),
         (
             launched("[sh, -c, 'exit 3']"),
@@ -40,7 +45,7 @@ fn a_wrong_start_tells_what_to_mend() {
         (
             Some(ALARMS.to_string()),
             vec![("ANGZARR_LOG", "loud")],
-            "error,warn,info",
+            "angzarr-app: the environment variable ANGZARR_LOG holds what its setting does not take, which is: error,warn,info",
         ),
         (
             Some(ALARMS.to_string()),

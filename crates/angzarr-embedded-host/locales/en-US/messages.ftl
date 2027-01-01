@@ -12,7 +12,7 @@ launched-too = `components.{ $component }` launches a component that the program
 upcaster-launched-too = `components.{ $component }` launches an upcaster, and the program has registered one of that component itself: take out the `upcaster:`, or do not register it
 exposed-by-package = `components.{ $component }.expose` opens nothing: no component of that name is the program's own, and what a package brings, such as the scheduler, nobody reaches from outside
 spawn = component "{ $aggregate }": could not start "{ $program }" ({ $kind }: { $ext_err_txt }): is it installed, and on the PATH? One that `launch` gives by a path has to be there, and to be a program
-no-dir = component "{ $component }": its `dir`, { $dir }, is not there, so nothing was started in it
+no-dir = component "{ $component }": its `dir`, { $dir }, is not a folder that is there, so nothing was started in it
 exited-early = component "{ $component }" ended (status { $status }) before it was ready: what it printed stands above
 never-ready = component "{ $component }" runs, but did not say in time that it is ready (its health: { $status }). What it printed stands above, if anything. It has to answer on the socket that it finds in ANGZARR_SOCKET, as a program made by `angzarr scaffold` does; one that needs longer to start gets it by `supervision.handshake_timeout_ms`
 probe-stopped = the probe of component "{ $component }" was stopped before its { $step } step ended
@@ -24,6 +24,7 @@ probe-refused = the probe's command to component "{ $component }" was refused ({
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
 port = the port that { $setting } names, { $address }, could not be opened: { $ext_err_txt }
 store = the store { $store } could not be opened: { $cause }
+no-scheduler = "{ $component }" sets alarms, and nothing would let them go off. For the program angzarr-app, list the scheduler under `components:` too, as `{ $entry }`; in a `main` of your own, start it by `.with_package(angzarr_scheduler::package)`
 # $variables gave settings that $cause may be about, which has a variable's name for what
 # it held.
 by-variable = this may be due to what the environment sets ({ $variables }): { $cause }

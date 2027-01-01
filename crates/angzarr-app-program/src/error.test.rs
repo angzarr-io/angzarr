@@ -8,7 +8,6 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         Wrong::NoFile { path: text() },
         Wrong::NoComponents { path: text() },
         Wrong::NoLaunch { component: text() },
-        Wrong::NoScheduler { component: text() },
         Wrong::System {
             ext_err_txt: text(),
         },

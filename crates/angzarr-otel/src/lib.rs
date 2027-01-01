@@ -158,7 +158,9 @@ impl Telemetry {
         let tracer = self.traces.as_ref()?.provider.tracer(TRACER);
         let is_step = |of: &Metadata<'_>| of.is_span() && *of.level() <= Level::INFO;
         let steps = filter_fn(is_step).with_max_level_hint(LevelFilter::INFO);
-        let layer = tracing_opentelemetry::layer().with_tracer(tracer);
+        // A step's place in the source is a path of whoever built the program.
+        let layer = tracing_opentelemetry::layer().with_location(false);
+        let layer = layer.with_tracer(tracer);
         Some(layer.with_filter(steps))
     }
 }

@@ -25,10 +25,6 @@ pub enum Wrong {
     NoLaunch {
         component: String,
     },
-    /// A component that sets alarms, without the scheduler.
-    NoScheduler {
-        component: String,
-    },
     System {
         ext_err_txt: String,
     },
@@ -47,7 +43,6 @@ impl Diagnostic for Wrong {
             Wrong::NoFile { .. } => code!("no-file"),
             Wrong::NoComponents { .. } => code!("no-components"),
             Wrong::NoLaunch { .. } => code!("no-launch"),
-            Wrong::NoScheduler { .. } => code!("no-scheduler"),
             Wrong::System { .. } => code!("system-refused"),
         }
     }
@@ -58,7 +53,7 @@ impl Diagnostic for Wrong {
             Wrong::NoFile { path } | Wrong::NoComponents { path } => {
                 vec![("path", path.as_str().into())]
             }
-            Wrong::NoLaunch { component } | Wrong::NoScheduler { component } => vec![
+            Wrong::NoLaunch { component } => vec![
                 ("component", component.as_str().into()),
                 ("entry", format!("{SCHEDULER}: {{}}").into()),
             ],

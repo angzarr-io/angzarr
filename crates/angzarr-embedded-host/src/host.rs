@@ -1905,11 +1905,11 @@ impl Supervisor {
         }
     }
 
-    /// No child started, `e` the reason ([`HostError::Spawn`]), or that its `dir` is not
-    /// there, which the system tells as if the program were not.
+    /// No child started, `e` the reason ([`HostError::Spawn`]), or that its `dir` is no folder
+    /// that is there, which the system tells as if the program were not.
     fn unstarted(&self, program: &str, e: &std::io::Error) -> HostError {
         let dir = self.launch.dir.as_deref();
-        if let Some(dir) = dir.filter(|dir| matches!(self.fs.exists(dir), Ok(false))) {
+        if let Some(dir) = dir.filter(|dir| !is_folder(&*self.fs, dir)) {
             return HostError::NoDir {
                 aggregate: self.aggregate.clone(),
                 dir: dir.display().to_string(),
@@ -1921,6 +1921,14 @@ impl Supervisor {
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
         }
+    }
+}
+
+/// Whether `dir` is a folder, or cannot be looked at.
+fn is_folder(fs: &dyn Fs, dir: &Path) -> bool {
+    match fs.metadata(dir) {
+        Ok(meta) => meta.kind == file_system::Kind::Dir,
+        Err(why) => why.kind() != std::io::ErrorKind::NotFound,
     }
 }
 

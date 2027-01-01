@@ -129,6 +129,7 @@ use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 #[doc = include_str!("../../../docs/embedded/configuration.md")]
 struct Settled;
 
+mod alarms;
 mod beside;
 mod observed;
 use observed::Observed;
@@ -337,7 +338,9 @@ impl Starting {
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
     /// with a component or a setting is told before a message is taken or a store is opened,
-    /// and an entry of a component that is nowhere before a child is started; but with a
+    /// and an entry of a component that is nowhere before a child is started. Refused is a
+    /// component that sets alarms in an application without a package, as nothing would let
+    /// them go off; but with a
     /// package, which might bring that, once the store is open. Where a variable gave what is wrong, it is
     /// told by the variable's name, and never with what that held.
     pub async fn start(mut self) -> Result<App, HostError> {
@@ -403,6 +406,10 @@ impl Starting {
                 return Err(refused);
             }
         };
+        if let (true, Err(refused)) = (self.packages.is_empty(), alarms::go_off(&mut configured)) {
+            configured.shutdown().await;
+            return Err(refused);
+        }
         let store = match opened(&config, self.store, fs, &time).await {
             Ok(opened) => opened,
             Err(refused) => {
