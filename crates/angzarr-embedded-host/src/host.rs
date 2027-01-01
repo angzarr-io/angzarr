@@ -109,6 +109,7 @@ use std::time::Duration;
 
 use coded_diagnostic::Report;
 use file_system::Fs;
+use os::Mode;
 
 use angzarr_embedded::angzarr_ports::metrics::{self, Metrics};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -379,7 +380,10 @@ impl Host {
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
     /// application's host chooses it (angzarr-app: the runtime
     /// directory or `/tmp`), as the library reads no environment and knows
-    /// no well-known path. `fs` is the host's filesystem, which its
+    /// no well-known path. In `socket_dir`, where others may enter it, as they may
+    /// `/tmp`, each child's socket has a private folder of its own, removed with it:
+    /// a component in Rust serves in no other. One the config names is used as it is.
+    /// `fs` is the host's filesystem, which its
     /// children's socket files are on: each child is told to serve, and is
     /// reached, where `fs` places its socket, and its file is removed
     /// there. `time` is the host's ([`Time`]), which its supervisors run on:
@@ -944,12 +948,16 @@ pub const MAX_SOCKET_PATH: usize =
     angzarr_proto_transport_embedded::child_protocol::MAX_SOCKET_PATH_BYTES;
 
 /// The longest name [`SocketFile::fresh`] gives, with its leading `/`: a pid
-/// (at most 7 digits on Linux) and a counter (at most 20).
+/// (at most 7 digits on Linux) and a counter (at most 20). The path in a folder
+/// that [`SocketFile::within`] makes is shorter: the pid, six letters and `/serve.sock`.
 const MAX_SOCKET_NAME: usize = "/angzarr--.sock".len() + 7 + 20;
 
 /// The longest socket directory the host takes: one that holds its socket
 /// names within [`MAX_SOCKET_PATH`].
 const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
+
+/// The mode of the only directory that a component in Rust serves in.
+const OWNERS_ALONE: Mode = Mode::from_bits(0o700);
 
 /// Where the host puts its sockets: the directory its config names
 /// (`configured`), else the one its host gave (`given`); refused when too
@@ -987,10 +995,13 @@ pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// The socket a child is told to serve on, its file removed when this
 /// drops: however the child's supervision ends, stopped, restarted, given
 /// up, or cancelled with the runtime it ran on, it leaves no socket file
-/// behind (only a host killed outright does).
+/// behind (only a host killed outright does, and the folder that was made
+/// for it).
 pub(crate) struct SocketFile {
     /// Its path on `fs`.
     path: PathBuf,
+    /// The folder that was made for it alone, if one was.
+    folder: Option<PathBuf>,
     /// Where `fs` places it on disk: what the child serves on, and the
     /// host connects to.
     real: PathBuf,
@@ -1009,12 +1020,40 @@ impl SocketFile {
         let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
         let real = fs.real_path(&path)?;
         let _ = fs.remove_file(&path);
-        Ok(SocketFile { path, real, fs })
+        Ok(SocketFile {
+            path,
+            folder: None,
+            real,
+            fs,
+        })
+    }
+
+    /// [`SocketFile::fresh`] where `dir` is its owner's alone, or not there yet: the
+    /// child makes it then. In any other, as `/tmp` is, which a child in Rust serves on no
+    /// socket in, it is in a folder made there for it alone, whose name is as short.
+    pub(crate) fn within(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
+        let mode = fs.metadata(dir).ok().and_then(|found| found.mode);
+        if mode.is_none_or(|mode| mode.bits() & 0o777 == OWNERS_ALONE.bits()) {
+            return SocketFile::fresh(fs, dir);
+        }
+        let folder = fs.make_temp_dir(dir, &format!("angzarr-{}-", std::process::id()))?;
+        // It is made as open as the user's other folders are.
+        fs.set_permissions(&folder, OWNERS_ALONE)?;
+        let path = folder.join("serve.sock");
+        Ok(SocketFile {
+            real: fs.real_path(&path)?,
+            path,
+            folder: Some(folder),
+            fs,
+        })
     }
 
     /// Removed from the disk, where a program ends and drops nothing.
     pub(crate) fn remove(&self) {
-        let _ = self.fs.remove_file(&self.path);
+        let _ = match &self.folder {
+            Some(folder) => self.fs.remove_dir_all(folder),
+            None => self.fs.remove_file(&self.path),
+        };
     }
 }
 
@@ -1914,8 +1953,11 @@ impl Supervisor {
             return Err((empty_launch(&self.aggregate), ChildExit::NotRunning));
         };
         let unstarted = |e| (self.unstarted(program, &e), ChildExit::NotRunning);
-        let socket =
-            SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
+        let socket = match self.supervision.socket_dir {
+            Some(_) => SocketFile::fresh,
+            None => SocketFile::within,
+        };
+        let socket = socket(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let socket = Arc::new(socket);
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));

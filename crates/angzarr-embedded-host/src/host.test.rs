@@ -527,6 +527,55 @@ fn a_childs_socket_is_in_the_directory_the_host_was_given() {
     host.shutdown_blocking();
 }
 
+/// Why: `/tmp` is anybody's, and a component in Rust serves on no socket in a folder that
+/// others may enter: on a computer without a runtime directory none started. Each child
+/// has a folder of its own there, which goes with its socket, also where its program is
+/// ended at once. A socket in a private folder needs none.
+#[test]
+fn a_socket_in_an_open_directory_has_a_private_folder_of_its_own() {
+    let given = for_sockets("angzarr-open");
+    let mode = |dir: &Path| crate::disk::metadata(dir).unwrap().mode.unwrap();
+    let set = |mode| file_system::Fs::set_permissions(&crate::disk::real(), &given, mode).unwrap();
+    set(os::Mode::DIR);
+    let fresh = || SocketFile::within(crate::disk::given(), &given).unwrap();
+    let (one, other) = (fresh(), fresh());
+    let (its, others) = (one.parent().unwrap(), other.parent().unwrap());
+    assert_eq!(mode(its), os::Mode::from_bits(0o700));
+    assert_eq!(its.parent(), Some(&*given));
+    assert_ne!(its, others);
+    let longest = MAX_SOCKET_NAME + given.as_os_str().len();
+    assert!(one.as_os_str().len() <= longest);
+
+    crate::disk::write(&*one, "").unwrap();
+    one.remove();
+    assert_eq!(files_in(&given), 1, "the other's");
+    drop(other);
+    assert_eq!(files_in(&given), 0);
+
+    set(os::Mode::from_bits(0o700));
+    assert_eq!(fresh().parent(), Some(&*given));
+}
+
+/// Why: what the operator named is his: his directory takes the sockets as it is, and a
+/// child that finds it too open says so.
+#[test]
+fn a_configured_directory_is_taken_as_it_is() {
+    for (is_configured, folders) in [(true, 0), (false, 1)] {
+        let open = for_sockets("angzarr-open");
+        let set = os::Mode::DIR;
+        file_system::Fs::set_permissions(&crate::disk::real(), &open, set).unwrap();
+        let mut config = config(vec![player(mode::SERVE)]);
+        config.supervision.socket_dir = is_configured.then(|| open.to_path_buf());
+        let (files, time) = (crate::disk::given(), crate::TokioTime::new());
+        let started = Host::launcher(config, &*open, files, time).start();
+        let host = fake_child::runtime().block_on(started).expect("it starts");
+        let made = crate::disk::entries(&open).unwrap().into_iter();
+        assert_eq!(made.filter(|made| made.is_dir()).count(), folders);
+        host.shutdown_blocking();
+        assert_eq!(files_in(&open), 0, "nothing is left");
+    }
+}
+
 /// One rule, the config over the host: a directory angzarr.yaml names
 /// takes the children's sockets, and the one the host gave takes none.
 #[test]
