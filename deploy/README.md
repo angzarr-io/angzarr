@@ -5,6 +5,9 @@ The images, the charts and the test cluster are told of in the
 
 ## What an operator calls
 
+An application on one machine takes the same calls on the port that it is given by
+[`ANGZARR_MANAGEMENT_LISTEN`](../docs/embedded/configuration.md#ports): there leave out `kubectl`.
+
 Each component's coordinator answers an operator on port 50052 of its pod, by gRPC. No Service
 leads there, and nobody is asked who he is: whoever reaches the port may call all of it.
 

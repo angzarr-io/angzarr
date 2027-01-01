@@ -188,7 +188,7 @@ message with an instant that does not exist, or that this type cannot hold, is r
 Rust the last day or so of the year 9999, which Protobuf allows, cannot be used to say "never". Wherever the Rust library takes a
 duration, it takes either jiff's or Rust's own; a negative one counts as zero. In JSON, too, both are read and written by jiff: where it reads
 more or less than Protobuf's JSON allows, that is accepted, and what it writes, other languages can read.
-In Python *(planned)* it is not a library but the standard library's own `datetime` and `timedelta`, since every Python program has them. `[proposed]`: always with the zone, UTC; one without a zone is refused as the author's mistake; and
+In Python it is not a library but the standard library's own `datetime` and `timedelta`, since every Python program has them. `[proposed]`: always with the zone, UTC; one without a zone is refused as the author's mistake; and
 digits beyond the microsecond are lost, also those of a time that Rust wrote.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
@@ -367,7 +367,7 @@ or the start, says is missing.
 | A declaration refers to a type by a field | By its name, as text | `protoc` finds a wrong one. The cost: fixed words, and a small unused type for each list. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | A library's types for time are shown to authors | Protobuf's own; a type of angzarr's | Protobuf's have no order and no arithmetic, and one of our own would be a small copy of the library. The cost: a new major version of the library is one of ours |
-| Python's times are its standard library's *(planned)* | A better library for time, as in Rust | Every Python author knows them, and no package is added. The cost: microseconds, where Rust has nanoseconds |
+| Python's times are its standard library's | A better library for time, as in Rust | Every Python author knows them, and no package is added. The cost: microseconds, where Rust has nanoseconds |
 | The generator is installed as a finished program *(planned)* | Built from source by each author | He needs no Rust. The cost: angzarr builds it for each operating system and processor |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
@@ -380,7 +380,7 @@ or the start, says is missing.
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten delete, end or shred *(planned)* fails when it is first needed | A build error; pass it over | A copy that was not erased is never overlooked. The cost: its author learns so only then, and one that has nothing to do must say so. |
-| Another language's project gets a file for the supplied program *(planned)* | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
+| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
 

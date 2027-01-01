@@ -4,13 +4,42 @@ For whoever writes an angzarr application, and whoever runs it. The rules are
 PLATFORM-CONFIG-001 and -002 (configuration.feature); what `[proposed]` means stands in the
 [high-level design](../high-level-design.md).
 
+**`angzarr.yaml` is a configuration file. It describes the processes to be launched**, one
+entry for each [component](#components) that is a program of its own, and the settings that
+differ from the defaults. There is no logic in it, and angzarr makes no code of it. The
+launcher takes over the integration: it starts the processes, connects them, stores the
+events, brings each event to its handlers, and tries again what failed. **The business logic
+is the author's alone**, in programs of his own.
+
+**An application in Python** is launched by the program `angzarr-app`, which reads that file:
+
+```text
+uv run angzarr-app                       # with the angzarr.yaml of this folder
+uv run angzarr-app shop/angzarr.yaml     # or with another
+```
+
+It takes the variables below, needs the file, and a `launch` for each component. Only the
+scheduler is inside: `agg-scheduler: {}` switches it on, and a component that sets alarms does
+not start without it. Its [log](#the-log) and its [measures](#opentelemetry) are as a Rust
+application's, the latter under the name of the file's folder. For a test,
+`ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
+
+**An application in Rust** is its own launcher. Its `main` takes the file, if there is one,
+and hands over the components that are compiled in:
+
 ```rust,ignore
 let app = angzarr_app::on_file("angzarr.yaml")
     .env(std::env::vars_os())
+    .observed("shop")
     .with(Components { /* yours */ })
     .start()
     .await?;
 ```
+
+Ctrl-C or SIGTERM stops either in order, a second one at once.
+
+On Kubernetes there is no such file: the chart lists the components, and Kubernetes launches
+them ([README](../../README.md#images-chart-and-test-cluster)).
 
 Each setting is taken from the first of these that has it:
 
@@ -18,28 +47,14 @@ Each setting is taken from the first of these that has it:
 2. **the file**, `angzarr.yaml`;
 3. **the default**.
 
-**You need no file.** Write one for what is the same wherever the application runs, and
+**In Rust you need no file.** Write one for what is the same wherever the application runs, and
 for [components that are programs of their own](#components), which only the file can list. Use variables for what
 differs: the database's place, a limit, a password for a child. That is what
 [the twelve-factor app](https://12factor.net/config) asks for.
 
-**angzarr never reads the environment itself.** The `.env(..)` line in your `main` hands it
-over. Without that line no variable counts. A test hands over what it likes:
+**angzarr's libraries never read the environment themselves.** In Rust the `.env(..)` line in
+your `main` hands it over. Without that line no variable counts. A test hands over what it likes:
 `.env([("ANGZARR_STORE_PATH", "test.db")])`.
-
-**An application with no Rust in it** has no `main`: the program `angzarr-app` starts it.
-
-```text
-angzarr-app                       # with the angzarr.yaml of this folder
-angzarr-app shop/angzarr.yaml     # or with another
-```
-
-It takes the same file and the same variables, and here the file is needed, with a `launch`
-for each component. Only the scheduler is inside: `agg-scheduler: {}` switches it on, and a
-component that sets alarms does not start without it. Ctrl-C or SIGTERM stops the
-application in order, a second one at once. Its [log](#the-log) and its
-[measures](#opentelemetry) are as a Rust application's, the latter under the name of the
-file's folder. For a test, `ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
 
 ## Components
 
@@ -156,7 +171,7 @@ variable, so leave to the environment what an operator is to decide.
 An application answers on no port until you name one:
 
 ```sh
-ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 cargo run
+ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 uv run angzarr-app
 ```
 
 - `listen` is where a client sends commands, reads streams and follows them.
@@ -181,6 +196,19 @@ The application says so in its log each time it starts with a port.
 - **At the stop** `listen` closes first, and `management_listen` last. Ctrl-C or SIGTERM
   begins it, and whoever waits for an answer has it. A second one ends the program at
   once, and kills its child processes.
+
+A client in Python is generated with the project, one for each aggregate (here the order of
+`angzarr scaffold app shop --lang python`):
+
+```python
+from uuid import uuid4
+from shop._gen.order.client import OrderClient
+from shop._gen.order.domain import PlaceOrder
+
+with OrderClient.connect("127.0.0.1:50051") as orders:
+    tea = PlaceOrder(item="tea", quantity=2)
+    answer = orders.place_order(uuid4(), tea, command_id=uuid4())
+```
 
 A client in Rust is the one that your own program uses, over a connection. It takes
 `angzarr-proto-transport-distributed` and tonic, and the code generated from your protos
@@ -293,14 +321,14 @@ later, an event that failed as the very first of its stream is passed over, and 
 
 angzarr stays up when the client's code goes down.
 
-**By default the program lives on.** angzarr catches a panic in your aggregate or handler and
-tries that one command or event again, three times in all unless `retry.max_retries` says
+**By default the program lives on.** angzarr catches an exception in Python or a panic in Rust,
+in your aggregate or handler, and tries that one command or event again, three times in all unless `retry.max_retries` says
 otherwise. If it panics each time, the command's sender is told
 `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with the cause `ANGZARR_REASON_HANDLER_PANICKED`, and
 an event is put aside as a dead letter. Everything else goes on. Each crash is in the log and in the measures (OpenTelemetry). So a mistake in one
 place costs one command or one event, and you can tell it from a network that failed.
 
-**To have the program end instead**, say so in your application's own Cargo.toml:
+**To have a program in Rust end instead**, say so in your application's own Cargo.toml:
 
 ```toml
 [profile.release]
