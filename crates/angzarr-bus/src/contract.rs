@@ -108,6 +108,10 @@ const NEVER: Duration = Duration::from_secs(90);
 /// How long a message is asked to wait where a check sees that it did.
 const SOON: SignedDuration = SignedDuration::from_millis(100);
 
+/// How much sooner it may come: RabbitMQ counts a delay from and to whole milliseconds of
+/// its clock, so one that begins within a millisecond is up to one shorter by ours.
+const TICK: Duration = Duration::from_millis(1);
+
 /// How often a message is asked for again: more often than a broker brings one that
 /// has a limit of deliveries by default (a quorum queue of RabbitMQ's: 20).
 const ATTEMPTS: u32 = 25;
@@ -294,7 +298,8 @@ pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker
         let now = time.steady();
         if let Some(before) = asked {
             let waited = now - before;
-            assert!(waited >= SOON.unsigned_abs(), "too soon: {waited:?}");
+            let least = SOON.unsigned_abs() - TICK;
+            assert!(waited >= least, "too soon: {waited:?}");
         }
         asked = Some(now);
         copy.answer(ticket, Answer::Again(SOON)).await;

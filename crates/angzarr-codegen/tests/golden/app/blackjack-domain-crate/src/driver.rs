@@ -3,7 +3,9 @@
 //! What blackjack does once it is up: its parts do their work until Ctrl-C or SIGTERM
 //! ends it.
 //! Its commands: `TableAggregateClient::new(app)`, then the function named after
-//! the command, a step for each of its fields, and `send(id)`.
+//! the command, a step for each of its fields, and `send(id)`, with the 16
+//! bytes of a UUID that is new for each command. Which stream it is for says
+//! `TableAggregateRoot::natural("a key")?`, with the trait `AggregateRoot` in scope.
 //! A stream is read by `app.read_stream(&root).await`.
 
 use angzarr_app::{App, AppError};

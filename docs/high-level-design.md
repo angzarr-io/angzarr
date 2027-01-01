@@ -12,14 +12,14 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 ## Approach
 
-angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-sourcing) framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks [gRPC](prior-art.md#grpc): Rust now, the others *(planned)*. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
+angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-sourcing) framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks [gRPC](prior-art.md#grpc): Rust and Python now, the others *(planned)*. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
 - **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. Several copies of such a program may also share one store, if that is a server and the program opens it itself; the ready-made start (`angzarr-app`) opens SQLite only.
 - **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for every kind of component, for tests or a closed network; encrypted links and a check of who calls are *(planned)*.
 
-Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
+Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies, `angzarr-app`, drives it from a configuration file.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 

@@ -143,7 +143,9 @@ fn an_application_in_rust_alone_is_started_by_its_main_and_has_no_config() {
 #[test]
 fn a_driver_and_a_main_name_the_client_that_a_command_is_sent_by() {
     let to = "`CartClient::new(app)`, then the function named after\n{doc} the command, \
-              a step for each of its fields, and `send(id)`.";
+              a step for each of its fields, and `send(id)`, with the 16\n{doc} bytes of a UUID \
+              that is new for each command. Which stream it is for says\n{doc} \
+              `CartRoot::natural(\"a key\")?`, with the trait `AggregateRoot` in scope.";
     let sources = [
         (seed("shop"), "src/main.rs", "///"),
         (configured("shop"), "src/driver.rs", "//!"),

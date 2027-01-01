@@ -45,7 +45,9 @@ async fn main() -> Result<(), angzarr_app::AppError> {
 /// What the application does: its parts do their work until Ctrl-C or SIGTERM
 /// ends it.
 /// Its commands: `OfferClient::new(app)`, then the function named after
-/// the command, a step for each of its fields, and `send(id)`.
+/// the command, a step for each of its fields, and `send(id)`, with the 16
+/// bytes of a UUID that is new for each command. Which stream it is for says
+/// `OfferRoot::natural("a key")?`, with the trait `AggregateRoot` in scope.
 async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
     let _ = app;
     app.terminated()?.await;
