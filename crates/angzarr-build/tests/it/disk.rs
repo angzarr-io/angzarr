@@ -22,11 +22,18 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
     real().write_atomic(path.as_ref(), bytes.as_ref(), Perms::Exact(Mode::FILE))
 }
 
-/// `bytes` written whole at `path`, a program its owner may run (mode 0755).
-pub fn write_executable(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    let mode = Mode::from_bits(0o755);
-    real().write_atomic(path.as_ref(), bytes.as_ref(), Perms::Exact(mode))
+/// A program at `path` that does what `script` says to `sh`: a link to `stand_in.sh`, which
+/// says why it is not written itself.
+pub fn write_script(path: impl AsRef<Path>, script: &str) -> io::Result<()> {
+    let path = path.as_ref();
+    write(format!("{}.sh", path.display()), script)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(()),
+        Err(_) => std::os::unix::fs::symlink(STAND_IN, path),
+    }
 }
+
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/stand_in.sh");
 
 /// The bytes at `path`.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {

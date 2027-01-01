@@ -15,7 +15,7 @@ fn real_fs() -> file_system::Os {
 /// A `uv` in `bin` running `script`.
 fn uv(bin: &std::path::Path, script: &str) {
     let path = bin.join("uv");
-    crate::disk::write_executable(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    crate::disk::write_script(&path, script).unwrap();
 }
 
 #[test]

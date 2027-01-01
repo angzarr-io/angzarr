@@ -31,10 +31,10 @@ fn written(root: &Path, scratch: &Path, program: &Path) -> Result<(), BuildError
 fn protoc(dir: &Path, version: &str, script: &str) -> PathBuf {
     let path = dir.join("protoc");
     let text = format!(
-        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'libprotoc {version}' ;;\n\
+        "case \"$*\" in\n--version) echo 'libprotoc {version}' ;;\n\
          *--python_out*) {script} ;;\n*) exec protoc \"$@\" ;;\nesac\n"
     );
-    crate::disk::write_executable(&path, text).unwrap();
+    crate::disk::write_script(&path, &text).unwrap();
     path
 }
 
@@ -113,6 +113,37 @@ fn a_protoc_that_does_not_fit_is_refused_before_anything_is_written() {
          releases from 3.20 to 37 do: install one of these \
          (https://protobuf.dev/installation/), or name its path in PROTOC"
     );
+}
+
+/// Why: a projector of alarms alone holds no message of its own: the scheduler's are the
+/// library's. protoc fails where it is given no file to write.
+#[test]
+fn a_project_without_a_message_of_its_own_is_written() {
+    let (root, own) = (dir("no-messages"), dir("no-messages-own"));
+    let proto = "syntax = \"proto3\";\npackage rings.v1;\n\
+                 import \"io/angzarr/scheduler/v1/scheduler.proto\";\n\
+                 import \"io/angzarr/v1/options.proto\";\n\
+                 message Rings {\n  option (io.angzarr.v1.component) = {\n    \
+                 component_name: \"projector-rings\"\n    projector: {}\n  };\n  \
+                 message Follows {\n    io.angzarr.scheduler.v1.AlarmFired alarm_fired = 1;\n  }\n}\n";
+    crate::disk::create_dir_all(own.join("rings/v1")).unwrap();
+    crate::disk::write(own.join("rings/v1/rings.proto"), proto).unwrap();
+    let spec = angzarr_project::proto_dir().display().to_string();
+    let include = own.display().to_string();
+    let includes = [include.as_str()];
+    let protoc = Protoc {
+        includes: Includes::vendored(&includes, &spec),
+        scratch: &own.join("work"),
+        program: Path::new("protoc"),
+    };
+    let app = PythonApp {
+        aggregate: "projector-rings".to_string(),
+    };
+    let (fs, rings) = (crate::disk::real(), ["rings/v1/rings.proto"]);
+    scaffold_python_into(&fs, &root, &rings, &protoc, &app, Existing::Keep).unwrap();
+    let gen_dir = root.join("src/angzarr_projector_rings/_gen");
+    assert!(crate::disk::exists(gen_dir.join("domain.py")));
+    assert!(!crate::disk::exists(gen_dir.join("rings/v1/rings_pb2.py")));
 }
 
 /// Why: a project keeps the protobuf of its lock, and a protoc that was updated since writes

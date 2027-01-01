@@ -21,13 +21,19 @@ pub fn write(path: &Path, text: &str) {
         .unwrap();
 }
 
-/// A program, `script` for `sh`, at `path`, which its owner may run.
+/// A program at `path` that does what `script` says to `sh`: a link to `stand_in.sh`, which
+/// says why it is not written itself.
 pub fn write_script(path: &Path, script: &str) {
-    write(path, &format!("#!/bin/sh\n{script}\n"));
-    real()
-        .set_permissions(path, Mode::from_bits(0o755))
-        .unwrap();
+    write(Path::new(&format!("{}.sh", path.display())), script);
+    if std::fs::symlink_metadata(path).is_err() {
+        std::os::unix::fs::symlink(STAND_IN, path).unwrap();
+    }
 }
+
+const STAND_IN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../angzarr-build/tests/it/stand_in.sh"
+);
 
 pub fn read(path: &Path) -> String {
     real().read_to_string(path).unwrap()
