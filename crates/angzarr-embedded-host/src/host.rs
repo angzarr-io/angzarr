@@ -1937,8 +1937,8 @@ impl Supervisor {
         if let Some(dir) = &self.launch.dir {
             command.current_dir(dir);
         }
-        let mut child = spawn(&mut command).map_err(unstarted)?;
-        let running = self.children.one(&child, &socket);
+        let started = self.children.started(&socket, || spawn(&mut command));
+        let (mut child, running) = started.map_err(unstarted)?;
         angzarr_embedded::log::child_launched(&self.aggregate);
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();

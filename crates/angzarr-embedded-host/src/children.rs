@@ -1,7 +1,7 @@
 //! [`Children`]: the processes that a host has started, to be ended in a moment.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Child;
 
@@ -15,45 +15,51 @@ pub struct Children(Arc<Mutex<Groups>>);
 
 #[derive(Default)]
 struct Groups {
-    /// Whether they were killed, and so is each one from now on.
+    /// Whether they were killed: none is started any more.
     killed: bool,
     /// Each with the socket that it serves on.
     running: BTreeMap<u32, Arc<SocketFile>>,
 }
 
 impl Children {
-    /// Kills each of them, with all that it started in its group, and from now on whatever
-    /// the host starts. None is asked, and none is waited for: it is for a program that
+    /// Kills each of them, with all that it started in its group, and from now on the host
+    /// starts none. None is asked, and none is waited for: it is for a program that
     /// ends in the next moment, and drops nothing then, so their sockets are removed here.
     /// [`Host::shutdown`](crate::Host::shutdown) stops them in
     /// order.
     pub fn kill(&self) {
-        self.with(|groups| {
-            groups.killed = true;
-            for (first, socket) in &groups.running {
-                kill_group(*first);
-                socket.remove();
-            }
-        });
-    }
-
-    /// `child`, just started to serve on `socket`, one of them until the answer is dropped, which is to be once
-    /// it has ended: its number is another process's then.
-    pub(crate) fn one(&self, child: &Child, socket: &Arc<SocketFile>) -> Running {
-        let first = child.id();
-        self.with(|groups| match first {
-            Some(first) if groups.killed => kill_group(first),
-            Some(first) => _ = groups.running.insert(first, Arc::clone(socket)),
-            None => {}
-        });
-        Running {
-            first,
-            of: self.clone(),
+        let mut groups = self.locked();
+        groups.killed = true;
+        for (first, socket) in &groups.running {
+            kill_group(*first);
+            socket.remove();
         }
     }
 
-    fn with(&self, change: impl FnOnce(&mut Groups)) {
-        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    /// What `start` starts to serve on `socket`, one of them until the [`Running`] is
+    /// dropped, which is to be once it has ended: its number is another process's then.
+    /// They are not killed between its start and its being one of them, and once they were,
+    /// nothing is started: the program may end at once after that.
+    pub(crate) fn started(
+        &self,
+        socket: &Arc<SocketFile>,
+        start: impl FnOnce() -> std::io::Result<Child>,
+    ) -> std::io::Result<(Child, Running)> {
+        let mut groups = self.locked();
+        if groups.killed {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let child = start()?;
+        let first = child.id();
+        if let Some(first) = first {
+            groups.running.insert(first, Arc::clone(socket));
+        }
+        let of = self.clone();
+        Ok((child, Running { first, of }))
+    }
+
+    fn locked(&self) -> MutexGuard<'_, Groups> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -66,7 +72,7 @@ pub(crate) struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(first) = self.first {
-            self.of.with(|groups| _ = groups.running.remove(&first));
+            self.of.locked().running.remove(&first);
         }
     }
 }

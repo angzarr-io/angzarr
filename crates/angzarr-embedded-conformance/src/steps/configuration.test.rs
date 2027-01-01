@@ -203,8 +203,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 const STOPPED_TWICE: &str = "ANGZARR_CONFORMANCE_STOPPED_TWICE";
 
 /// What a child does that is not told to end by its input's end: it goes on, whatever the
-/// program in it does, and writes down its process, which its group is named by.
-const GOES_ON: &str = r#"echo $$ >"$0".new; mv "$0".new "$0"; "$@"; while :; do sleep 0.1; done"#;
+/// program in it does, and tells the test its process, which its group is named by.
+const GOES_ON: &str = r#"echo $$ >&9; "$@"; while :; do sleep 0.1; done"#;
 
 /// Why: whoever presses Ctrl-C twice wants all of it over. A program that ends at once
 /// closes its children's input, and one that does not heed that would live on, holding its
@@ -215,31 +215,44 @@ fn a_program_that_is_told_twice_leaves_no_child_behind() {
         return is_told_twice(folder.as_ref());
     }
     let folder = TestDir::new("angzarr-conformance-twice");
-    let ended = std::process::Command::new(std::env::current_exe().expect("this binary"))
+    // Every process that the program starts has the other end of `told`, open at 9: it ends
+    // once none is left, also of those that nobody knows of.
+    let mut program = std::process::Command::new("sh")
+        .args(["-c", r#"exec 9>&1 >/dev/null; exec "$@""#, "sh"])
+        .arg(std::env::current_exe().expect("this binary"))
         .args([
             "--exact",
             "tests::configuration::a_program_that_is_told_twice_leaves_no_child_behind",
             "--nocapture",
         ])
         .env(STOPPED_TWICE, folder.path())
-        // Not read: a child that lives on would keep it open.
-        .stdout(std::process::Stdio::null())
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .expect("it runs");
-    let group = std::fs::read_to_string(folder.join("group")).expect("the child was started");
-    let group = format!("-{}", group.trim());
-    // One that the system has not cleared away yet is there for a moment more.
-    let mut left = sent("-0", &group);
-    for _ in 0..1_000 {
-        if !left {
-            break;
+    let told = std::io::BufReader::new(program.stdout.take().expect("piped"));
+    let (tells, groups) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufRead::lines(told);
+        while let Some(Ok(group)) = lines.next() {
+            let _ = tells.send(group);
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        left = sent("-0", &group);
+    });
+    let ended = program.wait().expect("it ends");
+    let mut started = Vec::new();
+    let left = loop {
+        match groups.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok(group) => started.push(group),
+            Err(why) => break why == std::sync::mpsc::RecvTimeoutError::Timeout,
+        }
+    };
+    if left {
+        for group in &started {
+            sent("-KILL", &format!("-{group}"));
+        }
     }
-    sent("-KILL", &group);
     assert_eq!(ended.code(), Some(130));
-    assert!(!left, "the child lives on");
+    assert!(!started.is_empty(), "the child was started");
+    assert!(!left, "a child lives on, of {started:?}");
 }
 
 /// Whether `kill` could send `signal` to `whom`.
@@ -255,9 +268,7 @@ fn is_told_twice(folder: &std::path::Path) {
     let child = Child::new(folder, ComponentKind::Aggregate, ORDER);
     let mut components = Child::entries(&[child]);
     let component = &mut components[0].1;
-    let group = folder.join("group").to_string_lossy().into_owned();
-    let mut launch: Vec<String> = ["sh", "-c", GOES_ON].map(String::from).to_vec();
-    launch.push(group);
+    let mut launch: Vec<String> = ["sh", "-c", GOES_ON, "sh"].map(String::from).to_vec();
     launch.extend(component.launch.take().expect("its launch"));
     component.launch = Some(launch);
     component.inherit_env = Some(true);
