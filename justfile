@@ -338,7 +338,7 @@ test-ignored: (_require-nextest "test-ignored")
 
 # Ignored tests that need what neither a hosted runner nor a checkout has, as a
 # nextest filterset: uv and the Python player's checkout (`ANGZARR_PLAYER_DIR`).
-ignored_needs_host := "package(angzarr-embedded-host) & (test(/::client_pythons_child_shim_passes_every_step$/) | test(/::the_python_player_comes_up_by_its_default_launch$/))"
+ignored_needs_host := "package(angzarr-embedded-host) & (test(/::client_pythons_child_shim_passes_every_step$/) | test(/::the_python_player_comes_up_by_its_launch$/))"
 
 # `test-ignored`'s run: the test binaries built (a build failure is cargo's
 # 101), then the ignored tests, minus `ignored_needs_host` and the
