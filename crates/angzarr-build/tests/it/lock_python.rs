@@ -38,7 +38,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
 
             let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-lock"));
             uv(&bin, "[ \"$1\" = lock ] && echo locked > uv.lock");
-            lock_python(&real_fs(), &root).unwrap();
+            lock_python(&real_fs(), &root, std::path::Path::new("protoc")).unwrap();
             assert_eq!(
                 crate::disk::read_to_string(root.join("uv.lock")).unwrap(),
                 "locked\n"
@@ -46,7 +46,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
 
             uv(&bin, "echo unsolvable >&2\nexit 2");
             assert_eq!(
-                lock_python(&real_fs(), &root),
+                lock_python(&real_fs(), &root, std::path::Path::new("protoc")),
                 Err(BuildError::Uv {
                     ext_err_txt: "unsolvable".to_string()
                 })

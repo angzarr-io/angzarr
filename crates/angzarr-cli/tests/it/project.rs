@@ -461,6 +461,28 @@ fn a_protoc_that_does_not_fit_leaves_nothing_written() {
     assert!(!dir.path().join("new/Cargo.toml").exists());
 }
 
+/// Why: uv may be held to older releases, and locks a protobuf that refuses what this protoc
+/// has just written: the project would end with 0, and never start.
+#[test]
+fn a_first_lock_that_is_older_than_protoc_is_told() {
+    let dir = workspace();
+    let protoc = dir.path().join("protoc");
+    let says = "case \"$1\" in --version) echo libprotoc 37.1; exit ;; esac\nexec protoc \"$@\"";
+    disk::write_script(&protoc, says);
+    for line in [
+        "--format text scaffold app --lang python -I protos --dir whole",
+        "--format text scaffold python --component wallet -I protos --dir part",
+    ] {
+        let mut command = over_protos(dir.path(), line);
+        let command = with_tools(dir.path(), &mut command).env("PROTOC", &protoc);
+        let lock = "printf 'name = \"protobuf\"\\nversion = \"7.37.0\"\\n' >uv.lock";
+        disk::write_script(&dir.path().join("bin/uv"), lock);
+        let (exit, _, err) = ended(command);
+        assert_eq!(exit, Some(32), "{line}: {err}");
+        assert!(err.contains("uv lock --upgrade-package protobuf"), "{err}");
+    }
+}
+
 /// Why (ruling 805): one line writes an application with a part in Python whole: the
 /// config that launches the part, and beside it the project that is launched. It is found
 /// by the component's name or its aggregate's, and an author's logic is left alone.

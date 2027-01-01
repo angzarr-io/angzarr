@@ -716,11 +716,13 @@ fn remove_emptied(fs: &dyn Fs, dir: &Path) -> Result<(), BuildError> {
 }
 
 /// `uv lock` in `root`: the `uv.lock` angzarr-embedded's `uv run --locked`
-/// needs.
-pub fn lock_python(fs: &dyn Fs, root: &Path) -> Result<(), BuildError> {
+/// needs. A lock whose protobuf refuses the message types that the protoc `program` writes
+/// is refused ([`python_protoc_fits`]): uv may be held to older releases.
+pub fn lock_python(fs: &dyn Fs, root: &Path, program: &Path) -> Result<(), BuildError> {
     run(fs, root, "uv", &["lock"], |ext_err_txt| BuildError::Uv {
         ext_err_txt,
-    })
+    })?;
+    python_protoc_fits(fs, root, program)
 }
 
 /// `program args` in `dir` (where `fs` puts it on disk), its stderr the

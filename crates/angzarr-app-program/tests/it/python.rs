@@ -75,7 +75,7 @@ fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) {
         aggregate: name.to_string(),
     };
     scaffold_python_into(&fs, &root, &[PROTO], &protoc, &app, Existing::Keep).unwrap();
-    lock_python(&fs, &root).unwrap();
+    lock_python(&fs, &root, protoc.program).unwrap();
     installed(&root);
     let package = format!("src/angzarr_{}", name.replace('-', "_"));
     let written = root.join(package).join(module);

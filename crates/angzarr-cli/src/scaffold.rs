@@ -233,7 +233,7 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
         let gone = matches!(done, Scaffolded::Deleted(_));
         (gone, File::of(done.clone()).path)
     });
-    angzarr_build::lock_python(world.fs, &dir).map_err(CliError::Build)?;
+    angzarr_build::lock_python(world.fs, &dir, &world.protoc).map_err(CliError::Build)?;
     Ok(Answer {
         notes: without_effect(args, &done),
         ..Files::of(done)
@@ -483,7 +483,7 @@ fn python_project(args: &Python, world: &World<'_>) -> Result<Vec<Scaffolded>, C
     )
     .map_err(CliError::Build)?;
     if !args.no_lock {
-        angzarr_build::lock_python(world.fs, &args.dir).map_err(CliError::Build)?;
+        angzarr_build::lock_python(world.fs, &args.dir, &world.protoc).map_err(CliError::Build)?;
     }
     Ok(done)
 }
