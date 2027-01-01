@@ -64,7 +64,8 @@ jobs:
           chmod +x "$bin/buf"
           echo "$bin" >> "$GITHUB_PATH"
       # The Python of angzarr-codegen's
-      # test_the_generated_project_runs_its_tests_against_the_pinned_client and of
+      # test_the_generated_project_runs_its_tests_against_the_pinned_client, of
+      # angzarr-cli's the_librarys_tests_of_the_probe_pass_with_this_program and of
       # angzarr-app-program's
       # every_kind_of_part_in_python_takes_its_turn_on_one_stream and
       # the_application_that_the_scaffold_writes_passes_its_own_tests, the image's
