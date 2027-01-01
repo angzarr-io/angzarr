@@ -3,12 +3,15 @@
 
 use crate::common::snake;
 use crate::error::UseError;
+use crate::python::imports::{Imports, imports};
 use crate::scaffold::{Completion, Existing, Found, ScaffoldFile, judge};
 
 /// [`crate::complete`] for a Python file: `existing`, the user's
 /// implementation of `fresh`'s component, judged against `fresh`'s class,
 /// the methods it is to have appended to its class, and the names they need that it has
-/// not imported after its imports; no line of the user's changes. A file with no class
+/// not imported after its imports; no line of the user's changes. A file whose imports are
+/// not understood for certain is left as it is, and told the methods and the import lines
+/// that it lacks. A file with no class
 /// (a manifest, a package marker) has nothing to complete.
 pub(crate) fn complete(
     fresh: &ScaffoldFile,
@@ -44,113 +47,30 @@ pub(crate) fn complete(
         return Ok(completion);
     }
     let end = user_class.end;
-    let mut insert = String::new();
+    let (mut insert, mut names) = (String::new(), Vec::new());
     for i in adding {
         let (from, to) = fresh_class.methods[i].span;
         insert.push('\n');
         insert.push_str(&fresh.source[from..to]);
+        names.push(fresh_class.methods[i].name.clone());
     }
+    let (at, imports) = match imports(&fresh.source, existing, &insert) {
+        Imports::At(at, lines) => (at, lines),
+        // Written at a guess, they might end a file that runs.
+        Imports::Unplaced(lines) => {
+            completion.notes.lacks.extend(names);
+            completion.notes.lacks.extend(lines);
+            return Ok(completion);
+        }
+    };
     let mut completed = existing.to_string();
     if !completed[..end].ends_with('\n') {
         insert.insert(0, '\n');
     }
     completed.insert_str(end, &insert);
-    let (at, imports) = imports(&fresh.source, existing, &insert);
     completed.insert_str(at, &imports);
     completion.completed = Some(completed);
     Ok(completion)
-}
-
-/// The lines that import what `added`, methods of `fresh`, name and `existing` has not, as
-/// `fresh` imports it, and where in `existing` they go: after its last import before its
-/// class.
-fn imports(fresh: &str, existing: &str, added: &str) -> (usize, String) {
-    let here = top(existing);
-    let needed = |import: &String| {
-        let name = words(import).last().unwrap_or_default();
-        words(added).any(|word| word == name) && !here.has(name)
-    };
-    let missing = top(fresh)
-        .imported
-        .into_iter()
-        .filter_map(|(module, names)| {
-            let names: Vec<String> = names.into_iter().filter(|name| needed(name)).collect();
-            let names: String = names.iter().map(|name| format!("    {name},\n")).collect();
-            (!names.is_empty()).then(|| format!("from {module} import (\n{names})\n"))
-        });
-    (here.end, missing.collect())
-}
-
-/// The words of `text`.
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-}
-
-/// What a module has before its first class: what each of its `from` lines imports, by
-/// its module and as the module names it; the text of its imports; and where the last ends.
-#[derive(Default)]
-struct Top {
-    imported: Vec<(String, Vec<String>)>,
-    text: String,
-    end: usize,
-}
-
-impl Top {
-    /// Whether an import of it gives the module the name `name`.
-    fn has(&self, name: &str) -> bool {
-        let mut words = words(&self.text).filter(|word| !word.is_empty()).peekable();
-        while let Some(word) = words.next() {
-            if word == name && words.peek() != Some(&"as") {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-/// [`Top`] of `source`: each import statement that begins a line of its own, up to the end
-/// of its brackets, a docstring's lines skipped.
-fn top(source: &str) -> Top {
-    let mut top = Top::default();
-    let (mut at, mut quoted) = (0, false);
-    while let Some(line) = source[at..].split_inclusive('\n').next() {
-        let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
-        let begins = !quoted && (line.starts_with("from ") || line.starts_with("import "));
-        if !quoted && line.starts_with("class ") {
-            break;
-        }
-        quoted ^= quotes % 2 == 1;
-        if !begins {
-            at += line.len();
-            continue;
-        }
-        let statement = statement(&source[at..]);
-        top.text.push_str(statement);
-        top.imported.extend(names(statement));
-        at += statement.len();
-        top.end = at;
-    }
-    top
-}
-
-/// The import statement that `text` begins with, to the end of the line that closes its
-/// bracket, if it opens one.
-fn statement(text: &str) -> &str {
-    let line = text.find('\n').map_or(text.len(), |end| end + 1);
-    if !text[..line].contains('(') || text[..line].contains(')') {
-        return &text[..line];
-    }
-    let closed = text.find(')').unwrap_or(text.len());
-    let end = text[closed..].find('\n');
-    &text[..end.map_or(text.len(), |end| closed + end + 1)]
-}
-
-/// The module of a `from` line and the names that it imports, each as it is written.
-fn names(statement: &str) -> Option<(String, Vec<String>)> {
-    let (module, names) = statement.strip_prefix("from ")?.split_once(" import ")?;
-    let names = names.trim().trim_matches(['(', ')']).split(',');
-    let names = names.map(str::trim).filter(|name| !name.is_empty());
-    Some((module.to_string(), names.map(str::to_string).collect()))
 }
 
 /// Whether `method` is a handler the scaffold writes, named as it names one
