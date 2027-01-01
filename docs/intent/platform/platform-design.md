@@ -121,7 +121,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 
 **It comes as two images.** The ordinary one refuses every delete, and does not start a component that declares that it sends them. `angzarr-coordinator-delete` deletes streams for good. With that one, whoever may send an aggregate commands can delete its streams too, for a handler's delete goes where its commands go.
 
-**What it does not have yet** *(planned)*: a wait for a handler, which it refuses, since the handler is in another program; and a choice of the pauses, of the number of crashes, of when a handler is suspended, of snapshots, calls at once and hops, of how long an ingester knows an id, or of memory for states, each of which has its default.
+**What it does not have yet** *(planned)*: a wait for a handler, which it refuses, since the handler is in another program; and a choice of the pauses, of when a handler is suspended, of snapshots, calls at once and hops, of how long an ingester knows an id, or of memory for states, each of which has its default.
 
 ### From one form to the other
 **Moving between the two** *(planned)* changes only what the platform hands in. A store moves whole, and a handler keeps its position if its records move too. A broker that is new after the move is sent only what is recorded from then on; handlers read what is older from the source. A library that exports a store and imports it (`angzarr-store-transfer`) is there; a move to Postgres is not tested. Distributed, the platform starts and replaces processes. Whoever sets it up has logic in a container of its own stopped after its coordinator, which needs it to finish.

@@ -59,9 +59,9 @@
 #
 # An event that fails for a cause that can pass is tried until it is handled, after pauses
 # that grow from 1 second to 10 minutes. One over which your program crashes is given up,
-# as a dead letter, after `deadLetterAfterCrashes` crashes; 0 is never. Each crash ends the
-# program, and Kubernetes waits up to 5 minutes before it starts it again. An aggregate
-# takes none.
+# as a dead letter, after `deadLetterAfterCrashes` crashes; 0 is never. angzarr
+# catches a crash, and the program lives on, unless you build yours to end at a panic: then
+# Kubernetes waits up to 5 minutes before it starts it again. An aggregate takes none.
 #
 # With more than one of `replicas`, whoever subscribes to an aggregate hears only what
 # the copy that it reached has recorded, and nothing says that something is missing.

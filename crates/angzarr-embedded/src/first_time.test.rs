@@ -61,7 +61,8 @@ pub(super) struct Says {
     away: AtomicBool,
     /// A fact is brought to it, and goes no further.
     holds_facts: AtomicBool,
-    /// It records a fact, and its answer does not come.
+    /// No answer of it comes, though it records a fact. Nor does what it is asked to read:
+    /// a try after the one that waited in vain would find the fact there, and be done.
     pub(super) keeps_answers: AtomicBool,
     /// It records a fact once it is let, and its sender hears nothing in time.
     pub(super) late: Mutex<Option<Arc<Notify>>>,
@@ -171,6 +172,9 @@ impl EventRead for Door {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         self.says.reads.fetch_add(1, SeqCst);
+        if self.says.keeps_answers.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
         match self.says.away.load(SeqCst) {
             true => Err(StoreError::transient(Cause::new("test-away", []))),
             false => self.bank.store.read(stream, from, to).await,

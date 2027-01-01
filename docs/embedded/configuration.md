@@ -333,10 +333,14 @@ angzarr stays up when your code goes down, and one failure costs one event or on
 
 - **A failure that can pass**, such as a database that is away, holds up its stream alone:
   the event is tried again after 1 second, then ever more slowly, up to every 10 minutes,
-  until it is handled. A new event of the stream has it tried at once.
+  until it is handled. A new event of the stream has it tried at once, which lengthens no pause.
 - **A crash** is tried again in the same way, but counted. At the 16th over one event that is
   a dead letter: `retry.dead_letter_after_crashes` is the number, and 0 means never. They are
-  counted in memory, so a start of the coordinator counts anew.
+  counted in memory, so a start of the coordinator counts anew. After a crash a new event of
+  the stream waits for the pause too. A connection that breaks once the event was sent counts as
+  a crash, since nobody knows what became of the event. **Warning:** a TCP proxy that takes
+  connections for a program that is away, and closes them, looks the same: an outage behind it
+  makes dead letters. Connect without one, or set the number to 0.
 - **Any other failure** makes the event a dead letter at once.
 
 **A client's command or fact** that meets a failure which can pass, or a crash, is tried

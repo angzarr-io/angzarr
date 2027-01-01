@@ -244,9 +244,9 @@ pub struct Settings {
     /// minute by default. The queue is made with it, and one that is there with another is
     /// refused.
     ///
-    /// It is how long a stream may wait whose copy ended while it was held, as in a release
-    /// that restarts what the handler needs as well. Shorter, fewer messages can wait before
-    /// nothing new is reached.
+    /// It is how long a stream may wait whose copy ended while it was held, until a newly
+    /// started copy has it: one that held it too tries when its own pause ends. Shorter,
+    /// fewer messages can wait before nothing new is reached.
     pub again_after: SignedDuration,
 }
 

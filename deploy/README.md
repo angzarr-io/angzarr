@@ -74,6 +74,15 @@ call DeadLetterQueueService/ReplayDeadLetters '{"id": 111}'
 call DeadLetterQueueService/ReplayDeadLetters '{"handler": "projector-stock-reservations"}'
 ```
 
+**A RabbitMQ queue that an older release made** may have other properties than this one
+asks for, such as the delay before an event comes again. RabbitMQ changes no queue that is there. Then the handler gets no
+events, and its log says that the queue could not be made, with RabbitMQ's own text,
+`PRECONDITION_FAILED`. The queue is called `<bus name>.<handler>`, the bus name being
+`<namespace>_<release>` unless `ANGZARR_EVENT_BUS_NAME` says otherwise. Stop the handler, remove
+the queue by `rabbitmqctl delete_queue`, and start it: it makes the queue anew. **Removing it
+drops what waited in it.** Nothing is lost from the store: each stream's events come with its
+next one, or when you have the handler backfilled.
+
 **Resume a suspended component**, once the cause is mended. The answer is `{}`; one that is not
 suspended is answered `ANGZARR_REASON_SUSPENSION_NOT_FOUND`. Its dead letters stay: put them back after it.
 

@@ -205,7 +205,7 @@ event is given again as after any crash (*Stops and crashes*).
 **If several events were open** in a process of its own that ended, nobody can see which of them ended it. So none counts: an alert names them all, and each is given again after its pause, like any other. Only an event that was open alone counts.
 The cost: where a handler is always busy, the event that ends its process may never be alone. It is then tried on, and only the alert tells.
 
-**Each crash is reported** through OpenTelemetry *(planned)*, from the first on, so an operator hears of it long before the 16th (Management).
+**Each crash is reported** through OpenTelemetry, from the first on, so an operator hears of it long before the 16th (Management).
 
 **Warning.** So an event that makes a handler bring the whole program down does so again at every start, until a
 corrected release runs. Nothing else in that program works meanwhile. In a program that is built to end at a panic, any
@@ -454,16 +454,19 @@ that its content has at its source, for that is what its receiver reads next `[p
 broker brings the event again, as often as it takes. That holds for an event that failed, one too damaged to read, one of a
 suspended handler, one of an aggregate that only a newer copy of the handler reads, one whose target is away, and one that waits behind a failed event. For the last, unless the failed one is a dead letter that rests (*The DLQ*), the failed event is read from the event store and tried
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that waits is tried once a
-pause, by each copy that is brought something of it: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once, but for the two exceptions under *When it fails*.
+pause, by each copy that is brought something of it: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once, but for the two exceptions under *When it fails*. If that try fails too, it lengthens no pause: the one under way ends when it would have `[proposed]`.
 New is what the broker brought to no copy before, as it says itself. So an event whose copy died before it looked at it waits with its stream, for one pause at most.
 On RabbitMQ that is one of its delays more at most.
 
 **How long a broker is asked to wait** `[proposed]`. The copy that holds a stream tries it by itself; the broker is there for the case that this copy is gone. So it is asked to bring the event again soon after the next
 try: after the pause that would follow that one, 1.6 seconds at first and 10 minutes at last. If the copy still holds the stream by then, it says "again later" once more. So when a release ends the
-policy's copy while its target is away, the orders go on after about as long again as the target was away, and after 10 minutes at most. What waits behind a dead letter, or for a suspended handler, comes again
+policy's copy while its target is away, the orders go on in the new copy after about as long again as the target was away, and after 10 minutes at most. A copy that held the stream too, and lives on, keeps its own pauses. What waits behind a dead letter, or for a suspended handler, comes again
 after 10 minutes, so what already waited may go on that long after a repair or a resume; a new event has its stream go on at once, and a replay does not wait either.
-On RabbitMQ, 4.3 or later, the delay is one for the whole queue, whatever the bus asks for, since the broker has none for one message alone: 1 minute. So no event waits longer than that for another copy.
-Events that waited come before new ones there, so with more of them than the copies can take in one delay, some 300,000 `[inferred]`, the good streams wait too.
+On RabbitMQ, 4.3 or later, the delay is one for the whole queue, whatever the bus asks for, since the broker has none for one message alone: 1 minute. So a copy that is newly started has the event within that time. One that held the stream itself tries it when its own pause ends, 10 minutes later at most.
+
+**WARNING: a broker has room for only so many events that wait** `[proposed]`. On NATS JetStream it is 100,000 for each handler (the *window*). On RabbitMQ, where events that waited come before new ones, it is as many as the copies can take in one delay, some 300,000 `[inferred]`.
+Past that the good streams get nothing new either, and angzarr names no cause. What one sees: the whole handler falls behind without errors for those streams, and its `angzarr.outbox.oldest_age` keeps rising for the streams on hold, as in any outage. The cause shows at the broker only: on NATS the consumer's
+`num_ack_pending` stands at 100,000, on RabbitMQ the queue, which has the handler's name, has more messages than that.
 
 **The broker moves nothing away by itself** `[proposed]`. Some count how often they brought an event, and past a limit move it to a DLQ of their own, with everything that the copy held. So on RabbitMQ angzarr makes its queues without that limit (`x-delivery-limit` -1) and without
 a dead letter queue, and on NATS it sets no limit. RabbitMQ advises against that, since an event given back without end can threaten a queue; here such an event is a dead letter of angzarr's after its crashes, unless it ends the coordinator itself.

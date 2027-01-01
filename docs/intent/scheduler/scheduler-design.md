@@ -126,7 +126,7 @@ use.
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
 can give that policy a start time (Bus), before the day the policy is added by more than the longest deadline.
 
-**While the scheduler or a target fails in a way that may pass**, or is away, the event waits and goes on by itself, however long that takes *(planned)* (Bus). That matters here, since an order that nobody pays has no next event of its own: the alarm was to cause it.
+**While the scheduler or a target fails in a way that may pass**, or is away, the event waits and goes on by itself, however long that takes (Bus). That matters here, since an order that nobody pays has no next event of its own: the alarm was to cause it.
 **A dead letter waits for an operator**: after a permanent failure, or too many crashes, nothing else has the alarm set or its target told, and it comes late by as long as nobody acts. So whoever uses alarms watches the DLQ, where the setting policies run and where
 Delivery runs.
 
