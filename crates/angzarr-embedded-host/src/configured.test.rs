@@ -11,7 +11,7 @@ use super::*;
 use crate::app::tests::{
     fixtures, kernel, nothing, player_config, run_config, sit_down, written, SqliteApp,
 };
-use crate::fake_child::{in_program, mode, Entry, SOCKETS};
+use crate::fake_child::{in_program, mode, sockets, Entry};
 
 /// `body` stamped at the current version, read as a config.
 fn of(body: &str) -> HostConfig {
@@ -920,7 +920,7 @@ mod hosted {
         let listed = of("components: {table: {}}\n");
         let host = Host::start(
             listed.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
@@ -936,7 +936,7 @@ mod hosted {
         let retrying = of("retry:\n  max_retries: 5\n");
         let host = Host::start(
             retrying.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )

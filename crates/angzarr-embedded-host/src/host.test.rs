@@ -10,18 +10,18 @@ use angzarr_router::Deadline;
 
 use super::*;
 use crate::config::ComponentConfig;
-use crate::fake_child::{self, aggregate, config, in_program, mode, with, Entry, SOCKETS};
+use crate::fake_child::{self, aggregate, config, in_program, mode, sockets, with, Entry};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
 use angzarr_embedded_host_config::angzarr_yaml::variables::Given;
 use test_dir::{OnPanic, TestDir, TestFile};
 
 /// A [`TestDir`] for a host's sockets, given to its host as an
-/// application's host gives its own: under the tests' socket directory
-/// ([`SOCKETS`]), not the temporary one, so it is short enough to hold the
+/// application's host gives its own: in `/tmp`, as the tests' own is
+/// ([`sockets`]), not the temporary directory, so it is short enough to hold the
 /// host's socket names whatever `$TMPDIR` is.
 fn for_sockets(prefix: &str) -> TestDir {
-    TestDir::under(Path::new(SOCKETS), prefix, OnPanic::from_env())
+    TestDir::under(Path::new("/tmp"), prefix, OnPanic::from_env())
 }
 
 fn command(aggregate: &str, type_url: &str) -> cpb::HandleCall {
@@ -208,7 +208,7 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
         reported_up: Some(hold.clone()),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![player(mode::SERVE)]), Path::new(SOCKETS), hooks)
+    let host = Host::start_with(config(vec![player(mode::SERVE)]), sockets(), hooks)
         .expect("the host starts");
     let answered = host
         .handler("player")
@@ -873,7 +873,7 @@ fn dropping_the_host_does_not_wait_for_its_children() {
     let host = runtime
         .block_on(Host::start(
             config,
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         ))
@@ -923,7 +923,7 @@ fn host_on_the_callers_runtime() {
     let exits = runtime.block_on(async {
         let host = Host::launcher(
             config(vec![player(mode::SERVE)]),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
@@ -956,7 +956,7 @@ fn host_on_the_callers_runtime() {
 fn a_host_with_no_runtime_is_refused() {
     let refused = polled_outside_tokio(Host::start(
         config(vec![player(mode::SERVE)]),
-        SOCKETS,
+        sockets(),
         crate::disk::given(),
         crate::TokioTime::new(),
     ));
@@ -1022,7 +1022,7 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
         .block_on(
             Host::launcher(
                 config(vec![player(mode::NOISY)]),
-                SOCKETS,
+                sockets(),
                 crate::disk::given(),
                 crate::TokioTime::new(),
             )
@@ -1057,7 +1057,7 @@ fn a_childs_output_goes_where_the_host_routes_it() {
         .block_on(
             Host::launcher(
                 config(vec![player(mode::NOISY)]),
-                SOCKETS,
+                sockets(),
                 crate::disk::given(),
                 crate::TokioTime::new(),
             )
@@ -1608,8 +1608,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host =
-        Host::start_with(config(vec![player]), Path::new(SOCKETS), hooks).expect("the host starts");
+    let host = Host::start_with(config(vec![player]), sockets(), hooks).expect("the host starts");
     let (mut fake, _) = control.accept().unwrap();
     let _ = crate::disk::remove_file(&socket);
     let handler = host.handler("player").unwrap();

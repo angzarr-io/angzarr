@@ -14,7 +14,7 @@ use angzarr_embedded::{
 use super::*;
 use crate::config::HostConfig;
 use crate::error::HostError;
-use crate::fake_child::{aggregate, config, in_program, mode, noted, SOCKETS};
+use crate::fake_child::{aggregate, config, in_program, mode, noted, sockets};
 use crate::Configured;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use coded_diagnostic::Report;
@@ -38,7 +38,12 @@ pub(crate) async fn run_config(
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<SqliteApp, HostError> {
     let (time, spawn) = (crate::TokioTime::new(), crate::counted::current());
-    let host = Host::launcher(config.clone(), SOCKETS, crate::disk::given(), time.clone());
+    let host = Host::launcher(
+        config.clone(),
+        sockets(),
+        crate::disk::given(),
+        time.clone(),
+    );
     let host = host.spawn_on(spawn.clone()).start().await?;
     let configured = Configured::of(config, host, register).await?;
     let settings = Default::default();
@@ -1592,7 +1597,7 @@ mod hosted {
         let config = player_config();
         let host = Host::start(
             config.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
@@ -1651,7 +1656,7 @@ mod hosted {
         let app = runtime.block_on(async {
             let host = Host::launcher(
                 config.clone(),
-                SOCKETS,
+                sockets(),
                 crate::disk::given(),
                 crate::TokioTime::new(),
             )
@@ -1705,7 +1710,7 @@ mod hosted {
         let config = config(vec![player]);
         let host = Host::start(
             config.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
