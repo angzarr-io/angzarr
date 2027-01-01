@@ -1205,6 +1205,34 @@ async fn a_stop_ends_in_time_whatever_the_target_does() {
     assert_eq!(world.recorded("stock", 7), [0; 0]);
 }
 
+// ------------------------------------------------- a catch-up beside the start
+
+/// Why: a start hands what it finds beside whoever asks then. An operator who was told
+/// that nothing was owed, or that all was handled, while the event was still at its target
+/// would go on to what needs it done. He waits for that one, which is handed once; only who
+/// asks after it is told that nothing was owed.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_beside_the_start_says_nothing_before_the_event_is_handled() {
+    let world = World::of([noting()]);
+    let stock = cover("stock", 7);
+    world.desk.answers(&stock, [Does::Meets]);
+    world.records("order", 1, 10).await;
+    let live = world.started().await;
+    while world.desk.reached(&stock).is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let mut asked = Box::pin(world.caught_up(1));
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut asked).await;
+    assert!(early.is_err(), "told {early:?} with the event in hand");
+    assert_eq!(world.stands_at(1), 0);
+
+    let (caught, ()) = tokio::join!(asked, world.desk.meets());
+    assert_eq!((caught, world.stands_at(1)), (CatchUpOutcome::CaughtUp, 1));
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10], "handed once");
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Level);
+}
+
 // ------------------------------------------------------------ there and back
 
 /// How often a message goes on to the other aggregate.
@@ -1256,20 +1284,8 @@ where
         world.records_in(&*store, (&stream.aggregate, 1), 1).await;
         world.desk.answers(stream, [Does::Meets]);
     }
+    // The start hands each its event, and nobody else does.
     let live = world.started_over(&store).await;
-    let kernel = &world.kernel;
-    let begun = |name: &'static str, from: &Cover| {
-        let scope = crate::toys::Scope::Stream(from.clone());
-        crate::testing::to_end(kernel.catch_up(&*store, name, scope))
-    };
-    let (order, stock) = tokio::join!(
-        begun(POLICY, &streams[0]),
-        begun("StockToOrder", &streams[1])
-    );
-    for caught in [order, stock] {
-        let caught = caught.expect("caught up")[0].outcome();
-        assert_eq!(caught, CatchUpOutcome::CaughtUp);
-    }
     live.quiet().await;
     for stream in &streams {
         let read = store.read(sref(stream), 0, None).await.expect("read");
