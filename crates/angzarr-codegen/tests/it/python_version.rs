@@ -129,3 +129,29 @@ fn an_installed_component_reports_the_version_it_was_installed_at() {
     installed(&site, ("the-post", "post", "1.4.0"));
     assert_eq!(asked(module, &[&site]), "1.4.0 1.4.0");
 }
+
+/// Why: a package may lie beside its `pyproject.toml`, without a folder `src`. What is
+/// installed may be older there too, or not be there at all.
+#[test]
+fn a_package_beside_its_pyproject_reports_the_version_in_it() {
+    let root = TestDir::new("angzarr-codegen-python-flat");
+    write(&root, &whole());
+    std::fs::rename(root.join("src/post"), root.join("post")).unwrap();
+    let module = "post._gen.parcel._descriptor";
+    assert_eq!(asked(module, &[&root]), "0.1.0 0.1.0");
+}
+
+/// Why: a `pyproject.toml` may be there for its tools alone. The component ended in
+/// `KeyError: 'project'`, which says nothing of what to write.
+#[test]
+fn a_project_that_says_no_version_is_told_where_to_write_it() {
+    for (from, to) in [("[project]", "[tool.other]"), ("version = \"0.1.0\"", "")] {
+        let root = TestDir::new("angzarr-codegen-python-unversioned");
+        write(&root, &whole());
+        changed(&root, from, to);
+        let said = asked("post._gen.parcel._descriptor", &[&root.join("src")]);
+        let sentence = "RuntimeError: post has no version: give it one under [project] in its \
+                        pyproject.toml, or install it";
+        assert_eq!(said, sentence);
+    }
+}

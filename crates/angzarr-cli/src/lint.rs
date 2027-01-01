@@ -12,7 +12,7 @@ use crate::args::LintApp;
 use crate::error::CliError;
 use crate::output::{Answer, Shown};
 use crate::run::{Imports, World};
-use crate::scaffold::strs;
+use crate::scaffold::protos_of;
 
 /// What the lint found, in numbers: each problem is under the failure, each
 /// warning a note.
@@ -48,7 +48,7 @@ pub(crate) fn app(args: &LintApp, world: &World<'_>) -> Result<Answer<Linted>, F
     let found = angzarr_build::lint_app(
         world.fs,
         &args.config,
-        &strs(&args.protos.protos),
+        &protos_of(&args.protos.protos),
         &world.protoc(imports.includes(&own)),
     )
     .map_err(CliError::Build)?;

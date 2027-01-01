@@ -50,7 +50,7 @@ pub fn policies(
     program_version: &str,
 ) -> Result<PolicyLayer, CodegenError> {
     let declared = model::components(descriptor_set, files)?;
-    let pool = model::pool_components(descriptor_set)?;
+    let pool = model::pool_components(descriptor_set, files)?;
     let generated = |c: &&Component| c.is_wired() && !by_hand.contains(&c.component_name.as_str());
     let policies: Vec<&Component> = declared.iter().filter(generated).collect();
     crate::scaffold::one_component_of_each_name(&policies)?;

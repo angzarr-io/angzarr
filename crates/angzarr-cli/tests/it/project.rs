@@ -483,6 +483,24 @@ fn a_first_lock_that_is_older_than_protoc_is_told() {
     }
 }
 
+/// Why: two patterns of the shell name one file twice. Its components were refused, each as
+/// beside itself; and once read, the file is named once in what is written.
+#[test]
+fn a_proto_that_is_named_twice_is_taken_once() {
+    let (once, twice) = (workspace(), workspace());
+    scaffolded(once.path(), "");
+    scaffolded(twice.path(), &format!(" {}", PROTOS.join(" ")));
+    let build = |dir: &TestDir| disk::read(&dir.path().join("shop/build.rs"));
+    assert_eq!(build(&twice), build(&once));
+    let python = format!(
+        "scaffold app --lang python -I protos --dir whole {}",
+        PROTOS[0]
+    );
+    let mut python = over_protos(twice.path(), &python);
+    let (exit, _, err) = ended(with_tools(twice.path(), &mut python));
+    assert_eq!(exit, Some(0), "{err}");
+}
+
 /// Why (ruling 805): one line writes an application with a part in Python whole: the
 /// config that launches the part, and beside it the project that is launched. It is found
 /// by the component's name or its aggregate's, and an author's logic is left alone.

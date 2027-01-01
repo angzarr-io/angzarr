@@ -2,8 +2,9 @@
 //! is the one aggregate that an application has and does not declare.
 
 use angzarr_codegen::{
-    AppSeed, RetrySeed, ScaffoldFile, Warning, adapters_with, app, in_process_components, lint_app,
-    markup_domain_with, register_only, scaffold_with, skipped,
+    AppError, AppSeed, CodegenError, Exposure, RetrySeed, ScaffoldFile, Warning, adapters_with,
+    app, in_process_components, lint_app, markup_domain_with, register_only, scaffold_with,
+    skipped,
 };
 
 use crate::common::{descriptors, descriptors_of, squash};
@@ -241,4 +242,77 @@ fn a_file_that_does_not_list_the_scheduler_is_warned_of_where_alarms_are_set() {
     let config = source(&files, "angzarr.yaml").replace("  agg-scheduler: {}\n", "");
     let linted = lint_app("angzarr.yaml", &config, &descriptors(&[PARCEL]), &[PARCEL]).unwrap();
     assert!(linted.warnings.contains(&unscheduled()), "{linted:?}");
+}
+
+/// Why: an application is warned of the alarms that it sets itself. One that only imports
+/// the messages of another, or leaves its policy out, would be told of a scheduler that it
+/// has no use for.
+#[test]
+fn a_policy_that_the_application_does_not_run_asks_for_no_scheduler() {
+    let config = |name: &str| {
+        format!("schema_version: 7\ncomponents:\n  {name}: {{}}\nstore: {{in_memory: true}}\n")
+    };
+    let asked = |text: &str, set: &[u8], file: &str| {
+        let linted = lint_app("angzarr.yaml", text, set, &[file]).unwrap();
+        let mut warnings = linted.warnings.iter();
+        warnings.any(|w| matches!(w, Warning::NoScheduler { .. }))
+    };
+    let desk = format!(
+        "syntax = \"proto3\"; package desk.v1; import \"{OFFER}\"; {}",
+        r#"import "io/angzarr/v1/options.proto"; import "io/angzarr/scheduler/v1/scheduler.proto";
+        message Desk {
+          option (io.angzarr.v1.component) = {component_name: "desk" aggregate: {aggregate: "desk"}};
+          message Takes { Tell tell = 1; }
+        }
+        message Tell {
+          option (io.angzarr.v1.command) = {};
+          message Emits { Told told = 1; }
+          offer.v1.OfferMade offer = 1;
+        }
+        message Told {}
+        message DeskDeadline {
+          option (io.angzarr.v1.component) = {component_name: "policy-desk-deadline" policy: {}};
+          message Follows { offer.v1.OfferMade offer_made = 1; }
+          message Sends { io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1; }
+        }"#
+    );
+    const DESK: &str = "desk/v1/desk.proto";
+    let set = descriptors_of(&[(DESK, &desk)], &[DESK]);
+    assert!(!asked(&config("desk"), &set, DESK));
+    // The offer's own application, which runs such a policy, is asked.
+    assert!(asked(&config("offer"), &set, OFFER));
+}
+
+/// Why: a reactor in Rust needs no entry, and one that is listed without a launch line has
+/// its author look for what starts it. To say of it what holds anyway changes nothing.
+#[test]
+fn a_reactor_said_to_be_in_rust_is_listed_no_more_than_one_not_spoken_of() {
+    let seed = AppSeed {
+        languages: vec![("reactor-parcel-label".to_string(), "rust".to_string())],
+        // What only the file can say, so that there is one.
+        retry: RetrySeed {
+            max_retries: Some(7),
+            ..RetrySeed::default()
+        },
+        ..seed()
+    };
+    let parcel = descriptors(&[PARCEL]);
+    let files = app(&parcel, &[PARCEL], &seed, None, None, false).unwrap();
+    let config = source(&files, "angzarr.yaml");
+    assert!(!config.contains("\n  reactor-"), "{config}");
+}
+
+/// Why: nobody calls a reactor, so a port that is opened for one serves nobody, and its
+/// author believes that it does.
+#[test]
+fn a_reactor_is_never_exposed() {
+    let seed = AppSeed {
+        expose: vec![("reactor-parcel-label".to_string(), Exposure::Loopback)],
+        ..seed()
+    };
+    let refused = app(&descriptors(&[PARCEL]), &[PARCEL], &seed, None, None, false);
+    let refused = refused.unwrap_err();
+    let is_it = matches!(&refused, CodegenError::App(AppError::NoSuchComponent { name, known })
+        if name == "reactor-parcel-label" && !known.contains("reactor"));
+    assert!(is_it, "{refused}");
 }

@@ -219,7 +219,7 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
     let done = angzarr_build::python_app_into(
         world.fs,
         &dir,
-        (&strs(&protos), &world.protoc(imports.includes(&own))),
+        (&protos_of(&protos), &world.protoc(imports.includes(&own))),
         &seed,
         existing(args.missing),
         match is_new {
@@ -269,7 +269,7 @@ fn app_in_rust(
     let done = angzarr_build::app_scaffold_into(
         world.fs,
         &args.dir,
-        &strs(&args.of),
+        &protos_of(&args.of),
         &world.protoc(imports.includes(&own)),
         &seed,
     );
@@ -447,7 +447,7 @@ pub(crate) fn components(args: &Components, world: &World<'_>) -> Result<Answer<
     let done = angzarr_build::scaffold_with_into(
         world.fs,
         &args.dir.join("src"),
-        &strs(&args.protos.protos),
+        &protos_of(&args.protos.protos),
         &world.protoc(imports.includes(&own)),
         existing(args.missing),
         &LayerPaths {
@@ -471,7 +471,7 @@ fn python_project(args: &Python, world: &World<'_>) -> Result<Vec<Scaffolded>, C
     };
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();
-    let protos = strs(&args.protos.protos);
+    let protos = protos_of(&args.protos.protos);
     let protoc = &world.protoc(imports.includes(&own));
     let done = angzarr_build::scaffold_python_into(
         world.fs,
@@ -662,9 +662,15 @@ fn absolute(fs: &dyn Fs, path: &Path) -> Result<PathBuf, CliError> {
     }
 }
 
-/// `values` as the libraries take them.
-pub(crate) fn strs(values: &[String]) -> Vec<&str> {
-    values.iter().map(String::as_str).collect()
+/// The protos `said` on a line as the libraries take them, each once.
+pub(crate) fn protos_of(said: &[String]) -> Vec<&str> {
+    let mut protos: Vec<&str> = Vec::new();
+    for proto in said {
+        if !protos.contains(&proto.as_str()) {
+            protos.push(proto);
+        }
+    }
+    protos
 }
 
 #[cfg(test)]

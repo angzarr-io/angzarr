@@ -86,7 +86,7 @@ impl Diagnostic for Warning {
 /// declaration the contract forbids.
 pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
-    let pool = model::pool_components(descriptor_set)?;
+    let pool = model::pool_components(descriptor_set, files)?;
     let mut found = Vec::new();
     for component in &components {
         let events = elsewhere(component, &components, &pool);
@@ -105,7 +105,7 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
 /// that no aggregate of the set emits.
 pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
-    let pool = model::pool_components(descriptor_set)?;
+    let pool = model::pool_components(descriptor_set, files)?;
     let mut found = Vec::new();
     for component in &components {
         let generated = match component.kind {

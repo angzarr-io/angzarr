@@ -7,7 +7,7 @@ use prost::Message as _;
 
 use angzarr_codegen::{
     AppSeed, CodegenError, MarkupError, RetrySeed, Warning, app, descriptors, markup_domain_with,
-    python_app, warnings,
+    policies, python_app, scaffold_with, warnings,
 };
 
 // The tier's own builder of protos.
@@ -477,7 +477,14 @@ fn two_aggregates_of_one_name_are_refused_with_both_places() {
     assert_eq!(lint(&p), Err(twice.clone()));
     let (set, names) = set(&p);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let seed = AppSeed {
+    let seed = shop();
+    let rust = app(&set, &names, &seed, None, None, false);
+    assert_eq!(rust, Err(twice.clone()));
+    assert_eq!(python_app(&set, &names, &seed, None), Err(twice));
+}
+
+fn shop() -> AppSeed {
+    AppSeed {
         name: "shop".to_string(),
         includes: Vec::new(),
         languages: Vec::new(),
@@ -486,8 +493,115 @@ fn two_aggregates_of_one_name_are_refused_with_both_places() {
         in_memory: false,
         angzarr_build: None,
         domain: None,
+    }
+}
+
+const OTHERS: &str = "a/v1/order.proto";
+const ALARM: &str = "io.angzarr.scheduler.v1.ArmAlarm";
+const OWN: &str = "b/v1/order.proto";
+const BETWEEN: &str = "c/v1/between.proto";
+
+/// An order of the package `b`, whose file imports that of `a` for its money; each has an
+/// aggregate `order`, by a component `order`. A policy of `b` follows `followed` and sends
+/// `sent`; one of `c`, which has no aggregate, follows the order of `b`.
+fn two_shops(followed: &str, sent: &str) -> Vec<u8> {
+    let order = |package: &str, more: &str| {
+        format!(
+            r#"syntax = "proto3"; package {package}.v1;
+            import "io/angzarr/v1/options.proto";
+            {more}
+            message Order {{
+              option (io.angzarr.v1.component) = {{component_name: "order" aggregate: {{aggregate: "order"}}}};
+              message Takes {{ Place place = 1; }}
+            }}
+            message Place {{
+              option (io.angzarr.v1.command) = {{}};
+              message Emits {{ Placed placed = 1; }}
+              a.v1.Money price = 1;
+            }}
+            message Placed {{ a.v1.Money price = 1; }}"#
+        )
     };
-    let rust = app(&set, &names, &seed, None, None, false);
-    assert_eq!(rust, Err(twice.clone()));
-    assert_eq!(python_app(&set, &names, &seed, None), Err(twice));
+    let others = order("a", "message Money { int64 cents = 1; }");
+    let policy = |(name, component): (&str, &str), followed: &str, sent: &str| {
+        format!(
+            r#"import "{OTHERS}"; import "io/angzarr/scheduler/v1/scheduler.proto";
+            message {name} {{
+              option (io.angzarr.v1.component) = {{component_name: "{component}" policy: {{}}}};
+              message Follows {{ {followed} placed = 1; }}
+              message Sends {{ {sent} sent = 1; }}
+            }}"#
+        )
+    };
+    let deadline = ("Deadline", "policy-deadline");
+    let own = order("b", &policy(deadline, followed, sent));
+    let between = format!(
+        "syntax = \"proto3\"; package c.v1; import \"io/angzarr/v1/options.proto\"; \
+         import \"{OWN}\"; {}",
+        policy(("Between", "policy-between"), "b.v1.Placed", ALARM)
+    );
+    let sources = [
+        (OTHERS, others.as_str()),
+        (OWN, own.as_str()),
+        (BETWEEN, between.as_str()),
+    ];
+    crate::common::descriptors_of(&sources, &[OWN, BETWEEN])
+}
+
+/// Why: a file is imported for one of its types, and brings an aggregate along that the
+/// application never runs. That it has the name of its own is no fault of the author's, and
+/// what he wrote of his own is never read as of the other.
+#[test]
+fn an_aggregate_that_is_only_imported_may_have_the_name_of_one_that_runs() {
+    let set = two_shops("Placed", ALARM);
+    let wire = [
+        ("a.v1", "::a::wire"),
+        ("b.v1", "crate::wire"),
+        ("io.angzarr.scheduler.v1", "::angzarr_scheduler::wire"),
+    ];
+    let domain = [
+        ("a.v1", "::a::domain"),
+        ("b.v1", "crate::domain"),
+        ("io.angzarr.scheduler.v1", "::angzarr_scheduler::domain"),
+    ];
+    descriptors(&set, &[OWN], VERSION).unwrap();
+    warnings(&set, &[OWN]).unwrap();
+    app(&set, &[OWN], &shop(), None, None, false).unwrap();
+    markup_domain_with(&set, &[OWN], &wire, &domain).unwrap();
+    python_app(&set, &[OWN], &shop(), None).unwrap();
+    let first = scaffold_with(&set, &[OWN], &wire[..2], &domain[..2]).unwrap();
+    let policy = first.iter().find(|file| file.component == "b.v1.Deadline");
+    let policy = &policy.unwrap().source;
+    assert!(policy.contains("use crate::domain::*;"), "{policy}");
+
+    // Of a crate of policies neither is its own: it means the one that it follows.
+    let between = [("a.v1", "::a::domain"), ("b.v1", "::b::domain"), domain[2]];
+    let layer = policies(&set, &[BETWEEN], &between, &[], VERSION).unwrap();
+    let source = crate::common::squash(&layer.adapters);
+    assert!(source.contains("::b::domain::OrderEvent"), "{source}");
+    assert!(!source.contains("::a::domain"), "{source}");
+}
+
+/// Why: an application that follows the events of the other one, or sends to it, knows both
+/// by the one name, and takes each for the other.
+#[test]
+fn one_that_is_followed_or_sent_to_may_not() {
+    for (followed, sent, files) in [
+        ("a.v1.Placed", ALARM, &[OWN][..]),
+        ("Placed", "a.v1.Place", &[OWN]),
+        ("Placed", ALARM, &[OWN, OTHERS]),
+    ] {
+        let refused = warnings(&two_shops(followed, sent), files).unwrap_err();
+        let is_it = matches!(&refused, CodegenError::Markup(MarkupError::DuplicateName { name, .. }) if name == "order");
+        assert!(is_it, "{refused}");
+    }
+}
+
+/// Why: a file that is named twice on a line, as by two patterns of the shell, declares each
+/// component once. Each was refused as beside itself.
+#[test]
+fn a_file_that_is_named_twice_is_read_once() {
+    let set = two_shops("Placed", ALARM);
+    let of = |files: &[&str]| descriptors(&set, files, VERSION).unwrap().len();
+    assert_eq!(of(&[OWN, OWN]), of(&[OWN]));
 }

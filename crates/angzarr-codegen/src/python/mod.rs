@@ -346,7 +346,7 @@ fn served_units(
     files: &[&str],
     app: &PythonApp,
 ) -> Result<Vec<Unit>, CodegenError> {
-    let pool = model::pool_components(descriptor_set)?;
+    let pool = model::pool_components(descriptor_set, files)?;
     let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
         .filter(|c| c.kind != ComponentKind::Ingester)

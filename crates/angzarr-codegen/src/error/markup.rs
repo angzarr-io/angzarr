@@ -100,14 +100,14 @@ pub enum MarkupError {
     /// holds one: nothing in its bytes says where an element ends, or in which
     /// order they come.
     IdPartFieldType { message: String, field: String },
-    /// Two components of the set with one `component_name` (C-1039): the
+    /// Two components of an application with one `component_name` (C-1039): the
     /// name seeds derived ids and routing.
     DuplicateName {
         first: String,
         second: String,
         name: String,
     },
-    /// Two components of the set, `first` and `second`, that own the streams of one
+    /// Two components of an application, `first` and `second`, that own the streams of one
     /// `aggregate`: each would read the other's events as its own.
     AggregateTwice {
         aggregate: String,

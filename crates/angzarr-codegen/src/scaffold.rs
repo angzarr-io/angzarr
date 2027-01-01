@@ -141,7 +141,7 @@ pub fn scaffold_with(
     domain: &[(&str, &str)],
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
-    let pool = model::pool_components(descriptor_set)?;
+    let pool = model::pool_components(descriptor_set, files)?;
     let paths = crate::Paths::of(wire, domain)?;
     let scaffolded: Vec<&Component> = (components.iter())
         .filter(|c| c.is_connected(&pool) && c.kind != ComponentKind::Ingester)
@@ -1397,7 +1397,7 @@ pub fn adapters_with(
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     let own = components.len();
-    let reach = model::reach(components, descriptor_set)?;
+    let reach = model::reach(components, descriptor_set, files)?;
     let components = &reach[..own];
     let paths = crate::Paths::of(&[], domain)?;
     let generated = application(components);
@@ -2336,7 +2336,7 @@ pub fn markup_domain_with(
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files)?;
     let own = components.len();
-    let reach = model::reach(components, descriptor_set)?;
+    let reach = model::reach(components, descriptor_set, files)?;
     let components = &reach[..own];
     let paths = crate::Paths::of(wire, domain)?;
     let generated = application(components);

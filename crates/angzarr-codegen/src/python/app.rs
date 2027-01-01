@@ -379,7 +379,7 @@ impl App {
         files: &[&str],
         (name, again): (&str, &str),
     ) -> Result<App, CodegenError> {
-        let pool = model::pool_components(descriptor_set)?;
+        let pool = model::pool_components(descriptor_set, files)?;
         let all = model::components(descriptor_set, files)?;
         if let Some(ingester) = all.iter().find(|c| c.kind == ComponentKind::Ingester) {
             let component = ingester.marker.full_name().to_string();

@@ -309,12 +309,13 @@ impl Component {
 pub(crate) fn reach(
     mut components: Vec<Component>,
     descriptor_set: &[u8],
+    files: &[&str],
 ) -> Result<Vec<Component>, CodegenError> {
     let scheduler =
         |c: &Component| c.kind == ComponentKind::Aggregate && c.marker.package_name() == SCHEDULER;
     if !components.iter().any(scheduler) {
         components.extend(
-            pool_components(descriptor_set)?
+            pool_components(descriptor_set, files)?
                 .into_iter()
                 .filter(scheduler),
         );
@@ -483,7 +484,7 @@ pub(crate) fn build_markup(
     let components = (components.into_iter().zip(generated))
         .filter_map(|(component, generated)| generated.then_some(component))
         .collect();
-    let pool = pool_components(descriptor_set)?;
+    let pool = pool_components(descriptor_set, files)?;
     let emitted = |event: &MessageDescriptor| {
         (pool.iter()).any(|owner| {
             owner.kind == ComponentKind::Aggregate
@@ -605,7 +606,7 @@ fn shared_facts(
     let Some(markup) = Markup::of(&pool) else {
         return Ok(Vec::new());
     };
-    let declarations = resolve::read(&markup, &messages)?;
+    let declarations = resolve::read(&markup, &messages, files)?;
     Ok((messages.iter())
         .filter(|m| files.contains(&m.parent_file().name()))
         .filter(|m| declarations.any_may_take(m))
@@ -648,9 +649,12 @@ fn types_alone(
 
 /// Every marked-up component of every file in the descriptor set, so a
 /// scaffold finds the owners of a policy's aggregates declared outside the
-/// files it scaffolds.
-pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, CodegenError> {
-    declare(descriptor_set, None)
+/// `files` it scaffolds.
+pub(crate) fn pool_components(
+    descriptor_set: &[u8],
+    files: &[&str],
+) -> Result<Vec<Component>, CodegenError> {
+    declare(descriptor_set, files, true)
 }
 
 /// `message` added to `held`, unless one of its name is there: the descriptors of one
@@ -718,7 +722,7 @@ pub(crate) fn components(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Vec<Component>, CodegenError> {
-    let components = declare(descriptor_set, Some(files))?;
+    let components = declare(descriptor_set, files, false)?;
     one_handler_of_each_name(&components)?;
     Ok(components)
 }
@@ -738,18 +742,24 @@ fn one_handler_of_each_name(components: &[Component]) -> Result<(), ProtoError> 
     Ok(())
 }
 
-/// The components declared in `files`; with `files` `None`, those of the whole
-/// set.
-fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Component>, CodegenError> {
+/// The components declared in `files`, a file that is named twice being one; of the `whole`
+/// set, those of every other file too.
+fn declare(
+    descriptor_set: &[u8],
+    files: &[&str],
+    whole: bool,
+) -> Result<Vec<Component>, CodegenError> {
     let pool = decode(descriptor_set)?;
-    let mut generated = Vec::new();
-    for file in files.unwrap_or_default() {
+    let mut generated: Vec<MessageDescriptor> = Vec::new();
+    for file in files {
         let found = pool
             .get_file_by_name(file)
             .ok_or_else(|| UseError::FileNotInSet {
                 file: file.to_string(),
             })?;
-        generated.extend(found.messages());
+        if !(generated.iter()).any(|message| message.parent_file() == found) {
+            generated.extend(found.messages());
+        }
     }
     // What a declaration names is wherever the set declares it: the files'
     // messages first, then every other file's.
@@ -765,9 +775,9 @@ fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Componen
     let Some(markup) = Markup::of(&pool) else {
         return Ok(Vec::new());
     };
-    let declarations = resolve::read(&markup, &messages)?;
+    let declarations = resolve::read(&markup, &messages, files)?;
     resolve::field_marks(&markup, &generated)?;
-    Ok(declarations.components(files)?)
+    Ok(declarations.components((!whole).then_some(files))?)
 }
 
 /// The messages and enums reachable from a component's roots.

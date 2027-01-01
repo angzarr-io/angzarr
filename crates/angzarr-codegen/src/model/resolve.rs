@@ -23,13 +23,18 @@ pub(super) struct Declarations<'a> {
     /// The marker of the aggregate each event belongs to, by the event's
     /// full name (section 4).
     owners: BTreeMap<String, usize>,
+    /// Whether each marker is of the application ([`of_the_application`]), beside it in
+    /// `markers`.
+    of_it: Vec<bool>,
 }
 
 /// `messages`, the set's, read whole: every marker, what each aggregate
-/// takes, and which aggregate each event belongs to.
+/// takes, and which aggregate each event belongs to; for the application that `files`
+/// declare, whose names alone are apart.
 pub(super) fn read<'a>(
     markup: &'a Markup,
     messages: &[MessageDescriptor],
+    files: &[&str],
 ) -> Result<Declarations<'a>, MarkupError> {
     let used = used(messages);
     for message in messages {
@@ -44,14 +49,21 @@ pub(super) fn read<'a>(
     for message in messages {
         markers.extend(markup.marker(message)?);
     }
-    one_name_each(&markers)?;
     let inputs = taken(markup, &markers)?;
+    let of_it = of_the_application(&markers, &inputs, files);
+    one_name_each(
+        markers
+            .iter()
+            .zip(&of_it)
+            .filter_map(|(m, of_it)| of_it.then_some(m)),
+    )?;
     let owners = owners(&markers, &inputs)?;
     let declarations = Declarations {
         markup,
         markers,
         inputs,
         owners,
+        of_it,
     };
     for message in messages {
         if declarations.owners.contains_key(message.full_name()) {
@@ -71,17 +83,40 @@ fn one_option(markup: &Markup, message: &MessageDescriptor) -> Result<(), Markup
     Ok(())
 }
 
-/// Two components of the set never share a `component_name`, nor two aggregates of it the
-/// name that their streams are stored under.
-fn one_name_each(markers: &[Marker]) -> Result<(), MarkupError> {
-    if let Some((first, second)) = alike(markers.iter(), |marker| &marker.component_name) {
+/// Whether each of `markers` is of the application that `files` declare: a component of
+/// theirs, or an aggregate that one of these follows or sends to; `inputs`, beside
+/// `markers`, is what each takes. Any other comes along with
+/// a file that is imported for its types, and may have whatever name it has.
+fn of_the_application(markers: &[Marker], inputs: &[Vec<Input>], files: &[&str]) -> Vec<bool> {
+    let declared = |marker: &&Marker| files.contains(&marker.message.parent_file().name());
+    let named: BTreeSet<String> = (markers.iter().filter(declared))
+        .flat_map(|marker| marker.follows.iter().chain(&marker.sends))
+        .map(|message| message.full_name().to_string())
+        .collect();
+    let is_named = |message: &MessageDescriptor| named.contains(message.full_name());
+    let reached = |marker: &Marker, taken: &[Input]| {
+        let own = marker.message.package_name();
+        taken.iter().any(|input| {
+            let to_it = input.message.package_name() == own && is_named(&input.message);
+            to_it || input.emits.iter().any(is_named)
+        })
+    };
+    (markers.iter().zip(inputs))
+        .map(|(marker, taken)| declared(&marker) || reached(marker, taken))
+        .collect()
+}
+
+/// Two components of the application, its `markers`, never share a `component_name`, nor two
+/// aggregates of it the name that their streams are stored under.
+fn one_name_each<'a>(markers: impl Iterator<Item = &'a Marker> + Clone) -> Result<(), MarkupError> {
+    if let Some((first, second)) = alike(markers.clone(), |marker| &marker.component_name) {
         return Err(MarkupError::DuplicateName {
             first: first.message.full_name().to_string(),
             second: second.message.full_name().to_string(),
             name: second.component_name.clone(),
         });
     }
-    let aggregates = (markers.iter()).filter(|marker| marker.kind == ComponentKind::Aggregate);
+    let aggregates = markers.filter(|marker| marker.kind == ComponentKind::Aggregate);
     if let Some((first, second)) = alike(aggregates, |marker| &marker.aggregate) {
         return Err(MarkupError::AggregateTwice {
             aggregate: second.aggregate.clone(),
@@ -203,12 +238,17 @@ impl Declarations<'_> {
     /// The component each marker of `files` declares, in the order of the
     /// set, with the rules that bind a component generated here. `files` is
     /// `None` for a reading of the whole set, whose handlers are references:
-    /// what they follow is judged where they are generated.
+    /// what they follow is judged where they are generated. An aggregate that is none of the
+    /// application's and has the name of one that is, is left out: by that name the
+    /// application means its own.
     pub fn components(mut self, files: Option<&[&str]>) -> Result<Vec<Component>, MarkupError> {
         let mut components = Vec::with_capacity(self.markers.len());
         for at in 0..self.markers.len() {
             let file = self.markers[at].message.parent_file();
             if files.is_some_and(|files| !files.contains(&file.name())) {
+                continue;
+            }
+            if self.is_shadowed(at) {
                 continue;
             }
             let inputs = std::mem::take(&mut self.inputs[at]);
@@ -225,6 +265,16 @@ impl Declarations<'_> {
             components.push(component);
         }
         Ok(components)
+    }
+
+    /// Whether the marker `at` is an aggregate that is none of the application's, and has the
+    /// name of one that is.
+    fn is_shadowed(&self, at: usize) -> bool {
+        let name = &self.markers[at].aggregate;
+        let mut of_it = self.markers.iter().zip(&self.of_it);
+        !self.of_it[at]
+            && !name.is_empty()
+            && of_it.any(|(m, of_it)| *of_it && m.aggregate == *name)
     }
 
     /// The component `marker` declares, taking `inputs`, its sources yet to
