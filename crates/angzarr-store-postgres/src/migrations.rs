@@ -27,9 +27,12 @@ use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::PgConnection;
 
 use crate::error::unavailable;
+use crate::pooled::keeps_names_apart;
 use crate::schema::{SqlxMigrations, MADE};
 use crate::statements;
-use crate::store::{begin_migrating, locked, Locks, PostgresConnections, PostgresStore, Settings};
+use crate::store::{
+    begin_migrating, locked, quoted, Locks, PostgresConnections, PostgresStore, Settings,
+};
 
 /// The build's migrations, `migrations/postgres/`.
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -85,7 +88,6 @@ fn applied(
 /// Answers the rows added.
 async fn run_locked(
     connections: &PostgresConnections,
-    schema: Option<&str>,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
     // It waits for as long as the writes before it, and its own statements, take.
@@ -95,7 +97,7 @@ async fn run_locked(
     };
     let mut tx = connections.begin(begin_migrating(), &settings).await?;
     locked(&mut tx, Locks::whole()).await?;
-    if let Some(schema) = schema {
+    if let Some(schema) = connections.schema() {
         there(&mut tx, schema).await.map_err(unavailable)?;
     }
     let before = ledger(&mut tx).await?;
@@ -125,7 +127,7 @@ async fn there(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Error> {
         .fetch_one(&mut *conn)
         .await?;
     if !is_there {
-        let make = format!("CREATE SCHEMA \"{}\"", name.replace('"', "\"\""));
+        let make = format!("CREATE SCHEMA {}", quoted(name));
         let make = sqlx::raw_sql(sqlx::AssertSqlSafe(make));
         make.execute(conn).await?;
     }
@@ -142,7 +144,8 @@ pub(crate) async fn current(
     connections: &PostgresConnections,
     settings: &Settings,
 ) -> Result<u64, StoreError> {
-    let mut lent = connections.acquire(settings).await?;
+    keeps_names_apart(connections, settings).await?;
+    let mut lent = connections.one_read(settings).await?;
     let (conn, patience) = lent.asks();
     let checked = patience.until(async { Ok(checked(conn).await) }).await;
     checked.map_err(unavailable)?
@@ -181,26 +184,14 @@ async fn stamped(conn: &mut PgConnection) -> Result<(), StoreError> {
 /// (whose open refuses a database with any pending).
 pub struct PostgresSchema {
     connections: PostgresConnections,
-    made_in: Option<String>,
 }
 
 impl PostgresSchema {
-    /// The schema of the database behind `connections`.
+    /// The tables of the database behind `connections`, in the schema that those name, if
+    /// they name one ([`PostgresConnections::in_schema`]): a run makes it if it is not
+    /// there, in one transaction with the tables. One connection is enough.
     pub fn new(connections: PostgresConnections) -> PostgresSchema {
-        PostgresSchema {
-            connections,
-            made_in: None,
-        }
-    }
-
-    /// The same, of the database's schema `name`, which a run makes if it is not there, in
-    /// one transaction with the tables. The connections name it too, as the first of their
-    /// `search_path`: the tables are made, and looked for, where that says.
-    pub fn made_in(self, name: &str) -> PostgresSchema {
-        PostgresSchema {
-            made_in: Some(name.to_string()),
-            ..self
-        }
+        PostgresSchema { connections }
     }
 }
 
@@ -208,7 +199,7 @@ impl PostgresSchema {
 async fn applied_on(
     connections: &PostgresConnections,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    let mut lent = connections.acquire(&Settings::default()).await?;
+    let mut lent = connections.one_read(&Settings::default()).await?;
     let (conn, patience) = lent.asks();
     let read = patience.until(async { Ok(ledger(conn).await) }).await;
     read.map_err(unavailable)?
@@ -218,14 +209,14 @@ async fn applied_on(
 /// lock, so a run with nothing to do takes none.
 async fn run_on(
     connections: &PostgresConnections,
-    schema: Option<&str>,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
+    keeps_names_apart(connections, &Settings::default()).await?;
     let found = applied_on(connections).await?;
     if plan_run(&build(), &found, target)?.is_empty() {
         return Ok(Vec::new());
     }
-    run_locked(connections, schema, target).await
+    run_locked(connections, target).await
 }
 
 /// No migration has a down: an undo of any is refused
@@ -250,7 +241,7 @@ impl Migrations for PostgresSchema {
     }
 
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        run_on(&self.connections, self.made_in.as_deref(), target).await
+        run_on(&self.connections, target).await
     }
 
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
@@ -269,7 +260,7 @@ impl Migrations for PostgresStore {
     }
 
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        run_on(self.connections(), None, target).await
+        run_on(self.connections(), target).await
     }
 
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {

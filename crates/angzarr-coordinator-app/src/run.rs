@@ -510,11 +510,12 @@ async fn started(
     (component, telemetry): (Component, Option<Telemetry>),
     opened: &mut Opened,
 ) -> Result<Started, Report> {
-    let store = store::opened(&opened.pool, on.time.clone()).await?;
+    let schema = settings.store.schema.as_deref();
+    let store = store::opened(&opened.pool, schema, on.time.clone()).await?;
     let mut registry = Registry::new();
     let conditions = component.conditions();
     let is_inside = matches!(component, Component::Inside(..));
-    let tables = store::tables(&opened.pool, on.time.clone());
+    let tables = store::tables(&opened.pool, schema, on.time.clone());
     let (host, beside) = component.registered(&mut registry, tables).await?;
     let descriptor = registry.descriptors().first().cloned();
     let descriptor = descriptor.ok_or_else(|| report(AppError::NothingInside))?;

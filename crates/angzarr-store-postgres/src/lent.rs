@@ -47,11 +47,7 @@ impl Lent {
         time: Arc<dyn Time>,
         settings: &Settings,
     ) -> Lent {
-        let patience = Patience {
-            time,
-            answer: TimeLimit::from(settings.answer_timeout).into(),
-            lost: false,
-        };
+        let patience = Patience::new(time, settings);
         Lent { conn, patience }
     }
 
@@ -91,13 +87,18 @@ impl Lent {
         (patience.until(Transactions::commit(conn))).await
     }
 
+    /// Its transaction rolled back, the connection kept.
+    pub(crate) async fn end(&mut self) -> Result<(), sqlx::Error> {
+        let (conn, patience) = self.asks();
+        (patience.until(Transactions::rollback(conn))).await
+    }
+
     /// Fails, harmlessly, where the connection is gone. Where the server does not
     /// answer, the connection is closed, which rolls back
     /// too.
     pub(crate) async fn rollback(mut self) {
-        let (conn, patience) = self.asks();
-        if !patience.lost {
-            let _ = (patience.until(Transactions::rollback(conn))).await;
+        if !self.patience.lost {
+            let _ = self.end().await;
         }
     }
 }
@@ -140,6 +141,15 @@ impl Drop for Lent {
 }
 
 impl Patience {
+    /// As long as `settings` have a server waited for, on the host's `time`.
+    pub(crate) fn new(time: Arc<dyn Time>, settings: &Settings) -> Patience {
+        Patience {
+            time,
+            answer: TimeLimit::from(settings.answer_timeout).into(),
+            lost: false,
+        }
+    }
+
     /// `work`, or [`std::io::ErrorKind::TimedOut`] once it has waited for too long.
     pub(crate) async fn until<T>(
         &mut self,

@@ -9,12 +9,13 @@ use sqlx::postgres::PgRow;
 use sqlx::{raw_sql, AssertSqlSafe};
 
 use crate::error::{unavailable, untabled};
+use crate::pooled::keeps_names_apart;
 use crate::statements;
 use crate::store::{begin_write, locked, Locks, PostgresConnections, PostgresDialect, Settings};
 
 /// What a component of the host's keeps a table of its own through
-/// ([`SqlTables`]), over the host's connections. The table is in the schema that
-/// the pool's options name, and no migration of the store's knows it.
+/// ([`SqlTables`]), over the host's connections. The table is in the
+/// connections' schema, and no migration of the store's knows it.
 ///
 /// Each statement is one transaction. A server that says nothing is waited for as
 /// a store waits ([`Settings::answer_timeout`]), unless the host says otherwise
@@ -48,16 +49,20 @@ impl SqlRunner for PostgresTables {
     type Dialect = PostgresDialect;
     type Row = PgRow;
 
+    /// `statement` only reads.
     async fn rows(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, StoreError> {
         let statement = statements::postgres(&statement);
-        let mut conn = self.held.acquire(&self.settings).await?;
+        let mut conn = self.held.one_read(&self.settings).await?;
         conn.rows(statement).await.map_err(untabled)
     }
 
     async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
         let statement = statements::postgres(&statement);
-        let mut conn = self.held.acquire(&self.settings).await?;
-        conn.execute(statement).await.map_err(untabled)
+        let begin = begin_write(&self.settings);
+        let mut conn = self.held.begin(begin, &self.settings).await?;
+        let changed = conn.execute(statement).await.map_err(untabled)?;
+        conn.commit().await.map_err(untabled)?;
+        Ok(changed)
     }
 }
 
@@ -78,6 +83,7 @@ impl SqlTables for PostgresTables {
                 return Ok(());
             }
         }
+        keeps_names_apart(&self.held, &self.settings).await?;
         let (table, index) = (
             table
                 .to_owned()

@@ -39,6 +39,9 @@ pub enum PgError {
     /// Every connection of the pool stayed in use for as long as one is waited for:
     /// `detail` is the pool's text, verbatim.
     PoolTimedOut { detail: String },
+    /// A pooler between mixes up the prepared statements of its clients: a name was
+    /// taken already, or was not there, or the start found it out.
+    StatementsMixed,
 }
 
 impl PgError {
@@ -51,6 +54,7 @@ impl PgError {
             PgError::Unanswered { .. } => code!("unanswered"),
             PgError::ConnectRefused { .. } => code!("connect-refused"),
             PgError::PoolTimedOut { .. } => code!("pool-timed-out"),
+            PgError::StatementsMixed => code!("statements-mixed"),
         }
     }
 
@@ -66,6 +70,7 @@ impl PgError {
             PgError::Unanswered { detail }
             | PgError::ConnectRefused { detail }
             | PgError::PoolTimedOut { detail } => vec![text(detail)],
+            PgError::StatementsMixed => Vec::new(),
         }
     }
 
@@ -117,6 +122,7 @@ pub fn errors() -> Vec<PgError> {
         PgError::Unanswered { detail: detail() },
         PgError::ConnectRefused { detail: detail() },
         PgError::PoolTimedOut { detail: detail() },
+        PgError::StatementsMixed,
     ])
 }
 
@@ -190,9 +196,15 @@ impl Driven for sqlx::Error {
         }
     }
 
-    /// The first three are three repairs, and an operator is told which.
+    /// The first four are four repairs, and an operator is told which. That a prepared
+    /// statement's name is taken, or unknown, is never so on a connection of one's own:
+    /// sqlx gives each name once, and uses none that it did not give.
     fn cause(&self) -> PgError {
         use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+        // duplicate_prepared_statement, invalid_sql_statement_name.
+        if (self.sqlstate()).is_some_and(|state| ["42P05", "26000"].contains(&&*state)) {
+            return PgError::StatementsMixed;
+        }
         let detail = self.text();
         match self {
             sqlx::Error::Io(error) if error.kind() == TimedOut => PgError::Unanswered { detail },

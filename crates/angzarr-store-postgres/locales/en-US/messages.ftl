@@ -11,3 +11,4 @@ driver-failed = the database driver failed: { $ext_err_txt }
 unanswered = the database server did not answer in time: { $ext_err_txt }
 connect-refused = no connection to the database server could be made: { $ext_err_txt }
 pool-timed-out = every connection of the pool stayed in use: { $ext_err_txt }
+statements-mixed = a connection pooler between this program and Postgres mixes up the prepared statements of its clients, so that one's could run with another's values. In PgBouncer, 1.21 or newer, set max_prepared_statements above 0, as it is by itself from 1.24 on; or have it lend by session (pool_mode = session); or connect to Postgres itself

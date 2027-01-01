@@ -80,7 +80,8 @@ async fn waits<'a>(
     heard: &mut mpsc::UnboundedReceiver<()>,
     so_much: usize,
 ) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
-    let mut opening = Box::pin(async { drop(opened(pool, Arc::new(TokioTime::new())).await) });
+    let mut opening =
+        Box::pin(async { drop(opened(pool, None, Arc::new(TokioTime::new())).await) });
     let hears = async {
         for _ in 0..so_much {
             heard.recv().await.expect("the server runs");
