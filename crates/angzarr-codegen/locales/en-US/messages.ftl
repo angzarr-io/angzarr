@@ -29,6 +29,7 @@ app-ingester-launched = `components.{ $name }` launches an ingester, of which an
 app-exposed-by-package = `components.{ $name }.expose` opens nothing: the scheduler comes with its package, and nobody reaches it from outside
 facts-of-one-name = { $message } takes { $first } and { $second }, two facts of one name: it says by the name alone which events it records for a fact, so it can take one of them; leave the other to another aggregate, or rename it
 aggregate-name = the aggregate of { $component } is "{ $aggregate }"; name it with ASCII letters, digits, - and _, starting with a letter
+aggregate-twice = { $first } and { $second } are both the aggregate "{ $aggregate }", so each would read the other's events as its own: give one of them another name
 id-part-on-non-fact = the field { $field } of { $message } is marked (id_part), but { $message } is no fact
 id-part-field-type = the field { $field } of { $message } is marked (id_part), but it is a list or a map, an Any, or a message that holds one, which no id can be made from
 event-elsewhere = { $handler } follows { $event }, whose aggregate is generated elsewhere

@@ -71,19 +71,34 @@ fn one_option(markup: &Markup, message: &MessageDescriptor) -> Result<(), Markup
     Ok(())
 }
 
-/// Two components of the set never share a `component_name`.
+/// Two components of the set never share a `component_name`, nor two aggregates of it the
+/// name that their streams are stored under.
 fn one_name_each(markers: &[Marker]) -> Result<(), MarkupError> {
-    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
-    for marker in markers {
-        if let Some(first) = seen.insert(&marker.component_name, marker.message.full_name()) {
-            return Err(MarkupError::DuplicateName {
-                first: first.to_string(),
-                second: marker.message.full_name().to_string(),
-                name: marker.component_name.clone(),
-            });
-        }
+    if let Some((first, second)) = alike(markers.iter(), |marker| &marker.component_name) {
+        return Err(MarkupError::DuplicateName {
+            first: first.message.full_name().to_string(),
+            second: second.message.full_name().to_string(),
+            name: second.component_name.clone(),
+        });
+    }
+    let aggregates = (markers.iter()).filter(|marker| marker.kind == ComponentKind::Aggregate);
+    if let Some((first, second)) = alike(aggregates, |marker| &marker.aggregate) {
+        return Err(MarkupError::AggregateTwice {
+            aggregate: second.aggregate.clone(),
+            first: first.message.full_name().to_string(),
+            second: second.message.full_name().to_string(),
+        });
     }
     Ok(())
+}
+
+/// The first of `markers` that has the `name` of one before it, after that one.
+fn alike<'a>(
+    mut markers: impl Iterator<Item = &'a Marker>,
+    name: impl Fn(&'a Marker) -> &'a String,
+) -> Option<(&'a Marker, &'a Marker)> {
+    let mut seen: BTreeMap<&String, &Marker> = BTreeMap::new();
+    markers.find_map(|marker| Some((seen.insert(name(marker), marker)?, marker)))
 }
 
 /// What each of `markers` takes: a command one of them alone, a fact any

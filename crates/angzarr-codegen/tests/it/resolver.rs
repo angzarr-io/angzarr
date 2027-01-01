@@ -6,7 +6,8 @@ use angzarr_proto::v1::{ComponentDescriptor, component_descriptor::Kind};
 use prost::Message as _;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, Warning, descriptors, markup_domain_with, warnings,
+    AppSeed, CodegenError, MarkupError, RetrySeed, Warning, app, descriptors, markup_domain_with,
+    python_app, warnings,
 };
 
 // The tier's own builder of protos.
@@ -456,4 +457,37 @@ fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
         layer.source.matches("Sendable for Note").count()
     };
     assert_eq!((sendable("order"), sendable("wallet")), (1, 0));
+}
+
+/// Why: the streams of an aggregate are stored under its name. Two that have the same read
+/// each other's events, and were generated without a word, in Rust as in Python.
+#[test]
+fn two_aggregates_of_one_name_are_refused_with_both_places() {
+    let mut p = orders();
+    owns(&mut p, "store", &["store.Opened"]);
+    let store = p.message("store.Aggregate").component.as_mut().unwrap();
+    store.aggregate = Some("order".to_string());
+    let twice = MarkupError::AggregateTwice {
+        aggregate: "order".to_string(),
+        first: "order.Aggregate".to_string(),
+        second: "store.Aggregate".to_string(),
+    };
+    let twice = CodegenError::Markup(twice);
+    assert_eq!(describe(&p), Err(twice.clone()));
+    assert_eq!(lint(&p), Err(twice.clone()));
+    let (set, names) = set(&p);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let seed = AppSeed {
+        name: "shop".to_string(),
+        includes: Vec::new(),
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: false,
+        angzarr_build: None,
+        domain: None,
+    };
+    let rust = app(&set, &names, &seed, None, None, false);
+    assert_eq!(rust, Err(twice.clone()));
+    assert_eq!(python_app(&set, &names, &seed, None), Err(twice));
 }

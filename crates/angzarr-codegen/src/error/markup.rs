@@ -107,6 +107,13 @@ pub enum MarkupError {
         second: String,
         name: String,
     },
+    /// Two components of the set, `first` and `second`, that own the streams of one
+    /// `aggregate`: each would read the other's events as its own.
+    AggregateTwice {
+        aggregate: String,
+        first: String,
+        second: String,
+    },
 }
 
 impl fmt::Display for MarkupError {
@@ -141,6 +148,7 @@ impl MarkupError {
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
             E::AggregateName { .. }
+            | E::AggregateTwice { .. }
             | E::FactsOfOneName { .. }
             | E::IdPartOnNonFact { .. }
             | E::IdPartFieldType { .. } => {
@@ -154,6 +162,7 @@ impl Diagnostic for MarkupError {
     fn code(&self) -> &'static str {
         match self {
             MarkupError::AggregateName { .. } => code!("aggregate-name"),
+            MarkupError::AggregateTwice { .. } => code!("aggregate-twice"),
             MarkupError::FactsOfOneName { .. } => code!("facts-of-one-name"),
             MarkupError::IdPartOnNonFact { .. } => code!("id-part-on-non-fact"),
             MarkupError::IdPartFieldType { .. } => code!("id-part-field-type"),
@@ -168,6 +177,11 @@ impl Diagnostic for MarkupError {
                 component,
                 aggregate,
             } => texts![component, aggregate],
+            MarkupError::AggregateTwice {
+                aggregate,
+                first,
+                second,
+            } => texts![aggregate, first, second],
             MarkupError::FactsOfOneName {
                 message,
                 first,
@@ -190,6 +204,11 @@ impl MarkupError {
         match self {
             E::FactsOfOneName {
                 message,
+                first,
+                second,
+            }
+            | E::AggregateTwice {
+                aggregate: message,
                 first,
                 second,
             } => vec![message, first, second],
@@ -278,6 +297,11 @@ fn component_samples() -> Vec<MarkupError> {
         E::SendsNotInput {
             component: text("component"),
             sends: text("output_type"),
+        },
+        E::AggregateTwice {
+            aggregate: text("aggregate"),
+            first: text("first"),
+            second: text("second"),
         },
         E::DuplicateName {
             first: text("first"),
