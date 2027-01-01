@@ -64,16 +64,16 @@ your `main` hands it over. Without that line no variable counts. A test hands ov
 ## Components
 
 `components` has an entry for each component, under the component's own name
-(`component_name` in its proto). An aggregate `game` written in Python, with its upcaster,
+(`component_name` in its proto). An aggregate `order` written in Python, with its upcaster,
 beside a policy in Rust and angzarr's scheduler:
 
 ```yaml
 components:
-  agg-game:
-    launch: [uv, run, --locked, python, -m, tictactoe, agg-game]
+  agg-order:
+    launch: [uv, run, --locked, python, -m, shop, agg-order]
     upcaster:
-      launch: [uv, run, --locked, python, -m, tictactoe, agg-game-upcaster]
-  policy-game-clock: {}
+      launch: [uv, run, --locked, python, -m, shop, agg-order-upcaster]
+  policy-order-deadline: {}
   agg-scheduler: {}
 ```
 
@@ -83,7 +83,7 @@ components:
   is started in, and [its environment](#children).
 - **`upcaster`** is the program that brings the component's old events to their present form,
   with a `launch` of its own, wherever the component itself runs. The log and `angzarr probe`
-  call it `agg-game-upcaster`. An upcaster that is compiled in is registered beside its
+  call it `agg-order-upcaster`. An upcaster that is compiled in is registered beside its
   aggregate and stands nowhere here. **Warning:** one that stands under the wrong component
   does not stop the start. That component's old events wait then, and a caller who needs one
   is answered `UNAVAILABLE`, until the file is put right and the application started again;
