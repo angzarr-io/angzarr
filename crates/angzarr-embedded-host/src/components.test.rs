@@ -494,6 +494,57 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     host.shutdown_blocking();
 }
 
+/// child-protocol.md section 8: an event that is committed while the child's connection is
+/// closed waits, and is handled once the same child is connected to again.
+///
+/// Why: the component stayed out of work for good, and every event after it with it.
+#[test]
+fn an_event_that_waited_for_a_closed_connection_goes_on_with_the_same_child() {
+    let log_path = log_file("projector-closed");
+    let socket = TestFile::new("angzarr-ctl", "p.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut projector = projector_aggregate(&log_path);
+    let told = socket.to_str().unwrap().to_string();
+    (projector.1.env).insert(CONTROL_ENV.to_string(), told);
+    let mut config = config(vec![projector]);
+    // Long enough for the event to be committed before the child is dialled.
+    config.supervision.start_poll_ms = 200u64.try_into().unwrap();
+    let (applied, acted) = std::sync::mpsc::channel();
+    let hooks = Hooks {
+        applied: Some(applied),
+        ..Hooks::default()
+    };
+    let host = Host::start_with(config, Path::new(SOCKETS), hooks).expect("the host starts");
+    let mut registry = Registry::new();
+    registry
+        .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
+        .unwrap();
+    host.register(&mut registry).unwrap();
+    let (mut fake, _) = control.accept().unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let runtime = crate::fake_child::runtime();
+    let spawn = crate::TokioSpawn::new(runtime.handle().clone());
+    let app = crate::App::builder(Arc::clone(&store), registry, crate::TokioTime::new())
+        .host(host)
+        .spawn_on(Arc::new(spawn))
+        .on_retryable(quick());
+    let app = runtime.block_on(app.start()).expect("it starts");
+    let acted = || acted.recv_timeout(Duration::from_secs(20));
+    assert_eq!(acted(), Ok(true), "it came up");
+
+    std::io::Write::write_all(&mut fake, &[crate::fake_child::CLOSE]).unwrap();
+    assert_eq!(acted(), Ok(false), "its connection closed");
+    let seat = send("table", 1, any("/test.table.v1.Seat"));
+    runtime.block_on(app.handle(seat)).expect("handled");
+    assert_eq!(acted(), Ok(true), "connected to again");
+    let quiet = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(20), app.quiet()).await });
+    quiet.expect("nothing waits any more");
+    assert_eq!(log_lines(&log_path), ["handle /test.table.v1.Seated"]);
+    assert_eq!(letters(&store), []);
+    runtime.block_on(app.shutdown(Duration::ZERO));
+}
+
 /// A projector's bug (INTERNAL: bug, fatal) is never retried: the call
 /// fails after the commit (the events stay), naming the projector and the
 /// child's code, and the bug is dead-lettered.

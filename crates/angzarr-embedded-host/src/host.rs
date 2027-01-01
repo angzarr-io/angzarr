@@ -118,6 +118,7 @@ use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
+use crate::attach::Place;
 use crate::children::{Children, Running};
 use crate::config::{HostConfig, Launch, Program, Supervision};
 use crate::error::HostError;
@@ -127,15 +128,14 @@ use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
     RemoteReactorHandler, RemoteUpcaster, Timed,
 };
-#[cfg(unix)]
-use crate::rpc::connect_unix;
+use crate::rpc::{self, connect_once, Made};
 use crate::spawn::TokioSpawn;
 pub use crate::vitals::Verdict;
 use crate::vitals::{asked, checked, not_alive, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 pub(crate) use crate::without_unix::kill_group;
 #[cfg(not(unix))]
-use crate::without_unix::{connect_unix, spawn, terminate};
+use crate::without_unix::{spawn, terminate};
 use angzarr_proto_component::v1::component_service_calls;
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
 use angzarr_proto_transport_embedded::child_protocol::{LIVENESS_SERVICE, READINESS_SERVICE};
@@ -928,7 +928,7 @@ pub(crate) fn kill_group(first: u32) {
 }
 
 /// Starts the child `command` runs. A child is reached on a Unix socket
-/// (the child protocol's transport, [`connect_unix`]), so a platform with
+/// (the child protocol's transport, [`connect_once`]), so a platform with
 /// none starts no child (`crate::without_unix`'s `spawn`). It is in a process group of its
 /// own: a terminal's Ctrl-C goes to the whole group of the program, and a child is ended
 /// by its host alone, once the calls under way are over.
@@ -1034,38 +1034,93 @@ pub(crate) struct Up {
     /// It as one of its host's, for as long as it runs.
     _running: Running,
     stdin: Option<ChildStdin>,
-    pub(crate) channel: tonic::transport::Channel,
+    connected: Connected,
     pub(crate) descriptor: pb::ComponentDescriptor,
-    /// The socket it was told to serve on, held for its removal when this
-    /// drops.
-    _socket: SocketFile,
-    /// Whether it is ready, as its readiness watch first reported it, else
+    /// The socket it was told to serve on, removed when this drops.
+    socket: SocketFile,
+}
+
+impl Up {
+    /// The channel of the connection to it.
+    pub(crate) fn channel(&self) -> &tonic::transport::Channel {
+        &self.connected.channel
+    }
+
+    /// Whether its calls are sent to it: ready and live.
+    fn serving(&self) -> bool {
+        self.connected.ready && self.connected.live
+    }
+}
+
+/// The one connection to a child ([`connect_once`]), its health asked on it and watched.
+struct Connected {
+    channel: tonic::transport::Channel,
+    /// Its end; `None` once it was seen.
+    ended: Option<rpc::Ended>,
+    /// Whether the child is ready, as its readiness watch first reported it, else
     /// as its readiness check answered.
     ready: bool,
     /// Whether it is live, as its liveness watch first reported it, else
     /// SERVING (the protocol has it SERVING from its start).
     live: bool,
-    /// Its liveness, each status it changes to; `None` once the watch has
-    /// ended, or when the child serves none (its checks alone tell).
+    /// Its liveness, each status it changes to; `None` when the child serves no
+    /// watch (its checks alone tell).
     liveness: Option<tonic::Streaming<HealthCheckResponse>>,
-    /// Its readiness, each status it changes to; `None` once the watch has
-    /// ended, or when the child serves none.
+    /// Its readiness, each status it changes to; `None` when the child serves no
+    /// watch.
     readiness: Option<tonic::Streaming<HealthCheckResponse>>,
 }
 
-impl Up {
-    /// Whether its calls are sent to it: ready and live.
-    fn serving(&self) -> bool {
-        self.ready && self.live
+impl Connected {
+    /// The connection `made`, on which a check of the child's readiness was answered
+    /// `checked`: both of its statuses watched, each given `deadline` on `clock`.
+    async fn watching(
+        made: Made,
+        checked: ServingStatus,
+        deadline: Duration,
+        clock: &Clock,
+    ) -> Connected {
+        let (channel, ended) = made;
+        let (readiness, ready) =
+            watched(&channel, (READINESS_SERVICE, checked), deadline, clock).await;
+        let live = (LIVENESS_SERVICE, ServingStatus::Serving);
+        let (liveness, live) = watched(&channel, live, deadline, clock).await;
+        Connected {
+            channel,
+            ended: Some(ended),
+            ready,
+            live,
+            liveness,
+            readiness,
+        }
+    }
+
+    /// What comes next on it. A watch ends with its connection; one that ends alone tells
+    /// nothing of the child any more, which is the same.
+    async fn next(&mut self) -> Seen {
+        tokio::select! {
+            _ = or_never(&mut self.ended) => Seen::Closed,
+            live = next_health(&mut self.liveness) => live.map_or(Seen::Closed, Seen::Liveness),
+            ready = next_health(&mut self.readiness) => ready.map_or(Seen::Closed, Seen::Readiness),
+        }
+    }
+
+    /// It has ended: nothing more comes on it, and the child is not ready until it is
+    /// connected to again.
+    fn closed(&mut self) {
+        self.ended = None;
+        self.liveness = None;
+        self.readiness = None;
+        self.ready = false;
     }
 }
 
-/// A ready child's two watches, and what each first reported.
-struct Watched {
-    ready: bool,
-    live: bool,
-    liveness: Option<tonic::Streaming<HealthCheckResponse>>,
-    readiness: Option<tonic::Streaming<HealthCheckResponse>>,
+/// What `one` comes to; never, when there is none.
+async fn or_never<F: Future + Unpin>(one: &mut Option<F>) -> F::Output {
+    match one {
+        Some(one) => one.await,
+        None => std::future::pending().await,
+    }
 }
 
 /// What a supervisor saw of its running child's health.
@@ -1077,34 +1132,33 @@ enum Seen {
     /// Its health answered a name NOT_FOUND or UNIMPLEMENTED (by that
     /// code's name): it breaks the protocol.
     Unserved(&'static str),
+    /// The end of its connection.
+    Closed,
+    /// The child, connected to again.
+    Again(Box<Connected>),
 }
 
-/// The next status `health` reports, `true` for SERVING; never, when it is
-/// `None`. A watch that ends (or fails) is not serving, and is not watched
-/// again: the child stays down until it is restarted.
-async fn next_health(health: &mut Option<tonic::Streaming<HealthCheckResponse>>) -> bool {
+/// The next status `health` reports, `true` for SERVING, or `None` once the watch has
+/// ended (or failed); never, when there is none.
+async fn next_health(health: &mut Option<tonic::Streaming<HealthCheckResponse>>) -> Option<bool> {
     let Some(watch) = health else {
         return std::future::pending().await;
     };
-    match watch.message().await {
-        Ok(Some(response)) => response.status == ServingStatus::Serving as i32,
-        _ => {
-            *health = None;
-            false
-        }
-    }
+    let reported = watch.message().await.ok()??;
+    Some(reported.status == ServingStatus::Serving as i32)
 }
 
-/// A channel to the child's `socket`, given `deadline` on `clock`, its
-/// tasks handed to `spawn`, the host's spawner: `None` while nothing
-/// listens there.
+/// A channel of one connection to the child's `socket`, and that connection's end, given
+/// `deadline` on `clock`, its tasks handed to `spawn`, the host's spawner: `None` while
+/// nothing listens there.
 async fn connect(
     socket: &Path,
     deadline: Duration,
     (clock, spawn): (&Clock, &Arc<dyn Spawn>),
-) -> Option<tonic::transport::Channel> {
+) -> Option<Made> {
+    let place = Place::socket(socket);
     tokio::select! {
-        connected = connect_unix(socket.to_path_buf(), Arc::clone(spawn)) => connected.ok(),
+        connected = connect_once(&place, Arc::clone(spawn)) => connected.ok(),
         _ = clock.sleep(deadline) => None,
     }
 }
@@ -1152,8 +1206,8 @@ async fn watched(
 /// `child` exits first: `status` the last status a check answered, `none` for
 /// none, with how it ended ([`HostError::ExitedEarly`]); and at once when its health answers the name NOT_FOUND or
 /// UNIMPLEMENTED, `status` that code's name: a child that breaks the protocol,
-/// not one still starting. Its channel, which runs its tasks on `spawn`, the
-/// host's spawner, and the status its check answered.
+/// not one still starting. Its connection ([`connect`]), and the status its check
+/// answered.
 async fn ready(
     component: &str,
     child: &mut Child,
@@ -1161,7 +1215,7 @@ async fn ready(
     supervision: &Supervision,
     (clock, observer, spawn): (&Clock, &Observer, &Arc<dyn Spawn>),
     ready_at_any: bool,
-) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
+) -> Result<(Made, ServingStatus), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms.get());
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
@@ -1177,23 +1231,23 @@ async fn ready(
         let how = how.ok().map(|how| exited_early(component, how));
         not_serving(seen.map(|s| s.as_str_name()), how)
     };
-    let mut channel: Option<tonic::transport::Channel> = None;
+    let mut made: Option<Made> = None;
     loop {
-        if channel.is_none() {
-            channel = tokio::select! {
+        if made.is_none() {
+            made = tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
                 connected = connect(socket, deadline, (clock, spawn)) => connected,
             };
         }
-        if let Some(connected) = &channel {
+        if let Some((channel, _)) = &made {
             let answered = tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
-                answered = asked(connected, READINESS_SERVICE, deadline, clock) => answered,
+                answered = asked(channel, READINESS_SERVICE, deadline, clock) => answered,
             };
             match answered {
                 Answer::Status(status) if status == ServingStatus::Serving || ready_at_any => {
-                    let channel = channel.take().expect("a channel is open");
-                    return Ok((channel, status));
+                    let made = made.take().expect("a connection was made");
+                    return Ok((made, status));
                 }
                 Answer::Status(status) => {
                     seen = Some(status);
@@ -1202,7 +1256,7 @@ async fn ready(
                 }
                 Answer::Unserved(code) => return Err(not_serving(Some(code), None)),
                 // A failed check: connected again at the next turn.
-                Answer::Unanswered => channel = None,
+                Answer::Unanswered => made = None,
             }
         }
         let waited = clock.now().saturating_sub(started);
@@ -1407,7 +1461,7 @@ impl Supervisor {
                     failed = Relaunches::default();
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
-                    self.serve(child.serving(), &child.channel).await;
+                    self.serve(child.serving(), child.channel()).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
                         self.told(SupervisorEvent::ReportedUp).await;
@@ -1545,7 +1599,9 @@ impl Supervisor {
     /// its health answers a name NOT_FOUND or UNIMPLEMENTED (the child is
     /// stopped and given up). Meanwhile it is published while it is ready
     /// and live and withdrawn while it is not, each time that changes; its
-    /// readiness never counts towards its grace.
+    /// readiness never counts towards its grace. A connection that ends is no
+    /// word on its health: it is withdrawn, and connected to again
+    /// ([`Supervisor::again`]), its checks failing meanwhile.
     async fn watch(
         &self,
         child: &mut Up,
@@ -1554,7 +1610,8 @@ impl Supervisor {
         clock: &Clock,
     ) -> Ended {
         let mut published = child.serving();
-        let mut checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
+        let mut checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+        let mut again = None;
         loop {
             let seen = tokio::select! {
                 _ = child.child.wait() => {
@@ -1562,17 +1619,30 @@ impl Supervisor {
                     return Ended::Exited;
                 }
                 _ = &mut *stop => return Ended::Stopped(self.stopped(child).await),
-                live = next_health(&mut child.liveness) => Seen::Liveness(live),
-                ready = next_health(&mut child.readiness) => Seen::Readiness(ready),
+                seen = child.connected.next() => seen,
+                connected = or_never(&mut again) => Seen::Again(Box::new(connected)),
                 seen = &mut checking => {
                     self.still_away(child);
-                    checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
+                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
                     seen
                 }
             };
             let verdict = match seen {
+                Seen::Closed => {
+                    child.connected.closed();
+                    published = self.published(child, published).await;
+                    again = Some(Box::pin(self.again(child.socket.to_path_buf(), clock)));
+                    continue;
+                }
+                Seen::Again(connected) => {
+                    child.connected = *connected;
+                    again = None;
+                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+                    published = self.published(child, published).await;
+                    continue;
+                }
                 Seen::Readiness(ready) => {
-                    child.ready = ready;
+                    child.connected.ready = ready;
                     published = self.published(child, published).await;
                     continue;
                 }
@@ -1581,7 +1651,7 @@ impl Supervisor {
                     let verdict = vitals.seen(live, clock.now());
                     // Live as judged: a failure below the threshold
                     // changes nothing (C-1202).
-                    child.live = verdict == Verdict::Up;
+                    child.connected.live = verdict == Verdict::Up;
                     verdict
                 }
             };
@@ -1609,11 +1679,31 @@ impl Supervisor {
     async fn published(&self, child: &Up, published: bool) -> bool {
         let serving = child.serving();
         if serving != published {
-            self.serve(serving, &child.channel).await;
+            self.serve(serving, child.channel()).await;
         } else if serving && self.undescribed() {
-            self.describe_sidecar(&child.channel).await;
+            self.describe_sidecar(child.channel()).await;
         }
         serving
+    }
+
+    /// The child on `socket`, whose connection ended, connected to again: a check of its
+    /// health answered on a new connection, whatever the status, and its health watched
+    /// there. Tried every `start_poll_ms`, as one that starts is, for as long as it takes:
+    /// who awaits it ends it with the child. One that ends takes connections for a moment
+    /// more, and answers nothing on them.
+    async fn again(&self, socket: PathBuf, clock: &Clock) -> Connected {
+        let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
+        let pause = Duration::from_millis(self.supervision.start_poll_ms.get());
+        loop {
+            clock.sleep(pause).await;
+            let Some(made) = connect(&socket, deadline, (clock, &self.spawn)).await else {
+                continue;
+            };
+            let answered = asked(&made.0, READINESS_SERVICE, deadline, clock).await;
+            if let Answer::Status(status) = answered {
+                return Connected::watching(made, status, deadline, clock).await;
+            }
+        }
     }
 
     /// An upcaster sidecar's `child` that still cannot be asked as its next check comes:
@@ -1730,8 +1820,8 @@ impl Supervisor {
     /// there is none, starts its kill) and gives it the terminate grace;
     /// then kills it.
     pub(crate) async fn stop_child(&self, up: &mut Up) -> ChildExit {
-        drop(up.liveness.take());
-        drop(up.readiness.take());
+        drop(up.connected.liveness.take());
+        drop(up.connected.readiness.take());
         self.stop_process(&mut up.child, up.stdin.take()).await
     }
 
@@ -1823,7 +1913,7 @@ impl Supervisor {
         let clock = Clock::of(self.time.clone());
         let served = OnceLock::new();
         let reached = async {
-            let (channel, checked) = ready(
+            let (made, checked) = ready(
                 &self.aggregate,
                 &mut child,
                 &socket,
@@ -1834,44 +1924,31 @@ impl Supervisor {
             .await?;
             let _ = served.set(());
             let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
-            let (readiness, ready) =
-                watched(&channel, (READINESS_SERVICE, checked), deadline, &clock).await;
-            let live = (LIVENESS_SERVICE, ServingStatus::Serving);
-            let (liveness, live) = watched(&channel, live, deadline, &clock).await;
-            let watch = Watched {
-                ready,
-                live,
-                liveness,
-                readiness,
-            };
+            let connected = Connected::watching(made, checked, deadline, &clock).await;
             // An upcaster sidecar is up while its health reports SERVING,
             // and described by its supervisor once it is published
             // (decision 14.155).
             if self.sidecar {
                 let descriptor = pb::ComponentDescriptor::default();
-                return Ok((channel, descriptor, watch));
+                return Ok((connected, descriptor));
             }
-            let descriptor = describe(&channel, call_timeout, &*self.time)
+            let descriptor = describe(&connected.channel, call_timeout, &*self.time)
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
             no_upcaster(&self.aggregate, &descriptor)?;
             described_well(&self.aggregate, &descriptor)?;
             is_called(&descriptor)?;
-            Ok((channel, descriptor, watch))
+            Ok((connected, descriptor))
         };
         let reached = unless_stopped((stopped, &served), &self.aggregate, reached).await;
         match reached {
-            Ok((channel, descriptor, watch)) => Ok(Up {
+            Ok((connected, descriptor)) => Ok(Up {
                 child,
                 _running: running,
                 stdin,
-                channel,
+                connected,
                 descriptor,
-                _socket: socket,
-                ready: watch.ready,
-                live: watch.live,
-                liveness: watch.liveness,
-                readiness: watch.readiness,
+                socket,
             }),
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.

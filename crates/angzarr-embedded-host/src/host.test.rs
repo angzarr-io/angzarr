@@ -1940,6 +1940,116 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     assert_eq!(seen.losses(), ["unhealthy"]);
 }
 
+/// A `player` told by a control socket what to do ([`fake_child::CONTROL_ENV`]), its
+/// restart limit 0: restarted once for its health, it would be given up.
+fn controlled(more: Hooks) -> (OnTheClock, std::os::unix::net::UnixStream) {
+    let socket = scratch("closed.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let child = with(
+        player(mode::SERVE),
+        &[(fake_child::CONTROL_ENV, socket.to_str().unwrap())],
+    );
+    let supervised = OnTheClock::hooked(child, 0, |_| {}, more);
+    let (fake, _) = control.accept().unwrap();
+    (supervised, fake)
+}
+
+/// The order of C-2440 that lost an innocent event a try, forced: a call broke off as the
+/// connection ended, and the next are made before the supervisor has seen anything, while
+/// the process still takes connections, as an ending one does for a moment. They do not
+/// arrive, which is no try.
+///
+/// Why: dialled anew by the call itself, one would reach the process in its last
+/// milliseconds and break off with nothing else open there, which counts.
+// @spec BUS-STUCK-007
+#[test]
+fn a_call_after_the_connection_ended_is_not_sent_into_what_is_left_of_the_process() {
+    use std::io::{Read, Write};
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let (supervised, mut fake) = controlled(Hooks {
+        reported_up: Some(hold.clone()),
+        ..Hooks::default()
+    });
+    let handler = supervised.handler();
+    let open = std::thread::spawn(move || {
+        let hangs = command("player", "/examples.blackjack.Hang");
+        handler.handle(&hangs, Deadline::NONE).awaited()
+    });
+    let mut said = [0];
+    fake.read_exact(&mut said).unwrap();
+    assert_eq!(said, [fake_child::HUNG], "the first call is open");
+    fake.write_all(&[fake_child::CLOSE]).unwrap();
+    let broke_off = open.join().unwrap().expect_err("its connection ended");
+    assert_eq!(cause(&broke_off), Some(crate::remote::causes::BROKEN_OFF));
+
+    // A channel that dials by itself does so once it has met the end, at the second.
+    for next in 1..=3 {
+        let next = supervised.sit().expect_err(&format!("{next}: not sent"));
+        assert_eq!(cause(&next), Some(crate::remote::causes::TRANSPORT));
+    }
+    hold.notify_one();
+    supervised.host.shutdown_blocking();
+}
+
+/// child-protocol.md section 8: HTTP/2 closes a connection by itself, as after many calls
+/// whose time ran out, and the child lives on. It is connected to again, each time, the
+/// same process, which is not restarted, nor any nearer to its restart limit.
+///
+/// Why: its health was not asked on a new connection, so its component stayed out of work
+/// for good, while its checks went on passing.
+#[test]
+fn a_living_child_whose_connection_closed_is_connected_to_again() {
+    use crate::vitals::Verdict;
+    use std::io::Write;
+    let (supervised, mut fake) = controlled(Hooks::default());
+    let first = pid_of(&supervised.handler());
+    assert!(supervised.applied(), "published as it came up");
+    for round in 1..=4 {
+        fake.write_all(&[fake_child::CLOSE]).unwrap();
+        assert!(!supervised.applied(), "{round}: withdrawn");
+        let poll = crate::config::Supervision::default().start_poll_ms;
+        supervised
+            .clock
+            .advance_ending(Duration::from_millis(poll.get()));
+        assert!(supervised.applied(), "{round}: published");
+        let answered = supervised.sit().expect("it answers again");
+        assert_eq!(answered.program_version, first, "{round}: the same child");
+        assert_eq!(supervised.check(true), Verdict::Up, "{round}");
+    }
+    let seen = supervised.seen();
+    supervised.host.shutdown_blocking();
+    assert_eq!(seen.losses(), [""; 0], "it was there throughout");
+}
+
+/// child-protocol.md section 8: a server may let no connection grow older than so much, as
+/// [`Listener`](angzarr_coordinator_grpc::Listener) does by default. The child is
+/// connected to again each time, the same process.
+///
+/// Why: it waits for what is open to end, and the host's health watches never do. A host
+/// that waited for the closing would send every call in vain, and end a healthy child.
+#[test]
+fn a_child_that_lets_no_connection_grow_old_is_connected_to_again() {
+    let child = with(player(mode::SERVE), &[(fake_child::AGE_ENV, "100")]);
+    let host = started(vec![child]);
+    let handler = host.handler("player").unwrap();
+    let first = pid_of(&handler);
+    let generations = handler.generations();
+    let sit = command("player", "/examples.blackjack.SitDown");
+    for connection in 2..=4 {
+        let connected = fake_child::eventually(Duration::from_secs(20), || {
+            let _ = handler.handle(&sit, Deadline::NONE).awaited();
+            *generations.borrow() >= connection
+        });
+        assert!(connected, "connection {connection}");
+    }
+    let answered = fake_child::eventually(Duration::from_secs(20), || {
+        let answered = handler.handle(&sit, Deadline::NONE).awaited();
+        answered.is_ok_and(|answered| answered.program_version == first)
+    });
+    assert!(answered, "the same child goes on");
+    host.shutdown_blocking();
+}
+
 /// A child whose health reports NOT_SERVING past its grace is restarted,
 /// its grace from when its watch first said so (C-0765).
 #[test]

@@ -306,7 +306,7 @@ async fn sidecar_described(
     up: &Up,
     (call_timeout, time): (Duration, &dyn Time),
 ) -> Result<(), Report> {
-    let descriptor = crate::host::describe(&up.channel, call_timeout, time)
+    let descriptor = crate::host::describe(up.channel(), call_timeout, time)
         .await
         .map_err(|status| Report::of(&crate::host::described_not(component, &status)))?;
     let cause = match descriptor.kind {
@@ -381,7 +381,7 @@ async fn handle(name: &str, up: &Up, timed: Timed, input: Input) -> Result<(), R
     *link
         .channel
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel.clone());
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel().clone());
     let (name, descriptor) = (name.to_string(), up.descriptor.clone());
     let kind = descriptor.kind.clone();
     let answered = match (kind, input) {
