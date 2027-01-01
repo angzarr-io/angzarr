@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
+use angzarr_component_serve::{Component, terminated};
+use angzarr_component_serve_app::{adapters, default_order::DefaultOrder};
 use angzarr_embedded_host::config::{ComponentConfig, HostConfig};
 use angzarr_embedded_host::file_system::Os;
 use angzarr_embedded_host::{Host, Place, TokioTime, os};
@@ -21,6 +23,9 @@ const SAFETY_NET: Duration = Duration::from_secs(20);
 
 /// Set, in the process that is the host, to the folder of its sockets.
 const HOST: &str = "ANGZARR_SERVE_APP_HOST";
+
+/// The order's program.
+const ORDER: &str = env!("CARGO_BIN_EXE_agg-order");
 
 /// A part in Python, its module that is its author's, and that as he wrote it.
 const PARCEL: (&str, &str, &str) = (
@@ -36,7 +41,7 @@ fn folder() -> TestDir {
 
 /// Started as `launch`, in `dir`: it tells the test its process, and is then the program.
 fn part(name: &str, launch: &[&str], dir: Option<PathBuf>) -> (String, ComponentConfig) {
-    let told = ["sh", "-c", r#"echo "part $$" >&9; exec "$@""#, "sh"];
+    let told = ["sh", "-c", r#"echo "part $$" >&9; exec "$@" 2>&9"#, "sh"];
     let launch = told.iter().chain(launch).map(|word| word.to_string());
     let entry = ComponentConfig {
         launch: Some(launch.collect()),
@@ -46,10 +51,10 @@ fn part(name: &str, launch: &[&str], dir: Option<PathBuf>) -> (String, Component
     (name.to_string(), entry)
 }
 
-/// The host of the order's program, and of the parcel's in Python if `folder` has it, until
-/// it is killed.
-async fn hosts(folder: &Path) {
-    let mut components = vec![part("order", &[env!("CARGO_BIN_EXE_agg-order")], None)];
+/// The host of the order's program, which `order` starts, and of the parcel's in Python if
+/// `folder` has it, until it is killed.
+async fn hosts(folder: &Path, order: &[&str]) {
+    let mut components = vec![part("order", order, None)];
     let python = folder.join(PARCEL.0);
     if python.exists() {
         let launch = ["uv", "run", "--locked", "angzarr-agg-parcel"];
@@ -67,8 +72,8 @@ async fn hosts(folder: &Path) {
 }
 
 /// The host of what is in `folder` started by `test`, which is run again for it, and killed
-/// once its `parts` are up: nothing that it started is left.
-fn killed(folder: &Path, test: &str, parts: usize) {
+/// once its `parts` are up: nothing that it started is left. What was said from then on.
+fn killed(folder: &Path, test: &str, parts: usize) -> String {
     // Each process that the host starts has the other end of `told`, open at 9: it ends once
     // none is left.
     let mut host = Command::new("sh")
@@ -97,9 +102,10 @@ fn killed(folder: &Path, test: &str, parts: usize) {
     assert_eq!(launched.len(), parts);
     host.kill().expect("killed");
     host.wait().expect("waited for");
+    let mut said = String::new();
     let left = loop {
         match lines.recv_timeout(SAFETY_NET) {
-            Ok(_) => {}
+            Ok(line) => said += &(line + "\n"),
             Err(why) => break why == RecvTimeoutError::Timeout,
         }
     };
@@ -107,21 +113,65 @@ fn killed(folder: &Path, test: &str, parts: usize) {
         let _ = Command::new("kill").arg("-KILL").args(&launched).status();
     }
     assert!(!left, "a part lives on");
+    said
 }
 
 /// Why: whoever is launched belongs to the one that launched it. A host that is killed can
 /// stop nobody, and a part that went on would hold what it opened, a port or a file, with
-/// nobody to call it and nobody who knew whose it is.
+/// nobody to call it and nobody who knew whose it is. It says why it ends, for nobody told
+/// it to and its status is no failure's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_host_leaves_no_part_behind() {
     if let Some(folder) = std::env::var_os(HOST) {
-        return hosts(folder.as_ref()).await;
+        return hosts(folder.as_ref(), &[ORDER]).await;
     }
-    killed(
-        &folder(),
-        "launched::a_killed_host_leaves_no_part_behind",
-        1,
-    );
+    let test = "launched::a_killed_host_leaves_no_part_behind";
+    let said = killed(&folder(), test, 1);
+    let why = said
+        .lines()
+        .filter(|line| line.contains("its host is gone"));
+    assert_eq!(why.count(), 1, "{said}");
+}
+
+/// This binary as an order's program whose `rest` comes after it was served, and as the host
+/// that launches it, which is killed: `test` is run again for both.
+async fn goes_on(test: &str, rest: impl Future<Output = ()>) {
+    if let Some(at) = std::env::var_os("ANGZARR_SOCKET") {
+        let order = Component::registered(adapters::Order(DefaultOrder::default()));
+        let order = order.expect("one").stop_within(Duration::from_millis(100));
+        let served = order.serve(Some(at), terminated().expect("heard")).await;
+        served.expect("served");
+        return rest.await;
+    }
+    if let Some(folder) = std::env::var_os(HOST) {
+        let me = std::env::current_exe().expect("this binary");
+        let me = me.to_str().expect("text");
+        return hosts(folder.as_ref(), &[me, "--nocapture", "--exact", test]).await;
+    }
+    killed(&folder(), test, 1);
+}
+
+/// Why: work that blocks its thread cannot be ended, and the end of the program waits for
+/// it. With its host killed there is nobody who would kill such a program in turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_with_work_that_hangs_ends_with_its_host() {
+    let test = "launched::a_part_with_work_that_hangs_ends_with_its_host";
+    let hangs = async {
+        tokio::task::spawn_blocking(|| {
+            loop {
+                std::thread::park();
+            }
+        });
+    };
+    goes_on(test, hangs).await;
+}
+
+/// Why: what a `main` does after it was served can wait for something that never comes, its
+/// host being gone: the process ends all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_whose_main_goes_on_ends_with_its_host() {
+    let test = "launched::a_part_whose_main_goes_on_ends_with_its_host";
+    goes_on(test, std::future::pending()).await;
 }
 
 /// Why: a host ends its parts alike, in whatever language they are.
@@ -129,7 +179,7 @@ async fn a_killed_host_leaves_no_part_behind() {
 #[ignore = "needs uv and the network: the angzarr package from GitHub, the rest from PyPI"]
 async fn a_killed_host_leaves_no_part_behind_in_either_language() {
     if let Some(folder) = std::env::var_os(HOST) {
-        return hosts(folder.as_ref()).await;
+        return hosts(folder.as_ref(), &[ORDER]).await;
     }
     let folder = folder();
     project(&folder, "parcel/v1/parcel.proto", PARCEL);
@@ -138,16 +188,18 @@ async fn a_killed_host_leaves_no_part_behind_in_either_language() {
 }
 
 /// Why: in a pod nobody holds the program's input: it is closed, or empty from the start,
-/// and a program that took that for its host's end would never serve.
+/// and a program that took that for its host's end would never serve. Nor is a pipe a
+/// host's: a shell, a scheduler of jobs and a container whose input was let go of give one
+/// that has ended.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pods_program_stays_though_its_input_is_closed() {
+async fn a_program_that_no_host_launched_stays_though_its_input_ends() {
     let folder = folder();
-    for input in ["<&-", "</dev/null"] {
+    for input in ["<&-", "</dev/null", ""] {
         // The program makes the folder, its own alone.
         let socket = folder.join("run/order.sock");
         let mut command = Command::new("sh");
         command.args(["-c", &format!(r#"exec "$0" {input}"#)]);
-        command.arg(env!("CARGO_BIN_EXE_agg-order"));
+        command.arg(ORDER).stdin(Stdio::piped());
         let program = Program::started(&mut command, &socket.display().to_string());
         // It is asked what it is, and answers.
         let hosts = attached([("order", Place::socket(&socket))]).await;
