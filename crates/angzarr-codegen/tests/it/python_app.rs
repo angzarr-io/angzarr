@@ -139,6 +139,8 @@ fn the_example_is_an_application_of_one_component_of_each_kind() {
             "{data",
             "{about}",
             "{try}",
+            "{own}",
+            "{again}",
         ];
         let left = unfilled.iter().find(|place| file.source.contains(**place));
         assert_eq!(left, None, "{}", file.path);
@@ -256,6 +258,50 @@ fn what_is_said_of_the_application_is_in_its_file() {
     // Protos that are not below its own folder it does not find itself when it is written
     // again, so its README has the line whole.
     let readme = source(&files, "README.md");
-    let again = "scaffold app --lang python --missing -I ../protos parcel/v1/parcel.proto\n";
-    assert!(readme.contains(again), "{readme}");
+    let again = "scaffold app --lang python --missing -I ../protos parcel/v1/parcel.proto";
+    assert!(readme.contains(&format!("{again}\n")), "{readme}");
+    assert!(readme.contains("`../protos/`"), "{readme}");
+    // The doc of his own class has the command that holds in this project, and no other.
+    let logic = source(&files, "src/post/_gen/parcel_board/logic.py");
+    assert!(logic.contains(again), "{logic}");
+    assert!(!logic.contains("scaffold python"), "{logic}");
+    let main = source(&files, "src/post/_gen/_main.py");
+    assert!(main.contains("``agg-parcel``, an aggregate."), "{main}");
+    assert!(
+        main.contains("``projector-parcel-board``, a projector."),
+        "{main}"
+    );
+}
+
+/// Why: a new component is refused until `angzarr.yaml` lists it, and a reader who is told
+/// no more than that copies a neighbour's lines and hopes.
+#[test]
+fn a_component_that_is_not_listed_is_told_with_the_line_to_add() {
+    let files = ["parcel/v1/parcel.proto"];
+    let whole = app(&files, &seed("post")).unwrap();
+    let config = source(&whole, "angzarr.yaml");
+    let launch = |name: &str| format!("[uv, run, --locked, python, -m, post, {name}]");
+    let entry = |name: &str| format!("  {name}:\n    launch: {}\n", launch(name));
+    let (board, policy) = ("projector-parcel-board", "policy-parcel-deadline");
+    let without = config
+        .replace(&entry(board), "")
+        .replace(&entry(policy), "");
+    assert_ne!(config, without);
+    let of = |config: &str| {
+        python_app(
+            &descriptors(&files),
+            &files,
+            &seed("post"),
+            "0.1.0",
+            Some(config),
+        )
+    };
+    let lines = [policy, board].map(|name| format!("\n  {name}: {{launch: {}}}", launch(name)));
+    let error = UseError::PythonUnlisted {
+        lines: lines.concat(),
+    };
+    assert_eq!(of(&without).unwrap_err(), CodegenError::Use(error));
+    // The line is one that the file takes as it stands.
+    let added = without.replace("components:", &format!("components:{}", lines.concat()));
+    of(&added).unwrap();
 }

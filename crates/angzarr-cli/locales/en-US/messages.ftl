@@ -14,7 +14,7 @@ components-not-in-python = `scaffold components` writes Rust; in an application 
 option-of-other = { $option } says nothing of an application in { $language }: leave it out
 protos-unsaid = say the .proto files of the application, and with -I the directory that they are in
 app-named-twice = { $first } and { $second } both read as the application's name: say one, and each .proto file with its ending
-app-without-protos = { $path } has no .proto file below its proto folder: name those of the application, with -I the directory that they are in, or start a new one from an example with its name, as in `angzarr scaffold app shop --lang python`
+app-without-protos = { $path } has no .proto file: put those of the application there, or say with -I the directory that they are in. A new application starts from an example: `angzarr scaffold app shop --lang python`
 language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes
 package-malformed = --package { $value } is not <package>=<crate>
 package-malformed-fix = name the proto package and the crate that has its types, as Rust names it, e.g. --package shop.v1=::shop

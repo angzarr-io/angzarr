@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use angzarr_codegen::{
-    AppSeed, HOST_CONFIG, PROTO_DIR, PYTHON_EXAMPLE_PROTOS, ScaffoldFile, python_app,
-    python_app_modules, python_app_protos, python_example,
+    AppSeed, HOST_CONFIG, PYTHON_EXAMPLE_PROTOS, ScaffoldFile, python_app, python_app_modules,
+    python_app_protos, python_example,
 };
 use file_system::{Fs, Kind};
 
@@ -89,14 +89,19 @@ fn example(
     written(fs, root, of, (&bytes, &protos, protoc), seed)
 }
 
-/// Every proto below the `proto/` of the project at `root`, by the name that another
-/// imports it by; none where it has no such folder.
-pub fn python_app_sources(fs: &dyn Fs, root: &Path) -> Result<Vec<String>, BuildError> {
-    let protos = root.join(PROTO_DIR);
-    match exists(fs, &protos)? {
-        true => generation::below(fs, &protos),
-        false => Ok(Vec::new()),
+/// Every proto below each of `includes`, by the name that another imports it by, but for
+/// those of a folder with angzarr's own; none below one that is not there.
+pub fn proto_names(fs: &dyn Fs, includes: &[String]) -> Result<Vec<String>, BuildError> {
+    let mut names = Vec::new();
+    for include in includes.iter().map(Path::new) {
+        let angzarrs = include.join("io/angzarr/v1/options.proto");
+        if exists(fs, include)? && !exists(fs, &angzarrs)? {
+            names.extend(generation::below(fs, include)?);
+        }
     }
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// `files` under `root`, and the message types of `protos`.
@@ -121,7 +126,7 @@ fn written(
     Ok(done)
 }
 
-/// The entries of `files` that the author's own, those under `root`, do not have: each
+/// The lines of `files` that the author's own, those under `root`, do not have: each
 /// component's in `angzarr.yaml` and in `__main__.py`, by the file's path.
 fn lacks(
     fs: &dyn Fs,
@@ -130,9 +135,9 @@ fn lacks(
 ) -> Result<Vec<(PathBuf, String)>, BuildError> {
     let mut lacks = Vec::new();
     for file in files {
-        let sign = match file.path.as_str() {
-            HOST_CONFIG => ':',
-            path if path.ends_with("/__main__.py") => '=',
+        let (sign, line): (char, fn(&str, &str) -> String) = match file.path.as_str() {
+            HOST_CONFIG => (':', angzarr_codegen::python_launch_line),
+            path if path.ends_with("/__main__.py") => ('=', |_, line| line.trim().to_string()),
             _ => continue,
         };
         let path = root.join(&file.path);
@@ -142,13 +147,25 @@ fn lacks(
         let mine = read_text(fs, &path)?;
         let has = |key: &str| (mine.lines()).any(|line| key_of(line, sign) == Some(key));
         let keys = file.source.lines().filter(|line| line.starts_with("  "));
-        let keys = keys.filter_map(|line| key_of(line, sign));
+        let keys = keys.filter_map(|line| Some((key_of(line, sign)?, line)));
         // An entry of a component has a name of its own; the others are the same in all.
-        let of_a_component = |key: &&str| sign == '=' || key.contains('-');
-        let lacked = keys.filter(of_a_component).filter(|key| !has(key));
-        lacks.extend(lacked.map(|key| (path.clone(), key.to_string())));
+        let of_a_component = |key: &str| sign == '=' || key.contains('-');
+        let lacked = keys.filter(|(key, _)| of_a_component(key) && !has(key));
+        let package = package_of(files);
+        lacks.extend(lacked.map(|(key, entry)| {
+            let entry = if sign == '=' { entry } else { key };
+            (path.clone(), line(package, entry))
+        }));
     }
     Ok(lacks)
+}
+
+/// The package of the application of `files`.
+fn package_of(files: &[ScaffoldFile]) -> &str {
+    let paths = files.iter().map(|file| file.path.as_str());
+    let mut names =
+        paths.filter_map(|path| path.strip_prefix("src/")?.strip_suffix("/__main__.py"));
+    names.next().unwrap_or_default()
 }
 
 /// What stands before the first `sign` of `line`, if that is one name.

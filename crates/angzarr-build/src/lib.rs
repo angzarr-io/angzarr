@@ -36,11 +36,12 @@ use coded_diagnostic::{Arg, Diagnostic, catalog, code};
 use file_system::{Fs, Kind, Perms};
 use os::Mode;
 
+mod completed;
 mod generation;
 mod python_app;
 
 pub use generation::{Crate, Generation};
-pub use python_app::{python_app_into, python_app_sources, python_example_into};
+pub use python_app::{proto_names, python_app_into, python_example_into};
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
@@ -607,6 +608,13 @@ fn write_scaffold(
         } else {
             let completion =
                 angzarr_codegen::complete(&file, &mine, existing).map_err(BuildError::Codegen)?;
+            let completion = match path.extension().is_some_and(|ext| ext == "py") {
+                true => {
+                    let python = completed::by_uv(&real(fs, root)?);
+                    completed::checked(python, (&file, &mine), completion)?
+                }
+                false => completion,
+            };
             let notes = completion.notes;
             match completion.completed {
                 Some(completed) => {

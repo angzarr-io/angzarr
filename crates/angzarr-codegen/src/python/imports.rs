@@ -117,6 +117,20 @@ impl Top {
     }
 }
 
+/// Where each statement of `source` begins and ends, comments and blank lines left out.
+/// `None` where that is not certain.
+pub(super) fn statements(source: &str) -> Option<Vec<(usize, usize)>> {
+    let (mut spans, mut at) = (Vec::new(), 0);
+    while at < source.len() {
+        let (code, length) = statement(&source[at..])?;
+        if !code.trim().is_empty() {
+            spans.push((at, at + length));
+        }
+        at += length;
+    }
+    Some(spans)
+}
+
 /// The statement that `text` begins with, without its comments, what it has in quotes and
 /// the backslashes that it goes on after; and its length, to the end of its last line.
 /// `None` where it does not end.

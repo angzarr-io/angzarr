@@ -43,6 +43,7 @@ const TESTS: &[(&str, &str)] = &[
 const SAID: &[(&str, &str)] = &[
     ("{about}", ABOUT),
     ("{try}", include_str!("example/try.md")),
+    ("{own}", include_str!("example/own.md")),
     ("{data_said}", ", and what its components write"),
     ("{data_env}", "\n        \"{PACKAGE}_DATA\": str(folder),"),
     ("{written}", "orders.db*\nreceipts.txt\n"),

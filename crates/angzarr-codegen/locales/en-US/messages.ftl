@@ -13,6 +13,7 @@ no-domain-path = { $message } holds types of package { $package }, but nothing s
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
 python-ingester = { $component } is an ingester, which no Python project serves: declare it in protos of an application in Rust
+python-unlisted = angzarr.yaml does not list every component of the protos. Add below its `components:`, two spaces in, and run this again:{ $lines }
 python-no-component = the protos declare no component, so there is nothing to serve
 python-name-taken = { $first } and { $second } would both be { $name } in Python: rename one of them in the protos. Two types of two packages can stay as they are in a component written in Rust
 python-name-unusable = { $declared } cannot be { $name } in Python: that is no name there, opens with an underscore, or is one that protobuf itself uses; rename it in the protos

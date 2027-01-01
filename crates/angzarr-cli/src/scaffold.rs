@@ -182,17 +182,22 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
             });
         }
     };
+    let its_own = dir.join(angzarr_build::PROTO_DIR).display().to_string();
+    let mut includes = match args.includes.as_slice() {
+        [] => vec![its_own],
+        said => said.to_vec(),
+    };
     if protos.is_empty() {
-        protos = angzarr_build::python_app_sources(world.fs, &dir).map_err(CliError::Build)?;
+        protos = angzarr_build::proto_names(world.fs, &includes).map_err(CliError::Build)?;
     }
     let is_new = protos.is_empty();
-    if is_new && names.is_empty() {
-        let path = dir.display().to_string();
+    // A folder that was named and has none is a mistake, and no wish for the example.
+    if is_new && !(args.includes.is_empty() && names.len() == 1) {
+        let path = includes.join(", ");
         return Err(CliError::AppWithoutProtos { path });
     }
-    let mut includes = args.includes.clone();
-    if includes.is_empty() && !is_new {
-        includes.push(dir.join(angzarr_build::PROTO_DIR).display().to_string());
+    if is_new {
+        includes.clear();
     }
     let python = Languages {
         whole: Whole::Python,

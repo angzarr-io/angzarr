@@ -3,7 +3,7 @@
 //! give the right method name and first input; a wrong read appends a
 //! method the user already wrote, or misses one they lack.
 
-use super::{def_name, first_param, params, split_top};
+use super::{class, def_name, first_param, indented, params, split_top};
 
 fn trimmed(def: &str) -> Option<Vec<String>> {
     params(def).map(|parts| parts.iter().map(|p| p.trim().to_string()).collect())
@@ -65,4 +65,24 @@ fn the_first_input_is_named_and_typed_past_the_state() {
     );
     assert_eq!(first_param("def f(this, cmd: Cmd):"), None);
     assert_eq!(first_param("def f(self, cmd=lambda a: a):"), None);
+}
+
+/// Why: a copy of the class in a text in quotes is no class, a line of such a text that is
+/// not indented does not end one, and one that is indented by tabs has functions too:
+/// those that are added to a wrong place, or a second time, end a file that ran.
+#[test]
+fn a_class_is_read_as_python_reads_it() {
+    let copy = "\"\"\"\nclass A(B):\n    def no(self): ...\n\"\"\"\n";
+    let body = "class A(\n    B,\n):\n\t'''Mine:\nclass A(B):\n\tdef no(self): ...\n\t'''\n\n\
+                \tasync def f(self):\n\t\tdef inner(): ...\n\n\tdef g(self): ...\n\t# end\n";
+    let source = format!("{copy}{body}\n# next\nX = 1\n");
+    let read = class(&source, &|name| name == "A").unwrap();
+    let names: Vec<&str> = read.methods.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["f", "g"]);
+    assert_eq!(
+        (read.end, read.indent.as_str()),
+        (copy.len() + body.len(), "\t")
+    );
+    let added = indented("    def h(\n        self,\n    ):\n      x\n\n", "\t");
+    assert_eq!(added, "\tdef h(\n\t\tself,\n\t):\n\t  x\n\n");
 }

@@ -38,12 +38,17 @@ fn scaffolded(dir: &Path, more: &str) {
     assert_eq!(exit, Some(0), "{err}");
 }
 
-/// `command` with stand-ins for buf and uv, which note that they ran, and where.
+/// `command` with stand-ins for buf and uv, which note that they ran, and where; the one
+/// for uv runs Python where it is asked to.
 fn with_tools<'a>(dir: &Path, command: &'a mut Command) -> &'a mut Command {
     let bin = dir.join("bin");
-    for tool in ["buf", "uv"] {
-        disk::write_script(&bin.join(tool), &format!("echo \"$@\" >>{tool}.ran"));
-    }
+    disk::write_script(&bin.join("buf"), "echo \"$@\" >>buf.ran");
+    // `uv run --quiet --no-project --python >=3.11 python ARGS` is Python.
+    let uv = "case \"$1\" in\n\
+              run) shift 6; exec python3 \"$@\" ;;\n\
+              *) echo \"$@\" >>uv.ran ;;\n\
+              esac";
+    disk::write_script(&bin.join("uv"), uv);
     let path = std::env::var_os("PATH").unwrap();
     let path = std::iter::once(bin).chain(std::env::split_paths(&path));
     command.env("PATH", std::env::join_paths(path).unwrap())
@@ -542,9 +547,44 @@ fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_th
         "{logic}"
     );
     assert!(read("store/src/shop/order_gift.py").contains("class DefaultOrderGift"));
-    assert!(out.contains("lacks: reactor-order-gift"), "{out}");
-    assert!(out.contains("lacks: order_gift"), "{out}");
+    let entry =
+        "reactor-order-gift: {launch: [uv, run, --locked, python, -m, shop, reactor-order-gift]}";
+    assert!(out.contains(&format!("lacks: {entry}")), "{out}");
+    assert!(out.contains("lacks: order_gift=DefaultOrderGift,"), "{out}");
     assert!(!dir.path().join("store/src/store").exists());
+}
+
+/// Why: whoever says where his protos are has his own application written, without the name
+/// of each, and never the example beside them; a folder without any is a slip in its name.
+#[test]
+fn a_folder_of_protos_is_an_application_of_these() {
+    let dir = workspace();
+    let run = |line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)))
+    };
+    let (exit, _, err) = run("scaffold app till --lang python -I protos");
+    assert_eq!(exit, Some(0), "{err}");
+    let read = |path: &str| disk::read(&dir.path().join("till").join(path));
+    let config = read("angzarr.yaml");
+    assert!(
+        config.contains("till, wallet]") && !config.contains("order"),
+        "{config}"
+    );
+    let again = format!("--missing -I ../protos {}", sorted(PROTOS).join(" "));
+    assert!(read("README.md").contains(&again), "{}", read("README.md"));
+    assert!(!dir.path().join("till/proto").exists());
+    let none = "--format text scaffold app shop --lang python -I proto";
+    let (exit, _, err) = run(none);
+    assert_eq!(exit, Some(48), "{err}");
+    assert!(err.contains("proto has no .proto file"), "{err}");
+    assert!(!dir.path().join("shop").exists());
+}
+
+fn sorted<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    names
 }
 
 /// Why: a folder without a proto has no application to write anew, and a line that names

@@ -35,6 +35,25 @@ fn an_application_that_is_there_keeps_its_package() {
     assert_eq!(of("/old"), "shop");
 }
 
+/// Why: whoever says where his protos are has all of them read, and not angzarr's, nor one
+/// that two folders hold twice.
+#[test]
+fn the_protos_of_the_folders_that_are_named_are_all_his_own() {
+    let fs = Rooted::temp().unwrap();
+    for file in [
+        "/mine/b/b.proto",
+        "/mine/a.proto",
+        "/mine/a.txt",
+        "/more/a.proto",
+        "/spec/io/angzarr/v1/options.proto",
+        "/spec/c.proto",
+    ] {
+        write_creating(&fs, Path::new(file), "").unwrap();
+    }
+    let all = ["/mine", "/spec", "/more", "/none"].map(String::from);
+    assert_eq!(proto_names(&fs, &all).unwrap(), ["a.proto", "b/b.proto"]);
+}
+
 /// Why: a component that is added to the protos is started by nothing until the author
 /// lists it, and no other file says so. What he has changed, or left out of a list that is
 /// no component, is his, and told to nobody.
@@ -65,7 +84,11 @@ fn a_component_that_the_authors_files_do_not_list_is_told() {
     let main = "PARTS = Parts(box=1)\nPARTS = Parts(\n  box=lambda: DefaultBox(lid=1),\n)\n";
     write_creating(&fs, &root.join("src/shop/__main__.py"), main).unwrap();
     write_creating(&fs, &root.join("README.md"), "mine").unwrap();
-    let told = [("angzarr.yaml", "agg-lid"), ("src/shop/__main__.py", "lid")];
+    let entry = "agg-lid: {launch: [uv, run, --locked, python, -m, shop, agg-lid]}";
+    let told = [
+        ("angzarr.yaml", entry),
+        ("src/shop/__main__.py", "lid=DefaultLid,"),
+    ];
     let told = told.map(|(path, lack)| (root.join(path), lack.to_string()));
     assert_eq!(lacks(&fs, root, &files).unwrap(), told);
 }

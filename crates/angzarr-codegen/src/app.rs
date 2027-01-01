@@ -785,8 +785,7 @@ pub(crate) fn python_config(components: &[&Component], seed: &AppSeed, package: 
         # reads it, `angzarr lint app` checks it against the protos.\n";
     let launched = |component: &&Component| {
         let name = component.component_name.as_str();
-        let line = ["uv", "run", "--locked", "python", "-m", package, name];
-        let launch = Value::Seq(line.map(Value::scalar).to_vec());
+        let launch = Value::Seq(launch(package, name).map(Value::scalar).to_vec());
         let mut fields = vec![pair("launch", launch)];
         fields.extend(exposed(component, seed));
         pair(name, Value::Map(fields))
@@ -796,6 +795,17 @@ pub(crate) fn python_config(components: &[&Component], seed: &AppSeed, package: 
         entries.push(pair(SCHEDULER, Value::Map(Vec::new())));
     }
     header.to_string() + &written(entries, seed)
+}
+
+/// The line of `angzarr.yaml`, below `components:`, that has the component `name` of the
+/// application of `package` launched.
+pub fn python_launch_line(package: &str, name: &str) -> String {
+    format!("{name}: {{launch: [{}]}}", launch(package, name).join(", "))
+}
+
+/// What launches the component `name` of the application of `package`.
+fn launch<'a>(package: &'a str, name: &'a str) -> [&'a str; 7] {
+    ["uv", "run", "--locked", "python", "-m", package, name]
 }
 
 /// A host config of `entries`, its components, with what `seed` says beside them.

@@ -31,7 +31,7 @@ pub use app::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppLint,
     AppSeed, DomainCrate, Exposure, Linted, PROTO_DIR, RetrySeed, app, app_lint_samples,
     dependencies_lacked, in_process_components, launched_components, lint_app,
-    manifest_domain_crate, workspace_member,
+    manifest_domain_crate, python_launch_line, workspace_member,
 };
 pub use common::refusal_key;
 pub use descriptor::{Descriptor, descriptors, descriptors_rs};

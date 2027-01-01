@@ -382,6 +382,9 @@ fn signature(indent: usize, method: &Method, tail: &str) -> String {
     head(indent, &def, &params, &method.returns, tail)
 }
 
+/// What a paragraph begins with that is a command, to be copied as it stands.
+const COMMAND: &str = "    ";
+
 /// What the author is told of his class, a paragraph each, for the interface's doc.
 fn duties(unit: &Unit) -> Vec<String> {
     let mut said = match unit.kind() {
@@ -398,9 +401,10 @@ fn duties(unit: &Unit) -> Vec<String> {
         said.push(
             "``stream_deleted`` and ``stream_ended`` are called when a stream that it follows \
              was deleted or has ended. Until you write them they fail, and that event becomes a \
-             dead letter. ``angzarr scaffold python --missing`` puts both into your class."
+             dead letter. This puts both into your class::"
                 .to_string(),
         );
+        said.push(format!("{COMMAND}{}", unit.place.again));
     }
     let bug = given(unit, "Bug");
     said.push(match unit.kind() {
@@ -527,7 +531,13 @@ pub(super) fn interface(unit: &Unit) -> String {
         ),
     ];
     doc.extend(duties(unit));
-    let doc: Vec<String> = doc.iter().map(|paragraph| wrap(paragraph)).collect();
+    let doc = doc
+        .iter()
+        .map(|paragraph| match paragraph.starts_with(COMMAND) {
+            true => paragraph.clone(),
+            false => wrap(paragraph),
+        });
+    let doc: Vec<String> = doc.collect();
     let doc = doc.join("\n\n");
     let awaits = matches!(
         unit.kind(),

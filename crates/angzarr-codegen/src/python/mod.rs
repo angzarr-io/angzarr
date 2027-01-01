@@ -184,6 +184,8 @@ struct Place {
     home: Option<String>,
     /// The author's module of its logic.
     logic: String,
+    /// The command that adds to it the functions that it lacks.
+    again: String,
 }
 
 /// The folder below `_gen` of the message types, in an application.
@@ -364,6 +366,7 @@ fn alone(component: Component, pool: &[Component], app: &PythonApp) -> Result<Un
         package: format!("{}.{GEN}", app.package()),
         home: None,
         logic: component.default_module(),
+        again: "angzarr scaffold python --missing".to_string(),
     };
     let served = served(&component, &app.aggregate);
     unit(component, pool, (types, place, served))

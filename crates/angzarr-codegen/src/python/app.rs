@@ -17,9 +17,11 @@ use std::rc::Rc;
 
 use prost_reflect::{EnumDescriptor, MessageDescriptor};
 
-use crate::app::{AppSeed, PROTO_DIR, linted, python_config, sets_alarms};
+use crate::app::{
+    AppLint, AppSeed, PROTO_DIR, linted, python_config, python_launch_line, sets_alarms,
+};
 use crate::common::snake;
-use crate::error::{CodegenError, UseError};
+use crate::error::{AppError, CodegenError, UseError};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile, application};
 
@@ -49,7 +51,14 @@ pub fn python_app(
     program_version: &str,
     config: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let said = ["{about}", "{try}", "{data_said}", "{data_env}", "{written}"];
+    let said = [
+        "{about}",
+        "{try}",
+        "{own}",
+        "{data_said}",
+        "{data_env}",
+        "{written}",
+    ];
     let nothing = said.map(|what| (what, ""));
     let of = (descriptor_set, files);
     project(of, seed, (program_version, config), &nothing)
@@ -63,18 +72,18 @@ pub(super) fn project(
     (program_version, config): (&str, Option<&str>),
     said: &[(&str, &str)],
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let app = App::of(descriptor_set, files, &seed.name)?;
+    let app = App::of(descriptor_set, files, (&seed.name, &again(seed, files)))?;
     let components: Vec<&Component> = app.units.iter().map(|unit| &unit.component).collect();
     let all = model::components(descriptor_set, files)?;
     let fresh = python_config(&components, seed, &app.package);
-    linted(config.unwrap_or(&fresh), &all)?;
+    linted(config.unwrap_or(&fresh), &all).map_err(|error| unlisted(error, &app.package))?;
     let mut out = vec![ScaffoldFile::new(
         String::new(),
         crate::HOST_CONFIG.to_string(),
         fresh,
         Owner::User,
     )];
-    out.extend(app.files(&(seed, files), sets_alarms(&components), said));
+    out.extend(app.files(seed, sets_alarms(&components), said));
     for unit in &app.units {
         out.extend(app.part(unit));
         let descriptor = descriptor_py(program_version, descriptor_set, files, unit)?;
@@ -91,13 +100,32 @@ pub(super) fn project(
     Ok(crate::headed_files(out))
 }
 
+/// `error`, of an application of `package`: where its `angzarr.yaml` lacks components, the
+/// lines to add.
+fn unlisted(error: AppError, package: &str) -> CodegenError {
+    let lines: String = match &error {
+        AppError::Refused { first, more } => (std::iter::once(first).chain(more))
+            .filter_map(|lint| match lint {
+                AppLint::Unlisted { component, .. } => Some(component),
+                _ => None,
+            })
+            .map(|name| format!("\n  {}", python_launch_line(package, name)))
+            .collect(),
+        _ => String::new(),
+    };
+    match lines.is_empty() {
+        true => error.into(),
+        false => UseError::PythonUnlisted { lines }.into(),
+    }
+}
+
 /// The protos whose message types the project of the application of `files` holds, as
 /// [`super::python_protos`] has them of one component's.
 pub fn python_app_protos(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Vec<String>, CodegenError> {
-    let app = App::of(descriptor_set, files, "application")?;
+    let app = App::of(descriptor_set, files, ("application", ""))?;
     Ok(proto_paths(&app.units))
 }
 
@@ -366,6 +394,8 @@ const TAKEN: &[&str] = &[
 struct App {
     /// Its package, and the name that the manifest has, a `-` for each `_`.
     package: String,
+    /// The command that writes it again, with what its author adds to his own.
+    again: String,
     units: Vec<Unit>,
     types: Rc<Types>,
     messages: Vec<MessageDescriptor>,
@@ -373,9 +403,14 @@ struct App {
 }
 
 impl App {
-    /// The application `name` of every component declared in `files`. Refused: what
+    /// The application `name` of every component declared in `files`, which the command
+    /// `again` writes again. Refused: what
     /// [`super::scaffold_python`] refuses of one of them, an ingester, and two of one name.
-    fn of(descriptor_set: &[u8], files: &[&str], name: &str) -> Result<App, CodegenError> {
+    fn of(
+        descriptor_set: &[u8],
+        files: &[&str],
+        (name, again): (&str, &str),
+    ) -> Result<App, CodegenError> {
         let pool = model::pool_components(descriptor_set)?;
         let all = model::components(descriptor_set, files)?;
         if let Some(ingester) = all.iter().find(|c| c.kind == ComponentKind::Ingester) {
@@ -390,7 +425,7 @@ impl App {
         let written = |types: &Rc<Types>| {
             // Each list of its own, as a component is no copy.
             let all = model::components(descriptor_set, files)?.into_iter();
-            all.map(|component| part(component, &pool, (Rc::clone(types), &package)))
+            all.map(|component| part(component, &pool, (Rc::clone(types), &package, again)))
                 .collect::<Result<Vec<Unit>, CodegenError>>()
         };
         let inputs = all.iter().flat_map(|c| &c.inputs).cloned().collect();
@@ -408,6 +443,7 @@ impl App {
         names::refuse_declared(&types, &messages, &enums)?;
         Ok(App {
             package,
+            again: again.to_string(),
             units,
             types,
             messages,
@@ -426,20 +462,15 @@ impl App {
         ScaffoldFile::new(String::new(), path, source, Owner::Generated)
     }
 
-    /// The files of no one component of the application that `of` has the seed and the protos
-    /// of, its policies setting alarms or not, with what is `said` of it.
-    fn files(
-        &self,
-        of: &(&AppSeed, &[&str]),
-        alarms: bool,
-        said: &[(&str, &str)],
-    ) -> Vec<ScaffoldFile> {
+    /// The files of no one component of the application `seed`, its policies setting alarms
+    /// or not, with what is `said` of it.
+    fn files(&self, seed: &AppSeed, alarms: bool, said: &[(&str, &str)]) -> Vec<ScaffoldFile> {
         let package = &self.package;
         let source = |name: &str| format!("src/{package}/{name}.py");
         let marker = || GENERATED.to_string();
         let mut out = vec![
             self.users("pyproject.toml", self.pyproject()),
-            self.users("README.md", self.about(&self.readme(of, alarms), said)),
+            self.users("README.md", self.about(&self.readme(seed, alarms), said)),
             self.users(".gitignore", self.about(GITIGNORE, said)),
             self.users("tests/conftest.py", self.about(CONFTEST, said)),
             self.users("tests/test_app.py", self.filled(TEST_APP)),
@@ -509,15 +540,10 @@ impl App {
             .replace("{protobuf}", PROTOBUF)
     }
 
-    fn readme(&self, (seed, files): &(&AppSeed, &[&str]), alarms: bool) -> String {
-        // Protos of its own are found without a word; those elsewhere are named again.
-        let (protos, again) = match seed.includes.first() {
-            Some(first) if first != PROTO_DIR => {
-                let includes = seed.includes.iter().map(|dir| format!(" -I {dir}"));
-                let all = includes.collect::<String>() + " " + &files.join(" ");
-                (first.as_str(), all)
-            }
-            _ => (PROTO_DIR, String::new()),
+    fn readme(&self, seed: &AppSeed, alarms: bool) -> String {
+        let protos = match seed.includes.first() {
+            Some(first) => first.as_str(),
+            None => PROTO_DIR,
         };
         let parts = self.units.iter().map(|unit| {
             let Unit { name, place, .. } = unit;
@@ -530,7 +556,7 @@ impl App {
         let scheduler = if alarms { SCHEDULER_INSIDE } else { "" };
         self.filled(README)
             .replace("{protos}", protos)
-            .replace("{again}", &again)
+            .replace("{again}", &self.again)
             .replace("{parts}", &parts.collect::<String>())
             .replace("{scheduler}", scheduler)
     }
@@ -557,12 +583,15 @@ impl App {
         for unit in &self.units {
             let (home, logic, name) = (&unit.place.logic, logic_name(unit), &unit.name);
             let (add, stem) = (add(unit.kind()), snake(&unit.component.name));
-            let kind = word(unit.kind());
+            let kind = match word(unit.kind()) {
+                aggregate @ "aggregate" => format!("an {aggregate}"),
+                other => format!("a {other}"),
+            };
             logics.push_str(&format!(
                 "    from .{home}.logic import {logic} as _{home}\n"
             ));
             fields.push_str(&format!(
-                "    {home}: _Callable[[], _{home}]\n    \"\"\"``{name}``, a {kind}.\"\"\"\n"
+                "    {home}: _Callable[[], _{home}]\n    \"\"\"``{name}``, {kind}.\"\"\"\n"
             ));
             let renamed = if named(unit.kind()) { "True" } else { "False" };
             parts.push_str(&format!(
@@ -574,6 +603,24 @@ impl App {
             .replace("{fields}", &fields)
             .replace("{parts}", &parts)
     }
+}
+
+/// The command that writes the application `seed` of the protos `files` again. Protos below
+/// its own folder it finds without a word; those elsewhere are named.
+fn again(seed: &AppSeed, files: &[&str]) -> String {
+    let mut line = "angzarr scaffold app --lang python --missing".to_string();
+    if seed.includes.iter().all(|dir| dir == PROTO_DIR) {
+        return line;
+    }
+    for word in seed
+        .includes
+        .iter()
+        .flat_map(|dir| ["-I", dir])
+        .chain(files.iter().copied())
+    {
+        line = line + " " + word;
+    }
+    line
 }
 
 /// The word for a component of `kind`.
@@ -592,13 +639,14 @@ pub(super) fn fill(text: &str, package: &str) -> String {
 fn part(
     component: Component,
     pool: &[Component],
-    (types, package): (Rc<Types>, &str),
+    (types, package, again): (Rc<Types>, &str, &str),
 ) -> Result<Unit, CodegenError> {
     let module = names::part_module(&component);
     let place = Place {
         package: format!("{package}.{GEN}"),
         home: Some(module.clone()),
         logic: module,
+        again: again.to_string(),
     };
     let served = super::served(&component, &component.aggregate);
     unit(component, pool, (types, place, served))
