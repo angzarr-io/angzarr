@@ -9,6 +9,7 @@ use test_dir::TestDir;
 use crate::common::{self, BLACKJACK, descriptors};
 
 const LIBRARY: &str = include_str!("../python_check/library.py");
+const BELL: &[&str] = &["bell/v1/bell.proto"];
 const OFFER: &[&str] = &["offer/v1/offer.proto"];
 const BOOKING: &[&str] = &["booking/v1/booking.proto"];
 const DUO: &[&str] = &[
@@ -280,6 +281,72 @@ fn a_reactors_acts_and_verdicts_answer_alike_plain_and_async() {
     for def in ["def", "async def"] {
         run(BOOKING, "shipment-booker", &BOOKER.replace("{def}", def));
     }
+}
+
+/// Why: most reactors act and send nothing back, and end without an answer. One of them
+/// failed after it had acted, was handed its event again and acted once more, until the
+/// event was a dead letter. Its names are its messages', which are named as things of the
+/// library's are.
+#[test]
+fn a_reactor_that_sends_nothing_answers_nothing() {
+    for def in ["def", "async def"] {
+        let script = "\
+import asyncio
+rung = []
+class Ringer(logic.Ringer):
+    {def} sold_verdict(self, event, ctx):
+        return d.AngzarrSkip() if ctx == 'done' else d.AngzarrDeliver()
+    {def} skip_verdict(self, event, ctx):
+        assert type(event) is d.Skip and d.Skip is not d.AngzarrSkip
+        return d.AngzarrDeliver()
+    {def} deliver_verdict(self, event, ctx):
+        return d.AngzarrDeliver()
+    {def} sold(self, event, ctx):
+        rung.append(type(event).__name__)
+    skip = deliver = sold
+    {def} stream_deleted(self, ctx):
+        rung.append('deleted')
+    {def} stream_ended(self, ctx):
+        rung.append('ended')
+def ran(answer):
+    return asyncio.run(answer) if asyncio.iscoroutine(answer) else answer
+table = dispatch.new_ringer_dispatch(Ringer())
+for name in ('bell.v1.Sold', 'bell.v1.Skip', 'bell.v1.Deliver'):
+    assert ran(table.verdicts[name](Payload(name, mood=0, moods={}), 'ctx')) == Deliver()
+    assert ran(table.on[name](Payload(name, mood=0, moods={}), 'ctx')) == []
+assert ran(table.verdicts['bell.v1.Sold'](Payload('bell.v1.Sold', mood=0, moods={}), 'done')) == Skip([])
+for name in ('StreamDeleted', 'StreamEnded'):
+    assert ran(table.on[f'io.angzarr.v1.{name}'](None, 'ctx')) == []
+assert rung == ['Sold', 'Skip', 'Deliver', 'deleted', 'ended'], rung
+";
+        run(BELL, "reactor-ringer", &script.replace("{def}", def));
+    }
+}
+
+/// Why: what an author sets by mistake was recorded otherwise and in silence: of two
+/// members of a oneof the wire holds one, and a member of another enum is the number that
+/// it has there.
+#[test]
+fn a_value_that_the_wire_would_change_is_refused() {
+    run(
+        BELL,
+        "agg-till",
+        "\
+both = {'message': 'Sold', 'fields': 'name, card'}
+assert fails(lambda: d.Sold(name='a', card=5)) == ('oneof-set-twice', both)
+assert fails(lambda: d.Sold(name='', card=0)) == ('oneof-set-twice', both)
+assert 'Only one of ``name`` and ``card`` may be set.' in d.Sold.__doc__, d.Sold.__doc__
+sold = d.Sold(card=0, mood=d.Mood.SAD, moods={'a': d.Mood.GLAD})
+assert dispatch._from_Sold(sold).mood == 2
+other = lambda name: ('enum-member-of-another', {'field': f'bell.v1.{name}', 'given': 'LineKind'})
+soft = d.LineKind.SOFT
+assert fails(dispatch._from_Sold, d.Sold(mood=soft)) == other('Sold.mood')
+assert fails(dispatch._from_Sold, d.Sold(moods={'a': soft})) == other('Sold.moods')
+assert fails(dispatch._from_Sell, d.Sell(mood=soft)) == other('Sell.mood')
+told = fails(dispatch._from_Sell, d.Sell(lines=(soft, d.Mood.SAD)))
+assert told == ('enum-member-of-another', {'field': 'bell.v1.Sell.lines', 'given': 'Mood'}), told
+",
+    );
 }
 
 /// Why: each act of a reactor declared idempotent may be done again, and the library

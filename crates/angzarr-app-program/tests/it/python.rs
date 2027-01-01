@@ -1,14 +1,14 @@
 //! One application whose parts are all in Python, as `angzarr scaffold python` writes them,
-//! with their logic written: an aggregate, a policy, a projector and a reactor, each launched
-//! by the program `angzarr-app`, and the scheduler in that, for the policy's alarm.
+//! with their logic written: an aggregate, a policy, a projector and two reactors, each
+//! launched by the program `angzarr-app`, and the scheduler in that, for the policy's alarm.
 
 use std::path::Path;
 use std::time::Duration;
 
 use angzarr_app::TokioTime;
 use angzarr_build::{
-    Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
-    scaffold_python_into,
+    AppSeed, Existing, Includes, ProtoInput, Protoc, PythonApp, RetrySeed, lock_python,
+    proto_gen_python, python_example_into, scaffold_python_into,
 };
 use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
 use angzarr_proto::v1::{CommandBook, Cover, Uuid};
@@ -30,7 +30,7 @@ const PROTO: &str = "parcel/v1/parcel.proto";
 const ROOT: [u8; 16] = [7; 16];
 
 /// Each part, its module that is its author's, and that module as he wrote it.
-const PARTS: [(&str, &str, &str); 4] = [
+const PARTS: [(&str, &str, &str); 5] = [
     (
         "agg-parcel",
         "default_parcel.py",
@@ -50,6 +50,11 @@ const PARTS: [(&str, &str, &str); 4] = [
         "reactor-parcel-label",
         "default_parcel_label.py",
         include_str!("../python/default_parcel_label.py"),
+    ),
+    (
+        "reactor-parcel-bell",
+        "default_parcel_bell.py",
+        include_str!("../python/default_parcel_bell.py"),
     ),
 ];
 
@@ -144,12 +149,28 @@ async fn shown(board: &Path, sequence: u64) -> String {
     waited.unwrap_or_else(|_| panic!("nothing is shown of the event {sequence}"))
 }
 
+/// What the bell has rung, once the stream ended for it.
+async fn rung(board: &Path) -> String {
+    let rung = async {
+        loop {
+            let rung = std::fs::read_to_string(board.join("bell")).unwrap_or_default();
+            if rung.ends_with("ended\n") {
+                return rung;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(SAFETY_NET, rung).await;
+    waited.expect("the bell rings for the end")
+}
+
 /// Why: each half of the contract is tested where it is made: the generated project on the
 /// library, and angzarr on children of its own. That an author's part in Python is started,
 /// asked and heard by angzarr, for each kind and with no line but his logic, is seen only
 /// here. What the projector shows at the end has come through all of them: the reactor's
 /// label, the alarm of the policy, the refusal of the command that it sent then, the fact
-/// that answered it, and the end of the stream.
+/// that answered it, and the end of the stream. The other reactor sends nothing, as most do:
+/// what it did it did once.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
 async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
@@ -180,7 +201,55 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     assert_eq!(shown(&board, 2).await, format!("{root} overdue"));
     assert_eq!(shown(&board, 3).await, format!("{root} lost to {root}"));
     assert_eq!(shown(&board, 4).await, format!("{root} ended"));
+    assert_eq!(rung(&board).await, "sent\nended\n");
     running.hears(libc::SIGTERM);
     running.sent(libc::SIGTERM);
     assert_eq!(running.ended(), Some(0), "stopped in order");
+}
+
+/// The program that an application's own tests start: this one, before any on the `PATH`.
+fn with_this_program(command: &mut std::process::Command) -> &mut std::process::Command {
+    let program = Path::new(env!("CARGO_BIN_EXE_angzarr-app"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let here = std::iter::once(program.parent().expect("a folder").to_path_buf());
+    let all = std::env::join_paths(here.chain(std::env::split_paths(&path)));
+    command
+        .env("PATH", all.expect("a PATH"))
+        .env_remove("VIRTUAL_ENV")
+}
+
+/// Why: the first thing that an author in Python does is `angzarr scaffold app shop --lang
+/// python` and then the tests that it wrote. They start the application whole, send it
+/// commands by the generated client, and read what its projector and its reactor made of
+/// them, and what the clock did: each part of it is tested alone elsewhere.
+#[test]
+#[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
+fn the_application_that_the_scaffold_writes_passes_its_own_tests() {
+    let folder = TestDir::new("angzarr-app-program-example");
+    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = folder.join("shop");
+    let spec = angzarr_project::proto_dir().display().to_string();
+    let protoc = Protoc {
+        includes: Includes::vendored(&[], &spec),
+        scratch: &folder.join("protoc"),
+        program: Path::new("protoc"),
+    };
+    let seed = AppSeed {
+        name: "shop".to_string(),
+        includes: Vec::new(),
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: false,
+        angzarr_build: None,
+        domain: None,
+    };
+    python_example_into(&fs, &root, &protoc, &seed, "0.1.0").unwrap();
+    lock_python(&fs, &root).unwrap();
+    installed(&root);
+    let mut tests = std::process::Command::new("uv");
+    let tests = tests.args(["run", "--locked", "pytest"]).current_dir(&root);
+    let told = with_this_program(tests).output().expect("uv on PATH");
+    let told = String::from_utf8_lossy(&told.stdout);
+    assert!(told.contains("11 passed"), "{told}");
 }

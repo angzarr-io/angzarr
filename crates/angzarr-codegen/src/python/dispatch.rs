@@ -6,11 +6,11 @@ use prost_reflect::MessageDescriptor;
 use crate::common::snake;
 use crate::model::{ComponentKind, ENDS, Input};
 
-use super::convert::{MEMBER, converter_pair, converters, pb2_class, table, wire_table};
+use super::convert::{MEMBER, NUMBER, converter_pair, converters, pb2_class, table, wire_table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
-use super::names::{folder, import_as, imported, method, module_alias, verdict};
-use super::{GENERATED, PythonApp, SCHEDULER, Unit, reached};
+use super::names::{import_as, import_line, imported, method, module_alias, verdict};
+use super::{GENERATED, SCHEDULER, Unit, dispatch_module, reached};
 
 /// The dispatch's table type, by kind: the client's public dispatch.
 fn dispatch_type(kind: ComponentKind) -> &'static str {
@@ -24,8 +24,13 @@ fn dispatch_type(kind: ComponentKind) -> &'static str {
 }
 
 /// What a dispatch does, for its doc, by kind.
-fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
+fn dispatch_doc(unit: &Unit, logic: &str) -> String {
     let name = &unit.component.name;
+    let domain = format!(
+        "{}.{}",
+        unit.place.package,
+        unit.place.module("domain").join(".")
+    );
     let refusal = if unit.refusal.is_some() {
         " The refusal of a command it sent is converted into its one callback's \
          arguments (the command, its typed refusal and the event that led to it), and \
@@ -54,7 +59,7 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     let doc = wrap(&format!(
         "\"\"\"The {name}'s dispatch for the router binding, the client's public \
          ``{}``: each entry decodes the wire payload, converts it to the plain types \
-         (:mod:`{package}._gen.domain`), calls ``{logic}``, {what} A hand-written \
+         (:mod:`{domain}`), calls ``{logic}``, {what} A hand-written \
          dispatch built on the same public API may be hosted in its place, from \
          ``__main__.py``.",
         dispatch_type(unit.kind()),
@@ -130,7 +135,7 @@ const OUTPUTS: &str = "\n\ndef _outputs(answer) -> list:\n    \
     declares it; an alarm as it is.\n    \
     \"\"\"\n    \
     outputs = []\n    \
-    for output in _given(answer):\n        \
+    for output in {ANSWER}:\n        \
     if isinstance(output, (_az.Alarm, _az.CancelledAlarm)):\n            \
     outputs.append(output)\n            \
     continue\n        \
@@ -194,20 +199,21 @@ fn verdict_of(name: &str, owed: &str) -> String {
     )
 }
 
-pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
+pub(super) fn dispatch(unit: &Unit) -> String {
     let component = &unit.component;
     let stem = snake(&component.name);
     let logic = logic_name(unit);
     let (messages, enums) = reached(unit);
-    let mut out = opening(app, unit, &messages);
+    let mut out = opening(unit, &messages, !enums.is_empty());
     out.push_str(DECODE);
     if !enums.is_empty() {
         out.push_str(MEMBER);
+        out.push_str(NUMBER);
     }
     if refuses_async(unit.kind()) {
         out.push_str(&plain(&logic));
     }
-    if unit.kind() != ComponentKind::Projector {
+    if answers(unit) {
         out.push_str(GIVEN);
     }
     for m in &messages {
@@ -236,18 +242,37 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     out
 }
 
+/// Whether a function of the logic of `unit` must answer something: not a projector's, nor
+/// one of a handler that sends nothing.
+fn answers(unit: &Unit) -> bool {
+    match unit.kind() {
+        ComponentKind::Aggregate => true,
+        ComponentKind::Projector => false,
+        _ => unit.has_outputs(),
+    }
+}
+
 /// Whether a coroutine function is none for the logic of a component of `kind`.
 fn refuses_async(kind: ComponentKind) -> bool {
     matches!(kind, ComponentKind::Aggregate | ComponentKind::Policy)
 }
 
-/// The dispatch's doc and its imports, the types of `messages` among them.
-fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> String {
-    let logic = logic_name(unit);
-    let here = folder(&unit.component.marker);
+/// The imports of protoc's modules of the types of `unit` into a module of the package
+/// `here`: those that are calls, and those that are statements.
+pub(super) fn pb2_imports(unit: &Unit, here: &[String]) -> (String, String) {
     let (by_call, by_line): (Vec<String>, Vec<String>) = (imported(unit).iter())
-        .map(|module| import_as(&here, module, &module_alias(module)))
+        .map(|module| import_as(here, &unit.place.pb2(module), &module_alias(module)))
         .partition(|line| line.starts_with('_'));
+    (by_call.concat(), by_line.concat())
+}
+
+/// The dispatch's doc and its imports, the types of `messages` among them.
+fn opening(unit: &Unit, messages: &[MessageDescriptor], enums: bool) -> String {
+    let logic = logic_name(unit);
+    let mut here = dispatch_module(unit);
+    here.pop();
+    let place = &unit.place;
+    let (by_call, by_line) = pb2_imports(unit, &here);
     let inspects = refuses_async(unit.kind()) || unit.kind() == ComponentKind::Reactor;
     let awaits = matches!(
         unit.kind(),
@@ -258,7 +283,7 @@ fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> Stri
         (!by_call.is_empty(), "import importlib\n"),
         (inspects, "import inspect\n"),
         // The client awaits an answer that it types as if it were there.
-        (awaits, "from typing import Any as _Any\n"),
+        (awaits || enums, "from typing import Any as _Any\n"),
     ] {
         if used {
             stdlib.push_str(line);
@@ -280,12 +305,12 @@ fn opening(app: &PythonApp, unit: &Unit, messages: &[MessageDescriptor]) -> Stri
     format!(
         "{GENERATED}{}\nfrom __future__ import annotations\n\n\
          {stdlib}import angzarr.router as _az\n{types}\n\
-         {}{}from {}logic import {logic}\n{}",
-        dispatch_doc(unit, &app.package(), &logic),
-        import_as(&here, &["domain".to_string()], "_d"),
-        by_line.concat(),
-        ".".repeat(here.len() + 1),
-        by_call.concat(),
+         {}{}{}{}",
+        dispatch_doc(unit, &logic),
+        import_as(&here, &place.module("domain"), "_d"),
+        by_line,
+        import_line(&here, &place.module("logic"), &logic),
+        by_call,
     )
 }
 
@@ -328,7 +353,13 @@ fn outputs(unit: &Unit) -> String {
         "_SENT_FACTS",
         &unit.sent_facts,
     ));
-    out.push_str(OUTPUTS);
+    // One that sends nothing ends without an answer, and that is its answer.
+    let answer = if unit.has_outputs() {
+        "_given(answer)"
+    } else {
+        "answer or ()"
+    };
+    out.push_str(&OUTPUTS.replace("{ANSWER}", answer));
     let Some(path) = &unit.refusal else {
         return out;
     };

@@ -21,6 +21,6 @@ proto-of-nobody = { $proto } is imported, but no crate has its types: add the cr
 not-declared = build.rs names the component { $name }, but its protos declare none of that name
 buf = buf generate failed: { $ext_err_txt }
 uv = uv failed: { $ext_err_txt }
-not-installed = { $program } is not installed, or not on PATH: a Python project is made with it
+not-installed = { $program } is not installed, or not on PATH: a Python project is made with it. Get it at { $url }
 generated-unmarked = { $path } is where a generated file goes, but it does not carry the generated marker (@generated): it was edited by hand, or written in its place, and is not overwritten
 generated-unmarked-fix = move your changes out of it (generated files are rewritten on every run; your code goes in the files written once), then restore it or delete it so the next run writes it

@@ -282,6 +282,8 @@ angzarr scaffold python -I protos --dir till/cart --component agg-cart shop/v1/c
 # That child, launched as the application launches it and taken through the child
 # protocol.
 angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
+# A policy, a projector or a reactor is handed an event; the last two do their work for real.
+angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
 An application's parts are a library (`lib.rs`), so that a second program and a test in
@@ -340,9 +342,11 @@ Business logic in other languages is planned. The contract that a component in a
 language meets is the specification's gRPC services, and its handler-contract
 features are what every language's router is held to. Python comes first:
 `angzarr scaffold python` writes the project of one component, of any kind but an ingester,
-which an application launches beside its parts in Rust. The library that it stands on
+which an application launches beside its parts in Rust, and `angzarr scaffold app shop --lang python`
+a whole application in Python, which `angzarr-app` (the crate `angzarr-app-program`) starts: an
+example to run and change, or your own protos'. The library that it stands on
 ([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) is installed from
-its repository, at one commit. No command writes an application that is all in Python yet. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
+its repository, at one commit. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
 packages named `angzarr-client` on crates.io and PyPI, are for an earlier angzarr and do
 not work with this one.
 

@@ -1,0 +1,56 @@
+# {name}
+
+An [angzarr](https://angzarr.io) application in Python.{about}
+
+## What you need
+
+- [uv](https://docs.astral.sh/uv/), which gets Python and the libraries.
+- `angzarr-app`, the program that runs the application, on your `PATH`.
+- Only to change a message: `angzarr`, [buf](https://buf.build/docs/cli/installation/) and
+  [protoc](https://protobuf.dev/installation/), on your `PATH` too.
+
+`angzarr-app` and `angzarr` are built from their source, which takes
+[Rust](https://rustup.rs) and protoc:
+
+    cargo install --locked --git https://github.com/angzarr-io/angzarr angzarr-app-program
+    cargo install --locked --git https://github.com/angzarr-io/angzarr angzarr-cli
+
+## Start it
+
+    uv run pytest                                    # the tests
+    ANGZARR_LISTEN=127.0.0.1:1310 uv run angzarr-app # the application; Ctrl-C stops it
+{try}
+Its events are in `angzarr.db`, in this folder. **Warning:** the port is not encrypted, and
+nobody who calls it is asked who they are.
+
+The log is text in a terminal and elsewhere has each component's lines as JSON.
+`ANGZARR_LOG=debug` has it say more; `src/{package}/_gen/_log.py` says how to log your own way.
+
+## Where things are
+
+| Component | Kind | Its logic |
+|---|---|---|
+{parts}
+A policy answers an event of one aggregate with commands or facts for others, and does
+nothing else. A reactor does work outside the application for an event, such as sending a
+mail, and is asked first whether that was done before.
+
+- `{protos}/` has the messages and says which component takes which.
+- `src/{package}/__main__.py` says what each component is made with.
+- `angzarr.yaml` starts them, each as a process of its own.
+- `src/{package}/_gen/` is generated. Do not edit it: it is written anew every time.
+{scheduler}
+## Change a message
+
+1. Change the `.proto` file.
+2. Is there a new component? Add its line to `angzarr.yaml`. The command below says which,
+   if it is not there.
+3. In this folder run:
+
+       {again}
+
+   It writes `_gen` anew, and adds to your logic the functions that it lacks, each of which
+   fails until you write it. Nothing else of yours is changed: where it is not sure how a
+   file of yours is to be completed, it says what to add.
+4. A new component also needs a line in `__main__.py`, which the command says too.
+{own}

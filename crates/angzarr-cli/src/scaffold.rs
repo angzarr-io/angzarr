@@ -16,7 +16,7 @@ use file_system::{Fs, normalize_lexically};
 use presentation::Typed;
 use serde::Serialize;
 
-use crate::args::{App, Components, PROGRAM_VERSION, Python};
+use crate::args::{App, Components, PROGRAM_VERSION, Protos, Python};
 use crate::error::CliError;
 use crate::output::{Answer, Shown, table};
 use crate::run::{Imports, World};
@@ -117,16 +117,31 @@ impl File {
     }
 }
 
-/// `angzarr scaffold app`: an application on angzarr-embedded that builds.
+/// `angzarr scaffold app`: an application on angzarr-embedded that builds, or one in
+/// Python that `angzarr-app` starts.
 pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failure> {
     let languages = Languages::of(&args.languages)?;
-    let includes = (args.protos.includes.iter())
-        .map(|include| seen_from(world.fs, &args.dir, include))
+    match languages.whole {
+        Whole::Rust => app_in_rust(args, &languages, world),
+        Whole::Python => Ok(app_in_python(args, world)?),
+    }
+}
+
+/// What the line `args` says of the application in `dir`, whose protos are found in
+/// `includes`.
+fn seed(
+    args: &App,
+    world: &World<'_>,
+    (dir, includes): (&Path, &[String]),
+    languages: &Languages,
+) -> Result<AppSeed, CliError> {
+    let includes = (includes.iter())
+        .map(|include| seen_from(world.fs, dir, include))
         .collect::<Result<_, _>>()?;
-    let seed = AppSeed {
+    Ok(AppSeed {
         name: match &args.name {
             Some(name) => name.clone(),
-            None => directory_name(world.fs, &args.dir)?,
+            None => directory_name(world.fs, dir)?,
         },
         includes,
         languages: languages.parts.clone(),
@@ -141,13 +156,104 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             path,
             wire: args.domain_wire.clone(),
         }),
+    })
+}
+
+/// The application in Python: that of the line's protos, of those below its own `proto/`,
+/// or, where it has a name and none of them, the example.
+fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliError> {
+    no_options(
+        "Python",
+        [
+            ("--domain-crate", args.domain_crate.is_some()),
+            ("--domain-wire", args.domain_wire.is_some()),
+        ],
+    )?;
+    let is_proto = |said: &&String| said.ends_with(".proto");
+    let (mut protos, names): (Vec<String>, Vec<String>) =
+        args.of.iter().cloned().partition(|said| is_proto(&said));
+    let dir = match names.as_slice() {
+        [] => args.dir.clone(),
+        [name] => args.dir.join(name),
+        [first, second, ..] => {
+            return Err(CliError::AppNamedTwice {
+                first: first.clone(),
+                second: second.clone(),
+            });
+        }
     };
-    let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
+    let its_own = dir.join(angzarr_build::PROTO_DIR).display().to_string();
+    let mut includes = match args.includes.as_slice() {
+        [] => vec![its_own],
+        said => said.to_vec(),
+    };
+    if protos.is_empty() {
+        protos = angzarr_build::proto_names(world.fs, &includes).map_err(CliError::Build)?;
+    }
+    let is_new = protos.is_empty();
+    // A folder that was named and has none is a mistake, and no wish for the example.
+    if is_new && !(args.includes.is_empty() && names.len() == 1) {
+        let path = includes.join(", ");
+        return Err(CliError::AppWithoutProtos { path });
+    }
+    if is_new {
+        includes.clear();
+    }
+    let python = Languages {
+        whole: Whole::Python,
+        parts: Vec::new(),
+    };
+    let seed = seed(args, world, (&dir, &includes), &python)?;
+    let imports = Imports::of(world.fs, &world.scratch, &includes)?;
+    let own = imports.own();
+    let protoc = world.protoc(imports.includes(&own));
+    let done = match is_new {
+        true => angzarr_build::python_example_into(world.fs, &dir, &protoc, &seed, PROGRAM_VERSION),
+        false => angzarr_build::python_app_into(
+            world.fs,
+            &dir,
+            (&strs(&protos), &protoc),
+            &seed,
+            (PROGRAM_VERSION, existing(args.missing)),
+        ),
+    };
+    let done = done.map_err(CliError::Build)?;
+    angzarr_build::lock_python(world.fs, &dir).map_err(CliError::Build)?;
+    Ok(Answer {
+        notes: without_effect(args, &done),
+        ..Files::of(done)
+    })
+}
+
+/// Refuses each of `options`, one that the line has said, as nothing of an application in
+/// `language`.
+fn no_options<const N: usize>(language: &str, options: [(&str, bool); N]) -> Result<(), CliError> {
+    match options.iter().find(|(_, said)| *said) {
+        None => Ok(()),
+        Some((option, _)) => Err(CliError::OptionOfOther {
+            option: option.to_string(),
+            language: language.to_string(),
+        }),
+    }
+}
+
+/// The application in Rust, and a project beside it of each part in Python.
+fn app_in_rust(
+    args: &App,
+    languages: &Languages,
+    world: &World<'_>,
+) -> Result<Answer<Files>, Failure> {
+    no_options("Rust", [("--missing", args.missing)])?;
+    if args.of.is_empty() || args.includes.is_empty() {
+        return Err(CliError::ProtosUnsaid.into());
+    }
+    let seed = seed(args, world, (&args.dir, &args.includes), languages)?;
+    let imports = Imports::of(world.fs, &world.scratch, &args.includes)?;
     let own = imports.own();
     let done = angzarr_build::app_scaffold_into(
         world.fs,
         &args.dir,
-        &strs(&args.protos.protos),
+        &strs(&args.of),
         &world.protoc(imports.includes(&own)),
         &seed,
     );
@@ -155,7 +261,7 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
     let mut notes = without_effect(args, &done);
     notes.extend(kept_lacks(&args.dir, &done));
     notes.extend(profiles_left_out(&args.dir, world, &done));
-    for project in python_parts(args, &languages, world)? {
+    for project in python_parts(args, languages, world)? {
         done.extend(python_project(&project, world)?);
     }
     Ok(Answer {
@@ -189,7 +295,10 @@ fn python_parts(
         });
         let (dir, project) = project?;
         Some(Python {
-            protos: args.protos.clone(),
+            protos: Protos {
+                protos: args.of.clone(),
+                includes: args.includes.clone(),
+            },
             dir: dir
                 .strip_prefix(&root)
                 .map_or_else(|_| dir.clone(), |own| args.dir.join(own)),
@@ -284,7 +393,11 @@ fn shown(path: &Path) -> String {
 
 /// `angzarr scaffold components`: each component's first implementation.
 pub(crate) fn components(args: &Components, world: &World<'_>) -> Result<Answer<Files>, Failure> {
-    if let Some(part) = Languages::of(&args.languages)?.parts.first() {
+    let languages = Languages::of(&args.languages)?;
+    if languages.whole == Whole::Python {
+        return Err(CliError::ComponentsNotInPython.into());
+    }
+    if let Some(part) = languages.parts.first() {
         return Err(CliError::LanguageOfPart {
             name: part.0.clone(),
         }
@@ -393,16 +506,24 @@ fn exposure(value: &str) -> Result<(String, Exposure), CliError> {
 const RUST: &str = "rust";
 const PYTHON: &str = "python";
 
-/// What each `--lang` of a line says, the application being in Rust.
+/// What a whole application is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whole {
+    Rust,
+    Python,
+}
+
+/// What each `--lang` of a line says.
 #[derive(Debug, PartialEq, Eq)]
 struct Languages {
+    whole: Whole,
     /// Each part that has one said, by name, as a seed has them.
     parts: Vec<(String, String)>,
 }
 
 impl Languages {
     /// Refused: a line that does not say the application's language, says it twice, or
-    /// says one that no code is written in, or a part's twice; and an application in Python.
+    /// says one that no code is written in, or a part's twice; and a part's in an application in Python.
     fn of(said: &[String]) -> Result<Languages, CliError> {
         let (mut whole, mut parts) = (None, Vec::<(String, String)>::new());
         for value in said {
@@ -429,8 +550,17 @@ impl Languages {
             }
         }
         match whole {
-            Some(PYTHON) => Err(CliError::LanguageNotWhole),
-            Some(_) => Ok(Languages { parts }),
+            Some(PYTHON) => match parts.into_iter().next() {
+                Some((name, _)) => Err(CliError::LanguageMixed { name }),
+                None => Ok(Languages {
+                    whole: Whole::Python,
+                    parts: Vec::new(),
+                }),
+            },
+            Some(_) => Ok(Languages {
+                whole: Whole::Rust,
+                parts,
+            }),
             None => Err(CliError::LanguageUnsaid),
         }
     }

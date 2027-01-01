@@ -3,11 +3,15 @@
 
 use crate::common::snake;
 use crate::error::UseError;
+use crate::python::imports::{Imports, imports, statements};
 use crate::scaffold::{Completion, Existing, Found, ScaffoldFile, judge};
 
 /// [`crate::complete`] for a Python file: `existing`, the user's
 /// implementation of `fresh`'s component, judged against `fresh`'s class,
-/// the methods it is to have appended to its class. A file with no class
+/// the methods it is to have appended to its class, and the names they need that it has
+/// not imported after its imports; no line of the user's changes. A file whose imports are
+/// not understood for certain is left as it is, and told the methods and the import lines
+/// that it lacks. A file with no class
 /// (a manifest, a package marker) has nothing to complete.
 pub(crate) fn complete(
     fresh: &ScaffoldFile,
@@ -43,17 +47,28 @@ pub(crate) fn complete(
         return Ok(completion);
     }
     let end = user_class.end;
-    let mut insert = String::new();
+    let (mut insert, mut names) = (String::new(), Vec::new());
     for i in adding {
         let (from, to) = fresh_class.methods[i].span;
         insert.push('\n');
-        insert.push_str(&fresh.source[from..to]);
+        insert.push_str(&indented(&fresh.source[from..to], &user_class.indent));
+        names.push(fresh_class.methods[i].name.clone());
     }
+    let (at, imports) = match imports(&fresh.source, existing, &insert) {
+        Imports::At(at, lines) => (at, lines),
+        // Written at a guess, they might end a file that runs.
+        Imports::Unplaced(lines) => {
+            completion.notes.lacks.extend(names);
+            completion.notes.lacks.extend(lines);
+            return Ok(completion);
+        }
+    };
     let mut completed = existing.to_string();
     if !completed[..end].ends_with('\n') {
         insert.insert(0, '\n');
     }
     completed.insert_str(end, &insert);
+    completed.insert_str(at, &imports);
     completion.completed = Some(completed);
     Ok(completion)
 }
@@ -85,11 +100,12 @@ const NAMED: [&str; 4] = [
     crate::model::ENDS[1].1,
 ];
 
-/// A class of a Python module: its name, its methods and where its body
-/// ends (the byte after its last non-blank line).
+/// A class of a Python module: its name, its methods, what its statements are indented by
+/// and where its body ends (the byte after its last non-blank line).
 struct Class {
     name: String,
     methods: Vec<PyMethod>,
+    indent: String,
     end: usize,
 }
 
@@ -103,52 +119,93 @@ struct PyMethod {
     span: (usize, usize),
 }
 
+/// The lines of a module, each by where it begins, and its statements, where these are
+/// certain.
+struct Lines<'a> {
+    lines: Vec<(usize, &'a str)>,
+    statements: Option<Vec<(usize, usize)>>,
+}
+
+impl<'a> Lines<'a> {
+    fn of(source: &'a str) -> Lines<'a> {
+        let mut offset = 0;
+        let lines = source.split_inclusive('\n').map(|line| {
+            let at = offset;
+            offset += line.len();
+            (at, line)
+        });
+        Lines {
+            lines: lines.collect(),
+            statements: statements(source),
+        }
+    }
+
+    /// Whether a statement begins at the line `i`: none does inside another, or inside a
+    /// text in quotes.
+    fn begins(&self, i: usize) -> bool {
+        let at = self.lines[i].0;
+        (self.statements.as_ref()).is_none_or(|all| all.iter().any(|(from, _)| *from == at))
+    }
+
+    /// The last line of the class whose header is the line `start`: of its last statement,
+    /// or of a comment as far in as these.
+    fn last_of(&self, start: usize) -> usize {
+        let indented = |line: &str| line.starts_with([' ', '\t']);
+        let header = self.lines[start].0;
+        let body = self.statements.iter().flatten();
+        let body = body.filter(|(from, _)| *from > header);
+        let body = body.take_while(|(from, _)| indented(&self.source_from(*from)[..1]));
+        let ends = body.last().map_or(header, |(_, to)| *to);
+        let mut last = start;
+        for (i, (at, line)) in self.lines.iter().enumerate().skip(start + 1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if *at >= ends && !indented(line) {
+                break;
+            }
+            last = i;
+        }
+        last
+    }
+
+    /// The text of the line that begins at `at`.
+    fn source_from(&self, at: usize) -> &'a str {
+        let found = self.lines.iter().find(|(from, _)| *from == at);
+        found.map_or(" ", |(_, line)| line)
+    }
+
+    /// How far in the statements of the class are whose lines are `start` to `last`.
+    fn indent(&self, start: usize, last: usize) -> &'a str {
+        let first =
+            (start + 1..=last).find(|i| !self.lines[*i].1.trim().is_empty() && self.begins(*i));
+        let line = first.map_or("    ", |i| self.lines[i].1);
+        &line[..line.len() - line.trim_start().len()]
+    }
+}
+
 /// The first top-level class of `source` whose name is `wanted`.
 fn class(source: &str, wanted: &dyn Fn(&str) -> bool) -> Option<Class> {
-    let mut offset = 0;
-    let lines: Vec<(usize, &str)> = source
-        .split_inclusive('\n')
-        .map(|l| {
-            let at = offset;
-            offset += l.len();
-            (at, l)
-        })
-        .collect();
-    let start = lines.iter().position(|(_, l)| {
-        l.strip_prefix("class ").is_some_and(|rest| {
-            let found: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            wanted(&found)
-        })
+    let all = Lines::of(source);
+    let lines = &all.lines;
+    let named = |line: &str| -> String {
+        let name = line.trim_start_matches("class ").chars();
+        name.take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let start = (0..lines.len()).find(|&i| {
+        lines[i].1.starts_with("class ") && wanted(&named(lines[i].1)) && all.begins(i)
     })?;
-    let class_name: String = lines[start]
-        .1
-        .trim_start_matches("class ")
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    // The body: every line after the header that is blank or indented.
-    let mut last = start;
-    for (i, (_, line)) in lines.iter().enumerate().skip(start + 1) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if !line.starts_with(' ') && !line.starts_with('\t') {
-            break;
-        }
-        last = i;
-    }
-    let end = lines[last].0 + lines[last].1.len();
-    let mut methods = Vec::new();
+    let last = all.last_of(start);
+    let indent = all.indent(start, last);
     // The header is never a `def`: the range may hold it.
-    let defs: Vec<usize> = (start..=last)
+    let defs: Vec<usize> = (start + 1..=last)
         .filter(|&i| {
-            let line = lines[i].1;
-            line.starts_with("    def ") || line.starts_with("    async def ")
+            let own = lines[i].1.strip_prefix(indent).unwrap_or_default();
+            (own.starts_with("def ") || own.starts_with("async def ")) && all.begins(i)
         })
         .collect();
+    let mut methods = Vec::new();
     for (k, &i) in defs.iter().enumerate() {
         let stop = defs.get(k + 1).map_or(last, |next| {
             let mut j = next - 1;
@@ -157,26 +214,42 @@ fn class(source: &str, wanted: &dyn Fn(&str) -> bool) -> Option<Class> {
             }
             j
         });
-        let text: String = lines[i..=stop].iter().map(|(_, l)| *l).collect();
-        let name = def_name(&text);
-        let (param, ty) = first_param(&text).unwrap_or_default();
-        let (param, ty) = if NAMED.contains(&name.as_str()) {
-            (String::new(), name.clone())
-        } else {
-            (param, ty)
-        };
-        methods.push(PyMethod {
-            name,
-            param,
-            ty,
-            span: (lines[i].0, lines[stop].0 + lines[stop].1.len()),
-        });
+        methods.push(method(&lines[i..=stop]));
     }
     Some(Class {
-        name: class_name,
+        name: named(lines[start].1),
         methods,
-        end,
+        indent: indent.to_string(),
+        end: lines[last].0 + lines[last].1.len(),
     })
+}
+
+/// The method whose `lines` these are, each by where it begins.
+fn method(lines: &[(usize, &str)]) -> PyMethod {
+    let text: String = lines.iter().map(|(_, line)| *line).collect();
+    let name = def_name(&text);
+    let (param, ty) = match NAMED.contains(&name.as_str()) {
+        true => (String::new(), name.clone()),
+        false => first_param(&text).unwrap_or_default(),
+    };
+    let from = lines.first().map_or(0, |(at, _)| *at);
+    PyMethod {
+        name,
+        param,
+        ty,
+        span: (from, from + text.len()),
+    }
+}
+
+/// `method`, written four spaces in, as far in as the functions of a class whose
+/// statements are `indent` in.
+fn indented(method: &str, indent: &str) -> String {
+    let line = |line: &str| {
+        let own = line.trim_start_matches(' ');
+        let spaces = line.len() - own.len();
+        indent.repeat(spaces / 4) + &" ".repeat(spaces % 4) + own
+    };
+    method.split_inclusive('\n').map(line).collect()
 }
 
 /// The name a `def` (or `async def`) defines.

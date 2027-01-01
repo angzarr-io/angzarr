@@ -21,8 +21,18 @@ pub(crate) enum CliError {
     LanguageTwice,
     /// Two of them say what the one component `name` is written in.
     LanguageOfPartTwice { name: String },
-    /// The project is to be in Python, which is written for each component alone.
-    LanguageNotWhole,
+    /// An application in Python is to have a component in another language.
+    LanguageMixed { name: String },
+    /// `scaffold components` is asked for Python, whose components `scaffold app` writes.
+    ComponentsNotInPython,
+    /// `option` is not one of an application in `language`.
+    OptionOfOther { option: String, language: String },
+    /// An application in Rust of no proto, or with no include to find its protos.
+    ProtosUnsaid,
+    /// An application in Python is given more than one name.
+    AppNamedTwice { first: String, second: String },
+    /// The application in Python at `path` has no proto, and no name says that it is new.
+    AppWithoutProtos { path: String },
     /// A `--lang` for the one component `name`, where all are in the project's.
     LanguageOfPart { name: String },
     /// A `--package` that is not `<package>=<crate>`.
@@ -68,7 +78,12 @@ impl Diagnostic for CliError {
             CliError::LanguageUnknown { .. } => code!("language-unknown"),
             CliError::LanguageTwice => code!("language-twice"),
             CliError::LanguageOfPartTwice { .. } => code!("language-of-part-twice"),
-            CliError::LanguageNotWhole => code!("language-not-whole"),
+            CliError::LanguageMixed { .. } => code!("language-mixed"),
+            CliError::ComponentsNotInPython => code!("components-not-in-python"),
+            CliError::OptionOfOther { .. } => code!("option-of-other"),
+            CliError::ProtosUnsaid => code!("protos-unsaid"),
+            CliError::AppNamedTwice { .. } => code!("app-named-twice"),
+            CliError::AppWithoutProtos { .. } => code!("app-without-protos"),
             CliError::LanguageOfPart { .. } => code!("language-of-part"),
             CliError::PackageMalformed { .. } => code!("package-malformed"),
             CliError::Lints { .. } => code!("lints"),
@@ -92,12 +107,24 @@ impl Diagnostic for CliError {
             | CliError::PackageMalformed { value } => {
                 vec![("value", value.as_str().into())]
             }
-            CliError::LanguageUnsaid | CliError::LanguageTwice | CliError::LanguageNotWhole => {
-                Vec::new()
-            }
-            CliError::LanguageOfPart { name } | CliError::LanguageOfPartTwice { name } => {
+            CliError::LanguageUnsaid
+            | CliError::LanguageTwice
+            | CliError::ProtosUnsaid
+            | CliError::ComponentsNotInPython => Vec::new(),
+            CliError::LanguageOfPart { name }
+            | CliError::LanguageOfPartTwice { name }
+            | CliError::LanguageMixed { name } => {
                 vec![("name", name.as_str().into())]
             }
+            CliError::OptionOfOther { option, language } => vec![
+                ("option", option.as_str().into()),
+                ("language", language.as_str().into()),
+            ],
+            CliError::AppNamedTwice { first, second } => vec![
+                ("first", first.as_str().into()),
+                ("second", second.as_str().into()),
+            ],
+            CliError::AppWithoutProtos { path } => vec![("path", path.as_str().into())],
             CliError::Lints { config, count } => vec![
                 ("config", config.as_str().into()),
                 ("count", u64::try_from(*count).unwrap_or(u64::MAX).into()),
@@ -146,7 +173,12 @@ impl ExitClass for CliError {
             | CliError::LanguageUnknown { .. }
             | CliError::LanguageTwice
             | CliError::LanguageOfPartTwice { .. }
-            | CliError::LanguageNotWhole
+            | CliError::LanguageMixed { .. }
+            | CliError::ComponentsNotInPython
+            | CliError::OptionOfOther { .. }
+            | CliError::ProtosUnsaid
+            | CliError::AppNamedTwice { .. }
+            | CliError::AppWithoutProtos { .. }
             | CliError::LanguageOfPart { .. }
             | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }

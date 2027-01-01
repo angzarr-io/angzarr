@@ -7,8 +7,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Completion, Existing, Notes, Owner, ProtoError, ProtoInput, PythonApp,
-    ScaffoldFile, UseError, complete, python_reroots, reroot_python, scaffold_python,
+    CodegenError, Completion, Existing, Notes, Owner, ProtoInput, PythonApp, ScaffoldFile,
+    UseError, complete, python_reroots, reroot_python, scaffold_python,
 };
 use common::*;
 
@@ -73,6 +73,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/examples/v1/__init__.py",
         "io/angzarr/examples/v1/player_aggregate_angzarr.py",
         "_descriptor.py",
+        "_log.py",
         "_version.py",
         "domain.py",
         "logic.py",
@@ -420,37 +421,26 @@ fn test_domain_py_gives_the_logic_its_bug_and_no_untyped_rejection() {
     }
 }
 
-/// A message named as one of the names `domain.py` gives the harness's
-/// types (`CommandContext`, `Refused`) is refused, never renamed.
+/// Why: `Bug` and `Context` are business words, and the author's to use. What the library
+/// has of one of those names takes another beside them; where Rust reserves a name, Python
+/// need not.
 #[test]
-fn test_scaffold_python_refuses_a_message_named_as_a_reserved_name() {
-    const FILE: &str = "bad/v1/reserved_name.proto";
-    let app = PythonApp {
-        aggregate: "things".to_string(),
-        ..player_app()
+fn test_a_message_keeps_its_name_beside_what_the_library_calls_so() {
+    let things = |file: &str| {
+        let app = PythonApp {
+            aggregate: "things".to_string(),
+            ..player_app()
+        };
+        scaffold_python(&descriptors(&[file]), &[file], &app).unwrap_or_else(|e| panic!("{e:?}"))
     };
-    let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
-    assert!(
-        matches!(&refused, Err(CodegenError::Proto(ProtoError::ReservedName { message, name }))
-            if message == "bad.v1.Context" && name == "Context"),
-        "{refused:?}"
-    );
-}
-
-/// `Bug`, the class `domain.py` re-exports for a defect, is reserved too.
-#[test]
-fn test_scaffold_python_refuses_a_message_named_bug() {
-    const FILE: &str = "bad/v1/reserved_bug.proto";
-    let app = PythonApp {
-        aggregate: "things".to_string(),
-        ..player_app()
-    };
-    let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
-    assert!(
-        matches!(&refused, Err(CodegenError::Proto(ProtoError::ReservedName { message, name }))
-            if message == "bad.v1.Bug" && name == "Bug"),
-        "{refused:?}"
-    );
+    let of_bug = things("bad/v1/reserved_bug.proto");
+    let domain = &file(&of_bug, "src/angzarr_things/_gen/domain.py").source;
+    assert!(domain.contains("import Bug as AngzarrBug\n"), "{domain}");
+    assert!(domain.contains("\nclass Bug:\n"), "{domain}");
+    let of_context = things("bad/v1/reserved_name.proto");
+    let domain = &file(&of_context, "src/angzarr_things/_gen/domain.py").source;
+    assert!(domain.contains("\nclass Context:\n"), "{domain}");
+    assert!(domain.contains("import Bug as Bug\n"), "{domain}");
 }
 
 /// The dispatch hands each decision the harness's context of the command;
@@ -526,7 +516,9 @@ def helper() -> int:
 "#;
 
 /// `--missing` adds the required methods the class lacks at its end, in
-/// the scaffold's order, and nothing of the user's text changes.
+/// the scaffold's order, and after the user's imports what they name and he has
+/// not imported: an editor would underline each of them. Nothing of the user's text
+/// changes.
 #[test]
 fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     let fresh = file(&player(), IMPL).clone();
@@ -535,6 +527,11 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
                 -> PlayerState:\n        raise NotImplementedError  # TODO: fold MoveDecided into the state\n";
     assert!(fresh.source.contains(fold), "{}", fresh.source);
     let expected = USER_IMPL.replace("        return 0\n", &format!("        return 0\n{fold}"));
+    let imports = "from ._gen.logic import PlayerAggregate\n";
+    let expected = expected.replace(
+        imports,
+        &format!("{imports}from ._gen.domain import (\n    PageContext,\n)\n"),
+    );
     assert_eq!(completion.completed, Some(expected));
     assert_eq!(completion.notes.lacks, Vec::<String>::new());
     // The user's helper is not the scaffold's; a fold of a message the
@@ -894,13 +891,13 @@ fn test_scaffold_python_converts_an_optional_scalar_absent_as_none() {
 
 /// An `optional` enum keeps its absence the same way: unset on the wire
 /// is None, not the zero member, and None back to the wire stays None
-/// rather than raising in `int()`.
+/// rather than being refused as no member.
 #[test]
 fn test_scaffold_python_converts_an_optional_enum_absent_as_none() {
     let dispatch = basket_file(DISPATCH);
     for expected in [
         "feeling=_member(_d.Mood, pb.feeling, \"pyshop.v1.BasketState.feeling\") if pb.HasField(\"feeling\") else None,",
-        "feeling=None if value.feeling is None else int(value.feeling),",
+        "feeling=None if value.feeling is None else _number(_d.Mood, value.feeling, \"pyshop.v1.BasketState.feeling\"),",
     ] {
         assert!(dispatch.contains(expected), "{expected}:\n{dispatch}");
     }
@@ -966,10 +963,12 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     for line in &doc {
         assert!(line.len() <= 79, "{line}");
     }
-    assert!(
-        doc[..doc.len() - 1].iter().all(|l| l.len() > 60),
-        "{doc:#?}"
-    );
+    // Each line but a paragraph's last is full: the next word would not fit.
+    for pair in doc.windows(2).filter(|pair| !pair[0].is_empty()) {
+        if let Some(next) = pair[1].split(' ').next().filter(|word| !word.is_empty()) {
+            assert!(pair[0].len() + 1 + next.len() > 79, "{doc:#?}");
+        }
+    }
 }
 
 /// A command declaring a typed refusal is scaffolded: its decision returns

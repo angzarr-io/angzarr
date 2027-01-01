@@ -13,8 +13,8 @@ use prost_reflect::MessageDescriptor;
 use crate::model::{ComponentKind, ENDS, Input};
 
 use super::layout::{head, wrap};
-use super::names::{self, class, method, verdict};
-use super::{GENERATED, PythonApp, RefusalPath, Unit};
+use super::names::{self, class, given, method, verdict};
+use super::{GENERATED, RefusalPath, Unit};
 
 /// One method of the logic interface.
 pub(super) struct Method {
@@ -36,7 +36,7 @@ enum Body {
     /// until the author writes it (GEN-ANSWER-003).
     Unwritten(&'static str),
     /// It answers this, which an author may leave so.
-    Answers(&'static str),
+    Answers(String),
 }
 
 /// The interface's name: its component's, as Rust's trait is named.
@@ -62,18 +62,30 @@ const OWN_STATE: &str = "_State";
 /// 14.75; None when it lists none: it records no events, decision
 /// 14.146), or one of its typed refusals.
 fn decided(unit: &Unit, input: &Input) -> String {
-    let choice = |types: &[MessageDescriptor], choice: String| match types {
+    let events =
+        emitted(unit, input).map_or("None".to_string(), |events| format!("list[{events}]"));
+    let all: Vec<String> = std::iter::once(events).chain(refused(input)).collect();
+    all.join(" | ")
+}
+
+/// The type of an event that a decision of `input` may answer: the one, or the choice of
+/// several.
+pub(super) fn emitted(unit: &Unit, input: &Input) -> Option<String> {
+    choice(&input.emits, names::emits(&unit.component, input))
+}
+
+/// The type of a refusal of `input`, as [`emitted`].
+pub(super) fn refused(input: &Input) -> Option<String> {
+    choice(&input.refuses, names::refuses(&input.message))
+}
+
+/// The type of one of `types`, which are `choice` where they are several.
+fn choice(types: &[MessageDescriptor], choice: String) -> Option<String> {
+    match types {
         [] => None,
         [one] => Some(class(one)),
         _ => Some(choice),
-    };
-    let events = choice(&input.emits, names::emits(&unit.component, input))
-        .map_or("None".to_string(), |events| format!("list[{events}]"));
-    let refusal = choice(&input.refuses, names::refuses(&input.message));
-    std::iter::once(events)
-        .chain(refusal)
-        .collect::<Vec<_>>()
-        .join(" | ")
+    }
 }
 
 /// The interface's methods, by kind. An aggregate's: a decision per command (or fact)
@@ -146,7 +158,7 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
             of: input.message.full_name().to_string(),
             params: std::iter::once(param(param_name, ty))
                 .chain(state.iter().map(|state| param("state", state)))
-                .chain([param("ctx", "CommandContext")])
+                .chain([param("ctx", &given(unit, "CommandContext"))])
                 .collect(),
             returns: decided(unit, input),
             todo: format!("{todo} {ty}"),
@@ -166,7 +178,7 @@ fn folds<'a>(unit: &'a Unit, state: &'a str) -> impl Iterator<Item = Method> + '
         params: vec![
             param("state", state),
             param("event", &class(event)),
-            param("page", "PageContext"),
+            param("page", &given(unit, "PageContext")),
         ],
         returns: state.to_string(),
         todo: format!("fold {} into the state", class(event)),
@@ -174,12 +186,14 @@ fn folds<'a>(unit: &'a Unit, state: &'a str) -> impl Iterator<Item = Method> + '
     })
 }
 
-/// The context that a policy's functions take, or a reactor's.
-fn context(unit: &Unit) -> &'static str {
-    match unit.kind() {
+/// The context that the functions of a handler of events take.
+fn context(unit: &Unit) -> String {
+    let name = match unit.kind() {
         ComponentKind::Reactor => "ReactorContext",
+        ComponentKind::Projector => "ProjectionContext",
         _ => "PolicyContext",
-    }
+    };
+    given(unit, name)
 }
 
 /// What the callback of `path`'s refusals takes: the command, the refusal, the event that
@@ -206,16 +220,24 @@ fn callback(unit: &Unit, context: &str) -> Option<Method> {
     })
 }
 
+/// What a policy or a reactor may name a stream's root with.
+fn root(unit: &Unit) -> String {
+    ["StreamRoot", "UUID"]
+        .map(|name| given(unit, name))
+        .join(" | ")
+}
+
 /// What a policy or a reactor answers an event with: a list of the commands and facts it
 /// sends, each to its root, and of its alarms; None where it sends nothing.
 fn sent(unit: &Unit) -> String {
     let sends = union(&unit.answers_with);
     let mut outputs = Vec::new();
     if !sends.is_empty() {
-        outputs.push(format!("tuple[StreamRoot | UUID, {sends}]"));
+        outputs.push(format!("tuple[{}, {sends}]", root(unit)));
     }
     if unit.has_alarms() {
-        outputs.push("Alarm | CancelledAlarm".to_string());
+        let alarms = ["Alarm", "CancelledAlarm"].map(|name| given(unit, name));
+        outputs.push(alarms.join(" | "));
     }
     match outputs.as_slice() {
         [] => "None".to_string(),
@@ -244,43 +266,44 @@ fn answers(unit: &Unit, verb: &str, ctx: &str, returns: &str) -> Vec<Method> {
 /// A policy's methods (see [`methods`]).
 fn policy_methods(unit: &Unit) -> Vec<Method> {
     let (ctx, sent) = (context(unit), sent(unit));
-    let mut methods = answers(unit, "react to", ctx, &sent);
-    methods.extend(callback(unit, "RefusalContext"));
-    methods.extend(end_methods(ctx, &sent));
+    let mut methods = answers(unit, "react to", &ctx, &sent);
+    methods.extend(callback(unit, &given(unit, "RefusalContext")));
+    methods.extend(end_methods(&ctx, &sent));
     methods
 }
 
 /// A reactor's methods (see [`methods`]).
 fn reactor_methods(unit: &Unit) -> Vec<Method> {
     let (ctx, sent) = (context(unit), sent(unit));
-    let mut acts = answers(unit, "act on", ctx, &sent);
-    acts.extend(callback(unit, ctx));
-    let ends = end_methods(ctx, &sent);
+    let mut acts = answers(unit, "act on", &ctx, &sent);
+    acts.extend(callback(unit, &ctx));
+    acts.extend(end_methods(&ctx, &sent));
     if !unit.is_judged() {
-        return acts.into_iter().chain(ends).collect();
+        return acts;
     }
+    let [deliver, skip] = ["Deliver", "Skip"].map(|name| given(unit, name));
     let judged = |act: Method| {
         let verdict = Method {
             name: verdict(act.name.trim_end_matches('_')),
             of: act.of.clone(),
             params: act.params.clone(),
-            returns: "Deliver | Skip".to_string(),
+            returns: format!("{deliver} | {skip}"),
             todo: "whether to act, or it was done".to_string(),
             body: match act.body {
                 Body::Required => Body::Required,
-                _ => Body::Answers("Deliver()"),
+                _ => Body::Answers(format!("{deliver}()")),
             },
         };
         [verdict, act]
     };
-    acts.into_iter().chain(ends).flat_map(judged).collect()
+    acts.into_iter().flat_map(judged).collect()
 }
 
 /// A projector's methods (see [`methods`]).
 fn projector_methods(unit: &Unit) -> Vec<Method> {
-    let ctx = "ProjectionContext";
-    let mut methods = answers(unit, "project", ctx, "None");
-    methods.extend(end_methods(ctx, "None"));
+    let ctx = context(unit);
+    let mut methods = answers(unit, "project", &ctx, "None");
+    methods.extend(end_methods(&ctx, "None"));
     methods
 }
 
@@ -301,9 +324,9 @@ fn end_methods<'a>(ctx: &'a str, returns: &'a str) -> impl Iterator<Item = Metho
     })
 }
 
-/// What a signature names that no module of the project has: Python's own, the UUID of
-/// its standard library, and the state's type variable.
-const NOT_IMPORTED: [&str; 7] = ["", "None", "UUID", "list", "object", "tuple", OWN_STATE];
+/// What a signature names that no module of the project has: Python's own, and the state's
+/// type variable.
+const NOT_IMPORTED: [&str; 6] = ["", "None", "list", "object", "tuple", OWN_STATE];
 
 /// Every name in the parameter and return types of `methods`, each once, sorted.
 fn words(methods: &[Method]) -> BTreeSet<String> {
@@ -317,23 +340,27 @@ fn words(methods: &[Method]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names of `domain.py` that `methods`' signatures name, each once, sorted.
-pub(super) fn named_types(methods: &[Method]) -> BTreeSet<String> {
+/// The names of `domain.py` that the signatures of `methods`, of `unit`, name, each once,
+/// sorted: all but Python's own, its library's UUID among them.
+pub(super) fn named_types(unit: &Unit, methods: &[Method]) -> BTreeSet<String> {
     let mut names = words(methods);
     names.retain(|name| !NOT_IMPORTED.contains(&name.as_str()));
+    names.remove(&given(unit, "UUID"));
     names
 }
 
-/// The import of the UUID that `methods`' outputs name, when they do.
-fn uuid(methods: &[Method]) -> &'static str {
-    match words(methods).contains("UUID") {
-        true => "from uuid import UUID\n",
-        false => "",
+/// The import of the UUID that the outputs of `methods`, of `unit`, name, when they do.
+fn uuid(unit: &Unit, methods: &[Method]) -> &'static str {
+    let name = given(unit, "UUID");
+    match (words(methods).contains(&name), name.as_str()) {
+        (true, "UUID") => "from uuid import UUID\n",
+        (true, _) => "from uuid import UUID as PythonUUID\n",
+        (false, _) => "",
     }
 }
 
 /// `from <module> import (...)` of `names`, one a line; nothing for none.
-fn import(module: &str, names: &BTreeSet<String>) -> String {
+pub(super) fn import(module: &str, names: &BTreeSet<String>) -> String {
     if names.is_empty() {
         return String::new();
     }
@@ -355,91 +382,163 @@ fn signature(indent: usize, method: &Method, tail: &str) -> String {
     head(indent, &def, &params, &method.returns, tail)
 }
 
-/// What a handler's logic does with a delete and an end, for its doc.
-const ON_ENDS: &str = " ``stream_deleted`` and ``stream_ended`` answer the delete and the end of a \
-    stream it follows: until it is written, each fails as unimplemented, and leaves a dead \
-    letter. ``angzarr scaffold python --missing`` adds both, each with the one line to delete \
-    where nothing is to be done.";
+/// What a paragraph begins with that is a command, to be copied as it stands.
+const COMMAND: &str = "    ";
 
-/// What the logic does, for the interface's doc, by kind.
-fn duties(unit: &Unit) -> String {
-    let refusal = if unit.refusal.is_some() {
-        " Its one ``refused`` callback takes the command refused, the refusal, each \
-         a union of exactly those that can be (a type checker holds a match over it \
-         exhaustive), and the event that led to it, None once its stream was deleted or \
-         ended. It answers one fact, for the stream of that event, or None."
-    } else {
-        ""
-    };
-    let plain = " Every function is a plain ``def``: an ``async`` one is refused at the start.";
-    let coroutines = " A function may be ``async``: those all run on one event loop, where \
-                      one that blocks holds up the others.";
-    let sends = "returning what it sends, each with its target root: a command, or a \
-                 fact its target declares, which the generated dispatch sends in the \
-                 arm the target declares (raising ``Bug`` for a defect).";
-    match unit.kind() {
-        ComponentKind::Aggregate => {
-            let own = if unit.keeps_its_own() {
-                " Its proto declares no state, so the state is of your own type, which \
-                 you name in brackets behind this class: ``new_state`` begins it and \
-                 each fold returns the next. It is folded from the events each time, and \
-                 kept nowhere."
-            } else {
-                ""
-            };
-            format!(
-                "each decision its ``CommandContext`` too, returning its \
-                 events or one of its typed refusals (or raising ``Bug`` for a defect), \
-                 ``end_stream()`` last of its events to end the stream.{own}{plain}"
-            )
-        }
+/// What the author is told of his class, a paragraph each, for the interface's doc.
+fn duties(unit: &Unit) -> Vec<String> {
+    let mut said = match unit.kind() {
+        ComponentKind::Aggregate => decides(unit),
+        ComponentKind::Policy | ComponentKind::Reactor => sends(unit),
+        ComponentKind::Projector => vec![format!(
+            "The function for an event gets the event and a ``{}``, which says where in its \
+             stream the event is. It returns nothing.",
+            context(unit)
+        )],
         ComponentKind::Ingester => unreachable!("no project has an ingester"),
-        ComponentKind::Policy => format!(
-            "each reaction its event's ``PolicyContext`` too, {sends}{refusal}{ON_ENDS}{plain}"
-        ),
-        ComponentKind::Reactor => format!(
-            "each act its event's ``ReactorContext`` too, {sends}{}{refusal}{ON_ENDS}{coroutines}",
-            judgement(unit)
-        ),
-        ComponentKind::Projector => format!(
-            "each projection its event's ``ProjectionContext`` too, with the event's place in \
-             its stream (raising ``Bug`` for a defect).{ON_ENDS}{coroutines}"
-        ),
+    };
+    if unit.kind() != ComponentKind::Aggregate {
+        said.push(
+            "``stream_deleted`` and ``stream_ended`` are called when a stream that it follows \
+             was deleted or has ended. Until you write them they fail, and that event becomes a \
+             dead letter. This puts both into your class::"
+                .to_string(),
+        );
+        said.push(format!("{COMMAND}{}", unit.place.again));
     }
+    let bug = given(unit, "Bug");
+    said.push(match unit.kind() {
+        ComponentKind::Aggregate | ComponentKind::Policy => format!(
+            "Raise ``{bug}`` for a mistake in the program. No function may be ``async``: the \
+             program refuses to start with one."
+        ),
+        _ => format!(
+            "Raise ``{bug}`` for a mistake in the program. A function may be ``async``. All that \
+             are share one event loop, so one that blocks holds up the others."
+        ),
+    });
+    said
+}
+
+/// What an aggregate's author is told of his functions.
+fn decides(unit: &Unit) -> Vec<String> {
+    let [ctx, end] = ["CommandContext", "end_stream"].map(|name| given(unit, name));
+    let state = match state_type(unit) {
+        Some(_) => ", the state",
+        None => "",
+    };
+    let mut said = vec![format!(
+        "The function for a command or a fact gets that message{state} and a ``{ctx}``. It \
+         returns the list of events that happen. For a command it may return one of the \
+         command's refusals instead. ``{end}()`` as the last event ends the stream."
+    )];
+    if state_type(unit).is_some() {
+        said.push(
+            "Each ``apply_`` function gets the state and an event, and returns the state after \
+             that event."
+                .to_string(),
+        );
+    }
+    if unit.keeps_its_own() {
+        said.push(format!(
+            "The state is a class of your own, named in brackets after ``{}``. ``new_state`` \
+             returns the one of a stream without events. The state is worked out from the events \
+             each time and stored nowhere.",
+            logic_name(unit)
+        ));
+    }
+    said
+}
+
+/// What the author of a policy or a reactor is told of his functions.
+fn sends(unit: &Unit) -> Vec<String> {
+    let mut answer = match unit.answers_with.is_empty() {
+        true => Vec::new(),
+        false => vec!["pairs of a stream's root and the message for that stream"],
+    };
+    if unit.has_alarms() {
+        answer.push("alarms");
+    }
+    let returns = match answer.is_empty() {
+        true => "returns nothing".to_string(),
+        false => format!(
+            "returns the list of what to send: {}",
+            answer.join(", and ")
+        ),
+    };
+    let acts = match unit.kind() {
+        ComponentKind::Reactor => "does the work outside and ",
+        _ => "",
+    };
+    let mut said = vec![format!(
+        "The function for an event gets the event and a ``{}``. It {acts}{returns}.",
+        context(unit)
+    )];
+    if unit.kind() == ComponentKind::Reactor {
+        said.push(judgement(unit));
+    }
+    if unit.refusal.is_some() {
+        let returns = match unit.compensations.is_empty() {
+            true => "It returns nothing.",
+            false => "It returns one fact for the stream of that event, or None.",
+        };
+        said.push(format!(
+            "``refused`` is called when a command that it sent was refused. It gets the \
+             command, the refusal, the event that led to the command and the context. The event \
+             is None once its stream was deleted or has ended. {returns}"
+        ));
+    }
+    said
 }
 
 /// How a reactor is asked before its acts, for its interface's doc.
-fn judgement(unit: &Unit) -> &'static str {
-    match unit.is_judged() {
-        true => {
-            " Before each act its verdict is asked: ``Deliver()`` to act, or ``Skip(owed)`` \
-             where the act was done before, ``owed`` what it would have answered."
-        }
-        false => " It is declared idempotent: each act may be done again, and no verdict is asked.",
+fn judgement(unit: &Unit) -> String {
+    if !unit.is_judged() {
+        return "It is declared idempotent: its work may be done twice, so nothing is asked \
+                before."
+            .to_string();
     }
+    let [deliver, skip] = ["Deliver", "Skip"].map(|name| given(unit, name));
+    let owed = match sent(unit).as_str() {
+        "None" => format!("``{skip}()`` says that it was done before."),
+        _ => format!(
+            "``{skip}(owed)`` says that it was done before, and ``owed`` is what the function \
+             would have returned."
+        ),
+    };
+    format!(
+        "The function named ``_verdict`` is asked before each. ``{deliver}()`` has the work \
+         done. {owed}"
+    )
 }
 
 /// `_gen/logic.py`: the ABC of the methods, each required one abstract, so an
 /// implementation lacking it fails to instantiate, naming it.
-pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
+pub(super) fn interface(unit: &Unit) -> String {
     let component = &unit.component;
     let (name, own) = (logic_name(unit), default_class(unit));
-    let owner = match unit.kind() {
-        ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
-        ComponentKind::Projector => format!("the {} projector's logic", unit.name),
-        ComponentKind::Policy => format!("the {} policy's logic", unit.name),
-        ComponentKind::Reactor => format!("the {} reactor's logic", unit.name),
-        ComponentKind::Ingester => unreachable!("no project has an ingester"),
-    };
     let mut all = methods(unit);
-    let doc = wrap(&format!(
-        "\"\"\"{name}: {owner}, for ``{}``, generated from its protos: \
-         ``{own}`` (``{}.py``, yours) implements it. It takes and returns \
-         the plain types (:mod:`.domain`), {}",
-        component.marker.full_name(),
-        component.default_module(),
-        duties(unit),
-    ));
+    let mut doc = vec![
+        format!(
+            "\"\"\"{name}: {}'s logic, generated from ``{}``.",
+            unit.served,
+            component.marker.full_name()
+        ),
+        format!(
+            "You write it as the class ``{own}`` in ``{}.py``. Its functions take and return \
+             the plain types of ``domain.py``.",
+            unit.place.logic
+        ),
+    ];
+    doc.extend(duties(unit));
+    let doc = doc
+        .iter()
+        .map(|paragraph| match paragraph.starts_with(COMMAND) {
+            true => paragraph.clone(),
+            false => wrap(paragraph),
+        });
+    let doc: Vec<String> = doc.collect();
+    let doc = doc.join("\n\n");
     let awaits = matches!(
         unit.kind(),
         ComponentKind::Projector | ComponentKind::Reactor
@@ -462,15 +561,15 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let mut out = format!(
         "{GENERATED}{doc}\n\"\"\"\n\nfrom __future__ import annotations\n\n\
          from abc import ABC, abstractmethod\n{collections}{typing}{}\n",
-        uuid(&all),
+        uuid(unit, &all),
     );
     // What it answers itself is of `domain.py` too.
-    out.push_str(&import(".domain", &named_types(&all)));
+    out.push_str(&import(".domain", &named_types(unit, &all)));
     out.push_str(&format!("{variable}\n\nclass {name}({bases}):\n"));
     let class_doc = crate::common::wrap(
         &format!(
-            "\"\"\"Every method {own} must define: instantiating it without one \
-         raises ``TypeError`` naming it.",
+            "\"\"\"What ``{own}`` has to define. Without one of the functions marked abstract \
+             it cannot be made: that is a ``TypeError`` with the function's name.",
         ),
         75,
     );
@@ -479,7 +578,7 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
         if awaits {
             method.returns = format!("_Answer[{}]", method.returns);
         }
-        out.push_str(&match method.body {
+        out.push_str(&match &method.body {
             Body::Required => format!("\n    @abstractmethod\n{}\n", signature(4, method, " ...")),
             Body::Unwritten(event) => format!(
                 "\n{}\n        raise NotImplementedError({event:?})\n",
@@ -525,14 +624,20 @@ pub(super) fn implementation(unit: &Unit) -> String {
     let (name, own) = (logic_name(unit), default_class(unit));
     let mut stubs = methods(unit);
     stubs.retain(|method| !matches!(method.body, Body::Answers(_)));
-    let types = named_types(&stubs);
+    let types = named_types(unit, &stubs);
+    let at = |module: &str| format!("._gen.{}", unit.place.module(module).join("."));
+    let command = if unit.place.home.is_some() {
+        "app"
+    } else {
+        "python"
+    };
     let mut out = format!(
         "\"\"\"{own}: the first implementation of ``{name}``, written once by\n\
-         ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\
+         ``angzarr scaffold {command}`` and yours from then on: ``--missing`` adds the\n\
          methods it lacks. One that is not written yet fails when it is run.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
     );
-    let (mut stdlib, mut declared, mut base) = (uuid(&stubs), String::new(), name.clone());
+    let (mut stdlib, mut declared, mut base) = (uuid(unit, &stubs), String::new(), name.clone());
     if unit.keeps_its_own() {
         let state = own_state(unit, &types);
         stdlib = "from dataclasses import dataclass\n";
@@ -547,9 +652,10 @@ pub(super) fn implementation(unit: &Unit) -> String {
     if !stdlib.is_empty() {
         out.push('\n');
     }
-    out.push_str(&import("._gen.domain", &types));
+    out.push_str(&import(&at("domain"), &types));
     out.push_str(&format!(
-        "from ._gen.logic import {name}\n\n\n{declared}class {own}({base}):\n"
+        "from {} import {name}\n\n\n{declared}class {own}({base}):\n",
+        at("logic")
     ));
     let body: Vec<String> = stubs.iter().map(stub).collect();
     out.push_str(&body.join("\n"));

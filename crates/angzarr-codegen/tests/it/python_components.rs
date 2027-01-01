@@ -10,8 +10,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, MarkupError, Owner, ProtoError, ProtoInput, PythonApp, ScaffoldFile,
-    UseError, complete, refusal_key, scaffold_python,
+    CodegenError, Existing, MarkupError, Owner, ProtoInput, PythonApp, ScaffoldFile, UseError,
+    complete, refusal_key, scaffold_python,
 };
 use common::*;
 
@@ -720,7 +720,8 @@ fn test_a_projectors_sources_are_its_events_aggregates() {
 /// same. Each import of `angzarr`, and each attribute of the
 /// router (`_az.`), is one of these.
 const PUBLIC_IMPORTS: &[&str] = &[
-    "from angzarr import ComponentHost, configure_logging",
+    "from angzarr import ComponentHost",
+    "from angzarr import configure_logging as _in_json",
     "from angzarr.child import resolve_socket_path, run_child",
     "from angzarr.proto.io.angzarr.scheduler.v1 import scheduler_pb2 as _s",
     "from angzarr.proto.io.angzarr.v1 import types_pb2 as _t",
@@ -1063,7 +1064,7 @@ fn test_a_map_converts_each_value_by_its_kind() {
         dispatch,
         &[
             "drawers={k: _member(_d.Drawer, v, \"pyshop.v1.TillState.drawers\") for k, v in pb.drawers.items()},",
-            "drawers={k: int(v) for k, v in value.drawers.items()},",
+            "drawers={k: _number(_d.Drawer, v, \"pyshop.v1.TillState.drawers\") for k, v in value.drawers.items()},",
             "floats=dict(pb.floats)",
             "floats=dict(value.floats)",
         ],
@@ -1179,37 +1180,44 @@ fn test_a_time_and_a_span_are_pythons_own_in_every_shape() {
 }
 
 /// Why: what the library gives the logic stands beside the author's types in one module,
-/// where one of the same name would replace the other. Which names those are depends on
-/// what the component does: an author's `Skip` is his own but in a reactor's project.
+/// where one of the same name would replace the other. The author's keeps its name, for it
+/// is the one that he and his users say, and the library's has another; which names clash
+/// depends on what the component does.
 #[test]
-fn test_a_message_named_as_what_the_library_gives_is_refused_where_it_does() {
-    const FILE: &str = "p/skips.proto";
-    let named = |name: &str| {
-        let text = format!(
-            "syntax = \"proto3\"; package p; import \"io/angzarr/v1/options.proto\";\n\
-             message Till {{ option (io.angzarr.v1.component) = \
-             {{component_name: \"till\" aggregate: {{aggregate: \"till\"}}}};\n\
-             message Takes {{ Put put = 1; }} }}\n\
-             message Put {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ {name} did = 1; }} }}\n\
-             message {name} {{}}\n\
-             message Acts {{ option (io.angzarr.v1.component) = \
-             {{component_name: \"acts\" reactor: {{}}}};\n\
-             message Follows {{ {name} did = 1; }} message Sends {{ Put put = 1; }} }}\n"
-        );
-        descriptors_of(&[(FILE, &text)], &[FILE])
+fn test_a_message_named_as_what_the_library_gives_keeps_its_name() {
+    const BELL: &[&str] = &["bell/v1/bell.proto"];
+    let bell = |name: &str| {
+        scaffold_python(&descriptors(BELL), BELL, &app(name)).unwrap_or_else(|e| panic!("{e:?}"))
     };
-    for name in ["Skip", "Deliver", "StreamRoot", "ReactorContext", "UUID"] {
-        let set = named(name);
-        assert!(
-            scaffold_python(&set, &[FILE], &app("till")).is_ok(),
-            "{name}"
-        );
-        let refused = CodegenError::Proto(ProtoError::ReservedName {
-            message: format!("p.{name}"),
-            name: name.to_string(),
-        });
-        assert_eq!(scaffold_python(&set, &[FILE], &app("acts")), Err(refused));
-    }
+    let ringer = bell("reactor-ringer");
+    let logic = source(&ringer, "/default_ringer.py");
+    assert_has(
+        logic,
+        &[
+            "def skip(self, event: Skip, ctx: ReactorContext) -> None:",
+            "def skip_verdict(self, event: Skip, ctx: ReactorContext) -> AngzarrDeliver | AngzarrSkip:",
+        ],
+    );
+    let interface = source(&ringer, "/logic.py");
+    assert_has(
+        interface,
+        &["``AngzarrSkip()`` says that it was done before."],
+    );
+    let till = bell("agg-till");
+    let logic = source(&till, "/default_till.py");
+    let sell = "def sell(self, cmd: Sell, state: State, ctx: AngzarrCommandContext) \
+                -> list[SellEmits] | SellRefuses:";
+    assert_has(logic, &[sell]);
+    let seller = bell("policy-seller");
+    let logic = source(&seller, "/default_seller.py");
+    assert_has(
+        logic,
+        &[
+            "from uuid import UUID as PythonUUID",
+            "def alarm(self, event: Alarm, ctx: PolicyContext) \
+             -> list[tuple[StreamRoot | PythonUUID, Sell | UUID]]:",
+        ],
+    );
 }
 
 /// A policy whose target takes facts only sends those facts, each as a
@@ -1334,7 +1342,7 @@ fn test_a_policy_must_answer_each_refused_command() {
         &[
             "@abstractmethod def refused(self, command: SeatPlayer, refusal: TableFull, \
              event: Captured | None, ctx: RefusalContext) -> RefundCaptured | None: ...",
-            "Its one ``refused`` callback takes the command refused, the refusal,",
+            "``refused`` is called when a command that it sent was refused. It gets the",
         ],
     );
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");

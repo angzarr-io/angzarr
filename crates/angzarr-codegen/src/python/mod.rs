@@ -18,7 +18,7 @@
 //!   (the one path every gate excludes): `domain.py` (the messages as
 //!   frozen dataclasses and enums, no protobuf), `logic.py` (the interface:
 //!   an `abc.ABC` of the required methods), `main.py` (the component's host, given
-//!   the logic), `_version.py`, `_descriptor.py`, the packages'
+//!   the logic), `_log.py` (how it logs), `_version.py`, `_descriptor.py`, the packages'
 //!   `__init__.py`, the dispatch, which converts the router binding's wire
 //!   calls to calls on the logic, and buf's message types; and the
 //!   project's `buf.gen.yaml`.
@@ -36,16 +36,21 @@
 //! `buf.gen.yaml`, `_descriptor.py`), [`complete`] (`--missing`), and
 //! [`layout`], black's line layout they share.
 
+mod app;
+mod client;
 mod complete;
 mod convert;
 mod dispatch;
 mod domain;
+mod example;
+mod imports;
 mod layout;
 mod logic;
 mod names;
 mod project;
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
@@ -59,12 +64,14 @@ use logic::{implementation, interface};
 use names::{file_module, folder};
 use project::{Start, buf_gen, descriptor_py, main_py, proto_paths, pyproject, started};
 
+pub use app::{python_app, python_app_modules, python_app_protos};
 pub(crate) use complete::complete;
+pub use example::{PYTHON_EXAMPLE_PROTOS, python_example};
 pub use project::{python_reroots, reroot_python};
 
 /// The angzarr Python package (angzarr-client-python) the scaffold depends
 /// on, pinned by commit: every project this CLI scaffolds gets this one.
-pub const CLIENT_PYTHON_REV: &str = "f9d09bb018b6c95e126c4aadad2d530f1c6e61c4";
+pub const CLIENT_PYTHON_REV: &str = "f6ac62175e27e85408804fbf0f79cddff7d0759e";
 /// Where [`CLIENT_PYTHON_REV`] is fetched from.
 pub const CLIENT_PYTHON_GIT: &str = "https://github.com/angzarr-io/angzarr-client-python";
 
@@ -136,9 +143,75 @@ impl PythonApp {
     }
 }
 
+/// What the classes of a project's plain types are made by: every input of the aggregates
+/// that it has, which say what a type is to them, and which names two types have.
+#[derive(Default)]
+struct Types {
+    /// A message that one of them is refused with has a diagnostic; an event that one emits
+    /// is made from it.
+    inputs: Vec<Input>,
+    /// The classes' names that more than one type has.
+    shared: BTreeSet<String>,
+}
+
+impl Types {
+    /// Those of a project of `component` alone.
+    fn of(component: &Component) -> Rc<Types> {
+        Rc::new(Types {
+            inputs: component.inputs.clone(),
+            shared: BTreeSet::new(),
+        })
+    }
+
+    /// `class` of the proto package `package`, whose name leads it where another type has
+    /// that name too: `ShopV1Opened`.
+    fn apart(&self, class: String, package: &str) -> String {
+        match self.shared.contains(&class) {
+            true => format!(
+                "{}{class}",
+                crate::common::upper_camel(&package.replace('.', "_"))
+            ),
+            false => class,
+        }
+    }
+}
+
+/// Where the modules of a component are in its project.
+struct Place {
+    /// Its package, from which the project's docs name its modules: `angzarr_player._gen`.
+    package: String,
+    /// Its own folder below `_gen`, in an application, where every part has one; else none.
+    home: Option<String>,
+    /// The author's module of its logic.
+    logic: String,
+    /// The command that adds to it the functions that it lacks.
+    again: String,
+}
+
+/// The folder below `_gen` of the message types, in an application.
+const PB: &str = "_pb";
+
+impl Place {
+    /// The module `name` of the component, by its parts under `_gen`.
+    fn module(&self, name: &str) -> Vec<String> {
+        let home = self.home.iter().cloned();
+        home.chain([name.to_string()]).collect()
+    }
+
+    /// The module that protoc writes, `module`, by its parts under `_gen`.
+    fn pb2(&self, module: &[String]) -> Vec<String> {
+        let pb = self.home.iter().map(|_| PB.to_string());
+        pb.chain(module.iter().cloned()).collect()
+    }
+}
+
 /// One component as the Python scaffold emits it.
 struct Unit {
     component: Component,
+    place: Place,
+    types: Rc<Types>,
+    /// What it is, for the docs ([`served`]).
+    served: String,
     /// Its name in an application: its `component_name`.
     name: String,
     /// What the handlers of a policy or a reactor answer beside alarms (decision
@@ -198,9 +271,10 @@ impl Unit {
         self.component.kind
     }
 
-    /// Whether it sends, a policy or a reactor: [`served_units`] has no ingester.
-    fn sends(&self) -> bool {
-        self.component.is_wired()
+    /// Whether the functions of a policy or a reactor answer with anything: a message or an
+    /// alarm.
+    fn has_outputs(&self) -> bool {
+        !self.answers_with.is_empty() || self.has_alarms()
     }
 
     /// Whether a verdict is asked before each act: of a reactor, unless every act of
@@ -278,11 +352,24 @@ fn served_units(
     }
     let units = components
         .into_iter()
-        .map(|c| unit(c, &pool))
+        .map(|c| alone(c, &pool, app))
         .collect::<Result<Vec<_>, _>>()?;
     refuse_unwritten_types(&units)?;
     names::refuse(&units)?;
     Ok(units)
+}
+
+/// `component`, the one of the project `app`.
+fn alone(component: Component, pool: &[Component], app: &PythonApp) -> Result<Unit, CodegenError> {
+    let types = Types::of(&component);
+    let place = Place {
+        package: format!("{}.{GEN}", app.package()),
+        home: None,
+        logic: component.default_module(),
+        again: "angzarr scaffold python --missing".to_string(),
+    };
+    let served = served(&component, &app.aggregate);
+    unit(component, pool, (types, place, served))
 }
 
 /// Refuses what [`scaffold_python`] refuses of `app`, and writes nothing.
@@ -332,6 +419,9 @@ fn refuse_unwritten(
     Ok(())
 }
 
+/// `_gen/_log.py`: how a component logs.
+const LOG: &str = include_str!("log.py");
+
 /// The project being written: its app, its units (the first the one it
 /// is named for) and what every file of it shares.
 struct Project<'a> {
@@ -351,7 +441,7 @@ impl<'a> Project<'a> {
         Project {
             app,
             units,
-            served: served(app, &units[0]),
+            served: units[0].served.clone(),
             gen_dir: format!("{src}/{GEN}"),
             src,
         }
@@ -416,8 +506,13 @@ impl<'a> Project<'a> {
                 Owner::Generated,
             ),
             file(
+                format!("{gen_dir}/_log.py"),
+                format!("{GENERATED}{LOG}"),
+                Owner::Generated,
+            ),
+            file(
                 format!("{gen_dir}/_descriptor.py"),
-                descriptor_py(app, served, descriptor_set, files, &units[0])?,
+                descriptor_py(&app.program_version, descriptor_set, files, &units[0])?,
                 Owner::Generated,
             ),
             file("tests/__init__.py".to_string(), String::new(), Owner::User),
@@ -447,11 +542,11 @@ impl<'a> Project<'a> {
     /// A unit's own files: its logic interface and implementation, its
     /// plain types and its dispatch.
     fn unit_files(&self, unit: &Unit) -> Vec<ScaffoldFile> {
-        let (app, src, gen_dir) = (self.app, &self.src, &self.gen_dir);
+        let (src, gen_dir) = (&self.src, &self.gen_dir);
         let dispatches = dispatch_module(unit).join("/");
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
-        let module = unit.component.default_module();
+        let module = &unit.place.logic;
         let implementation = file(
             format!("{src}/{module}.py"),
             implementation(unit),
@@ -460,18 +555,18 @@ impl<'a> Project<'a> {
         vec![
             file(
                 format!("{gen_dir}/logic.py"),
-                interface(app, unit),
+                interface(unit),
                 Owner::Generated,
             ),
             implementation,
             file(
                 format!("{gen_dir}/domain.py"),
-                domain_py(&self.served, unit),
+                domain_py(unit),
                 Owner::Generated,
             ),
             file(
                 format!("{gen_dir}/{dispatches}.py"),
-                dispatch(app, unit),
+                dispatch(unit),
                 Owner::Generated,
             ),
         ]
@@ -508,7 +603,11 @@ impl<'a> Project<'a> {
 /// `pool`: what a policy or a reactor sends, exactly its `sends` (decision 14.126), and,
 /// when a command it sends can refuse, its refusal path; a projector's sources.
 /// Refused: one that sends what the client has no output for.
-fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
+fn unit(
+    component: Component,
+    pool: &[Component],
+    (types, place, served): (Rc<Types>, Place, String),
+) -> Result<Unit, CodegenError> {
     let delete = component.deletes().then_some(model::DELETE_STREAM);
     let unaddressed = component.shared.iter().map(MessageDescriptor::full_name);
     if let Some(sends) = unaddressed.chain(delete).next() {
@@ -543,6 +642,9 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
         sent_facts: of_arm(Arm::Fact),
         answers_with,
         component,
+        place,
+        types,
+        served,
         sources,
     })
 }
@@ -561,14 +663,15 @@ fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
         .flat_map(|c| &c.inputs)
 }
 
-/// What the project serves, for its docs: `the player aggregate`, `the
-/// policy-table-player policy`.
-fn served(app: &PythonApp, unit: &Unit) -> String {
-    match unit.kind() {
-        ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
-        ComponentKind::Projector => format!("the {} projector", unit.name),
-        ComponentKind::Policy => format!("the {} policy", unit.name),
-        ComponentKind::Reactor => format!("the {} reactor", unit.name),
+/// What `component` is, for the docs: `the player aggregate`, an aggregate by the name
+/// `aggregate`; `the policy-table-player policy`.
+fn served(component: &Component, aggregate: &str) -> String {
+    let name = &component.component_name;
+    match component.kind {
+        ComponentKind::Aggregate => format!("the {aggregate} aggregate"),
+        ComponentKind::Projector => format!("the {name} projector"),
+        ComponentKind::Policy => format!("the {name} policy"),
+        ComponentKind::Reactor => format!("the {name} reactor"),
         ComponentKind::Ingester => unreachable!("no project has an ingester"),
     }
 }
@@ -582,8 +685,12 @@ fn capital(served: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The module of `unit`'s dispatch, by its parts under `_gen`: beside its message types.
+/// The module of `unit`'s dispatch, by its parts under `_gen`: in the folder of its own,
+/// or beside its message types.
 fn dispatch_module(unit: &Unit) -> Vec<String> {
+    if unit.place.home.is_some() {
+        return unit.place.module("dispatch");
+    }
     let mut module = folder(&unit.component.marker);
     module.push(format!("{}_angzarr", snake(&unit.component.name)));
     module
