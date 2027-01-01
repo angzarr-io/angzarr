@@ -171,8 +171,8 @@ async fn an_alarm_outlives_a_stop_in_the_event_stores_file() {
     let shop = Started::on(&file).await;
     assert_eq!(shop.listed().await, [PAYMENT]);
     let clock = shop.ticking();
-    until("the order is cancelled", || async {
-        shop.last(&order).await == "shop.v1.OrderCancelled"
+    until("the order has lapsed", || async {
+        shop.last(&order).await == "shop.v1.OrderLapsed"
     })
     .await;
     shop.app.quiet().await;
@@ -193,8 +193,8 @@ async fn what_follows_an_alarm_is_counted_anew() {
     let order = order();
     shop.places(&order).await;
     let clock = shop.ticking();
-    until("the order is cancelled", || async {
-        shop.last(&order).await == "shop.v1.OrderCancelled"
+    until("the order has lapsed", || async {
+        shop.last(&order).await == "shop.v1.OrderLapsed"
     })
     .await;
     let schedule = Cover {
@@ -208,8 +208,8 @@ async fn what_follows_an_alarm_is_counted_anew() {
         [1, 0],
         "set by a policy, told by the clock"
     );
-    let placed_and_cancelled = shop.hops(&order).await;
-    assert_eq!(placed_and_cancelled, [0, 1]);
+    let placed_and_lapsed = shop.hops(&order).await;
+    assert_eq!(placed_and_lapsed, [0, 1]);
     clock.stops().await;
     shop.stops().await;
 }

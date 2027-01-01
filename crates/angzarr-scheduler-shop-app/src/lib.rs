@@ -1,4 +1,4 @@
-//! The aggregates of an application with alarms: an order, which is cancelled if
+//! The aggregates of an application with alarms: an order, which lapses if
 //! nobody pays it in time, a payment, which takes alarms too, and returns, which
 //! take none. Their layers are generated from a proto that imports the
 //! scheduler's.

@@ -243,11 +243,11 @@ fn meta(page: &EventPage) -> (Option<Uuid>, Uuid) {
 }
 
 /// Why (C-1920, C-1932): the author writes a line in a policy and a comparison in
-/// the aggregate, and an order that nobody pays is cancelled once its time is
+/// the aggregate, and an order that nobody pays lapses once its time is
 /// over, under the correlation of the event that set the alarm: what follows
 /// belongs to the same work.
 #[tokio::test]
-async fn an_order_that_nobody_pays_is_cancelled_by_its_alarm() {
+async fn an_order_that_nobody_pays_lapses_by_its_alarm() {
     let mut shop = Shop::new(Has::All).await;
     let order = cover("order", 1);
     shop.send(&order, PlaceOrder { pay_by: at(900) }).await;
@@ -255,13 +255,13 @@ async fn an_order_that_nobody_pays_is_cancelled_by_its_alarm() {
     shop.due(&order, PAYMENT, 0).await;
     let told = ["AlarmArmed", "AlarmFired"];
     assert_eq!(shop.events(&schedule(&order)).await, told);
-    assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderCancelled"]);
+    assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderLapsed"]);
     let pages = shop.pages(&order).await;
     assert_eq!(meta(&pages[1]).1, meta(&pages[0]).1, "one correlation");
     assert_eq!(shop.letters().await, Vec::<String>::new());
 }
 
-/// Why (C-1924): an order that was paid must not be cancelled: its policy cancels
+/// Why (C-1924): an order that was paid must not lapse: its policy cancels
 /// the alarm, and a clock whose list is behind and still says that it is due
 /// fires nothing.
 #[tokio::test]
@@ -288,7 +288,7 @@ async fn a_target_out_of_reach_holds_up_no_other() {
     shop.due(&payment, "settle", 0).await;
     shop.due(&order, PAYMENT, 0).await;
     assert_eq!(shop.events(&payment).await, Vec::<String>::new());
-    assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderCancelled"]);
+    assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderLapsed"]);
     assert_eq!(shop.letters().await, Vec::<String>::new());
     assert_eq!(shop.position(&payment).await, 1, "the payment's waits");
 }
@@ -315,7 +315,7 @@ async fn a_target_that_takes_no_alarms_is_alerted_and_passed_over() {
         );
         assert_eq!(shop.events(&returned).await, Vec::<String>::new());
         assert_eq!(shop.letters().await, Vec::<String>::new());
-        assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderCancelled"]);
+        assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderLapsed"]);
         assert_eq!(shop.position(&returned).await, 2, "handled");
     }
 }

@@ -55,3 +55,11 @@ def test_an_alarm_after_the_payment_changes_nothing() -> None:
     assert DefaultOrder().record_alarm(alarm, OPEN, CTX) == [OrderLapsed()]
     paid = State(status=OrderStatus.PAID, pay_by=NOW)
     assert DefaultOrder().record_alarm(alarm, paid, CTX) == []
+
+
+def test_another_alarm_does_not_let_an_order_lapse() -> None:
+    """Why: an order may come to have a second alarm, a reminder say, for the same time."""
+    other = RecordAlarm(alarm_id="reminder", at=NOW)
+    assert DefaultOrder().record_alarm(other, OPEN, CTX) == []
+    early = RecordAlarm(alarm_id="payment", at=NOW - timedelta(hours=1))
+    assert DefaultOrder().record_alarm(early, OPEN, CTX) == []
