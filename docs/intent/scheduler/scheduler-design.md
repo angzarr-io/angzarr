@@ -48,6 +48,12 @@ never be recognised.
 **The comparison is always needed**, since a cancel or a move can cross a firing. Without it, an order that was given
 more time would be cancelled by the alarm for the old deadline.
 
+**`==` holds for a deadline made from angzarr's time**: the time the command was accepted, and whole microseconds more. One
+that a caller gives may be finer, and a policy in Python hands it back cut at the microsecond (Code generation). To an
+aggregate in Rust it is then another time: the alarm is taken for an old one, the deadline never takes effect, and nobody is
+told. **So compare a caller's deadline by its microsecond**, in Rust
+`fact.at.as_microsecond() == state.pay_by.as_microsecond()`. In Python `==` does that, since both sides are cut there.
+
 ## How it works
 ```mermaid
 flowchart LR
@@ -76,7 +82,8 @@ flowchart LR
 **Setting and cancelling are never refused**. A missing instant or name, an instant that does not exist (its nanoseconds negative, or a second or more), or a target that names no stream, is a
 permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
 
-**Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
+**Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It reads
+the time in whole microseconds, as what is recorded has them: no alarm is recorded before its own instant. It never reads
 an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may
 set, a minute if it does not. The pause covers a computer that slept, or a time that was changed. A new row
 wakes the clock at once.

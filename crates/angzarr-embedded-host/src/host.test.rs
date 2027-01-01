@@ -9,18 +9,18 @@ use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::Deadline;
 
 use super::*;
-use crate::fake_child::{self, aggregate, config, in_program, mode, with, Entry, SOCKETS};
+use crate::fake_child::{self, aggregate, config, in_program, mode, sockets, with, Entry};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
 use angzarr_embedded_host_config::angzarr_yaml::variables::Given;
 use test_dir::{OnPanic, TestDir, TestFile};
 
 /// A [`TestDir`] for a host's sockets, given to its host as an
-/// application's host gives its own: under the tests' socket directory
-/// ([`SOCKETS`]), not the temporary one, so it is short enough to hold the
+/// application's host gives its own: in `/tmp`, as the tests' own is
+/// ([`sockets`]), not the temporary directory, so it is short enough to hold the
 /// host's socket names whatever `$TMPDIR` is.
 fn for_sockets(prefix: &str) -> TestDir {
-    TestDir::under(Path::new(SOCKETS), prefix, OnPanic::from_env())
+    TestDir::under(Path::new("/tmp"), prefix, OnPanic::from_env())
 }
 
 fn command(aggregate: &str, type_url: &str) -> cpb::HandleCall {
@@ -198,7 +198,7 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
         reported_up: Some(hold.clone()),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![player(mode::SERVE)]), Path::new(SOCKETS), hooks)
+    let host = Host::start_with(config(vec![player(mode::SERVE)]), sockets(), hooks)
         .expect("the host starts");
     let answered = host
         .handler("player")
@@ -472,7 +472,7 @@ fn a_socket_dir_is_judged_where_the_hosts_filesystem_places_it() {
     let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
     let refused = start(file_system::Os::without_cwd(os::host(), gone));
     assert!(
-        matches!(&refused, Some(HostError::Spawn { aggregate, .. }) if aggregate == "player"),
+        matches!(&refused, Some(HostError::NoSocketDir { dir, .. }) if dir == "run"),
         "{refused:?}"
     );
 }
@@ -494,6 +494,90 @@ fn a_childs_socket_is_in_the_directory_the_host_was_given() {
         .expect("the host starts");
     assert_eq!(files_in(&given), 1, "its socket");
     host.shutdown_blocking();
+}
+
+/// Why: `/tmp` is anybody's, and a component in Rust serves on no socket in a folder that
+/// others may enter: on a computer without a runtime directory none started. Each child
+/// has a folder of its own there, which goes with its socket, also where its program is
+/// ended at once. A socket in a private folder needs none.
+#[test]
+fn a_socket_in_an_open_directory_has_a_private_folder_of_its_own() {
+    let given = for_sockets("angzarr-open");
+    let mode = |dir: &Path| crate::disk::metadata(dir).unwrap().mode.unwrap();
+    let set = |mode| file_system::Fs::set_permissions(&crate::disk::real(), &given, mode).unwrap();
+    set(os::Mode::DIR);
+    let fresh = || SocketFile::within(crate::disk::given(), &given).unwrap();
+    let (one, other) = (fresh(), fresh());
+    let (its, others) = (one.parent().unwrap(), other.parent().unwrap());
+    assert_eq!(mode(its), os::Mode::from_bits(0o700));
+    assert_eq!(its.parent(), Some(&*given));
+    assert_ne!(its, others);
+    let longest = MAX_SOCKET_NAME + given.as_os_str().len();
+    assert!(one.as_os_str().len() <= longest);
+
+    crate::disk::write(&*one, "").unwrap();
+    one.remove();
+    assert_eq!(files_in(&given), 1, "the other's");
+    drop(other);
+    assert_eq!(files_in(&given), 0);
+
+    // The group is others too, and a component in Rust refuses it as it does `/tmp`.
+    set(os::Mode::from_bits(0o770));
+    assert_eq!(fresh().parent().unwrap().parent(), Some(&*given));
+
+    set(os::Mode::from_bits(0o700));
+    assert_eq!(fresh().parent(), Some(&*given));
+}
+
+/// Why: a folder that is not there is made by the child, its own alone. The host makes none
+/// in its place, which would be as open as the user's others are.
+#[test]
+fn a_socket_in_a_directory_that_is_not_there_waits_for_its_child() {
+    let given = for_sockets("angzarr-absent");
+    let absent = given.join("run");
+    let socket = SocketFile::within(crate::disk::given(), &absent).unwrap();
+    assert_eq!(socket.parent(), Some(&*absent));
+    assert_eq!(files_in(&given), 0);
+}
+
+/// Why: a runtime directory that nobody may write in was told as a program that is not
+/// installed, and the operator looked for that.
+#[test]
+fn a_directory_that_takes_no_socket_is_named_with_the_reason() {
+    let given = for_sockets("angzarr-shut");
+    let set = |mode| file_system::Fs::set_permissions(&crate::disk::real(), &given, mode).unwrap();
+    set(os::Mode::from_bits(0o500));
+    let (files, time) = (crate::disk::given(), crate::TokioTime::new());
+    let started = Host::launcher(config(vec![player(mode::SERVE)]), &*given, files, time).start();
+    let refused = fake_child::runtime().block_on(started).err();
+    let refused = refused.expect("no socket, no child");
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&refused),
+        "angzarr-embedded-host-no-socket-dir"
+    );
+    let told = refused.to_string();
+    assert!(told.contains(&given.display().to_string()), "{told}");
+    assert!(told.contains("Permission denied"), "{told}");
+}
+
+/// Why: what the operator named is his: his directory takes the sockets as it is, and a
+/// child that finds it too open says so.
+#[test]
+fn a_configured_directory_is_taken_as_it_is() {
+    for (is_configured, folders) in [(true, 0), (false, 1)] {
+        let open = for_sockets("angzarr-open");
+        let set = os::Mode::DIR;
+        file_system::Fs::set_permissions(&crate::disk::real(), &open, set).unwrap();
+        let mut config = config(vec![player(mode::SERVE)]);
+        config.supervision.socket_dir = is_configured.then(|| open.to_path_buf());
+        let (files, time) = (crate::disk::given(), crate::TokioTime::new());
+        let started = Host::launcher(config, &*open, files, time).start();
+        let host = fake_child::runtime().block_on(started).expect("it starts");
+        let made = crate::disk::entries(&open).unwrap().into_iter();
+        assert_eq!(made.filter(|made| made.is_dir()).count(), folders);
+        host.shutdown_blocking();
+        assert_eq!(files_in(&open), 0, "nothing is left");
+    }
 }
 
 /// One rule, the config over the host: a directory angzarr.yaml names
@@ -754,7 +838,7 @@ fn dropping_the_host_does_not_wait_for_its_children() {
     let host = runtime
         .block_on(Host::start(
             config,
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         ))
@@ -804,7 +888,7 @@ fn host_on_the_callers_runtime() {
     let exits = runtime.block_on(async {
         let host = Host::launcher(
             config(vec![player(mode::SERVE)]),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
@@ -834,7 +918,7 @@ fn host_on_the_callers_runtime() {
 fn a_host_with_no_runtime_is_refused() {
     let refused = polled_outside_tokio(Host::start(
         config(vec![player(mode::SERVE)]),
-        SOCKETS,
+        sockets(),
         crate::disk::given(),
         crate::TokioTime::new(),
     ));
@@ -900,7 +984,7 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
         .block_on(
             Host::launcher(
                 config(vec![player(mode::NOISY)]),
-                SOCKETS,
+                sockets(),
                 crate::disk::given(),
                 crate::TokioTime::new(),
             )
@@ -935,7 +1019,7 @@ fn a_childs_output_goes_where_the_host_routes_it() {
         .block_on(
             Host::launcher(
                 config(vec![player(mode::NOISY)]),
-                SOCKETS,
+                sockets(),
                 crate::disk::given(),
                 crate::TokioTime::new(),
             )
@@ -1486,8 +1570,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host =
-        Host::start_with(config(vec![player]), Path::new(SOCKETS), hooks).expect("the host starts");
+    let host = Host::start_with(config(vec![player]), sockets(), hooks).expect("the host starts");
     let (mut fake, _) = control.accept().unwrap();
     let _ = crate::disk::remove_file(&socket);
     let handler = host.handler("player").unwrap();

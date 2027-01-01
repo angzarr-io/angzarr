@@ -15,7 +15,7 @@ use angzarr_ports::metrics::Metrics;
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
 use angzarr_ports::trace::{Traces, Untraced};
-use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
+use angzarr_ports::{BoxFuture, SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
 use super::feeds::FedBy;
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
@@ -262,8 +262,13 @@ impl Settings {
     /// once, no SIMPLE call is timed out) and never starts a thread, reads
     /// the wall clock or keys a random source, so a kernel with no host
     /// time is the same on every target and every run.
+    ///
+    /// Its clock is read in whole microseconds, and so is the instant that a caller of
+    /// the kernel gives with a message: Python's times hold nothing finer, and a time
+    /// that an event was recorded at has to come back from there as it was. An instant
+    /// in a message of the application's own is the application's, and is not touched.
     pub fn time_with(mut self, time: Arc<dyn Time>) -> Settings {
-        self.time = time;
+        self.time = Arc::new(Whole(time));
         self.timed = true;
         self
     }
@@ -540,3 +545,34 @@ impl Settings {
         self.publish.as_ref()
     }
 }
+
+/// The host's time, its clock read in whole microseconds ([`Settings::time_with`]).
+struct Whole(Arc<dyn Time>);
+
+impl Time for Whole {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        self.0.sleep(after)
+    }
+
+    fn now(&self) -> Timestamp {
+        whole(self.0.now())
+    }
+
+    fn steady(&self) -> Duration {
+        self.0.steady()
+    }
+
+    fn draw(&self) -> f64 {
+        self.0.draw()
+    }
+}
+
+/// `at` without what is finer than a microsecond: what every time is made of that angzarr
+/// gives an event or a handler.
+pub(crate) fn whole(at: Timestamp) -> Timestamp {
+    Timestamp::from_microsecond(at.as_microsecond()).unwrap_or(at)
+}
+
+#[cfg(test)]
+#[path = "settings.test.rs"]
+mod tests;

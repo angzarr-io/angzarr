@@ -210,6 +210,11 @@ fn about(error: &HostError) -> About<'_> {
             runs(aggregate, &["supervision.socket_dir"]),
         ),
         E::NoDir { aggregate, .. } => with(&[("dir", "dir")], runs(aggregate, &[])),
+        E::NoSocketDir { .. } => About {
+            whole: &["supervision.socket_dir"],
+            made_of: &[("dir", "supervision.socket_dir")],
+            ..About::default()
+        },
         E::Describe { aggregate, .. } | E::DescribeUnreached { aggregate, .. } => {
             runs(aggregate, &["supervision.call_timeout_ms"])
         }

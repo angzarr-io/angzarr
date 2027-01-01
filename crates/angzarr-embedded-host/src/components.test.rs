@@ -40,8 +40,8 @@ use super::Host;
 use crate::config::{ComponentConfig, Launch};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
+    aggregate, config, health, kind, mode, sockets, with, Entry, CONTROL_ENV, HEALTH_ENV, HOLD,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED,
 };
 use crate::hooks::Hooks;
 use test_dir::TestFile;
@@ -514,7 +514,7 @@ fn an_event_that_waited_for_a_closed_connection_goes_on_with_the_same_child() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host = Host::start_with(config, Path::new(SOCKETS), hooks).expect("the host starts");
+    let host = Host::start_with(config, sockets(), hooks).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -1056,8 +1056,7 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![sidecar]), Path::new(SOCKETS), hooks)
-        .expect("the host starts");
+    let host = Host::start_with(config(vec![sidecar]), sockets(), hooks).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -1149,7 +1148,7 @@ fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
     config.supervision.unhealthy_grace_ms = 3_600_000;
     config.supervision.health_check_interval_ms = 1_000u64.try_into().unwrap();
     let interval = Duration::from_secs(1);
-    let host = Host::start_with(config, Path::new(SOCKETS), hooks).expect("the host starts");
+    let host = Host::start_with(config, sockets(), hooks).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -1236,8 +1235,8 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
             applied: Some(applied),
             ..Hooks::default()
         };
-        let host = Host::start_with(config(vec![sidecar]), Path::new(SOCKETS), hooks)
-            .expect("the host starts");
+        let host =
+            Host::start_with(config(vec![sidecar]), sockets(), hooks).expect("the host starts");
         let mut registry = Registry::new();
         registry
             .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))

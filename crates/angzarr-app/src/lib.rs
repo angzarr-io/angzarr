@@ -75,7 +75,7 @@
 //! | the log, measures and traces | the log on stderr, the others to where OpenTelemetry's standard variables say, and nowhere without them; but none of it without [`Starting::observed`] | leaving that out, for a listener of your own; for measures also [`Starting::settings`] |
 //! | components with tables or a clock of their own, as alarms are | none | [`Starting::with_package`] |
 //! | a port for clients, and one for whoever runs it | none | the settings `listen` and `management_listen` |
-//! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
+//! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or without one a private folder for each in `/tmp`, removed when the child ends | `supervision.socket_dir` |
 //! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
 //! [`run`] starts one for a host that has its own files: from its

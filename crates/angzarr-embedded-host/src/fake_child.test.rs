@@ -81,12 +81,14 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::OnceLock;
 
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use prost::Message;
+use test_dir::{OnPanic, TestDir};
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tokio_stream::{Stream, StreamExt as _};
@@ -358,20 +360,38 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 /// The socket directory the tests give their hosts, as an application's
 /// host gives its own ([`Host::launcher`](crate::host::Host::launcher)):
 /// short whatever `$TMPDIR` is, as a Unix socket's path must be. A test
-/// that counts its sockets gives a directory of its own under it.
-pub(crate) const SOCKETS: &str = "/tmp";
+/// that counts its sockets gives a directory of its own beside it.
+///
+/// It goes with the test's process, and with it what is in it: a test that
+/// lets go of its host ends before the host's supervisors, on the tests'
+/// [`runtime`], have removed their children's sockets.
+pub(crate) fn sockets() -> &'static Path {
+    static SOCKETS: OnceLock<TestDir> = OnceLock::new();
+    extern "C" fn removed() {
+        if let Some(sockets) = SOCKETS.get() {
+            let _ = std::fs::remove_dir_all(sockets.path());
+        }
+    }
+    let made = || {
+        // SAFETY: `removed` may be called at any moment of the process, its end included:
+        // it reads a value that is never dropped, and unwinds nowhere.
+        unsafe { libc::atexit(removed) };
+        TestDir::under(Path::new("/tmp"), "angzarr-sockets", OnPanic::Remove)
+    };
+    SOCKETS.get_or_init(made).path()
+}
 
 /// A host started and stopped from a test's own thread, on the tests'
 /// [`runtime`].
 impl crate::host::Host {
     /// [`Host::start`](crate::host::Host::start), awaited on the tests'
-    /// runtime, its sockets in [`SOCKETS`].
+    /// runtime, its sockets in [`sockets`].
     pub(crate) fn start_blocking(
         config: HostConfig,
     ) -> Result<crate::host::Host, crate::error::HostError> {
         runtime().block_on(crate::host::Host::start(
             config,
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         ))

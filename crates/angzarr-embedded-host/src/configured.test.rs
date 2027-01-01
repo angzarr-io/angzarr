@@ -11,7 +11,7 @@ use super::*;
 use crate::app::tests::{
     fixtures, kernel, nothing, player_config, run_config, sit_down, written, SqliteApp,
 };
-use crate::fake_child::{in_program, mode, Entry, SOCKETS};
+use crate::fake_child::{in_program, mode, sockets, Entry};
 
 /// `body` stamped at the current version, read as a config.
 fn of(body: &str) -> HostConfig {
@@ -172,7 +172,8 @@ async fn a_childs_socket_is_on_the_filesystem_the_host_gives() {
     let rooted = Arc::new(Rooted::temp().unwrap());
     let fs = Arc::new(Recording::over(Arc::clone(&rooted) as Arc<dyn Fs>));
     let sockets = Path::new("/angzarr-run");
-    rooted.create_dir_all(sockets, os::Mode::DIR).unwrap();
+    let private = os::Mode::from_bits(0o700);
+    rooted.create_dir_all(sockets, private).unwrap();
     let (config, time) = (player_config(), crate::TokioTime::new());
     let given = Arc::clone(&fs) as Arc<dyn Fs>;
     let host = Host::launcher(config.clone(), sockets, given, time.clone());
@@ -919,7 +920,7 @@ mod hosted {
         let listed = of("components: {table: {}}\n");
         let host = Host::start(
             listed.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )
@@ -935,7 +936,7 @@ mod hosted {
         let retrying = of("retry:\n  max_retries: 5\n");
         let host = Host::start(
             retrying.clone(),
-            SOCKETS,
+            sockets(),
             crate::disk::given(),
             crate::TokioTime::new(),
         )

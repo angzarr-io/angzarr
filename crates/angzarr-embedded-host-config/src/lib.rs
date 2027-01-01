@@ -633,9 +633,12 @@ pub struct Supervision {
     /// The directory the host puts the children's sockets in. When absent,
     /// the one the application's host gives the library (the generated
     /// `main.rs`: `$XDG_RUNTIME_DIR` if it is set, absolute and short
-    /// enough, else `/tmp`; never `$TMPDIR`, which may be deep). Named
-    /// here, it overrides that one, a relative path taken as `store.path` is.
-    /// A Unix socket's path is at most 103
+    /// enough, else `/tmp`; never `$TMPDIR`, which may be deep). In one that
+    /// others may enter, as `/tmp` is, each socket has a private folder of its own,
+    /// removed with it. Named
+    /// here, it overrides that one, and is used as it is: a component in Rust
+    /// serves only in a private one (mode 0700). A relative path is
+    /// taken as `store.path` is. A Unix socket's path is at most 103
     /// bytes, so the host refuses a directory too long to hold its socket
     /// names.
     pub socket_dir: Option<PathBuf>,

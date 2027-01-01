@@ -8,8 +8,8 @@ use coded_diagnostic::{code, Diagnostic};
 
 use super::*;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV,
-    HUNG, IDEMPOTENT_ENV, INPUT_ENV, KIND_ENV, LOG_ENV, SOCKETS,
+    aggregate, config, health, kind, mode, sockets, with, Entry, CONTROL_ENV, EOF_MARK_ENV,
+    HEALTH_ENV, HUNG, IDEMPOTENT_ENV, INPUT_ENV, KIND_ENV, LOG_ENV,
 };
 
 fn any(type_url: &str) -> Any {
@@ -62,7 +62,7 @@ fn probed_on(
     runtime.block_on(probe(
         &program(component),
         supervision,
-        Path::new(SOCKETS),
+        sockets(),
         std::sync::Arc::new(crate::ToStderr),
         (
             crate::disk::given(),
@@ -143,7 +143,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
     let probed = probe(
         &program(aggregate("player", "player", mode::SERVE)),
         &supervision,
-        Path::new(SOCKETS),
+        sockets(),
         std::sync::Arc::new(crate::ToStderr),
         (
             crate::disk::given(),
@@ -171,7 +171,7 @@ fn the_probe_waits_on_its_callers_time() {
     let probing = probe(
         &silent,
         &supervision,
-        Path::new(SOCKETS),
+        sockets(),
         std::sync::Arc::new(crate::ToStderr),
         (
             crate::disk::given(),
@@ -354,7 +354,7 @@ fn a_child_not_serving_fails_the_serving_step() {
     let probing = probe(
         &exits,
         &supervision,
-        Path::new(SOCKETS),
+        sockets(),
         std::sync::Arc::new(crate::ToStderr),
         (
             crate::disk::given(),
@@ -492,7 +492,7 @@ fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
         runtime.block_on(probe(
             &program,
             &generous(),
-            Path::new(SOCKETS),
+            sockets(),
             std::sync::Arc::new(crate::ToStderr),
             (crate::disk::given(), spawn, time),
             (events("table", any("/test.table.v0.Sit")), never()),
@@ -632,7 +632,7 @@ fn a_probe_given_up_ends_its_child_as_at_its_normal_end() {
         let probed = runtime.block_on(probe(
             &child,
             &generous(),
-            Path::new(SOCKETS),
+            sockets(),
             std::sync::Arc::new(crate::ToStderr),
             (
                 crate::disk::given(),

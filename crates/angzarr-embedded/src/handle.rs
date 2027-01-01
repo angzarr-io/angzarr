@@ -83,7 +83,7 @@ use super::payload::type_name;
 use super::policy::{addressed, answered, compensation, compensation_ids, refusal_request, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
-use super::settings::Settings;
+use super::settings::{whole, Settings};
 use super::snapshot_policy::SnapshotPolicy;
 use super::sources::any_caused_by_or_deleted;
 use super::state_cache::StateCache;
@@ -1027,7 +1027,7 @@ impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, now: Timestamp) -> Run<'k> {
         Run {
             kernel,
-            now,
+            now: whole(now),
             recorded: Recorded::default(),
             retry: kernel.retryable(),
             over: false,

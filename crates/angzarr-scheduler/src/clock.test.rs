@@ -280,7 +280,12 @@ impl Fixture {
 
     /// The alarm `name`, set for the second `at` by the event at `sequence` of the
     /// scheduler's stream `stream`.
-    async fn set(&self, (stream, sequence): (u8, u64), name: &str, at: i64) {
+    async fn set(&self, stream: (u8, u64), name: &str, at: i64) {
+        self.set_at(stream, name, Timestamp::constant(at, 0)).await;
+    }
+
+    /// The same, for the instant `at`.
+    async fn set_at(&self, (stream, sequence): (u8, u64), name: &str, at: Timestamp) {
         let armed = AlarmArmed {
             target: Cover {
                 aggregate: "order".to_string(),
@@ -288,7 +293,7 @@ impl Fixture {
                 edition: None,
             },
             alarm_id: name.to_string(),
-            at: Timestamp::constant(at, 0),
+            at,
         };
         self.handed(stream, sequence, pack_message(armed)).await;
     }
@@ -393,6 +398,27 @@ async fn an_alarm_fires_at_its_instant() {
     assert_eq!(f.scheduler.names(), Vec::<String>::new());
     f.time.passes(seconds(30));
     assert_eq!(f.look(2).await.began, seconds(1_030));
+    assert_eq!(f.scheduler.names(), ["pay"]);
+}
+
+/// Why: what is recorded has whole microseconds. An alarm that is set finer, and went off
+/// in its very microsecond, would be recorded before its own deadline: an aggregate that
+/// checks that takes it for too early, and it never comes again.
+#[tokio::test]
+async fn an_alarm_finer_than_a_microsecond_fires_once_a_record_can_say_so() {
+    let (fine, rest) = (Duration::from_nanos(789), Duration::from_nanos(211));
+    let f = Fixture::at(1_000).await;
+    f.set_at((1, 0), "pay", Timestamp::constant(1_030, 789))
+        .await;
+    f.runs();
+    assert_eq!(f.look(1).await.waits, seconds(30) + fine);
+    f.time.passes(seconds(30) + fine);
+    // It rests, and does not look again and again until the microsecond is over.
+    assert_eq!(f.look(2).await.waits, fine);
+    assert_eq!(f.scheduler.names(), Vec::<String>::new());
+    f.time.passes(rest);
+    f.time.passes(fine);
+    f.look(3).await;
     assert_eq!(f.scheduler.names(), ["pay"]);
 }
 

@@ -189,7 +189,10 @@ Rust the last day or so of the year 9999, which Protobuf allows, cannot be used 
 duration, it takes either jiff's or Rust's own; a negative one counts as zero. In JSON, too, both are read and written by jiff: where it reads
 more or less than Protobuf's JSON allows, that is accepted, and what it writes, other languages can read.
 In Python it is not a library but the standard library's own `datetime` and `timedelta`, since every Python program has them. `[proposed]`: always with the zone, UTC; one without a zone is refused as the author's mistake; and
-digits beyond the microsecond are lost, also those of a time that Rust wrote.
+digits beyond the microsecond are lost, also those of a time that Rust wrote. A time that angzarr gives, when an event was
+recorded or a message accepted, has none (Platform, *One time for everything*), nor has one worked out from it in whole
+microseconds. An author who puts a finer one in a message, from a clock of his own for instance, gets it back
+from a component in Python cut, and it is then no longer equal to the one he sent.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
 stream is marked. A fact sent without an id is then known by those fields (Aggregates). A command's fields
@@ -367,7 +370,7 @@ or the start, says is missing.
 | A declaration refers to a type by a field | By its name, as text | `protoc` finds a wrong one. The cost: fixed words, and a small unused type for each list. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | A library's types for time are shown to authors | Protobuf's own; a type of angzarr's | Protobuf's have no order and no arithmetic, and one of our own would be a small copy of the library. The cost: a new major version of the library is one of ours |
-| Python's times are its standard library's | A better library for time, as in Rust | Every Python author knows them, and no package is added. The cost: microseconds, where Rust has nanoseconds |
+| Python's times are its standard library's | A better library for time, as in Rust | Every Python author knows them, and no package is added. The cost: microseconds, where Rust has nanoseconds; so angzarr gives no finer time in any language |
 | The generator is installed as a finished program *(planned)* | Built from source by each author | He needs no Rust. The cost: angzarr builds it for each operating system and processor |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
