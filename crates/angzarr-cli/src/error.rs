@@ -215,6 +215,7 @@ fn asks_in_vain(error: &BuildError) -> bool {
     matches!(
         error,
         BuildError::OwnRootHoldsAngzarrOptions { .. }
+            | BuildError::ProtoByPath { .. }
             | BuildError::Codegen(
                 CodegenError::App(
                     AppError::Refused { .. }

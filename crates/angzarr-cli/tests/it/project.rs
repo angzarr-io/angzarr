@@ -886,11 +886,30 @@ fn an_application_without_a_proto_is_refused_with_the_place_of_one_to_copy() {
 }
 
 /// Why: Python takes the application's name, so a name is tried in Rust too, and a proto's
-/// name is misspelt in either. protoc's words for both, "Could not make proto path
-/// relative", do not say what is wrong; and nothing is written.
+/// name is misspelt in either, or completed by the shell to a path. protoc's words for these
+/// are long, and do not say what to write; and nothing is written.
 #[test]
-fn a_name_in_rust_and_a_misspelt_proto_are_told_by_name() {
+fn a_name_in_rust_and_a_proto_by_another_name_are_told_by_name() {
     let dir = workspace();
+    let write = |path: &str| {
+        format!(
+            "{path} is the path of a file that others import as buyin/v1/wallet.proto: write that name"
+        )
+    };
+    let (path, dotted) = (
+        "protos/buyin/v1/wallet.proto",
+        "./protos/buyin/v1/wallet.proto",
+    );
+    let whole = dir.path().join(path).display().to_string();
+    for (language, path) in [("rust", path), ("python", dotted), ("rust", whole.as_str())] {
+        let line =
+            format!("scaffold app --format text --lang {language} -I protos --dir shop {path}");
+        let line: Vec<&str> = line.split(' ').collect();
+        let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+        assert_eq!(exit, Some(48), "{path}: {err}");
+        assert!(err.contains(&write(path)), "{err}");
+        assert!(!dir.path().join("shop").exists(), "{path}");
+    }
     let misspelt = "buyin/v1/walet.proto is in none of the directories where the protos are looked \
                     for. protoc failed: ";
     for (line, code, says) in [

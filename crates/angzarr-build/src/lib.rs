@@ -33,7 +33,7 @@ use std::process::Command;
 
 use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, catalog, code};
-use file_system::{Fs, Kind, Perms};
+use file_system::{Fs, Kind, Perms, normalize_lexically};
 use os::Mode;
 
 mod completed;
@@ -525,8 +525,11 @@ fn scaffold_descriptors(
     protos: &[&str],
     protoc: &Protoc<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let work = scratch_dir(fs, protoc.scratch)?;
     let own: Vec<PathBuf> = protoc.includes.own.iter().map(PathBuf::from).collect();
+    protos
+        .iter()
+        .try_for_each(|proto| is_import(fs, proto, &own))?;
+    let work = scratch_dir(fs, protoc.scratch)?;
     let inputs = with_siblings(fs, protos, &own);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     let bytes = protoc_set(fs, protoc.program, &work, &inputs, &protoc.includes);
@@ -534,8 +537,33 @@ fn scaffold_descriptors(
     bytes.map_err(|error| proto_absent(fs, protos, &own, error))
 }
 
-/// protoc's failure, `error`, said of the first of `protos` that is in none of `includes`, nor
-/// at its name itself, where there is one: protoc's words for it say what it did with the
+/// Refuses `proto` where it is the path of a file in one of `includes`, and not the name by
+/// which another would import it: protoc takes no path to there from elsewhere.
+fn is_import(fs: &dyn Fs, proto: &str, includes: &[PathBuf]) -> Result<(), BuildError> {
+    let path = Path::new(proto);
+    let is_plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if is_plain && first_holding(fs, includes, proto).is_some() {
+        return Ok(());
+    }
+    let on_disk = |path: &Path| fs.real_path(path).map(|path| normalize_lexically(&path));
+    let below = |include: &PathBuf| {
+        let file = on_disk(path).ok()?;
+        let name = file.strip_prefix(on_disk(include).ok()?).ok()?;
+        Some(name.to_string_lossy().replace('\\', "/"))
+    };
+    match includes.iter().find_map(below) {
+        Some(name) if fs.exists(path).unwrap_or(false) => Err(BuildError::ProtoByPath {
+            proto: proto.to_string(),
+            name,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// protoc's failure, `error`, said of the first of `protos` that is in none of `includes`:
+/// protoc's words for it say what it did with the
 /// name, and not that the file is not there. Any other failure is as it is.
 fn proto_absent(
     fs: &dyn Fs,
@@ -546,10 +574,7 @@ fn proto_absent(
     let BuildError::Protoc { ext_err_txt } = &error else {
         return error;
     };
-    let absent = |proto: &&&str| {
-        first_holding(fs, includes, proto).is_none()
-            && !fs.exists(Path::new(proto)).unwrap_or(false)
-    };
+    let absent = |proto: &&&str| first_holding(fs, includes, proto).is_none();
     match protos.iter().find(absent) {
         Some(proto) => BuildError::ProtoAbsent {
             proto: proto.to_string(),
@@ -1065,6 +1090,8 @@ pub enum BuildError {
     Protoc { ext_err_txt: String },
     /// `proto`, which the caller names, is in none of the includes, and protoc failed on it.
     ProtoAbsent { proto: String, ext_err_txt: String },
+    /// `proto` is the path of a file in an include, where others import it as `name`.
+    ProtoByPath { proto: String, name: String },
     /// prost-build failed.
     Prost { ext_err_txt: String },
     /// `uv` could not run, or failed.
@@ -1171,6 +1198,7 @@ impl Diagnostic for BuildError {
             BuildError::DanglingLink { .. } => code!("dangling-link"),
             BuildError::Protoc { .. } => code!("protoc"),
             BuildError::ProtoAbsent { .. } => code!("proto-absent"),
+            BuildError::ProtoByPath { .. } => code!("proto-by-path"),
             BuildError::Prost { .. } => code!("prost"),
             BuildError::Uv { .. } => code!("uv"),
             BuildError::NotInstalled { .. } => code!("not-installed"),
@@ -1200,6 +1228,10 @@ impl Diagnostic for BuildError {
             BuildError::DanglingLink { path, target } => vec![
                 ("path", path.as_str().into()),
                 ("target", target.as_str().into()),
+            ],
+            BuildError::ProtoByPath { proto, name } => vec![
+                ("proto", proto.as_str().into()),
+                ("name", name.as_str().into()),
             ],
             BuildError::ProtoAbsent { proto, ext_err_txt } => vec![
                 ("proto", proto.as_str().into()),
@@ -1286,6 +1318,10 @@ fn error_samples() -> Vec<BuildError> {
             target: s(),
         },
         BuildError::Protoc { ext_err_txt: s() },
+        BuildError::ProtoByPath {
+            proto: s(),
+            name: s(),
+        },
         BuildError::ProtoAbsent {
             proto: s(),
             ext_err_txt: s(),
