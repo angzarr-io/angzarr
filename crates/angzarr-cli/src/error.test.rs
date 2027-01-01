@@ -30,6 +30,7 @@ fn samples() -> Vec<CliError> {
         },
         CliError::ComponentsNotInPython,
         CliError::ProtosUnsaid,
+        CliError::AppNamedInRust { name: text("name") },
         CliError::AppNamedTwice {
             first: text("first"),
             second: text("second"),
@@ -138,6 +139,7 @@ fn a_refusal_a_finding_and_a_breakage_end_the_program_differently() {
             | CliError::OptionOfOther { .. }
             | CliError::ComponentsNotInPython
             | CliError::ProtosUnsaid
+            | CliError::AppNamedInRust { .. }
             | CliError::AppNamedTwice { .. }
             | CliError::AppWithoutProtos { .. }
             | CliError::LanguageOfPart { .. }

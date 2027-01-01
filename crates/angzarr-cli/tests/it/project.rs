@@ -885,6 +885,40 @@ fn an_application_without_a_proto_is_refused_with_the_place_of_one_to_copy() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
+/// Why: Python takes the application's name, so a name is tried in Rust too, and a proto's
+/// name is misspelt in either. protoc's words for both, "Could not make proto path
+/// relative", do not say what is wrong; and nothing is written.
+#[test]
+fn a_name_in_rust_and_a_misspelt_proto_are_told_by_name() {
+    let dir = workspace();
+    let misspelt = "buyin/v1/walet.proto is in none of the directories where the protos are looked \
+                    for. protoc failed: ";
+    for (line, code, says) in [
+        (
+            "scaffold app shop --lang rust -I protos",
+            48,
+            "shop is no .proto file, and an application in Rust takes no name: say its folder with \
+             --dir shop",
+        ),
+        (
+            "scaffold app --lang rust -I protos --dir shop buyin/v1/walet.proto",
+            32,
+            misspelt,
+        ),
+        (
+            "scaffold app shop --lang python -I protos buyin/v1/walet.proto",
+            32,
+            misspelt,
+        ),
+    ] {
+        let line: Vec<&str> = line.split(' ').chain(["--format", "text"]).collect();
+        let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+        assert_eq!(exit, Some(code), "{line:?}: {err}");
+        assert!(err.contains(says), "{line:?}: {err}");
+        assert!(!dir.path().join("shop").exists(), "{line:?}");
+    }
+}
+
 /// Why (ruling 805): a line without a language is told what to say, in the words that it
 /// is to be said in; and a name that no part has, which there are.
 #[test]

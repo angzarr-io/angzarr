@@ -9,6 +9,7 @@ out-dir-not-absolute = the output directory is "{ $path }", not an absolute path
 io = { $path }: { $ext_err_txt }
 dangling-link = { $path } is a symbolic link to { $target }, where there is nothing: make its target, or remove the link
 protoc = protoc failed: { $ext_err_txt }
+proto-absent = { $proto } is in none of the directories where the protos are looked for. protoc failed: { $ext_err_txt }
 prost = prost-build failed: { $ext_err_txt }
 no-vendored-options = { $root } is named as angzarr's proto root, but does not hold io/angzarr/v1/options.proto: vendor angzarr's protos there, or take them from angzarr-proto's embedded copy (AngzarrProtos::Embedded)
 own-root-holds-angzarr-options = { $root } is one of the build's own proto roots but holds io/angzarr/v1/options.proto, which would shadow the copy of angzarr's protos the build declares: remove it from there, or name that root as angzarr's (AngzarrProtos::Vendored)

@@ -32,6 +32,8 @@ pub(crate) enum CliError {
     OptionOfOther { option: String, language: String },
     /// An application in Rust of no proto, or with no include to find its protos.
     ProtosUnsaid,
+    /// An application in Rust is given a name, `name`, which only one in Python takes.
+    AppNamedInRust { name: String },
     /// An application in Python is given more than one name.
     AppNamedTwice { first: String, second: String },
     /// The application in Python has no proto in `path`, where its protos are looked for.
@@ -85,6 +87,7 @@ impl Diagnostic for CliError {
             CliError::ComponentsNotInPython => code!("components-not-in-python"),
             CliError::OptionOfOther { .. } => code!("option-of-other"),
             CliError::ProtosUnsaid => code!("protos-unsaid"),
+            CliError::AppNamedInRust { .. } => code!("app-named-in-rust"),
             CliError::AppNamedTwice { .. } => code!("app-named-twice"),
             CliError::AppWithoutProtos { .. } => code!("app-without-protos"),
             CliError::LanguageOfPart { .. } => code!("language-of-part"),
@@ -115,6 +118,7 @@ impl Diagnostic for CliError {
             | CliError::ComponentsNotInPython => Vec::new(),
             CliError::ProtosUnsaid => vec![("examples", EXAMPLES.into())],
             CliError::LanguageOfPart { name }
+            | CliError::AppNamedInRust { name }
             | CliError::LanguageOfPartTwice { name }
             | CliError::LanguageMixed { name } => {
                 vec![("name", name.as_str().into())]
@@ -183,6 +187,7 @@ impl ExitClass for CliError {
             | CliError::ComponentsNotInPython
             | CliError::OptionOfOther { .. }
             | CliError::ProtosUnsaid
+            | CliError::AppNamedInRust { .. }
             | CliError::AppNamedTwice { .. }
             | CliError::AppWithoutProtos { .. }
             | CliError::LanguageOfPart { .. }

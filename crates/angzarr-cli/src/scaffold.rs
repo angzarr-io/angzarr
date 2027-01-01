@@ -168,9 +168,8 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
             ("--domain-wire", args.domain_wire.is_some()),
         ],
     )?;
-    let is_proto = |said: &&String| said.ends_with(".proto");
     let (mut protos, names): (Vec<String>, Vec<String>) =
-        args.of.iter().cloned().partition(|said| is_proto(&said));
+        args.of.iter().cloned().partition(|said| is_proto(said));
     let dir = match names.as_slice() {
         [] => args.dir.clone(),
         [name] => args.dir.join(name),
@@ -220,6 +219,11 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
     })
 }
 
+/// Whether `said` is a `.proto` file, and not the application's name.
+fn is_proto(said: &str) -> bool {
+    said.ends_with(".proto")
+}
+
 /// Refuses each of `options`, one that the line has said, as nothing of an application in
 /// `language`.
 fn no_options<const N: usize>(language: &str, options: [(&str, bool); N]) -> Result<(), CliError> {
@@ -241,6 +245,10 @@ fn app_in_rust(
     no_options("Rust", [("--missing", args.missing)])?;
     if args.of.is_empty() || args.includes.is_empty() {
         return Err(CliError::ProtosUnsaid.into());
+    }
+    if let Some(name) = args.of.iter().find(|said| !is_proto(said)) {
+        let name = name.clone();
+        return Err(CliError::AppNamedInRust { name }.into());
     }
     protoc_fits_parts(args, languages, world)?;
     let seed = seed(args, world, (&args.dir, &args.includes), languages)?;

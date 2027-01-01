@@ -13,6 +13,7 @@ language-mixed = component "{ $name }" is given a language of its own, which non
 components-not-in-python = `scaffold components` writes Rust; in an application in Python, `scaffold app --lang python` writes the components that are new
 option-of-other = { $option } says nothing of an application in { $language }: leave it out
 protos-unsaid = say the .proto files of the application, and with -I the directory that they are in. A ready application to copy is in { $examples }
+app-named-in-rust = { $name } is no .proto file, and an application in Rust takes no name: say its folder with --dir { $name }, and each .proto file with its ending
 app-named-twice = { $first } and { $second } both read as the application's name: say one, and each .proto file with its ending
 app-without-protos = { $path } has no .proto file: put those of the application there, or say with -I the directory that they are in. A ready application to copy is in { $examples }
 language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes

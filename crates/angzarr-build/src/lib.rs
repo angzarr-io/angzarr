@@ -531,7 +531,32 @@ fn scaffold_descriptors(
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     let bytes = protoc_set(fs, protoc.program, &work, &inputs, &protoc.includes);
     let _ = fs.remove_dir_all(&work);
-    bytes
+    bytes.map_err(|error| proto_absent(fs, protos, &own, error))
+}
+
+/// protoc's failure, `error`, said of the first of `protos` that is in none of `includes`, nor
+/// at its name itself, where there is one: protoc's words for it say what it did with the
+/// name, and not that the file is not there. Any other failure is as it is.
+fn proto_absent(
+    fs: &dyn Fs,
+    protos: &[&str],
+    includes: &[PathBuf],
+    error: BuildError,
+) -> BuildError {
+    let BuildError::Protoc { ext_err_txt } = &error else {
+        return error;
+    };
+    let absent = |proto: &&&str| {
+        first_holding(fs, includes, proto).is_none()
+            && !fs.exists(Path::new(proto)).unwrap_or(false)
+    };
+    match protos.iter().find(absent) {
+        Some(proto) => BuildError::ProtoAbsent {
+            proto: proto.to_string(),
+            ext_err_txt: ext_err_txt.clone(),
+        },
+        None => error,
+    }
 }
 
 /// `protos`, then every other proto of their directories (under the first
@@ -1038,6 +1063,8 @@ pub enum BuildError {
     DanglingLink { path: String, target: String },
     /// protoc could not run, or refused the protos.
     Protoc { ext_err_txt: String },
+    /// `proto`, which the caller names, is in none of the includes, and protoc failed on it.
+    ProtoAbsent { proto: String, ext_err_txt: String },
     /// prost-build failed.
     Prost { ext_err_txt: String },
     /// `uv` could not run, or failed.
@@ -1143,6 +1170,7 @@ impl Diagnostic for BuildError {
             BuildError::Io { .. } => code!("io"),
             BuildError::DanglingLink { .. } => code!("dangling-link"),
             BuildError::Protoc { .. } => code!("protoc"),
+            BuildError::ProtoAbsent { .. } => code!("proto-absent"),
             BuildError::Prost { .. } => code!("prost"),
             BuildError::Uv { .. } => code!("uv"),
             BuildError::NotInstalled { .. } => code!("not-installed"),
@@ -1172,6 +1200,10 @@ impl Diagnostic for BuildError {
             BuildError::DanglingLink { path, target } => vec![
                 ("path", path.as_str().into()),
                 ("target", target.as_str().into()),
+            ],
+            BuildError::ProtoAbsent { proto, ext_err_txt } => vec![
+                ("proto", proto.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
             ],
             BuildError::Protoc { ext_err_txt }
             | BuildError::Prost { ext_err_txt }
@@ -1254,6 +1286,10 @@ fn error_samples() -> Vec<BuildError> {
             target: s(),
         },
         BuildError::Protoc { ext_err_txt: s() },
+        BuildError::ProtoAbsent {
+            proto: s(),
+            ext_err_txt: s(),
+        },
         BuildError::Prost { ext_err_txt: s() },
         BuildError::Uv { ext_err_txt: s() },
         BuildError::NotInstalled { program: s() },
