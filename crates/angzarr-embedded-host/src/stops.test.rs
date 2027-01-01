@@ -462,8 +462,8 @@ impl ProjectorService for Bomb {
 }
 
 /// Why: given up at its limit, such a call would take the handler's task with
-/// it: no letter, and nothing more handed. It is a crash of that call, tried
-/// again as any, and then its event's letter. On one thread: the test goes on
+/// it: no dead letter, and nothing more handed. It is a crash of that call, which counts
+/// as any towards its event's dead letter. On one thread: the test goes on
 /// only where the call waits, and is not being polled.
 #[tokio::test]
 async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
@@ -473,11 +473,7 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     let asked = Arc::<Notify>::default();
     let bomb = Bomb(Arc::clone(&asked));
     registry.handler_projector(&["order"], bomb).unwrap();
-    let retry = OnRetryable {
-        max_retries: 0,
-        ..OnRetryable::default()
-    };
-    let app = over(Arc::clone(&store), registry, &clock).on_retryable(retry);
+    let app = over(Arc::clone(&store), registry, &clock).dead_letter_after_crashes(1);
     let app = Arc::new(app.start().await.expect("the app starts"));
     applied(app.handle(order(1)).await);
     let waits = tokio::time::timeout(SAFETY_NET, asked.notified()).await;

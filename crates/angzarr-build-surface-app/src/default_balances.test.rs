@@ -1,8 +1,8 @@
 //! The balances projector on the generated surface, registered by the
 //! generated registration: run after the commit by the kernel, one
 //! instance for every stream, the events its interface lists alone, and
-//! its `Bug` dead-lettered, at once, or, marked retryable, retried to the
-//! kernel's cap; and caught up from the store.
+//! its `Bug` dead-lettered at once, or, marked retryable, retried until it is
+//! handled; and caught up from the store.
 
 use angzarr_embedded::Settings;
 use std::convert::Infallible;
@@ -125,7 +125,7 @@ struct Opened {
 }
 
 /// The wallet at [`root`] opened with a bonus of 5 through a kernel
-/// retrying as [`two_retries`], the balances projector on `port`
+/// with timers of its own, the balances projector on `port`
 /// registered, its handlers running.
 fn opened_retrying(port: &BalancePort) -> Opened {
     let projectors = Projectors {
@@ -136,9 +136,7 @@ fn opened_retrying(port: &BalancePort) -> Opened {
     let (store, waits) = (Mem::new(), Arc::new(Waits::default()));
     let reports = Reports::new();
     let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(two_retries())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ))
     .told(reports.told());
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
@@ -152,9 +150,9 @@ fn opened_retrying(port: &BalancePort) -> Opened {
 }
 
 /// Why: a projector whose port is down for now marks its bug retryable
-/// (`Bug::retryable`, UNAVAILABLE), and the kernel runs it again after
-/// each backoff rather than dead-lettering an event a retry would have
-/// projected: two failed tries, then the balance written, no letter.
+/// (`Bug::retryable`, UNAVAILABLE), and its event is given to it again after
+/// each pause rather than dead-lettered: two failed tries, then the balance
+/// written, no dead letter.
 #[test]
 fn a_retryable_bug_is_retried_until_the_projector_recovers() {
     let port = BalancePort::default();
@@ -173,41 +171,33 @@ fn a_retryable_bug_is_retried_until_the_projector_recovers() {
     );
     assert_eq!(
         waited,
-        [Duration::from_millis(10), Duration::from_millis(20)]
+        [Duration::from_secs(1), Duration::from_millis(1600)]
     );
     assert_eq!(*port.lines.lock().unwrap(), [(1, 5)]);
     assert!(letters.is_empty(), "{letters:?}");
 }
 
-/// Why: a retryable bug is retried to the cap, never forever: then the
-/// event is dead-lettered, its cause the projector's own code,
-/// reported to the host, never the caller's.
+/// Why: however long the port is down, nobody has anything to put back: the host is told
+/// with the projector's own code, never the caller's, and no dead letter is written.
 #[test]
-fn a_retryable_bug_is_dead_lettered_at_the_cap() {
+fn a_retryable_bug_that_lasts_is_told_to_the_host_and_leaves_no_dead_letter() {
     let port = BalancePort::default();
     port.down.store(u32::MAX, Ordering::SeqCst);
     let Opened {
         answered,
         failed: failures,
         letters,
-        waited,
+        ..
     } = opened_retrying(&port);
     assert!(answered.is_ok(), "the call's own answer: {answered:?}");
-    let report = failures.last().expect("the last try").cause.to_string();
+    let last = failures.last().expect("the last try");
+    assert_eq!(last.outcome, angzarr_bus::Outcome::Held { alert: true });
+    let report = last.cause.to_string();
     assert!(
         report.contains("cause=surface-balances-unavailable"),
         "{report}"
     );
-    assert_eq!(
-        port.tries.load(Ordering::SeqCst),
-        3,
-        "a try and two retries"
-    );
-    assert!(
-        waited.starts_with(&[10, 20].map(Duration::from_millis)),
-        "{waited:?}"
-    );
-    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert!(letters.is_empty(), "{letters:?}");
 }
 
 /// Why: a plain `Bug` keeps its meaning, a defect: with retrying on it

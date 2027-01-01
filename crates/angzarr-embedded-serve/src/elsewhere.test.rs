@@ -19,7 +19,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
-use angzarr_embedded::{BoxFuture, DeadLetterStore as _};
+use angzarr_embedded::{Backoff, BoxFuture, DeadLetterStore as _, SignedDuration};
 use angzarr_embedded_host::{App, RemoteStreams, TokioSpawn, TokioTime};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -36,6 +36,13 @@ use crate::served::tests::{
 const DOOR: &str = "door";
 /// The aggregate the other application serves.
 const TABLE: &str = "table";
+
+const SHORT: Backoff = Backoff {
+    initial: SignedDuration::from_millis(10),
+    multiplier: 1.0,
+    max: SignedDuration::from_millis(10),
+    jitter: 0.0,
+};
 
 /// A table that crashes on everything, and counts its calls.
 struct Crashes(Arc<AtomicUsize>);
@@ -131,10 +138,9 @@ fn arrival() -> ReferenceBook {
     arrival
 }
 
-/// Why (C-1485, C-1526): a handler is called three times for one event,
-/// wherever the calls are counted. Were the coordinator that serves a target to
-/// try again as well, a policy's one event would call it nine times, and the
-/// letter would say three.
+/// Why (C-1485, C-1526): a target is called once in each try of its sender. Were the
+/// coordinator that serves it to try again as well, it would crash many times oftener than
+/// the sender's platform allows.
 #[tokio::test]
 async fn a_policys_command_is_tried_by_its_sender_alone() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -159,6 +165,8 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
         angzarr_embedded_host::TokioTime::new(),
     )
     .spawn_on(Arc::new(TokioSpawn::current()))
+    .retry_on(SHORT)
+    .dead_letter_after_crashes(3)
     .start();
     let app = app.await.expect("the app starts");
     let handled = app.record(arrival()).await;

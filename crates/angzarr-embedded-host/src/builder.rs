@@ -40,9 +40,11 @@ pub struct AppBuilder<R: Stores> {
     /// Whether business code may block its thread
     /// ([`AppBuilder::business_may_block`]).
     pub(crate) may_block: bool,
-    /// The backoff a held stream is tried again on, and a medium that refused
-    /// a write is tested on ([`AppBuilder::retry_on`]).
+    /// The backoff that a medium which refused a write is tested on, and a connection
+    /// made again ([`AppBuilder::retry_on`]).
     pub(crate) retry: Backoff,
+    /// The pauses of a stream that waits ([`AppBuilder::retry_on`]).
+    pub(crate) pauses: Backoff,
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
     pub(crate) serve_report: crate::report::OnReport,
     pub(crate) exposure: Exposure,
@@ -89,12 +91,13 @@ impl<R: Stores> AppBuilder<R> {
     /// The backoff an event handler tries a held stream again on, for as long
     /// as its failure lasts (decision 14.195), and a store whose medium
     /// refused a write is tested on until it takes them again (decision
-    /// 14.200; `health.md` §4), back to the first once work lands: each wait
+    /// 14.200; `health.md` §4), or a broker's connection made again, back to the first once work lands: each wait
     /// the curve's delay for the attempt ([`Backoff::delay`]), its jitter
     /// drawn from the host's time and waited out on it.
-    /// Until given, gRPC's connection backoff (`crate::report::RETRY`).
+    /// Until given, a stream has pauses of up to 10 minutes ([`angzarr_embedded::PAUSES`]),
+    /// and the others gRPC's connection backoff, up to 2 (`crate::report::RETRY`).
     pub fn retry_on(mut self, backoff: Backoff) -> AppBuilder<R> {
-        self.retry = backoff;
+        (self.retry, self.pauses) = (backoff, backoff);
         self
     }
 
@@ -286,6 +289,14 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// After how many crashes over one event that is a dead letter
+    /// ([`Settings::dead_letter_after_crashes`]); 0, after no number of them: the kernel's
+    /// default until given.
+    pub fn dead_letter_after_crashes(mut self, crashes: u32) -> AppBuilder<R> {
+        self.settings = self.settings.dead_letter_after_crashes(crashes);
+        self
+    }
+
     /// The longest window a stale command is judged against
     /// ([`Settings::window_cap`]): the kernel's default until given.
     pub fn window_cap(mut self, cap: u64) -> AppBuilder<R> {
@@ -330,7 +341,8 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// How a step's retryable failure is retried ([`Settings::on_retryable`]).
+    /// How a client's command or fact is retried whose failure can pass
+    /// ([`Settings::on_retryable`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> AppBuilder<R> {
         self.settings = self.settings.on_retryable(retry);
         self
@@ -459,6 +471,7 @@ impl<R: Stores> AppBuilder<R> {
                 conditions: self.conditions,
                 wedged_write_factor: self.wedged_write_factor,
                 backoff: self.retry,
+                pauses: self.pauses,
                 spawn,
                 report: self.serve_report,
                 may_block: self.may_block,

@@ -723,10 +723,10 @@ fn a_backfill_bounds_nobody_else() {
     }
 }
 
-/// Why: an operator whose handler needs what is away hears so, and asks again.
-/// Tried again by itself, the stream would be handled to its end for nobody.
+/// Why (BUS-STUCK-009): an operator whose handler needs what is away hears so, and need not
+/// ask again: the dead letter that was given again with it is on nobody's list.
 #[test]
-fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
+fn a_backfill_that_finds_what_it_needs_away_is_tried_again_by_itself() {
     let mut world = World::one_a_call();
     let hub = world.start_fed(1);
     world.disk.commit(1, 2);
@@ -736,8 +736,9 @@ fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
     let busy = (Some(0), "busy".to_string(), 1);
     assert_eq!(world.ledger.held(), [busy], "the host hears of it too");
+    assert_eq!(world.ledger.books_of(1), [[0]]);
     world.pass(Duration::from_secs(100));
-    assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    assert_eq!(world.ledger.books_of(1), [[0], [0], [1]]);
 }
 
 /// Why: where a commit told of the stream as well, it is still owed, and the
@@ -888,11 +889,15 @@ fn a_suspended_handler_is_given_nothing_behind_an_event_put_back() {
     assert_eq!(since(&world), [[0]]);
 }
 
-/// Why: one that is put back and not handled moves nothing, so nothing follows it,
-/// and it is not tried again by itself: the dead letter is still there to be put back.
+/// Why (BUS-STUCK-009): one that is put back and fails for good has its dead letter, which
+/// is there to be put back; for what can pass it is tried again by itself.
 #[test]
-fn an_event_put_back_that_is_not_handled_leaves_nothing_owed() {
-    for how in [Does::GivesUp("bad-event"), Does::Away("busy")] {
+fn an_event_put_back_is_tried_again_only_for_what_can_pass() {
+    let all: &[&[u64]] = &[&[0], &[0], &[1], &[2]];
+    for (how, tried) in [
+        (Does::GivesUp("bad-event"), &all[..1]),
+        (Does::Away("busy"), all),
+    ] {
         let mut world = World::one_a_call();
         let (hub, _told) = given_up(&mut world, 3);
         world.ledger.next_on(1, how);
@@ -900,7 +905,7 @@ fn an_event_put_back_that_is_not_handled_leaves_nothing_owed() {
         world.run();
         assert!(!matches!(answer(&asked).turned, Turned::To { .. }));
         world.pass(Duration::from_secs(1_000));
-        assert_eq!(since(&world), [[0]]);
+        assert_eq!(since(&world), tried);
     }
 }
 

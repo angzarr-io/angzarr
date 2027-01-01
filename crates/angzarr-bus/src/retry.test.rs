@@ -18,32 +18,24 @@ fn policy() -> RetryPolicy {
 #[test]
 fn a_delay_grows_by_the_multiplier_up_to_the_max() {
     let policy = policy();
-    assert_eq!(policy.after(0, 0.5), SignedDuration::from_millis(100));
-    assert_eq!(policy.after(1, 0.5), SignedDuration::from_millis(200));
-    assert_eq!(policy.after(2, 0.5), SignedDuration::from_millis(300));
-    assert_eq!(policy.after(9, 0.5), SignedDuration::from_millis(300));
+    assert_eq!(policy.after(0, 1.0), SignedDuration::from_millis(100));
+    assert_eq!(policy.after(1, 1.0), SignedDuration::from_millis(200));
+    assert_eq!(policy.after(2, 1.0), SignedDuration::from_millis(300));
+    assert_eq!(policy.after(9, 1.0), SignedDuration::from_millis(300));
 }
 
-/// C-1205: the hub's jitter is the one every backoff takes, either side
-/// of the delay: a draw of 0 the least, 0.5 none, near 1 the most. At the
-/// cap it moves the delay past `max` as well as under it, so retries at
-/// the cap do not bunch just under it.
+/// C-1205, C-2613: chance only shortens a pause, so that none is longer than the longest
+/// that is promised, and a broker that is asked for that brings nothing sooner than the
+/// stream's own next try.
 #[test]
-fn jitter_moves_a_delay_either_side_by_up_to_its_part() {
+fn chance_takes_up_to_its_part_off_a_delay() {
     let policy = policy();
     assert_eq!(policy.after(0, 0.0), SignedDuration::from_millis(50));
-    assert_eq!(policy.after(0, 0.25), SignedDuration::from_millis(75));
-    assert_eq!(policy.after(0, 1.0), SignedDuration::from_millis(150));
-    assert_eq!(
-        policy.after(0, 7.0),
-        SignedDuration::from_millis(150),
-        "a draw past 1 is 1"
-    );
-    assert_eq!(
-        policy.after(9, 1.0),
-        SignedDuration::from_millis(450),
-        "past the cap"
-    );
+    assert_eq!(policy.after(0, 0.5), SignedDuration::from_millis(75));
+    assert_eq!(policy.after(0, 1.0), SignedDuration::from_millis(100));
+    assert_eq!(policy.after(9, 0.0), SignedDuration::from_millis(150));
+    assert_eq!(policy.after(9, 1.0), policy.longest());
+    assert_eq!(policy.longest(), SignedDuration::from_millis(300));
 }
 
 #[test]
@@ -73,19 +65,10 @@ fn a_hold_is_never_immediate_whatever_the_policy_says() {
 #[test]
 fn the_default_policy_backs_off_from_a_second_to_a_minute() {
     let policy = RetryPolicy::default();
-    assert_eq!(policy.after(0, 0.5), SignedDuration::from_secs(1));
-    assert_eq!(policy.after(1, 0.5), SignedDuration::from_secs(2));
-    assert_eq!(policy.after(30, 0.5), SignedDuration::from_secs(60));
-    assert_eq!(
-        policy.after(0, 0.0),
-        SignedDuration::from_millis(800),
-        "a fifth less"
-    );
-    assert_eq!(
-        policy.after(0, 1.0),
-        SignedDuration::from_millis(1_200),
-        "a fifth more"
-    );
+    assert_eq!(policy.after(0, 1.0), SignedDuration::from_secs(1));
+    assert_eq!(policy.after(1, 1.0), SignedDuration::from_secs(2));
+    assert_eq!(policy.after(30, 1.0), SignedDuration::from_secs(60));
+    assert_eq!(policy.after(0, 0.0), SignedDuration::from_millis(800));
 }
 
 /// Why: a retry policy's floats are the host's to set (from configuration,
@@ -106,7 +89,7 @@ fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
     assert_eq!(
         policy().after(0, f64::NAN),
         SignedDuration::from_millis(100),
-        "a NaN draw moves nothing"
+        "a NaN draw takes nothing off"
     );
     let nan_multiplier = RetryPolicy {
         backoff: Backoff {
@@ -115,7 +98,7 @@ fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
         },
     };
     assert_eq!(
-        nan_multiplier.after(1, 0.5),
+        nan_multiplier.after(1, 1.0),
         SignedDuration::from_millis(100),
         "a NaN multiplier is one"
     );

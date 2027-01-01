@@ -16,7 +16,8 @@ use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, EventPage};
 use angzarr_embedded::{list_dead_letters, CodedError, Letter, LetterId};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
-    DiscardDeadLetterRequest, ListDeadLettersRequest, ReplayDeadLettersResponse,
+    DiscardDeadLetterRequest, ListDeadLettersRequest, ListDeadLettersResponse,
+    ReplayDeadLettersResponse,
 };
 use tracing::instrument::WithSubscriber as _;
 
@@ -79,7 +80,7 @@ impl Dlq {
         self.numbers.get(&n).copied().unwrap_or(n)
     }
 
-    fn listed(&self) -> Vec<&AngzarrDeadLetter> {
+    pub(crate) fn listed(&self) -> Vec<&AngzarrDeadLetter> {
         let listed = self.listed.as_ref().expect("listed");
         listed
             .as_ref()
@@ -87,6 +88,11 @@ impl Dlq {
             .iter()
             .flatten()
             .collect()
+    }
+
+    /// The whole DLQ was listed so, in one page.
+    pub(crate) fn is_listed(&mut self, answered: Result<ListDeadLettersResponse, CodedError>) {
+        self.listed = Some(answered.map(|listed| vec![listed.dead_letters]));
     }
 
     /// What was told of the letters put back.

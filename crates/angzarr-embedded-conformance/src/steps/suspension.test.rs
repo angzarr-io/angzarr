@@ -17,7 +17,7 @@ use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, ResumeSuspensionRe
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::{asks_catch_up, the_caught};
-use crate::tests::dead_letter_queue::{id_of, letter, lists_of, puts_back};
+use crate::tests::dead_letter_queue::{id_of, lists_of, puts_back};
 use crate::tests::deletes::deletes;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
@@ -36,13 +36,14 @@ const FAULT: &str = "STOCK_LEDGER_BROKEN";
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-1716
     given(
-        r#"^a projector "(\w+)" of aggregates "order" and "payment", its platform setting (none|three), and a policy "(\w+)" from "order" to "inventory"$"#,
+        r#"^a projector "(\w+)" of aggregates "order" and "payment", its platform setting (none|three|none, but one crash as the number), and a policy "(\w+)" from "order" to "inventory"$"#,
         |w, c| {
             run_inline_of(w, c.text(0), &["order", "payment"]);
             w.policy(c.text(2), "order", "inventory");
             if c.text(1) == "three" {
                 suspends_after(w, 3);
             }
+            w.crashes = c.text(1).ends_with("the number").then_some(1);
             done()
         },
     ),
@@ -420,15 +421,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-1903
     given(
-        r#"^"(\w+)" can handle the event of dead letter (\d+) now$"#,
-        |w, c| {
-            let stream = letter(w, c.arg(1)).stream;
-            let projector = inline_named(w, c.text(0)).expect("a projector");
-            projector.sticks_on(&stream, None);
-            done()
-        },
-    ),
-    given(
         r#"^angzarr suspended the projector "(\w+)", whose corrected release runs$"#,
         |w, c| {
             run_inline(w, c.text(0), "order");
@@ -589,7 +581,8 @@ async fn a_third_order(w: &mut Coordinator, happens: &str) {
     stops_at(w, 3..=3).await;
     let third = w.cover("order", "order-3");
     let letters = w.letters();
-    assert!(letters.iter().any(|one| one.stream == third), "{letters:?}");
+    let has_one = letters.iter().any(|one| one.stream == third);
+    assert_eq!(has_one, !happens.contains("UNAVAILABLE"), "{letters:?}");
 }
 
 /// What `happens` while the projector is suspended, three orders having

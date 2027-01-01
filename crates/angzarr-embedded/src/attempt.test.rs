@@ -1,7 +1,5 @@
 //! What two messages of one event make of it together.
 
-use std::num::NonZeroU32;
-
 use angzarr_ports::{Cause, LetterFailure, StoreError, Unavailability};
 use angzarr_proto::unreachable;
 use angzarr_proto::v1::{reason_args, AngzarrReason};
@@ -11,61 +9,30 @@ use super::{Ended, KernelError, Tried};
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::toys::reason;
 
-fn failed(times: u32, latest: &str) -> Ended {
-    Ended::Failed(Box::new(Tried {
-        tries: NonZeroU32::new(times).unwrap(),
+fn failed(why: &str) -> Ended {
+    Ended::Failed(Box::new(tried(why)))
+}
+
+fn tried(why: &str) -> Tried {
+    Tried {
         failure: LetterFailure {
             at: crate::toys::instant(1),
-            reasons: reason(latest, &[]),
+            reasons: reason(why, &[]),
         },
-        error: KernelError::Router(CodedError::new(Code::Internal, latest, [])),
-        counts: false,
+        error: KernelError::Router(CodedError::new(Code::Internal, why, [])),
+        crashed: false,
+        away: false,
         at_target: false,
-    }))
-}
-
-/// Why (ruling 436b): two messages of an event that both failed are one
-/// letter, which says how it ended.
-#[test]
-fn the_failed_tries_of_two_messages_add_up() {
-    let Ended::Failed(both) = failed(3, "b").and(failed(1, "d")) else {
-        panic!("failed");
-    };
-    assert_eq!(both.tries.get(), 4);
-    assert_eq!(both.failure.reasons, reason("d", &[]));
-}
-
-/// Why (C-1723): one of an event's two messages failed for good and the other for
-/// a target that is away: a wait mends only the one, so the stream stays
-/// stopped, and counts, whichever was sent last.
-#[test]
-fn one_message_that_fails_for_good_is_enough_to_count() {
-    let counting = |counts| {
-        let Ended::Failed(tried) = failed(1, "a") else {
-            panic!("failed");
-        };
-        Ended::Failed(Box::new(Tried { counts, ..*tried }))
-    };
-    for (one, other, want) in [
-        (true, false, true),
-        (false, true, true),
-        (false, false, false),
-    ] {
-        let Ended::Failed(both) = counting(one).and(counting(other)) else {
-            panic!("failed");
-        };
-        assert_eq!(both.counts, want, "{one} and {other}");
     }
 }
 
 /// `error`, which says that something is away.
 fn away(error: KernelError) -> Ended {
-    match failed(1, "x") {
-        Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => {
-            Ended::Away(Box::new(Tried { error, ..*tried }))
-        }
-        Ended::Moved(_) => unreachable!("it failed"),
-    }
+    Ended::Away(Box::new(Tried {
+        error,
+        away: true,
+        ..tried("x")
+    }))
 }
 
 fn target_away() -> Ended {
@@ -73,13 +40,13 @@ fn target_away() -> Ended {
     away(KernelError::Router(stopped))
 }
 
-/// Why (C-2456): a message whose tries are over will not mend with the target that
+/// Why (C-2456): a message that failed for good will not mend with the target that
 /// another one waits for, and nobody would hear of it before that one is back.
 #[test]
 fn a_failure_is_told_over_a_target_that_is_away() {
     for both in [
-        target_away().and(failed(1, "a")),
-        failed(1, "a").and(target_away()),
+        target_away().and(failed("a")),
+        failed("a").and(target_away()),
     ] {
         assert!(matches!(both, Ended::Failed(_)), "{both:?}");
     }
@@ -94,8 +61,8 @@ fn a_failure_is_told_over_a_target_that_is_away() {
 fn another_copy_at_work_is_told_over_any_failure() {
     let at_work = || away(KernelError::Router(crate::starts::at_work()));
     for both in [
-        at_work().and(failed(1, "a")),
-        failed(1, "a").and(at_work()),
+        at_work().and(failed("a")),
+        failed("a").and(at_work()),
         at_work().and(target_away()),
         target_away().and(at_work()),
     ] {
@@ -106,25 +73,26 @@ fn another_copy_at_work_is_told_over_any_failure() {
     }
 }
 
-/// Why (PLATFORM-CALL-002): an event whose own logic ended with it is a suspect, and is
-/// given alone. A target that is away for its other message clears it of nothing.
+/// Why (BUS-STUCK-002): a crash that is not told is not counted, and the event of a handler
+/// whose other message waits for a target would go on crashing for ever. Of any other two,
+/// the handler's own says more: without its logic none of its streams goes on.
 #[test]
-fn the_handlers_own_logic_is_told_over_a_target_that_is_away() {
-    let at_target = || match target_away() {
-        Ended::Away(tried) => Ended::Away(Box::new(Tried {
-            at_target: true,
-            ..*tried
-        })),
-        failed => failed,
+fn a_crash_is_told_over_what_is_away_and_the_handlers_own_logic_over_a_target() {
+    let away = |(crashed, at_target)| {
+        Ended::Away(Box::new(Tried {
+            crashed,
+            at_target,
+            ..tried("x")
+        }))
     };
-    for both in [
-        target_away().and(at_target()),
-        at_target().and(target_away()),
-    ] {
-        let Ended::Away(tried) = both else {
-            panic!("no failure: {both:?}");
-        };
-        assert!(!tried.at_target);
+    let (crash_there, own, target) = ((true, true), (false, false), (false, true));
+    for (first, last) in [(crash_there, own), (own, target)] {
+        for both in [away(first).and(away(last)), away(last).and(away(first))] {
+            let Ended::Away(tried) = both else {
+                panic!("no failure: {both:?}");
+            };
+            assert_eq!((tried.crashed, tried.at_target), first);
+        }
     }
 }
 
@@ -136,7 +104,7 @@ fn an_event_that_another_copy_handled_failed_for_nothing_here() {
         let stream = angzarr_ports::StreamRef::main("order", angzarr_ports::Uuid::from_u128(1));
         Ended::Moved(StoreError::position_moved("notes", stream, 0, 1))
     };
-    for other in [|| failed(1, "b"), target_away] {
+    for other in [|| failed("b"), target_away] {
         for both in [moved().and(other()), other().and(moved())] {
             assert!(matches!(both, Ended::Moved(_)), "{both:?}");
         }
@@ -148,18 +116,14 @@ fn an_event_that_another_copy_handled_failed_for_nothing_here() {
 /// past a message that nobody took.
 #[test]
 fn a_stream_that_is_over_is_told_last() {
-    let over = || match failed(1, "over") {
-        Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => Ended::Over(tried),
-        Ended::Moved(_) => unreachable!("it failed"),
-    };
+    let over = || Ended::Over(Box::new(tried("over")));
     for both in [target_away().and(over()), over().and(target_away())] {
         assert!(matches!(both, Ended::Away(_)), "{both:?}");
     }
-    for both in [failed(2, "b").and(over()), over().and(failed(2, "b"))] {
+    for both in [failed("b").and(over()), over().and(failed("b"))] {
         let Ended::Failed(both) = both else {
             panic!("failed: {both:?}");
         };
-        assert_eq!(both.tries.get(), 2);
         let reasons = &both.failure.reasons;
         let codes: Vec<_> = reasons.items.iter().map(|one| &*one.code).collect();
         assert_eq!(codes, ["b", "over"], "both are named");
@@ -167,11 +131,7 @@ fn a_stream_that_is_over_is_told_last() {
     let Ended::Over(both) = over().and(over()) else {
         panic!("over");
     };
-    assert_eq!(
-        (both.tries.get(), both.failure.reasons),
-        (1, reason("over", &[])),
-        "one stream, named once"
-    );
+    assert_eq!(both.failure.reasons, reason("over", &[]), "named once");
 }
 
 /// Why (C-2288): an event is not failed while the store is away, whatever else went
@@ -184,10 +144,7 @@ fn the_store_being_away_is_told_over_any_failure() {
             cause: Cause::new("test-locked", []),
         }))
     };
-    for both in [
-        store_away().and(failed(1, "a")),
-        failed(1, "a").and(store_away()),
-    ] {
+    for both in [store_away().and(failed("a")), failed("a").and(store_away())] {
         assert!(matches!(both, Ended::Away(_)), "{both:?}");
     }
 }
@@ -224,8 +181,8 @@ fn a_target_is_away_if_its_logic_was_not_given_the_message() {
 }
 
 /// Why (C-2457, ruling 690): a target that starts again answers before its program is
-/// there, and says so. Taken for a failure, each event that waits for it is a dead letter
-/// after its few tries, for a pod that takes some seconds to start.
+/// there, and says so. Taken for a failure for good, each event that waits for it is a dead
+/// letter, for a pod that takes some seconds to start.
 // @spec BUS-AWAY-001
 #[test]
 fn a_target_whose_program_is_not_there_yet_is_away() {
@@ -245,11 +202,11 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
     let unavailable = AngzarrReason::HandlerUnavailable;
     let crashed = AngzarrReason::UnhandledHandlerError;
     let panicked = AngzarrReason::HandlerPanicked.as_str_name();
-    for (key, cause, want, ends) in [
-        (unavailable, unreachable::NOT_RUNNING, true, false),
-        (unavailable, unreachable::BROKEN_OFF, false, true),
-        (unavailable, unreachable::TIMEOUT, false, false),
-        (crashed, panicked, false, false),
+    for (key, cause, want) in [
+        (unavailable, unreachable::NOT_RUNNING, true),
+        (unavailable, unreachable::BROKEN_OFF, false),
+        (unavailable, unreachable::TIMEOUT, false),
+        (crashed, panicked, false),
     ] {
         for name in ["stock", "session-timeout", "broken-off"] {
             let error = KernelError::Upcast {
@@ -263,25 +220,19 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
             let answered = KernelError::Router(error.as_coded().expect("an answer"));
             for error in [&error, &answered] {
                 assert_eq!(super::away_at_target(error), want, "{error:?}");
-                let latest = LetterFailure {
-                    at: crate::toys::instant(1),
-                    reasons: crate::v1::DiagnosticList {
-                        items: vec![super::reason(error)],
-                    },
-                };
-                assert_eq!(crate::error::ended_at(&latest), ends, "{error:?}");
             }
         }
     }
 }
 
-/// Why (C-2482): a catch-up goes on past an event whose own need is away. Without the
+/// Why (C-2482): a catch-up goes on past an event that failed on its own, what it needs
+/// being away or its handler answering to it that it cannot. Without the
 /// handler's store or logic it would be told the same of every stream, one after the
 /// other, however many there are; the store is the same one where a message was to be
 /// written to it.
 // @spec MANAGE-BACKFILL-001
 #[test]
-fn only_a_target_or_an_upcaster_is_what_one_event_alone_needs() {
+fn without_its_store_or_its_logic_alone_a_handler_can_handle_no_other_event() {
     let own = || KernelError::Store(StoreError::transient(Cause::new("gone", [])));
     let of = |reason| KernelError::Router(CodedError::spec(reason, []));
     let upcaster = || KernelError::Upcast {
@@ -291,21 +242,21 @@ fn only_a_target_or_an_upcaster_is_what_one_event_alone_needs() {
             cause: coded_diagnostic::Report::new("test-away"),
         },
     };
-    for (error, at_target, want) in [
-        (own(), false, false),
-        (own(), true, false),
-        (of(AngzarrReason::HandlerUnavailable), false, false),
-        (of(AngzarrReason::HandlerUnavailable), true, true),
-        (of(AngzarrReason::StoreUnavailable), true, true),
-        (upcaster(), false, true),
+    let unavailable = AngzarrReason::HandlerUnavailable;
+    for (error, away, at_target, want) in [
+        (own(), true, false, false),
+        (own(), true, true, false),
+        (of(unavailable), true, false, false),
+        (of(unavailable), true, true, true),
+        (of(AngzarrReason::UnhandledHandlerError), false, false, true),
+        (of(AngzarrReason::StoreUnavailable), true, true, true),
+        (upcaster(), true, false, true),
     ] {
-        let Ended::Failed(tried) = failed(1, "a") else {
-            panic!("failed");
-        };
         let tried = Tried {
             error,
+            away,
             at_target,
-            ..*tried
+            ..tried("a")
         };
         assert_eq!(tried.is_its_own_need(), want, "{tried:?}");
     }

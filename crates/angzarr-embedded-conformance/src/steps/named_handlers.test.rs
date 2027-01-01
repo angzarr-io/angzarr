@@ -15,7 +15,7 @@ use angzarr_embedded::v1::{HandlerAnswer, SentMessage};
 use crate::tests::bind::{done, given, then, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Rule};
 use crate::tests::hold::Hold;
-use crate::tests::hosted::until;
+use crate::tests::hosted::{until, until_passing};
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root, Script, Translation};
 use crate::tests::processed::Midway;
@@ -165,13 +165,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the OrderCreated event stays persisted, and (?:one dead letter holds the event for "(\w+)"|"(\w+)" projects the event once it is done)$"#,
+        r#"^the OrderCreated event stays persisted, and (?:one dead letter holds the event for "(\w+)"|"(\w+)" projects the event once it (?:is done|can))$"#,
         |w, c| {
             assert_eq!(names_of(w), ["OrderCreated"]);
             if let Some(midway) = w.apps.midway.take() {
                 assert_eq!(handled(w, c.text(1)), 0, "still at work");
                 midway.goes_on.notify_one();
                 until("it is done", || handled(w, c.text(1)) == 1);
+                return done();
+            }
+            if c.text(0).is_empty() {
+                assert_eq!((handled(w, c.text(1)), w.letters()), (0, vec![]));
+                *locked(&w.projectors[c.text(1)].down) = None;
+                let clock = Arc::clone(&w.hosted().clock);
+                until_passing(&clock, "it can", || handled(w, c.text(1)) == 1);
                 return done();
             }
             let letters = w.letters();

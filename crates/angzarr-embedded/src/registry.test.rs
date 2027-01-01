@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{Attempts, Logic, PolicyEntry};
+use super::{Attempt, Logic, PolicyEntry};
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
@@ -971,9 +971,10 @@ fn refuses(
         stream: &stream,
         page: &crate::v1::EventPage::default(),
         trace: None,
+        behind: false,
     };
     let handler = (policy.name(), ComponentKind::Policy);
-    let tries = Attempts {
+    let tries = Attempt {
         at: &AtHandler::new(kernel, handler, event, tracing::Span::none()),
         kernel,
         handler: policy.name(),
@@ -981,9 +982,9 @@ fn refuses(
         sequence: 0,
         told: None,
         delivery: Default::default(),
-        step: &calls.step((policy.name(), &stream), false),
+        step: &calls.step((policy.name(), &stream)),
         acting: None,
-        has_waited: false,
+        behind: false,
     };
     crate::toys::ready(policy.handle_refusal(refused, &tries)).expect_err("refused")
 }

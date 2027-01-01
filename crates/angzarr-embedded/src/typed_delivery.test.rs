@@ -531,11 +531,11 @@ impl AsyncProjector for FailsOnce {
     }
 }
 
-/// Why: an event that fails is tried again from what was read of it, so a retry
-/// costs no decode. Three handlers that each read it decode it three times:
-/// nothing keeps an object for the next reading.
+/// Why: nothing keeps an object for the next reading, nor for the next try of an event that
+/// failed. Three handlers that each read it decode it three times, and once more for a try
+/// more.
 #[test]
-fn an_event_is_decoded_once_a_reading_however_often_it_is_tried() {
+fn an_event_is_decoded_once_a_reading_and_a_try() {
     let seen: [Seen; 3] = Default::default();
     let mut registry = tally_handled([&seen[0], &seen[1]]);
     let fails = FailsOnce(Watching(Arc::clone(&seen[2])), false);
@@ -549,7 +549,7 @@ fn an_event_is_decoded_once_a_reading_however_often_it_is_tried() {
     assert_eq!(*seen[0].lock().unwrap(), once);
     assert_eq!(*seen[1].lock().unwrap(), once);
     assert_eq!(*seen[2].lock().unwrap(), twice, "tried again");
-    assert_eq!(counted(), (1, 3), "encoded for the store");
+    assert_eq!(counted(), (1, 4), "encoded for the store");
 }
 
 /// A SIMPLE call's resend is a DUPLICATE whose named projector, still

@@ -19,7 +19,7 @@ use angzarr_bus::{Report, Scope, Stop};
 use angzarr_ports::{Backoff, BoxFuture, Time, TimeLimit};
 use coded_diagnostic::Report as Cause;
 
-use super::event_handler::Telling;
+use super::event_handler::{Telling, QUIET};
 use super::event_handlers::Runs;
 use super::handle::Kernel;
 
@@ -117,7 +117,7 @@ impl Connection {
             (self.told)(&Report::Disconnected {
                 subscription: &self.name,
                 cause: &cause,
-                alert: failures > self.kernel.retryable().max_retries,
+                alert: failures > QUIET,
             });
             let waited = self.time.backoff(&self.retry, failures - 1);
             if self.unless_stopped(waited).await.is_none() {

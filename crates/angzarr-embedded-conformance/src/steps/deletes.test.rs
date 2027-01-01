@@ -251,12 +251,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r#"^"(\w+)" is handed the (\w+) event$"#, |w, c| {
-        let (event, _) = handed(w).pop().expect("an event");
-        assert_eq!(event, c.text(1));
-        assert_eq!(w.position(c.text(0), &w.order()), 2);
-        done()
-    }),
 ];
 
 /// Of how many streams the application has the state in memory.

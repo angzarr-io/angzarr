@@ -112,7 +112,7 @@
 
 mod aggregate;
 mod answer;
-mod attempts;
+mod attempt;
 mod book;
 mod buffered;
 mod catalog;
@@ -303,7 +303,7 @@ pub use error::{
     UpcasterUndescribed,
 };
 pub use event_handler::{Answered, EventHandler, Telling};
-pub use event_handlers::{EventHandlers, OnTasks};
+pub use event_handlers::{EventHandlers, OnTasks, PAUSES};
 pub use failures::RuntimeMemory;
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::{catch_up_unopened, CatchUp, CatchUpError};
@@ -322,7 +322,7 @@ pub use publish::{Publishes, PUBLISHER};
 pub use registry::{Logic, Register, RegisterAs, Registry, UpcastersChecked};
 pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
-pub use settings::{Settings, DEFAULT_STREAMS_AT_ONCE, DEFAULT_SUSPEND_AFTER};
+pub use settings::{Settings, DEFAULT_CRASHES, DEFAULT_STREAMS_AT_ONCE, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::{
@@ -472,7 +472,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
     samples.push(Box::new(outbox_measures::MeasuresOverdue));
-    samples.push(Box::new(event_handler::GivenAlone));
     samples.push(Box::new(starts::AnotherAtWork));
     samples
 }

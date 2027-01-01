@@ -164,6 +164,7 @@ pub struct World {
 enum Does {
     Waits(oneshot::Receiver<()>),
     GivesUp,
+    Fails,
 }
 
 /// The client, which asks for its server again at once, and whether it is
@@ -306,6 +307,11 @@ impl World {
     /// The handler gives up the first event of its next book of `root`.
     pub fn fails_on(&self, root: u8) {
         self.next_on(root, Does::GivesUp);
+    }
+
+    /// What the handler needs for its next book of `root` is away.
+    pub fn is_away_for(&self, root: u8) {
+        self.next_on(root, Does::Fails);
     }
 
     /// The handler handles its books of `root` from now on, whatever was said before.
@@ -550,7 +556,7 @@ impl Noted {
         match self.store.write(write).await {
             Ok(_) => how,
             Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error), 1),
+            Err(error) => Handled::Away(self.coded(&error)),
         }
     }
 }
@@ -580,6 +586,7 @@ impl Handler for Noted {
             });
             match self.next(root) {
                 Some(Does::GivesUp) => return self.given_up(&book, "target-away").await,
+                Some(Does::Fails) => return Handled::NeedAway(failure("target-away")),
                 Some(Does::Waits(gate)) => drop(gate.await),
                 None => {}
             }

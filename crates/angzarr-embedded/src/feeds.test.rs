@@ -318,17 +318,12 @@ pub(super) fn there(broker: &Broker) -> Arc<World> {
 
 /// A process that has `rule`, of the bank of `there`, fed by `broker`.
 fn here(there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
-    here_trying(0, there, broker, rule)
+    here_reading(Arc::clone(&there.store), there, broker, rule)
 }
 
-fn here_trying(retries: u32, there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
-    here_reading(Arc::clone(&there.store), retries, there, broker, rule)
-}
-
-/// [`here_trying`], the bank's events read as `events` gives them.
+/// [`here`], the bank's events read as `events` gives them.
 fn here_reading(
     events: impl EventRead + 'static,
-    retries: u32,
     there: &Arc<World>,
     broker: &Broker,
     rule: Rule,
@@ -341,7 +336,7 @@ fn here_reading(
         let settings = settings.fed_by(&["bank"], feeds);
         settings.traces(Arc::new(OpenTelemetry))
     };
-    World::set(registry, retries, [rule], set)
+    World::set(registry, 0, [rule], set)
 }
 
 /// The next sequence of the bank `n` that the policy has yet to handle, by its store.
@@ -649,7 +644,7 @@ async fn an_event_that_its_process_cannot_give_is_the_handlers_failure_at_it() {
         store: Arc::clone(&there.store),
         withholds: Arc::clone(&withholds),
     };
-    let here = here_reading(events, 0, &there, &broker, noting());
+    let here = here_reading(events, &there, &broker, noting());
     for n in [3, 4] {
         for value in [10 * n as u64, 10 * n as u64 + 1] {
             there.records("bank", n, value).await;
@@ -795,7 +790,7 @@ async fn a_backfill_of_all_finds_a_stream_that_was_deleted_elsewhere() {
         let there = there(&broker);
         let events = Listing(Arc::clone(&there.store));
         let rule = if fails { failing() } else { noting() };
-        let here = here_reading(events, 0, &there, &broker, rule);
+        let here = here_reading(events, &there, &broker, rule);
         let (banks, live) = (there.started().await, here.started().await);
         there.records("bank", 3, 10).await;
         banks.quiet().await;
@@ -930,7 +925,7 @@ async fn a_connection_is_made_again_until_it_stands_and_told_of_each_time() {
     let broker = Broker::default();
     broker.held().refuses = 4;
     let there = there(&broker);
-    let here = here_trying(2, &there, &broker, noting());
+    let here = here(&there, &broker, noting());
     let ready = || here.kernel.component_readiness(&*here.store, POLICY);
     let disconnected = [i32::from(ReadinessCondition::Disconnected)];
     let (banks, live) = (there.started().await, here.started().await);
@@ -1264,7 +1259,7 @@ fn an_upcaster_that_is_away_is_named_as_the_aggregates_or_as_the_handlers_own() 
     let (of_the_bank, _of_the_view) = (away("bank"), away("view"));
     let catalog = registry.catalog();
     let stream = cover("bank", 1);
-    let step = catalog.open_calls().step(("view", &stream), false);
+    let step = catalog.open_calls().step(("view", &stream));
     let told = || {
         let page = event_of("test.bank.v0.Done");
         let error = crate::testing::Ready::ready(catalog.upcast_event("bank", page, &step));

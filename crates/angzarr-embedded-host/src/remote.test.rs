@@ -416,8 +416,8 @@ fn a_childs_bug_status_keeps_its_reason() {
 
 /// The retried statuses keep their class (decision 14.37): a child's
 /// UNAVAILABLE with no details is a failure that no one classified, its own and
-/// not the connection's; one it sent with its reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
-/// keeps the reason, a retryable bug; an ABORTED keeps the reason, a
+/// not the connection's; one it sent with its reason, and a DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED,
+/// keeps the reason, a retryable bug; an UNIMPLEMENTED keeps it, a bug that no wait mends; an ABORTED keeps the reason, a
 /// business answer to return at once.
 #[test]
 fn a_childs_retryable_status_keeps_its_class() {
@@ -438,6 +438,7 @@ fn a_childs_retryable_status_keeps_its_class() {
         assert_eq!(coded.key, "PLAYER_BUSY", "{code:?}");
         let expected = match code {
             Code::Aborted => Class::BusinessImmediate,
+            Code::Unimplemented => Class::BugFatal,
             _ => Class::BugRetryable,
         };
         assert_eq!(class(coded.code as i32), expected, "{code:?}");

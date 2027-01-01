@@ -704,20 +704,6 @@ pub(crate) fn broke_off(error: &KernelError) -> bool {
     unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF)
 }
 
-/// Whether `failure` was that a program ended with its call open, an upcaster's cause being
-/// told within its own.
-pub(crate) fn ended_at(failure: &angzarr_ports::LetterFailure) -> bool {
-    failure.reasons.items.iter().any(says_ended)
-}
-
-/// Whether `reason` says that a program ended with its call open.
-fn says_ended(reason: &angzarr_proto::v1::Diagnostic) -> bool {
-    let error = CodedError::from_diagnostic(angzarr_router::error::Code::Unavailable, reason);
-    let upcaster = error.key == AngzarrReason::UpcasterUnavailable.as_str_name()
-        && why_of_upcaster(&error) == Some(unreachable::BROKEN_OFF);
-    upcaster || ended(&error)
-}
-
 /// Whether `error` says that business logic, an upcaster's among it, was away:
 /// nothing was sent to it, or nothing that it could read
 /// (`ANGZARR_REASON_FORMAT_UNSUPPORTED`). It handled nothing, so no try was made

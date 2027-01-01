@@ -200,9 +200,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" of aggregate "shipping", set to three tries, answers (\w+) with an? (\w+) (command|fact) for order "([\w-]+)"$"#,
+        r#"^the policy "(\w+)" of aggregate "shipping", set to three crashes, answers (\w+) with an? (\w+) (command|fact) for order "([\w-]+)"$"#,
         |w, c| {
-            w.retry.max_retries = 2;
+            w.crashes = Some(3);
             let header = Header {
                 name: c.arg(0),
                 input: "shipping".to_string(),

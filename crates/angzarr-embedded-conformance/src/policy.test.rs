@@ -24,6 +24,7 @@ use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
 use crate::tests::hold::Hold;
+use crate::tests::projecting::Broken;
 use crate::tests::world::{package, root as root_of, Waits};
 
 /// The full name of a delete, as a sender lists it.
@@ -101,8 +102,8 @@ pub(crate) struct Script {
     pub(crate) fails_first: Vec<CodedError>,
     /// The events, by stream and bare type name, it fails on with its bug.
     pub(crate) fails_on: Vec<(angzarr_embedded::v1::Cover, String)>,
-    /// The streams it fails on, whatever they hold, each with its failure.
-    pub(crate) stuck: Vec<(Cover, CodedError)>,
+    /// The streams it fails on, whatever they hold, and how.
+    pub(crate) stuck: Vec<(Cover, Broken)>,
     /// The bare names of what it lists in its sends, when a scenario names
     /// them; otherwise it lists what its reactions send.
     pub(crate) sends: Option<Vec<String>>,
@@ -148,8 +149,10 @@ pub(crate) struct Script {
 fn own_failure(script: &Script, source: &EventBook) -> Option<CodedError> {
     use angzarr_embedded::angzarr_router::error::PayloadKind;
     let stream = source.cover.as_ref()?;
-    if let Some((_, why)) = script.stuck.iter().find(|(at, _)| at == stream) {
-        return Some(why.clone());
+    match script.stuck.iter().find(|(at, _)| at == stream) {
+        Some((_, Broken::Fails(why) | Broken::FailsOnce(why))) => return Some(why.clone()),
+        Some((_, Broken::Crashes)) => panic!("it crashes"),
+        None => {}
     }
     let events = || {
         source

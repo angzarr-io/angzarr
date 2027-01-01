@@ -705,8 +705,8 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
         .ready()
         .expect("the call's own decision");
     let failed = reports.failed();
-    assert_eq!(failed.len(), 1, "only the panicking projector failed");
-    assert_eq!(failed[0].subscription, "boom");
+    let of: Vec<_> = failed.iter().map(|one| &*one.subscription).collect();
+    assert_eq!(of, ["boom"; 3], "only the panicking projector failed");
     assert!(
         failed[0]
             .cause
@@ -716,8 +716,7 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
     );
     assert_eq!(deposits.seen(), [25], "the projector after it ran");
     let tries = panicked.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(tries, 3, "the default");
-    assert_eq!(one_letter(&store).handler, "boom");
+    assert_eq!(tries, 3, "until a person is told");
 }
 
 /// A projector that counts the tombstones it is handed.
@@ -1361,11 +1360,10 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
 /// account is opened with the policy registered, so the position past the
 /// opening is an ordinary step's. The call is answered its own decision;
 /// the store's failure is the bus's report, UNAVAILABLE, the work owed
-/// (decision 14.171). The
-/// stream's next commit catches the policy up from its position first,
-/// the owed step, then the new event's. Nothing is written after the failure.
+/// (decision 14.171), and the whole step is run again. Nothing is written after the failure
+/// before that.
 #[test]
-fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
+fn a_step_the_store_failed_is_run_again() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
@@ -1383,7 +1381,7 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
         "the opening's own ledger steps put it"
     );
     let before = store.writes().len();
-    store.fail(failing(1, Fault::Unavailable));
+    store.fail([Fault::Sound, Fault::Unavailable]);
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
@@ -1397,7 +1395,7 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
         (failed.status, failed.outcome),
         (
             Some(angzarr_proto::google::rpc::Code::Unavailable),
-            angzarr_bus::Outcome::Held { alert: true }
+            angzarr_bus::Outcome::Held { alert: false }
         )
     );
     assert_eq!(crate::toys::letters(store.inner()), [], "the store's");
@@ -1405,11 +1403,6 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
         pages(store.inner(), &account).len(),
         3,
         "the deposit stands"
-    );
-    assert_eq!(
-        pages(store.inner(), &ledger_cover()).len(),
-        2,
-        "the opening's two records; the deposit's step landed nothing"
     );
     let writes = store.writes();
     assert_eq!(
@@ -1420,30 +1413,21 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
         [
             (Some((account.clone(), 1)), true),
             (Some((ledger_cover(), 1)), false),
+            (Some((ledger_cover(), 1)), true),
+            (None, true),
         ],
-        "the command's write and the ledger's failed one"
+        "the command's, the ledger's that failed, and the step again"
     );
-    assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
-    (kernel
-        .handle::<Account, _>(&store, deposit(4, 5), at(32))
-        .ready())
-    .unwrap();
     let ledger = stored(store.inner(), &ledger_cover());
     assert_eq!(
         payloads::<ledger::Recorded>(&[ledger])[2..],
-        [
-            ledger::Recorded {
-                source_sequence: 2,
-                cents: 25
-            },
-            ledger::Recorded {
-                source_sequence: 3,
-                cents: 5
-            }
-        ],
-        "the owed step first, then the new event's, in stream order"
+        [ledger::Recorded {
+            source_sequence: 2,
+            cents: 25
+        }],
+        "the deposit's, after the opening's two"
     );
-    assert_eq!(position(store.inner(), "bookkeeping", &account), 4);
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
 }
 
 /// Account events → a sweep of account 9, which holds nothing: a policy
@@ -1841,7 +1825,7 @@ fn a_retry_after_a_crash_is_a_duplicate_and_the_start_hands_what_was_owed() {
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
-    store.fail(failing(1, Fault::Unavailable));
+    store.fail(failing_on(1));
     let handled = |id, cents, seconds| {
         let when = at(seconds);
         let handled = kernel.handle::<Account, _>(&store, deposit(id, cents), when);
@@ -1851,6 +1835,7 @@ fn a_retry_after_a_crash_is_a_duplicate_and_the_start_hands_what_was_owed() {
     let retried = handled(3, 25, 31);
     assert!(matches!(retried, crate::Handled::Duplicate(..)));
     assert_eq!(pages(store.inner(), &ledger_cover()), [], "still owed");
+    store.fail([]);
     kernel.started(&store).ready();
     assert_eq!(pages(store.inner(), &ledger_cover()).len(), 1, "it ran");
     handled(4, 5, 32);
@@ -3278,6 +3263,13 @@ fn failing(n: usize, fault: angzarr_ports::faulty::Fault) -> Vec<angzarr_ports::
     faults
 }
 
+/// The write `n` writes from now, and those after it for as long as a call tries, failing.
+fn failing_on(n: usize) -> Vec<angzarr_ports::faulty::Fault> {
+    let mut faults = failing(n, Fault::Unavailable);
+    faults.resize(n + 6, Fault::Unavailable);
+    faults
+}
+
 // ------------------------------------- a position never skips an owed event
 
 /// A position is the policy's record of what it has settled: it must
@@ -3591,43 +3583,43 @@ fn a_faulting_output_does_not_lose_the_outputs_after_it() {
     );
 }
 
-/// An output that fails (the store's failure, with retries off) holds its
+/// An output that fails (the store's failure) holds its
 /// event, the position not past it: the outputs after it are still
-/// delivered (ruling 409).
+/// delivered (ruling 409), and none is recorded twice with the next try.
 #[test]
 fn an_output_that_fails_holds_its_event_and_the_rest_are_delivered() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
-    let before = position(store.inner(), "two-ledgers", &account);
+    let before = store.writes().len();
     // The command's write lands, the first ledger's fails.
-    store.fail(failing(1, Fault::Unavailable));
+    store.fail([Fault::Sound, Fault::Unavailable]);
     let failed = kernel
         .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready();
     assert!(failed.is_ok(), "the call's own decision: {failed:?}");
+    let writes = store.writes()[before..].to_vec();
+    let of = |write: angzarr_ports::faulty::WriteRecord| {
+        (write.wrote.map(|(stream, _)| stream), write.landed)
+    };
+    let writes: Vec<_> = writes.into_iter().map(of).collect();
+    let [first, second] = [0, 1].map(two_ledgers);
     assert_eq!(
-        pages(store.inner(), &two_ledgers(0)),
-        [],
-        "the first failed"
-    );
-    assert_eq!(
-        pages(store.inner(), &two_ledgers(1)).len(),
-        1,
-        "the second delivered"
-    );
-    assert_eq!(
-        position(store.inner(), "two-ledgers", &account),
-        before,
-        "not past the trigger"
+        writes,
+        [
+            (Some(account), true),
+            (Some(first.clone()), false),
+            (Some(second), true),
+            (Some(first), true),
+            (None, true),
+        ],
+        "the second at once, the first with the next try, and then the position"
     );
 }
 
@@ -3660,7 +3652,7 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     let before = position(store.inner(), "two-ledgers", &account);
     // The command's write lands; the first
     // output fails before writing; the second's write fails.
-    store.fail(failing(1, Fault::Unavailable));
+    store.fail(failing_on(1));
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready();
@@ -3704,8 +3696,7 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let reports = crate::toys::Reports::new();
-    // One try in the call: the next one, whose letter's write lands, is not this test's.
-    let settings = Settings::new(registry.clone()).on_retryable(crate::toys::no_retries());
+    let settings = Settings::new(registry.clone());
     let kernel = crate::testing::Attended::new(Kernel::new(settings)).told(reports.told());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
@@ -3713,7 +3704,7 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     crate::toys::caught_up(&store, &registry, &account);
     let held = position(store.inner(), "unlucky", &account);
     // The command's write lands; the policy's letter's write fails.
-    store.fail(failing(1, Fault::Unavailable));
+    store.fail(failing_on(1));
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 13), at(30))
         .ready();

@@ -13,8 +13,8 @@ impl Kernel {
     /// `policy` on one event of `source` (`page`, as stored): upcast, reacted
     /// to, its outputs checked and stamped ([`Run::orders`]) and sent
     /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
-    /// event ([`angzarr_router::page_event`]). The step is at `now`, its calls tried as `tries`
-    /// says; `known`, of whether the event was handled before.
+    /// event ([`angzarr_router::page_event`]). The step is at `now`, and is `attempt`;
+    /// `known`, of whether the event was handled before.
     ///
     /// # Errors
     ///
@@ -27,19 +27,18 @@ impl Kernel {
         store: &S,
         policy: &PolicyEntry,
         (source, page): (&Cover, &EventPage),
-        (now, tries, known): (Timestamp, &Attempts<'_>, Known),
+        (now, attempt, known): (Timestamp, &Attempt<'_>, Known),
     ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
             return Ok(Reacted::Sent);
         }
         let mut port = self.port(store);
-        let event = tries
-            .trying(|| self.upcast_trigger((source, page), tries.step))
-            .await?;
+        let upcast = self.upcast_trigger((source, page), attempt.step);
+        let event = attempt.made(upcast).await?;
         let turn = Turn {
             policy,
             event: &event,
-            tries,
+            attempt,
             known,
             compensates: false,
         };
@@ -113,7 +112,7 @@ mod over_tests;
 #[path = "answered_deletes.test.rs"]
 mod answered_deletes_tests;
 
-// A few tries, and then the event is left until its stream is looked at again.
+// What a try that failed comes to, and the tries that follow it.
 #[cfg(test)]
 #[path = "tries.test.rs"]
 mod tries_tests;

@@ -48,11 +48,8 @@ async fn one_poisonous_stream_with_many_waiting_stops_no_other_and_goes_on_once_
     world.fails(POISON);
     let copies = [world.copy().await, world.copy().await];
     world.write(POISON, 1 + BEHIND).await;
-    let given_up = |seen: &crate::world::Seen| seen.failed.get(&POISON).copied().unwrap_or(0);
-    world
-        .until("it is given up", |seen| given_up(seen) > 0)
-        .await;
-    assert!(world.has_a_letter().await);
+    let failed = |seen: &crate::world::Seen| seen.failed.get(&POISON).copied().unwrap_or(0);
+    world.until("it has failed", |seen| failed(seen) > 0).await;
 
     let began = std::time::Instant::now();
     for root in 1..=OTHERS {
@@ -64,10 +61,10 @@ async fn one_poisonous_stream_with_many_waiting_stops_no_other_and_goes_on_once_
     assert!(took < Duration::from_secs(10), "they waited: {took:?}");
     assert_eq!(seen.handled(POISON), 0);
 
-    let before = given_up(&seen);
+    let before = failed(&seen);
     tokio::time::sleep(world.pause * 3).await;
     let seen = world.until("a look", |_| true).await;
-    let tries = given_up(&seen) - before;
+    let tries = failed(&seen) - before;
     // At the first moment, and at each of the three when a pause is over.
     let copies_and_tries = 2 * 4;
     assert!(tries <= copies_and_tries, "{tries} tries in 3 pauses");
@@ -79,6 +76,5 @@ async fn one_poisonous_stream_with_many_waiting_stops_no_other_and_goes_on_once_
         .await;
     let events = seen.events(POISON);
     assert_eq!(events, (0..=BEHIND).collect::<Vec<_>>());
-    assert!(!world.has_a_letter().await);
     drop(copies);
 }

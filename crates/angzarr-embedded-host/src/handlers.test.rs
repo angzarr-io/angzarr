@@ -4,7 +4,7 @@
 //! handed with its stream's next event.
 
 use angzarr_proto::time::{SignedDuration, TimeLimit};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_ports::{Cause, DeadLetterStore};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
-use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError, HandlerError, RetryableStatus};
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
@@ -21,8 +21,7 @@ use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, ProjectorDescriptor, RuntimeCondition,
 };
 use angzarr_embedded::{
-    Any, Backoff, CatchUpError, Letter, Misconfigured, OnRetryable, Registry, Spawn, StoreError,
-    Timestamp,
+    Any, Backoff, CatchUpError, Letter, Misconfigured, Registry, Spawn, StoreError, Timestamp,
 };
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
@@ -39,7 +38,7 @@ const VIEW: &str = "projector-seating-view";
 /// `failing` holds, and at its work until `busy` lets it go.
 #[derive(Clone, Default)]
 struct View {
-    failing: Arc<AtomicBool>,
+    failing: Arc<Mutex<Option<CodedError>>>,
     busy: Option<Arc<Notify>>,
     seen: Arc<Mutex<Vec<String>>>,
     sequences: Arc<Mutex<Vec<u64>>>,
@@ -48,6 +47,10 @@ struct View {
 impl View {
     fn seen(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
+    }
+
+    fn fails(&self, why: Option<CodedError>) {
+        *self.failing.lock().unwrap() = why;
     }
 }
 
@@ -69,10 +72,8 @@ impl ProjectorService for View {
             if let Some(busy) = &self.busy {
                 busy.notified().await;
             }
-            match self.failing.load(Ordering::SeqCst) {
-                true => Err(away()),
-                false => Ok(cpb::ProjectResponse::default()),
-            }
+            let failing = self.failing.lock().unwrap().clone();
+            failing.map_or_else(|| Ok(cpb::ProjectResponse::default()), Err)
         })
     }
 }
@@ -102,8 +103,7 @@ fn registered(view: &View) -> Registry {
     registry
 }
 
-/// The seating policy, its first `failing` steps answering UNAVAILABLE
-/// (retryable), each step counted.
+/// The seating policy, its first `failing` steps failing for good, each step counted.
 fn flaky_seating(failing: Arc<Mutex<u32>>, steps: Arc<Mutex<u32>>) -> PolicyDispatch {
     PolicyDispatch::new(seating_descriptor().name)
         .sending(["test.player.v1.SitDown"])
@@ -112,7 +112,7 @@ fn flaky_seating(failing: Arc<Mutex<u32>>, steps: Arc<Mutex<u32>>) -> PolicyDisp
             let mut failing = failing.lock().unwrap();
             if *failing > 0 {
                 *failing -= 1;
-                return Err(HandlerError::Coded(away()));
+                return Err(HandlerError::Coded(broken()));
             }
             let root = page.cover.and_then(|c| c.root.clone());
             let sit = Any {
@@ -152,6 +152,10 @@ fn away() -> CodedError {
     CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-away", [])
 }
 
+fn broken() -> CodedError {
+    CodedError::new(Code::Internal, "toy-broken", [])
+}
+
 /// The table alone, and the view.
 fn viewed(view: &View) -> Registry {
     let mut registry = registry();
@@ -166,14 +170,6 @@ const SOON: Backoff = Backoff {
     ..crate::report::RETRY
 };
 
-/// No failure waited out within a step: each one is the hub's at once.
-fn no_burst() -> OnRetryable {
-    OnRetryable {
-        max_retries: 0,
-        ..OnRetryable::default()
-    }
-}
-
 /// An App of `registry` over `store`, its tasks on `spawn`.
 async fn running(
     store: &MemoryStore,
@@ -183,7 +179,6 @@ async fn running(
     App::builder(Arc::new(store.clone()), registry, crate::TokioTime::new())
         .spawn_on(spawn)
         .retry_on(SOON)
-        .on_retryable(no_burst())
         .start()
         .await
         .expect("it starts")
@@ -270,7 +265,6 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
     let app = App::builder(Arc::new(store.clone()), registry, crate::TokioTime::new())
         .spawn_on(current())
         .retry_on(SOON)
-        .on_retryable(no_burst())
         .on_serve_report(move |report| hears.told(report))
         .start()
         .await
@@ -300,13 +294,13 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
 async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
     let app = running(&store, viewed(&view), current()).await;
-    view.failing.store(true, Ordering::SeqCst);
+    view.fails(Some(broken()));
     seat(&app, 1).await;
     app.quiet().await;
     app.shutdown(Duration::ZERO).await;
     assert_eq!(letters(&store).await.len(), 1);
 
-    view.failing.store(false, Ordering::SeqCst);
+    view.fails(None);
     view.seen.lock().unwrap().clear();
     let app = running(&store, viewed(&view), current()).await;
     app.quiet().await;
@@ -351,7 +345,7 @@ async fn every_handler_is_caught_up_but_the_one_left_out() {
     app.quiet().await;
     assert!(view.seen().is_empty(), "nothing was handed");
 
-    view.failing.store(true, Ordering::SeqCst);
+    view.fails(Some(broken()));
     let left = app.catch_up_all_but(&[&policy]).await;
     let left = left.expect_err("the view fails");
     let ended = |caught: &[(String, StreamCatchUp)]| -> Vec<_> {
@@ -376,7 +370,7 @@ async fn every_handler_is_caught_up_but_the_one_left_out() {
     app.quiet().await;
     assert_eq!(pages(&store, &cover("player")).len(), 2);
 
-    view.failing.store(false, Ordering::SeqCst);
+    view.fails(None);
     let caught = app.catch_up_all().await.expect("nothing fails");
     let through = (VIEW.to_string(), CatchUpOutcome::CaughtUp);
     let both = [through.clone(), through];
@@ -564,9 +558,9 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
 async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
     const HOUR: Duration = Duration::from_secs(3_600);
     const TICK: Duration = Duration::from_millis(1);
-    let clock = crate::clock::ManualClock::new();
+    let clock = crate::clock::ManualClock::drawing(1.0);
     let view = View::default();
-    view.failing.store(true, Ordering::SeqCst);
+    view.fails(Some(away()));
     let app = App::builder(Arc::new(MemoryStore::new()), viewed(&view), clock.clone())
         .spawn_on(current())
         .start()
@@ -577,11 +571,11 @@ async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
     settled().await;
     // The event has failed, and is held.
     clock.advance(TICK);
-    view.failing.store(false, Ordering::SeqCst);
+    view.fails(None);
 
     clock.set_ahead(HOUR);
     assert_eq!(app.now().as_second(), 3_600, "it follows the clock");
-    let first = Duration::from(TimeLimit::from(OnRetryable::default().backoff.initial));
+    let first = Duration::from(TimeLimit::from(angzarr_embedded::PAUSES.initial));
     clock.advance(first - 2 * TICK);
     settled().await;
     assert_eq!(view.seen(), [SEATED], "not early");

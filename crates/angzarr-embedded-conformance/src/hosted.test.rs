@@ -81,7 +81,8 @@ const HOSTED: &[&str] = &[
     "C-2495#2", "C-2375#1", "C-2375#2", "C-2509", "C-2510", "C-2511#1", "C-2511#3", "C-2512",
     "C-1297", "C-1298", "C-2590", "C-2591", "C-2594#1", "C-2594#2", "C-2595", "C-2592", "C-1299",
     "C-2513", "C-2514", "C-2515", "C-2516#1", "C-1300", "C-2517", "C-2520", "C-2599", "C-2593",
-    "C-2518", "C-2604", "C-2605",
+    "C-2518", "C-2604", "C-2605", "C-2610", "C-2611", "C-2612", "C-2635", "C-2256", "C-2616",
+    "C-2613", "C-2634", "C-2618", "C-2614", "C-2615",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -401,7 +402,8 @@ impl Hosted {
         let file = dir.path().join("store.db");
         let outside = runtime(1, None);
         let seen = outside.block_on(outside_on(&file));
-        let clock = ManualClock::new();
+        // Chance takes nothing off a pause.
+        let clock = ManualClock::drawing(1.0);
         clock.set_ahead(NOW);
         // Something always sleeps on the clock, so a step moves it whether or
         // not the App waits for anything.
@@ -500,6 +502,13 @@ impl Hosted {
             begun.expect("no other write runs");
             writer
         }));
+    }
+
+    /// The writer that [`Hosted::keep_busy`] began ends, having written nothing.
+    pub(crate) fn keeps_busy_no_more(&mut self) {
+        let writer = self.busy.take().expect("it is busy");
+        let closed = self.outside.block_on(writer.close());
+        closed.expect("closed");
     }
 
     /// The file of the App's store.
@@ -908,6 +917,7 @@ impl Coordinator {
         let metrics = Arc::clone(&self.metrics);
         let snapshots = self.snapshots.clone();
         let suspend_after = self.suspend_after;
+        let crashes = self.crashes;
         let max_hops = self.max_hops;
         let source = self.apps.source.clone();
         let hosted = self.hosted();
@@ -958,6 +968,10 @@ impl Coordinator {
         };
         let builder = match suspend_after {
             Some(streams) => builder.suspend_after(streams.get()),
+            None => builder,
+        };
+        let builder = match crashes {
+            Some(crashes) => builder.dead_letter_after_crashes(crashes),
             None => builder,
         };
         let builder = match max_hops {

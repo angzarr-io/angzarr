@@ -557,10 +557,10 @@ impl CommandHandlerService for Bell {
 
 /// Decision 14.46: a policy's step (a reaction, stamped with the head) that
 /// loses the race at every write stops at the race re-run cap, which is one
-/// failed sending of three (C-1166). The command is not answered, so the event
-/// is not handled, and its letter counts the sendings.
+/// failed sending (C-1166). The command is not answered, so the event
+/// is not handled, and waits: each of its tries sends it once more.
 #[test]
-fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
+fn a_policy_step_losing_every_race_stops_at_the_cap_and_its_event_waits() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let mut registry = registry_of(orders);
@@ -594,7 +594,7 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let failed = reports.of("bell-order");
-    let failed = failed.first().expect("the step was given up");
+    let failed = failed.first().expect("the step failed");
     let given_up = KernelError::RetryCapExhausted {
         stream: Box::new(order()),
         attempts: 3,
@@ -611,7 +611,7 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
         "{failed:?}"
     );
     assert_eq!(orders.seen().len(), 9, "three sendings of three runs");
-    crate::toys::one_letter(&store);
+    assert_eq!(crate::toys::letters(&store), []);
     assert_eq!(stored(&store), notes(9), "the step persisted nothing");
     assert_eq!(
         position(&store, "bell-order", &cover("bell", 1)),

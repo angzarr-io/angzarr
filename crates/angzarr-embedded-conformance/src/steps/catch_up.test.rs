@@ -49,10 +49,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r#"^"(\w+)" is not handed it$"#, |w, c| {
-        not_handed_it(w, c.arg(0));
-        done()
-    }),
     // On demand (decision 14.166).
     when(
         r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for (?:the handler|(?:the (?:policy|reactor) )?"(\w+)")$"#,
@@ -351,15 +347,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 fn processed_nothing(w: &mut Coordinator, name: String) {
     assert!(books(w, &name).is_empty());
-}
-
-fn not_handed_it(w: &mut Coordinator, name: String) {
-    if let Some(def) = w.policies.iter().find(|def| def.name == name) {
-        let script = def.script.lock().unwrap();
-        assert!(script.sources.is_empty(), "{name} is handed nothing");
-        return;
-    }
-    assert_eq!(books(w, &name), [], "{name} is handed nothing");
 }
 
 // ------------------------------------------- on demand (decision 14.166)
@@ -816,14 +803,16 @@ where
         + CommitNotify
         + 'static,
 {
+    let at_once = Backoff {
+        initial: SignedDuration::ZERO,
+        multiplier: 1.0,
+        max: SignedDuration::ZERO,
+        jitter: 0.0,
+    };
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),
-        retry: Backoff {
-            initial: SignedDuration::ZERO,
-            multiplier: 1.0,
-            max: SignedDuration::ZERO,
-            jitter: 0.0,
-        },
+        retry: at_once,
+        reconnect: at_once,
         conditions: &RuntimeConditions::starting(),
         told: Arc::new(|_| {}),
     };

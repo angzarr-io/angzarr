@@ -9,11 +9,12 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_bus::{self, Backoff};
 
-/// gRPC's connection backoff, what a store whose medium refused a write is
-/// tested on, and an event handler's held stream tried again on, until the
+/// gRPC's connection backoff, what is tried for every stream at once: a store whose
+/// medium refused a write is tested on it, and a broker's connection made again, until the
 /// host gives another ([`AppBuilder::retry_on`](crate::AppBuilder::retry_on)):
 /// 1 s, each wait 1.6 times the one before, at most 120 s, each moved up to a
-/// fifth either side at random (gRPC's `connection-backoff.md`).
+/// fifth either side at random (gRPC's `connection-backoff.md`). The pauses of one stream
+/// grow longer ([`angzarr_embedded::PAUSES`]).
 pub(crate) const RETRY: Backoff = Backoff {
     initial: SignedDuration::from_secs(1),
     multiplier: 1.6,

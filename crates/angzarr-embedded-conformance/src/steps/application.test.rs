@@ -3,6 +3,7 @@
 //! and a component in trouble beside others (C-2104), on an App. The
 //! other processes are Apps beside it ([`crate::tests::processes`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::ListStreams as _;
@@ -475,7 +476,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let limit = span(c.text(0)).expect("a limit");
             until("the command is sent", || sent_elsewhere(w).len() == 1);
             w.hosted().clock.advance_ending(limit);
-            until("it is sent again", || sent_elsewhere(w).len() == 2);
+            let clock = Arc::clone(&w.hosted().clock);
+            until_passing(&clock, "it is sent again", || sent_elsewhere(w).len() > 1);
             let ids = sent_elsewhere(w);
             assert!(ids[0].is_some());
             assert_eq!(ids[0], ids[1]);

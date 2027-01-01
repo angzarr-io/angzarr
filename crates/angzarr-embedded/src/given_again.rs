@@ -23,7 +23,7 @@ use futures_util::future::join;
 use futures_util::StreamExt as _;
 
 use super::dead_letters::{every, Kept, Named};
-use super::event_handlers::{now, Answering};
+use super::event_handlers::{now, Answering, OnTasks};
 use super::handle::Kernel;
 
 /// How often a store that other copies use is looked at.
@@ -49,6 +49,7 @@ pub(crate) struct Giving<S> {
     kernel: Kernel,
     store: Arc<S>,
     retry: Backoff,
+    reconnect: Backoff,
     time: Arc<dyn Time>,
     /// Those behind their handlers that are asked for here.
     in_hand: Mutex<BTreeSet<LetterId>>,
@@ -58,12 +59,13 @@ impl<S: Store + DeadLetterStore> Giving<S> {
     pub(crate) fn new(
         kernel: &Kernel,
         store: &Arc<S>,
-        (retry, time): (Backoff, &Arc<dyn Time>),
+        (on, time): (&OnTasks<'_>, &Arc<dyn Time>),
     ) -> Giving<S> {
         Giving {
             kernel: kernel.clone(),
             store: Arc::clone(store),
-            retry,
+            retry: on.retry,
+            reconnect: on.reconnect,
             time: Arc::clone(time),
             in_hand: Mutex::default(),
         }
@@ -96,7 +98,7 @@ impl<S: Store + DeadLetterStore> Giving<S> {
                 }
                 // The store being away is told of by whoever else reads it.
                 Err(_) => {
-                    self.time.backoff(&self.retry, failures).await;
+                    self.time.backoff(&self.reconnect, failures).await;
                     failures += 1;
                 }
             }

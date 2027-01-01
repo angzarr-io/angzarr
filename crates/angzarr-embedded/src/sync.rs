@@ -55,7 +55,7 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 
 use super::answer::Handled;
-use super::attempts::reason;
+use super::attempt::reason;
 use super::check::Identified;
 use super::error::{cover_text, KernelError};
 use super::event_handler::{coded, Answered};

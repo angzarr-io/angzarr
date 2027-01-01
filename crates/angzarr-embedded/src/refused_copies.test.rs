@@ -42,7 +42,7 @@ impl Copies {
             });
             let rule = rule.sending("test.order.v1.Note");
             let rule = rule.refused(|_| Some(message("order", "Note", DECLINED)));
-            World::trying(2, [rule])
+            World::usual([rule])
         });
         let stores =
             [(); 2].map(|()| Arc::new(FaultyStore::new(Arc::clone(&copies[0].store)).shared()));
@@ -147,7 +147,7 @@ enum Order {
 /// A copy at the order's event since its commit, its policy at work until `goes_on`, over
 /// `store`.
 async fn slow<S: Kept>(store: &Arc<FaultyStore<Arc<S>>>, goes_on: &Arc<Notify>) -> (World, Live) {
-    let copy = World::trying(2, [noting().working_until(goes_on)]);
+    let copy = World::usual([noting().working_until(goes_on)]);
     let live = copy.started_over(store).await;
     copy.records_in(&**store, ("order", 1), 10).await;
     until("it is asked", async || copy.asked(POLICY) == [10]).await;
@@ -184,7 +184,7 @@ async fn after_a_copy_that_died<S: Kept>(store: S, order: Order) {
     let goes_on = Arc::new(Notify::new());
     let (first, live) = slow(&mine, &goes_on).await;
 
-    let other = World::trying(2, [noting()]);
+    let other = World::usual([noting()]);
     other.desk.answers(&cover("stock", STOCK), [Does::Refuses]);
     other.desk.answers(&cover("stock", NOTED), [Does::Hangs]);
     let dies = other.started_over(&others).await;

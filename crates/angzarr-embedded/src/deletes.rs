@@ -428,8 +428,7 @@ impl Run<'_> {
     }
 
     /// Whether the event of `turn` was deleted since it was handed on, its
-    /// stream's delete standing after it: asked a few times of a store that
-    /// cannot say. A delete is not deleted by another.
+    /// stream's delete standing after it. A delete is not deleted by another.
     async fn event_gone<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -439,16 +438,13 @@ impl Run<'_> {
         let (Some(stream), Some(_)) = (&turn.event.cover, event) else {
             return Ok(false);
         };
-        let mut tries = turn.tries.sending(None);
-        loop {
-            match last_or_its_place(port, stream).await {
-                Ok((_, last)) => return Ok(last.as_ref().is_some_and(tombstone::is)),
-                Err(error) => tries.again(KernelError::Store(error)).await?,
-            }
+        match last_or_its_place(port, stream).await {
+            Ok((_, last)) => Ok(last.as_ref().is_some_and(tombstone::is)),
+            Err(error) => Err(turn.attempt.failed_at_target(KernelError::Store(error))),
         }
     }
 
-    /// `delete`, tried a few times under its one id: done once its stream is
+    /// `delete` sent under its one id: done once its stream is
     /// deleted, and if there is none. An accepted cost: no mark is left where
     /// there was no stream, so the event handed again deletes one that was made
     /// since.
@@ -458,13 +454,8 @@ impl Run<'_> {
         turn: Turn<'_>,
         delete: &Identified,
     ) -> Result<(), Ended> {
-        let mut tries = turn.tries.sending(Some(delete.command_id()));
-        loop {
-            match self.delete_once(port, delete).await {
-                Ok(()) => return Ok(()),
-                Err(error) => tries.again(error).await?,
-            }
-        }
+        let deleted = self.delete_once(port, delete).await;
+        deleted.map_err(|error| turn.attempt.failed_at_target(error))
     }
 
     /// `delete` made here, or by the coordinator that has its stream. Here its

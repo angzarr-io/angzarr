@@ -31,6 +31,10 @@ pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
     None => NonZeroU32::MIN,
 };
 
+/// How many crashes over one event make it a dead letter, unless the application says
+/// otherwise ([`Settings::dead_letter_after_crashes`]).
+pub const DEFAULT_CRASHES: u32 = 16;
+
 /// How many streams an event handler works on at once, unless the application says
 /// otherwise ([`Settings::component_streams_at_once`]).
 pub const DEFAULT_STREAMS_AT_ONCE: NonZeroUsize = match NonZeroUsize::new(8) {
@@ -78,6 +82,8 @@ pub struct Settings {
     fed: Vec<FedBy>,
     window_cap: u64,
     suspend_after: NonZeroU32,
+    /// None, for ever.
+    crashes: Option<NonZeroU32>,
     /// How long an ingester knows what came in ([`Settings::ingested_ids_within`]); none,
     /// for ever.
     ingested_ids: Option<SignedDuration>,
@@ -110,6 +116,7 @@ impl Settings {
             fed: Vec::new(),
             window_cap: DEFAULT_WINDOW_CAP,
             suspend_after: DEFAULT_SUSPEND_AFTER,
+            crashes: NonZeroU32::new(DEFAULT_CRASHES),
             ingested_ids: Some(INGESTED_IDS),
             metrics: Arc::new(DefaultMetrics),
             traces: Arc::new(Untraced),
@@ -158,6 +165,17 @@ impl Settings {
         self
     }
 
+    /// Gives an event up once its handling has crashed so often ([`DEFAULT_CRASHES`] unless
+    /// told otherwise): its handler, or the target of its message, panicked, or its process
+    /// ended with nothing else open there. It is then a dead letter, as if it had failed for
+    /// good. Until then, and for ever with 0, it is tried again after ever longer pauses, as
+    /// after any failure that can pass. A restart counts anew, and so does each copy of the
+    /// application.
+    pub fn dead_letter_after_crashes(mut self, crashes: u32) -> Settings {
+        self.crashes = NonZeroU32::new(crashes);
+        self
+    }
+
     /// Publishes what is committed through `publish` ([`crate::Publishes`]), a
     /// broker's driver: what other processes hear of a commit by. The publisher runs
     /// beside the store's event handlers ([`crate::EventHandlers`]): no call waits for
@@ -196,9 +214,8 @@ impl Settings {
     }
 
     /// Retries what may pass as `retry` says ([`OnRetryable::default`] unless
-    /// told otherwise; `max_retries = 0` turns it off): a step whose caller
-    /// waits, then answers it; an event at its handler, then keeps its dead
-    /// letter.
+    /// told otherwise; `max_retries = 0` turns it off): a client's command or fact, whose
+    /// caller waits, then answers it. An event at its handler has pauses of its own.
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
         self.retry = retry;
         self
@@ -447,6 +464,12 @@ impl Settings {
     /// ([`Settings::suspend_after`]).
     pub fn suspended_after(&self) -> NonZeroU32 {
         self.suspend_after
+    }
+
+    /// How many crashes over one event make it a dead letter
+    /// ([`Settings::dead_letter_after_crashes`]); none, no number does.
+    pub(crate) fn crashes(&self) -> Option<NonZeroU32> {
+        self.crashes
     }
 
     /// How long an ingester knows what came in; none, for ever

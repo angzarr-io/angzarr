@@ -25,7 +25,7 @@ use crate::toys::Named;
 use crate::toys::{at, cover, ledger_root, nth, registry, Account};
 use crate::v1::handler_result;
 use crate::v1::Cover;
-use crate::{KernelError, Observed, OnRetryable, Settings, DEFAULT_STREAMS_AT_ONCE};
+use crate::{KernelError, Observed, Settings, DEFAULT_STREAMS_AT_ONCE};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -57,6 +57,7 @@ impl World {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &self.unwritable,
             told: Arc::new(|_: &Report<'_>| {}),
         };
@@ -68,6 +69,7 @@ impl World {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &self.unwritable,
             told,
         };
@@ -298,14 +300,12 @@ async fn a_command_sent_again_has_all_that_followed_its_event_handled() {
 }
 
 /// Why (C-1485): the caller's commit tells the projector of the event too, and
-/// the two are one round: three tries, one letter, one alert.
-/// Two rounds tell a person of two failures where there was one.
+/// the two are one try, one letter, one alert.
+/// Two tell a person of two failures where there was one.
 #[tokio::test(start_paused = true)]
-async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
-    let view = Scripted::failing(std::iter::repeat_n(away(), 6));
-    let world = World::projecting_so(&view, |settings| {
-        settings.on_retryable(OnRetryable::default())
-    });
+async fn a_sync_call_and_its_commits_notice_are_one_try() {
+    let view = Scripted::failing(std::iter::repeat_n(crate::event_handler::tests::bug(), 6));
+    let world = World::projecting(&view);
     let alerts = Arc::new(Mutex::new(0));
     let told = Arc::clone(&alerts);
     let handlers = (world.telling(Arc::new(move |report: &Report<'_>| {
@@ -319,7 +319,7 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
     let answered = world.commit_sync(1).await.expect("accepted");
     crate::toys::why_failed(&answered.results[0]);
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0, 0, 0]);
+    assert_eq!(view.handed(), [0]);
     assert_eq!(world.letters().len(), 1);
     assert_eq!(*alerts.lock().unwrap(), 1);
 }
@@ -421,7 +421,7 @@ async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call
 /// with it.
 #[tokio::test(start_paused = true)]
 async fn a_start_hands_no_dead_letter_and_a_catch_up_does() {
-    let view = Scripted::failing([away()]);
+    let view = Scripted::failing([crate::event_handler::tests::bug()]);
     let world = World::projecting(&view);
     let handlers = world.running().await;
     world.commit(1).await;

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use angzarr_bus::{Failed, Outcome, Report};
 
-use crate::angzarr_router::error::{CodedError, RetryableStatus};
+use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::{cpb, Deadline};
 use crate::handle::retries_tests::Waits;
@@ -22,7 +22,7 @@ use super::{Attended, Holds, Stays, PAUSES};
 const VIEW: &str = "attended-view";
 
 /// A projector that keeps the sequences it applied, and counts its attempts;
-/// while it is `away`, each fails, and may pass.
+/// while it is `broken`, each fails for good.
 #[derive(Clone, Default)]
 struct View(Arc<Mutex<Seen>>);
 
@@ -30,7 +30,7 @@ struct View(Arc<Mutex<Seen>>);
 struct Seen {
     applied: Vec<u64>,
     attempts: usize,
-    away: bool,
+    broken: bool,
 }
 
 impl cpb::ProjectorService for View {
@@ -42,9 +42,8 @@ impl cpb::ProjectorService for View {
         Box::pin(async move {
             let mut seen = self.0.lock().unwrap();
             seen.attempts += 1;
-            if seen.away {
-                let away = RetryableStatus::Unavailable;
-                return Err(CodedError::retryable_bug(away, "toy-view-away", []));
+            if seen.broken {
+                return Err(CodedError::bug("toy-view-broken", []));
             }
             let pages = std::iter::once(&request.event);
             seen.applied.extend(pages.map(|page| page.plain_sequence()));
@@ -100,7 +99,7 @@ fn a_call_has_its_answer_once_the_handlers_have_handled_it() {
 #[test]
 fn a_stopped_stream_has_one_attempt_and_goes_on_with_its_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
-    view.0.lock().unwrap().away = true;
+    view.0.lock().unwrap().broken = true;
     let reports = Reports::new();
     let kernel = attending(&view).told(reports.told());
     let when = at(1);
@@ -109,7 +108,7 @@ fn a_stopped_stream_has_one_attempt_and_goes_on_with_its_next_event() {
     assert_eq!(view.0.lock().unwrap().attempts, 1);
     assert_eq!(reports.failed().len(), 1);
 
-    view.0.lock().unwrap().away = false;
+    view.0.lock().unwrap().broken = false;
     let account = [cover("account", 1)];
     let told = kernel.told_of(&store, &account);
     told.ready().expect("its head is read");
@@ -198,7 +197,7 @@ fn the_pauses_of_one_failure_grow_until_the_alert() {
     let paused = |failed: Failed| {
         told(&Report::Failed(&failed));
         let hold = holds.paused().map(|hold| hold.passed);
-        holds.again(VIEW, &account);
+        holds.again(VIEW, (&account, 0), None);
         hold.map(|passed| PAUSES.delay(passed, 0.5).as_millis())
     };
     let quiet = Outcome::Held { alert: false };

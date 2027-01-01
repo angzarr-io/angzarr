@@ -316,11 +316,15 @@ impl<C> Lanes<C> {
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 let held = !since.as_ref().is_some_and(|owed| owed.at_once);
-                merged(before, since).map(|owed| Owed {
+                let looks = Owed {
+                    look: true,
+                    ..Owed::to(0)
+                };
+                Some(Owed {
                     hold: Some(Hold { failures, error }),
                     held,
                     at_once: false,
-                    ..owed
+                    ..merged(before, since).unwrap_or(looks)
                 })
             }
         };

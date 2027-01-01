@@ -495,15 +495,15 @@ fn a_malformed_book_is_refused_as_handle_refuses_it() {
     );
 }
 
-/// What the projector answers when its view store is down.
-fn view_store_down() -> CodedError {
+/// What a projector answers whose view store fails, under `code`.
+fn view_store(code: Code) -> CodedError {
     CodedError {
         errors: Vec::new(),
         key: "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string(),
         args: [("cause".to_string(), "VIEW_STORE_UNAVAILABLE".to_string())]
             .into_iter()
             .collect(),
-        code: Code::Unavailable,
+        code,
     }
 }
 
@@ -514,7 +514,7 @@ fn view_store_down() -> CodedError {
 #[test]
 fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_the_next_has_both_projected() {
     let view = View::named("balances");
-    view.fail_with(Some(view_store_down()));
+    view.fail_with(Some(view_store(Code::DataLoss)));
     let registry = Arc::new(with_views(&[&view]));
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
@@ -583,7 +583,7 @@ fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_the_next_ha
 #[test]
 fn each_named_projector_answers_for_itself_whatever_the_others_did() {
     let first = View::named("balances");
-    first.fail_with(Some(view_store_down()));
+    first.fail_with(Some(view_store(Code::Unavailable)));
     let second = View::named("statements");
     second.fail_with(Some(CodedError::bug("toy-statements-down", [])));
     let third = View::named("audit");
@@ -714,7 +714,7 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     let (balances, other) = (View::named("balances"), View::named("other"));
     other.fail_with(Some(CodedError {
         code: Code::Internal,
-        ..view_store_down()
+        ..view_store(Code::Unavailable)
     }));
     let registry = Arc::new(with_views(&[&balances, &other]));
     let reports = crate::toys::Reports::new();
@@ -754,8 +754,7 @@ impl crate::toys::Named for Panicking {
 }
 
 /// A named projector that panics has failed, its command accepted; the
-/// panic never unwinds into the caller. A crash may pass, so it is asked three
-/// times before the call is answered the panic and the event's letter is kept.
+/// panic never unwinds into the caller.
 #[test]
 fn a_named_projector_that_panics_has_failed_and_the_command_is_accepted() {
     let mut registry = registry();
@@ -773,7 +772,6 @@ fn a_named_projector_that_panics_has_failed_and_the_command_is_accepted() {
     let why = crate::toys::why_failed(&answered.results[0]);
     let panicked = "ANGZARR_REASON_HANDLER_PANICKED".to_string();
     assert!(why.values().any(|value| *value == panicked), "{why:?}");
-    crate::toys::one_letter(&store);
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
 }
 

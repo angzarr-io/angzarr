@@ -598,18 +598,15 @@ fn a_remote_projectors_business_status_is_its_bug() {
     host.shutdown_blocking();
 }
 
-/// A retryable failure that keeps failing is retried up to the cap, then the
-/// event is dead-lettered, each call counted.
+/// A retryable failure that keeps failing leaves no dead letter: the host is told of it with
+/// an alert at the third call, and the event is still to be handled.
 #[test]
-fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
-    let log_path = log_file("projector-cap");
+fn a_remote_projectors_retryable_failure_is_told_to_the_host_and_leaves_no_dead_letter() {
+    let log_path = log_file("projector-lasting");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let reports = Reports::new();
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone()).on_retryable(quick()),
-    ))
-    .told(reports.told());
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()))).told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -617,24 +614,16 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
         sampled(1),
     ));
 
-    assert_eq!(
-        log_lines(&log_path).len(),
-        4,
-        "the first call and three retries"
-    );
     assert!(
         handled.is_ok(),
         "the call's own answer: {:?}",
         handled.err()
     );
-    let failures = reports.failed();
-    let tried = [Outcome::Tried; 4];
-    assert_eq!(outcomes(&failures)[..4], tried);
-    assert_eq!(
-        outcomes(&failures)[4..],
-        [Outcome::DeadLettered { behind: false }]
-    );
-    lettered(&store, "VIEW_DB_DOWN");
+    assert_eq!(log_lines(&log_path).len(), 3, "three calls");
+    let held = |alert| [Outcome::Tried, Outcome::Held { alert }];
+    let told = [held(false), held(false), held(true)].concat();
+    assert_eq!(outcomes(&reports.failed()), told);
+    assert_eq!(letters(&store), []);
     host.shutdown_blocking();
 }
 

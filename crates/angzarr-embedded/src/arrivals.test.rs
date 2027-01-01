@@ -33,7 +33,7 @@ fn line(level: Level, outcome: &str, reason: &str) -> (Level, String, String) {
 }
 
 /// Why (AGG-RECORD-002): what a handler sent is asked after as what a client did.
-/// Each time that it is sent is an arrival, and a refusal is told by its type
+/// Each time that it is sent is an arrival, as all of them are again with their event, and a refusal is told by its type
 /// alone: its fields may hold what is not to be read in a log.
 #[tokio::test(start_paused = true)]
 async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
@@ -44,9 +44,9 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
             notes("stock", 9, value),
         ]
     });
-    let world = World::trying(1, [rule]);
+    let world = World::usual([rule]);
     let [taking, refusing, away] = [7, 8, 9].map(|n| cover("stock", n));
-    world.desk.answers(&refusing, [Does::Refuses]);
+    world.desk.answers(&refusing, [Does::Refuses; 2]);
     world.desk.answers(&away, [Does::Away]);
     let live = world.started().await;
     let logged = Logged::new();
@@ -54,9 +54,10 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
     world.records("order", 1, 10).await;
     live.quiet().await;
     let accepted = || line(Level::INFO, "accepted", "");
-    assert_eq!(told(&logged, &taking), [accepted()]);
+    let repeated = line(Level::INFO, "repeated", "");
+    assert_eq!(told(&logged, &taking), [accepted(), repeated]);
     let refused = line(Level::INFO, "refused", "test.stock.v1.No");
-    assert_eq!(told(&logged, &refusing), [refused]);
+    assert_eq!(told(&logged, &refusing), [refused.clone(), refused]);
     let failed = line(
         Level::WARN,
         "failed",
@@ -166,7 +167,7 @@ async fn a_command_whose_caller_leaves_is_told_of_as_unanswered() {
 /// the reader look for an arrival before it that there never was.
 #[tokio::test(start_paused = true)]
 async fn a_command_whose_writes_answer_is_lost_is_told_of_as_accepted() {
-    let world = World::trying(1, []);
+    let world = World::usual([]);
     let order = cover("order", 1);
     world.store.fail([Fault::LandsThenFails]);
     let logged = Logged::new();

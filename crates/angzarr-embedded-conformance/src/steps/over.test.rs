@@ -297,11 +297,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    then(r#"^"\w+" is not handed (Order\w+)$"#, |w, c| {
-        waits(w);
-        assert!(!was_handed(w, c.text(0)));
-        done()
-    }),
+    then(
+        r#"^"\w+" is not handed (Order\w+), and no dead letter is written$"#,
+        |w, c| {
+            waits(w);
+            assert!(!was_handed(w, c.text(0)));
+            done()
+        },
+    ),
     then(
         r#"^once "shipping" can be reached, it handles \w+ once, one dead letter holds the (\w+) event with reason (\w+), and "(\w+)" is handed (\w+)$"#,
         |w, c| {

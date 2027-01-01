@@ -484,8 +484,8 @@ pub(crate) enum Does {
     Away(&'static str),
     /// What this event alone needs is away, under this code.
     NeedAway(&'static str),
-    /// [`Does::Away`], after so many tries of its own.
-    AwayAfter(u32, &'static str),
+    /// It crashes, under this code.
+    Crashes(&'static str),
     /// Another copy is at work, for so many milliseconds yet.
     Elsewhere(i64),
     /// It gives the event up: its letter lands, under this code.
@@ -541,8 +541,6 @@ pub(crate) struct Ledger {
     read: Mutex<Vec<(Cover, bool)>>,
     /// Each event it was given, and the trace it is handled in.
     traces: Mutex<Vec<(u64, Option<String>)>>,
-    /// Beside each book, whether its stream had waited.
-    waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     skipped: Mutex<Vec<(Cover, u64)>>,
     nothing_waits: Mutex<Vec<Cover>>,
@@ -593,7 +591,6 @@ impl Ledger {
             again: Mutex::default(),
             read: Mutex::default(),
             traces: Mutex::default(),
-            waited: Mutex::default(),
             held: Mutex::default(),
             skipped: Mutex::default(),
             nothing_waits: Mutex::default(),
@@ -684,11 +681,6 @@ impl Ledger {
         said_on(&self.read, root)
     }
 
-    /// Of each of those of the ledger of `root`, whether the stream had waited.
-    pub(crate) fn waited_on(&self, root: u8) -> Vec<bool> {
-        said_on(&self.waited, root)
-    }
-
     /// Each event it was given, in order, and the trace that it is handled in.
     pub(crate) fn traces(&self) -> Vec<(u64, Option<String>)> {
         locked(&self.traces).clone()
@@ -730,7 +722,7 @@ impl Ledger {
         match self.disk.write(write).await {
             Ok(_) => how,
             Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error), 1),
+            Err(error) => Handled::Away(self.coded(&error)),
         }
     }
 
@@ -757,9 +749,9 @@ impl Ledger {
             None => self.handled(book, book.next()).await,
             Some(Does::StopsAt(next)) => self.handled(book, next).await,
             Some(Does::Claims(next)) => Handled::To { next, answer: next },
-            Some(Does::Away(code)) => Handled::Away(failure(code), 1),
-            Some(Does::NeedAway(code)) => Handled::NeedAway(failure(code), 1),
-            Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
+            Some(Does::Away(code)) => Handled::Away(failure(code)),
+            Some(Does::NeedAway(code)) => Handled::NeedAway(failure(code)),
+            Some(Does::Crashes(code)) => Handled::Crashed(failure(code)),
             Some(Does::Elsewhere(left)) => elsewhere(left),
             Some(Does::GivesUp(code)) => self.given_up(book, code, None).await,
             Some(Does::GivesUpInTheWrite(gate, code)) => {
@@ -923,14 +915,16 @@ impl Handler for Ledger {
                 let trace = book.trace(sequence).map(|trace| trace.traceparent.clone());
                 locked(&self.traces).push((sequence, trace));
             }
-            locked(&self.waited).push((stream.clone(), book.has_waited()));
             let first = book.pages[0].plain_sequence();
             self.sees(&stream, Seen::Tries(first));
             let how = self.comes_to(&book).await;
             let seen = match &how {
                 Handled::To { next, .. } => Seen::Handled(*next),
                 Handled::Moved => Seen::Refused,
-                Handled::Away(..) | Handled::NeedAway(..) | Handled::Elsewhere(..) => Seen::Away,
+                Handled::Away(_)
+                | Handled::NeedAway(_)
+                | Handled::Crashed(_)
+                | Handled::Elsewhere(..) => Seen::Away,
                 Handled::Stopped(_) => Seen::GaveUp,
             };
             self.sees(&stream, seen);

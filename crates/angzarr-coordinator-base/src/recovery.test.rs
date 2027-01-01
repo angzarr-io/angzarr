@@ -30,7 +30,7 @@ fn every_status_has_its_class() {
         (9, Class::BusinessFatal),      // FAILED_PRECONDITION
         (10, Class::BusinessImmediate), // ABORTED
         (11, Class::BusinessFatal),     // OUT_OF_RANGE
-        (12, Class::BugRetryable),      // UNIMPLEMENTED
+        (12, Class::BugFatal),          // UNIMPLEMENTED
         (13, Class::BugFatal),          // INTERNAL
         (14, Class::BugRetryable),      // UNAVAILABLE
         (15, Class::BugFatal),          // DATA_LOSS

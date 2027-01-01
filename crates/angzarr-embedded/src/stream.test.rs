@@ -641,12 +641,9 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
         (Recovery::Bug, KernelError::Router(own(Code::Internal))),
         (Recovery::Bug, KernelError::Router(own(Code::Unknown))),
         (Recovery::Bug, KernelError::Router(own(Code::DataLoss))),
+        (Recovery::Bug, KernelError::Router(own(Code::Unimplemented))),
         // Under a retryable status, neither a refusal nor a bug: retried
         // (the owner's ruling).
-        (
-            Recovery::Retry,
-            KernelError::Router(own(Code::Unimplemented)),
-        ),
         (Recovery::Retry, KernelError::Router(own(Code::Unavailable))),
         (Recovery::Retry, KernelError::Router(own(Code::Aborted))),
     ]);

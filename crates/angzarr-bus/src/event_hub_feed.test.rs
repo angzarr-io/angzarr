@@ -2,7 +2,6 @@
 //! slows the feed. Every answer done is checked against the store as it is
 //! given (the fixture's broker), in every test here.
 
-use angzarr_proto::time::TimeLimit;
 use std::convert::Infallible;
 use std::future::{poll_fn, Future as _};
 use std::pin::pin;
@@ -10,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::{SignedDuration, StoreError};
+use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 
 use super::fixture::{elsewhere, failure, key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
@@ -155,8 +154,8 @@ fn a_burst_on_one_stream_leaves_no_message_unanswered() {
 
 /// Why: nothing says of a stream that is held that its events are owed, so
 /// none of its messages may be answered done: a crash would lose the event.
-/// Each is asked for again after the delay the stream is held for, one that comes
-/// sooner too, and done once it comes and its event is handled.
+/// Each is asked for again after the longest delay, for this copy tries by itself, and is
+/// done once it comes and its event is handled.
 #[test]
 fn a_held_streams_messages_are_asked_for_again() {
     let mut world = World::new();
@@ -166,12 +165,11 @@ fn a_held_streams_messages_are_asked_for_again() {
     world.ledger.next_on(1, Does::Away("target-away"));
     published(&world, &broker, 1, 2);
     world.run();
-    let again = Answer::Again(TimeLimit::from(SECOND).into());
-    assert_eq!(broker.answers(), [(0, again), (1, again)]);
+    assert_eq!(broker.answers(), [(0, LATER), (1, LATER)]);
 
     broker.send_again();
     world.run();
-    let all = [(0, again), (1, again), (0, again), (1, again)];
+    let all = [(0, LATER), (1, LATER), (0, LATER), (1, LATER)];
     assert_eq!(broker.answers(), all);
     world.pass(SECOND);
     broker.send_again();
@@ -309,8 +307,8 @@ fn a_copy_that_leaves_waits_for_nothing_that_the_broker_has() {
         let _attached = world.attach(&hub, &broker);
         let finds = match nth {
             0 => elsewhere(A_MINUTE),
-            1 => Handled::NeedAway(failure("target-away"), 1),
-            _ => Handled::Away(failure("logic-away"), 1),
+            1 => Handled::NeedAway(failure("target-away")),
+            _ => Handled::Away(failure("logic-away")),
         };
         let (open, gate) = futures_channel::oneshot::channel();
         let mut open = Some(open);
@@ -500,7 +498,7 @@ fn a_carried_event_does_not_end_a_stream_told_of_further() {
 
 /// Why: where the handler's store takes no write, neither position nor letter
 /// can be saved, and no message may be answered done: it is asked for again,
-/// after the hold's own delay. Once there is room the stream is handled, and
+/// after the longest delay. Once there is room the stream is handled, and
 /// the message answered when it comes again.
 #[test]
 fn a_handler_whose_store_is_full_answers_nothing_done() {
@@ -512,15 +510,11 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
     world.disk.faulty.refuse_writes(Some(full));
     published(&world, &broker, 1, 1);
     world.run();
-    assert_eq!(
-        broker.answers(),
-        [(0, Answer::Again(TimeLimit::from(SECOND).into()))]
-    );
+    assert_eq!(broker.answers(), [(0, LATER)]);
 
     broker.send_again();
     world.run();
-    let again = Answer::Again(TimeLimit::from(SECOND).into());
-    assert_eq!(broker.answers(), [(0, again), (0, again)]);
+    assert_eq!(broker.answers(), [(0, LATER), (0, LATER)]);
     world.disk.faulty.refuse_writes(None);
     world.pass(SECOND);
     assert_eq!(world.disk.position(1), 1);
@@ -576,8 +570,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 /// Why (ruling 634): a thousand events wait behind the one that fails, and the broker
 /// brings each of them again, one after another. A try for each would repeat what the
 /// handler does outside, the alert and the write of the dead letter a hundred times a
-/// pause. What comes before the next try is due is asked for again for the time
-/// left, and nothing else happens.
+/// pause. What comes before the next try is due is asked for again, and nothing else
+/// happens.
 #[test]
 fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
     let mut world = World::new();
@@ -603,22 +597,12 @@ fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
         assert_eq!(world.ledger.books_of(1).len(), tries, "one a pause");
         world.pass(PAUSE);
     }
-
-    broker.bring_again(3);
-    world.run();
-    // The fifth pause is 16 seconds.
-    world.pass(15 * SECOND);
-    broker.bring_again(4);
-    world.run();
-    let left = SignedDuration::from_secs(1);
-    assert_eq!(broker.answers().last(), Some(&(4, Answer::Again(left))));
 }
 
 /// Why (ruling 633): a stream that is held, here for an event that the store does not
 /// have, can have more events than a copy may hold messages. Kept for the whole hold,
 /// they would take every place, and no other stream would be brought its own. Each is
-/// given back as it comes, to come once the hold is over; a new one as soon as it caused a
-/// try, and with the next pause.
+/// given back as it comes; a new one as soon as it caused a try.
 #[test]
 fn what_comes_for_a_held_stream_is_given_back_at_once() {
     let mut world = World::new();
@@ -632,9 +616,7 @@ fn what_comes_for_a_held_stream_is_given_back_at_once() {
     broker.publish_whole(1, 2);
     broker.bring_again(0);
     world.run();
-    let after = |millis| Answer::Again(SignedDuration::from_millis(millis));
-    let given_back = [(0, after(1_000)), (0, after(750)), (1, after(2_000))];
-    assert_eq!(broker.answers(), given_back);
+    assert_eq!(broker.answers(), [(0, LATER), (0, LATER), (1, LATER)]);
 
     world.disk.commit(1, 3);
     world.pass(2 * SECOND);
@@ -790,10 +772,7 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     let _attached = world.attach(&hub, &broker);
     broker.publish(1, 0);
     world.run();
-    assert_eq!(
-        broker.answers(),
-        [(0, Answer::Again(TimeLimit::from(SECOND).into()))]
-    );
+    assert_eq!(broker.answers(), [(0, LATER)]);
     broker.send_again();
     world.disk.commit(1, 1);
     world.pass(SECOND);

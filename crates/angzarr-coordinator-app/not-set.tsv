@@ -3,7 +3,8 @@
 # the reason. "Missing" is what an application in one program can choose, and whoever
 # runs this one cannot. `just lint` fails for one that is neither used in the program nor
 # listed here, and for one listed that is used, or is gone (scripts/sidecar-settings.py).
-AppBuilder.retry_on	Missing: a failed event is tried again after 1 s, up to every 120 s.
+AppBuilder.retry_on	Missing: a failed event is tried again after 1 s, up to every 10 minutes.
+AppBuilder.dead_letter_after_crashes	Missing: an event is given up after 16 crashes of its handler, the core's own number.
 AppBuilder.suspend_after	Missing: a handler is suspended at 128 streams that fail; in one program angzarr.yaml sets it.
 AppBuilder.ingested_ids_within	Missing: an ingester's ids are known for 30 days; in one program its host sets it.
 AppBuilder.ingested_ids_for_ever	As AppBuilder.ingested_ids_within.
@@ -12,7 +13,7 @@ AppBuilder.state_cache	Missing: each command reads its stream's snapshot, and th
 AppBuilder.calls_at_once	Missing: 256 calls at once for the aggregate, whatever its process can take.
 AppBuilder.max_hops	Missing: a chain of messages ends after 100, the core's own limit.
 AppBuilder.window_cap	Missing: a stale command is judged against the core's own window.
-AppBuilder.on_retryable	Missing: a step is tried again as often as the core's own; in one program angzarr.yaml sets it.
+AppBuilder.on_retryable	Missing: a client's command is tried again as often as the core's own; in one program angzarr.yaml sets it.
 AppBuilder.business_may_block	Missing: the program has no business code of its own, and could say so; true is safe, and costs a little.
 AppBuilder.sync_within	No handler can be waited for here: each is in another pod.
 AppBuilder.sync_without_limit	As AppBuilder.sync_within.

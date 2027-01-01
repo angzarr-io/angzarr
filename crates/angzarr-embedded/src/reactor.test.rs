@@ -554,8 +554,8 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 }
 
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
-/// is the event's failure: the effect not run, and the position still at the
-/// trigger, whose letter says so.
+/// is a failed try of the event: the effect not run, and the position still at the
+/// trigger, which waits.
 #[tokio::test]
 async fn a_failed_verdict_leaves_its_trigger_unhandled() {
     let store = MemoryStore::new();
@@ -575,8 +575,7 @@ async fn a_failed_verdict_leaves_its_trigger_unhandled() {
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
     assert_eq!(ledger_records(&store), [], "nothing sent");
     assert_eq!(position(&store, BOOKER, &account()), 0, "the position held");
-    let failed = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string();
-    assert_eq!(letters(&store), [(failed, ComponentKind::Reactor)]);
+    assert_eq!(letters(&store), []);
 }
 
 /// Decision 14.173: a verdict left unset, or a DELIVER carrying outputs, is

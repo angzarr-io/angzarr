@@ -195,13 +195,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     given(
-        r#"^the answering query server holds no registration for the "(\w+)" aggregate$"#,
-        |w, c| {
-            holds_no_registration(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
         r#"^an "order" aggregate with events at sequences 0 through (\d+)$"#,
         |w, c| {
             order_with_events(w, c.arg(0));
@@ -288,10 +281,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
 
 fn standalone_server(w: &mut World, _aggregate: String) {
     w.queried.standalone = true;
-}
-
-fn holds_no_registration(w: &mut World, aggregate: String) {
-    w.absent.insert(aggregate);
 }
 
 /// The events are written when the times they were recorded at are given.

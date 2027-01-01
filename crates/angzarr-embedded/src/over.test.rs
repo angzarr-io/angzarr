@@ -125,8 +125,8 @@ async fn a_message_that_failed_beside_one_to_a_stream_that_is_over_holds_the_eve
     }
 }
 
-/// Why (C-1487, 396): what is over needs no second try, and what may pass does: it has
-/// its few, and only then is the event done with.
+/// Why (C-1487, 396): a stream that is over does not end what may pass beside it, and only
+/// once that is taken is the event done with.
 #[tokio::test(start_paused = true)]
 async fn a_message_that_may_pass_has_its_tries_beside_one_to_a_stream_that_is_over() {
     let passes = 6;
@@ -140,7 +140,6 @@ async fn a_message_that_may_pass_has_its_tries_beside_one_to_a_stream_that_is_ov
         assert_eq!(the_letter(&world), behind(ENDED), "{order:?}");
         assert_eq!((world.stands_at(1), world.alerts()), (1, 1));
         assert_eq!(world.recorded("stock", passes), [1]);
-        assert_eq!(world.desk.reached(&cover("stock", OF_ENDED)).len(), 1);
     }
 }
 

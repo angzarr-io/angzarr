@@ -127,7 +127,9 @@ async fn no_delete_goes_while_a_message_beside_it_failed() {
     let world = World::of([rule]);
     world.records("stock", 8, 5).await;
     let stock = cover("stock", 7);
-    world.desk.answers(&stock, [Does::Late]);
+    world
+        .desk
+        .answers(&stock, [Does::Fails(Code::Internal, "test-wrong")]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
@@ -151,13 +153,14 @@ async fn the_events_own_stream_goes_last_and_not_while_another_is_not_deleted() 
     let own = cover("order", 1);
     let first = own.clone();
     let rule = answering(move || vec![deletes(first.clone()), deletes(cover("bank", 3))]);
-    let bank = Bank::answering([Err(away()), Ok(deleted())]);
+    let wrong = CodedError::new(Code::Internal, "test-wrong", []);
+    let bank = Bank::answering([Err(wrong), Ok(deleted())]);
     let world = World::over(with(&bank), 0, [rule]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(world.recorded("order", 1), [10], "not before the other");
-    assert_eq!(world.letter(), (0, "test-away".to_string()));
+    assert_eq!(world.letter(), (0, "test-wrong".to_string()));
 
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
     live.quiet().await;
@@ -526,7 +529,7 @@ async fn after_a_crash_between_the_delete_and_the_position_the_handler_is_told_o
 async fn an_event_recorded_meanwhile_goes_with_the_others() {
     let stock = cover("stock", 7);
     let to = stock.clone();
-    let world = World::trying(0, [answering(move || vec![deletes(to.clone())])]);
+    let world = World::of([answering(move || vec![deletes(to.clone())])]);
     world.records("stock", 7, 1).await;
     let late = held(&world, &stock).remove(0);
     let meant = stock.clone();
@@ -584,7 +587,7 @@ async fn a_stream_that_another_copy_deleted_meanwhile_is_deleted() {
 async fn a_delete_whose_answer_was_lost_is_done() {
     let stock = cover("stock", 7);
     let to = stock.clone();
-    let world = World::trying(1, [answering(move || vec![deletes(to.clone())])]);
+    let world = World::of([answering(move || vec![deletes(to.clone())])]);
     world.records("stock", 7, 1).await;
     let live = world.started().await;
     let store = Arc::clone(&world.store);
@@ -1104,7 +1107,8 @@ async fn a_delete_whose_target_is_away_waits_with_no_dead_letter() {
 
 /// Why (C-1713, C-1726): nothing may say that a stream is gone that is not. A
 /// process that cannot delete, one that cannot be reached, and one whose answer
-/// says neither, each hold the event back; asked again, it is the same request.
+/// says neither, each hold the event back; asked again, it is the same request. Only the
+/// first of them no wait mends.
 #[tokio::test(start_paused = true)]
 async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
     let cannot = CodedError {
@@ -1112,15 +1116,15 @@ async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
         code: Code::FailedPrecondition,
         ..away()
     };
-    let unavailable = AngzarrReason::HandlerUnavailable.as_str_name();
     let moved = said(Outcome::MovedOn(MovedOn::default()));
     let rows = [
-        (Err(cannot.clone()), cannot.key.as_str()),
-        (Err(away()), "test-away"),
-        (Ok(moved), unavailable),
-        (Ok(DeleteStreamResponse { outcome: None }), unavailable),
+        (Err(cannot.clone()), Some(cannot.key)),
+        (Err(away()), None),
+        (Ok(moved), None),
+        (Ok(DeleteStreamResponse { outcome: None }), None),
     ];
     for (answer, why) in rows {
+        let case = format!("{answer:?}");
         let bank = Bank::answering([answer, Ok(deleted())]);
         let rule = answering(|| vec![deletes(cover("bank", 3))]);
         let world = World::over(with(&bank), 0, [rule]);
@@ -1128,15 +1132,16 @@ async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
         world.records("order", 1, 10).await;
         world.records("order", 1, 11).await;
         live.quiet().await;
-        let (at, last) = world.letter();
-        assert_eq!((at, &*last), (0, why));
-        assert_eq!(world.stands_at(1), 0, "{why}");
-        assert!(!world.asked(POLICY).contains(&11), "{why}");
-
-        world.caught_up(1).await;
-        live.quiet().await;
-        assert_eq!(world.stands_at(1), 2, "{why}");
+        if let Some(why) = why {
+            assert_eq!(world.letter(), (0, why));
+            assert_eq!(world.stands_at(1), 0, "{case}");
+            world.caught_up(1).await;
+            live.quiet().await;
+        }
+        assert_eq!(world.letters(), [], "{case}");
+        assert_eq!(world.stands_at(1), 2, "{case}");
+        assert_eq!(world.asked(POLICY), [10, 10, 11], "{case}: in order");
         let asked = bank.asked();
-        assert_eq!(asked[0], asked[1], "{why}: the same request");
+        assert_eq!(asked[0], asked[1], "{case}: the same request");
     }
 }

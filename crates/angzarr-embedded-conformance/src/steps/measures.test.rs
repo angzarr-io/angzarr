@@ -25,7 +25,7 @@ use crate::tests::deletes::goes;
 use crate::tests::failed_messages::{from_orders, stock, PLACED, STOCK};
 use crate::tests::hosted::until;
 use crate::tests::on_tasks::{
-    app, block_on, clock, crash, quiet, records, says, starts_by_commits, store,
+    app, block_on, clock, crash, passes_until, quiet, records, says, starts_by_commits, store,
 };
 use crate::tests::policies::{last_policy, reacts};
 use crate::tests::policy::internal;
@@ -368,7 +368,8 @@ fn what(w: &mut Coordinator, happens: &str) {
             w.projecting[0].fails_once_on(&order, away);
             starts_by_commits(w);
             records(w, &order, PLACED);
-            quiet(w);
+            let name = w.projecting[0].name.clone();
+            passes_until(w, "it is handled", |w| w.position(&name, &order) == 1);
             assert_eq!(w.projecting[0].handed.lock().unwrap().len(), 2);
         }
         "a dead letter of it is put back, and it handles the event" => {

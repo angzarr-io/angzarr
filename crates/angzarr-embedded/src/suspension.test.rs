@@ -283,6 +283,7 @@ fn started(world: &World, alerts: &Alerts) -> EventHandlers {
     let on = OnTasks {
         spawn: &Tasks,
         retry: RETRY,
+        reconnect: RETRY,
         conditions: &world.unwritable,
         told: alerts.telling(),
     };
@@ -423,13 +424,13 @@ async fn a_target_that_fails_for_good_suspends_the_policy_that_sends_to_it() {
 
 /// Why (C-1723): of the two messages one event led to, a wait mends only the
 /// one whose target is away. The event stays failed by the other, so its stream
-/// counts whichever was sent last; were both to pass, it would not.
+/// counts whichever was sent last.
 #[tokio::test(start_paused = true)]
 async fn one_target_that_fails_for_good_is_enough_beside_one_that_is_away() {
     /// The ledger answers a record of this many cents that it has a bug, and
     /// any other that it is away.
     const BUG: i64 = 7;
-    for (cents, counts) in [([BUG, 1], true), ([1, BUG], true), ([1, 1], false)] {
+    for cents in [[BUG, 1], [1, BUG]] {
         let mut registry = Registry::new();
         crate::toys::register::<Account>(&mut registry, Upcaster::new("account-up", "account"))
             .unwrap();
@@ -464,7 +465,7 @@ async fn one_target_that_fails_for_good_is_enough_beside_one_that_is_away() {
         shop.quiet().await;
         let letters = shop.letters();
         assert_eq!(letters.len(), 1, "{cents:?}");
-        assert_eq!(shop.is_suspended(POLICY).await, counts, "{cents:?}");
+        assert!(shop.is_suspended(POLICY).await, "{cents:?}");
     }
 }
 
@@ -490,6 +491,7 @@ async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &world.unwritable,
             told: alerts.telling(),
         };
@@ -542,15 +544,20 @@ async fn goes_on(shop: &Shop, summary: &Summary) {
 /// would wait for an operator when the outage is over.
 #[tokio::test(start_paused = true)]
 async fn a_failure_that_may_pass_does_not_count() {
-    let summary = Summary::taking(|stream, page| match first_of_account(stream, page) {
-        true if stream.root == cover("account", 3).root => Err(away()),
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let is_early = move || tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 9;
+    let summary = Summary::taking(move |stream, page| match first_of_account(stream, page) {
+        true if stream.root == cover("account", 3).root => match is_early() {
+            true => Err(away()),
+            false => Ok(()),
+        },
         true => Err(bug()),
         false => Ok(()),
     });
     let shop = one_before_the_limit(&summary).await;
     shop.world.open(3).await;
     shop.quiet().await;
-    assert_eq!(shop.letters().len(), 3, "its letter is kept");
+    assert_eq!(shop.letters().len(), 2, "none of its own");
     goes_on(&shop, &summary).await;
 }
 

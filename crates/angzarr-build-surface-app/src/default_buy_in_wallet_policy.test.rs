@@ -436,17 +436,14 @@ struct Started {
 }
 
 /// A wallet opened with 10, then a buy-in of 8 started on it through a
-/// kernel retrying as [`two_retries`], `policy` registered, its handlers
-/// running.
+/// kernel with timers of its own, `policy` registered, its handlers running.
 fn started_retrying(policy: &Flaky) -> Started {
     let registry = Arc::new(wallet_and_buy_in(Some(policy.clone())));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
     let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(two_retries())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ))
     .told(reports.told());
     let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), now(2)));
@@ -460,9 +457,9 @@ fn started_retrying(policy: &Flaky) -> Started {
 }
 
 /// Why: a policy whose downstream is down for now marks its bug retryable
-/// (`Bug::retryable`, UNAVAILABLE), and the kernel reacts to the trigger
-/// again after each backoff rather than dead-lettering a reaction a retry
-/// would have sent: two failed reactions, then the hold lands, no letter.
+/// (`Bug::retryable`, UNAVAILABLE), and the trigger is given to it again after
+/// each pause rather than dead-lettered: two failed reactions, then the hold
+/// lands, no dead letter.
 #[test]
 fn a_retryable_bug_is_retried_until_the_policy_recovers() {
     let policy = Flaky::down_for(2);
@@ -477,38 +474,29 @@ fn a_retryable_bug_is_retried_until_the_policy_recovers() {
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert_eq!(
         waited,
-        [Duration::from_millis(10), Duration::from_millis(20)]
+        [Duration::from_secs(1), Duration::from_millis(1600)]
     );
     assert!(held(&store), "the hold landed");
     assert!(letters.is_empty(), "{letters:?}");
 }
 
-/// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, reported to the host and dead-lettered (never the caller's,
-/// decision 14.171),
-/// and nothing is sent.
+/// Why: however long the downstream is down, nobody has anything to put back: the host
+/// is told, never the caller (decision 14.171), no dead letter is written, and nothing is
+/// sent.
 #[test]
-fn a_retryable_bug_fails_the_step_at_the_cap() {
+fn a_retryable_bug_that_lasts_is_told_to_the_host_and_leaves_no_dead_letter() {
     let policy = Flaky::down_for(u32::MAX);
     let Started {
         answered,
         failed,
         letters,
-        waited,
         store,
         ..
     } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
-    let outcomes: Vec<_> = failed.iter().map(|failed| failed.outcome).collect();
-    let given_up = angzarr_bus::Outcome::DeadLettered { behind: false };
-    let tried = angzarr_bus::Outcome::Tried;
-    assert_eq!(outcomes, [tried, tried, tried, given_up], "given up once");
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(policy.tries(), 3, "a reaction and two retries");
-    assert!(
-        waited.starts_with(&[10, 20].map(Duration::from_millis)),
-        "{waited:?}"
-    );
+    let last = failed.last().expect("the last try").outcome;
+    assert_eq!(last, angzarr_bus::Outcome::Held { alert: true });
+    assert!(letters.is_empty(), "{letters:?}");
     assert!(!held(&store), "nothing sent");
 }
 

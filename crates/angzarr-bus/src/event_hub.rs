@@ -61,9 +61,10 @@
 //!
 //! # What waits
 //!
-//! - **What a handler needs is away** ([`Handled::Away`], [`Handled::NeedAway`], and
+//! - **A try that failed for what can pass** ([`Handled::Away`], [`Handled::NeedAway`], and
 //!   the hub's own reads): its stream is held, the others going on, and is tried again on
-//!   the host's curve with no further call, or at once for a new event. Nothing is written.
+//!   the host's curve with no further call, or at once for a new event, unless it crashed
+//!   ([`Handled::Crashed`]). Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
 //!   event, the position at the event, and the stream's next event, or an
@@ -83,15 +84,15 @@
 //! [`Answer::Done`] is given once the position past the event is saved, and never
 //! sooner; one that comes again after that is done at once. While an instance has a
 //! stream its messages wait. A turn that ends with nothing handled asks for all of
-//! them again ([`Answer::Again`]): after the delay the stream is held for, where
-//! what the handler needs is away, and after the longest delay of the curve, where
-//! an event was given up or the handler is paused.
+//! them again ([`Answer::Again`]), after the longest delay of the curve: this copy tries by
+//! itself a stream that it holds, and the broker brings it to another once this one is gone.
 //!
 //! A stream that is held is tried once a delay, however many of its messages come: the hub
 //! remembers, in memory alone, when the next try is due, and a message that comes sooner and
-//! is nothing new is asked for again for the time left, and no turn is made for it. An event
-//! that is new causes a try at once, unless another copy is at the stream
-//! ([`Handled::Elsewhere`]), and so do a backfill, a put back and a caller. New is one past
+//! is nothing new is asked for again, and no turn is made for it. An event
+//! that is new causes a try at once, unless the last one crashed ([`Handled::Crashed`]) or
+//! another copy is at the stream ([`Handled::Elsewhere`]); a backfill, a put back and a
+//! caller always do. New is one past
 //! all that was told of by the last try, in a message that the broker brought to no copy
 //! before ([`Notice::redelivered`]). So a message keeps a place in the [`Prefetch`] only for
 //! as long as its stream has a turn or is due for one, and a stream that waits takes none
@@ -248,8 +249,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    /// The handler's whole step for `book`: its business code, with its short
-    /// tries, its outputs, and its one write, which holds
+    /// The handler's whole step for `book`: its business code, asked once, its outputs, and
+    /// its one write, which holds
     /// [`Book::mark`], or the dead letter of the event it gave up. It never awaits a call that can come back to this
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
@@ -282,8 +283,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
     /// missing. `next` is the event it is held at, none where the handler's position is
-    /// what could not be read; `failures` how many attempts failed in a row
-    /// before this one, and the tries of this one. Told once an attempt, an operator's
+    /// what could not be read; `failures` how many attempts failed in a row,
+    /// this one among them. Told once an attempt, an operator's
     /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
     /// here. Told too of a stream that is looked after and cannot be read
     /// ([`Handler::waits_at`]), as many attempts as can be having failed.
@@ -353,10 +354,9 @@ pub enum Handled<A = ()> {
     /// stream was deleted meanwhile. The stream is read again from where it is
     /// now.
     Moved,
-    /// What the handler needs is away, for this. Nothing landed. The hub holds
-    /// the stream and tries again by itself. With it, how many tries of the
-    /// handler's own failed in the step, at least one.
-    Away(CodedError, u32),
+    /// What the handler needs is away, or it failed for something else that can pass, for
+    /// this. Nothing landed. The hub holds the stream and tries again by itself.
+    Away(CodedError),
     /// Another copy of the handler is at work on the event, for no longer than this,
     /// if that is known (more than none). Nothing landed, and nothing failed: only
     /// whoever asked is told, with this error. The hub holds the stream as for
@@ -365,7 +365,11 @@ pub enum Handled<A = ()> {
     /// [`Handled::Away`], but only what this one event needs, such as the target of a
     /// message it leads to: the handler can go on with other streams. Whoever asked is
     /// told so ([`Turned::NeedAway`]); the hub makes no other difference.
-    NeedAway(CodedError, u32),
+    NeedAway(CodedError),
+    /// [`Handled::NeedAway`], but the event crashed the handler, or what it led to: the next
+    /// try waits for its time, whatever is recorded meanwhile.
+    // @spec BUS-FEED-006
+    Crashed(CodedError),
     /// The event at the handler's position is given up for now, for this: its
     /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.
@@ -438,8 +442,6 @@ pub struct Book {
     traces: Traces,
     /// As of [`Book::take_step`].
     step: Span,
-    /// As of [`Book::has_waited`].
-    waited: bool,
     /// As of [`Book::is_caught_up`].
     caught_up: bool,
 }
@@ -496,13 +498,6 @@ impl Book {
     /// one where none was.
     pub fn take_step(&mut self) -> Span {
         std::mem::replace(&mut self.step, Span::none())
-    }
-
-    /// Whether its stream has waited already for something that is away
-    /// ([`Handled::Away`]), at the last attempt too. A handler that tries again by
-    /// itself does so the first time only: each attempt keeps one of its places.
-    pub fn has_waited(&self) -> bool {
-        self.waited
     }
 
     /// Whether an operator who catches the handler up asked for it ([`Hub::backfill`]).
@@ -617,7 +612,7 @@ where
     });
     let opener = Opener {
         waits: Arc::clone(&waits),
-        retry,
+        retry: RetryPolicy::default(),
         time: Arc::clone(&time),
         opening: running.opening(),
     };
@@ -738,8 +733,9 @@ impl<H: Handler> Hub<H> {
     /// event of `stream`, the one at its position, unless it is past the one at
     /// `sequence`, and nothing is owed for it. [`Turned::To`] says where it is
     /// then, and he asks again until that is far enough. So an operator who
-    /// leaves ends his backfill with the event in hand, which is finished, and
-    /// one whose handler needs what is away hears so and asks again. Whatever
+    /// leaves ends his backfill with the event in hand, which is finished. One whose
+    /// event fails for what can pass hears so, and the stream is held for it, and tried
+    /// again by itself to its end. Whatever
     /// else told of the stream has it handled to its end all the same: at once
     /// where the stream was held, whose hold ends with the event handled.
     ///

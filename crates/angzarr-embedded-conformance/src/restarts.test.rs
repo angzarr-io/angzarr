@@ -1,6 +1,5 @@
-//! A target that restarts, away for longer than the few tries of a step take
-//! (docs/intent/bus/bus-design.md, *How long it waits*): nothing is left for a
-//! person, and with more tries nobody is alerted either.
+//! A target that restarts (docs/intent/bus/bus-design.md, *How long it waits*): nothing is
+//! left for a person, and after a short absence nobody is alerted either.
 //!
 //! Two programs, each an App on a file of its own, the one reached over gRPC
 //! ([`crate::tests::processes`]): the policy of one sends the inventory of
@@ -14,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::v1::{event_meta, Cover};
-use angzarr_embedded::OnRetryable;
+use angzarr_embedded::PAUSES;
 
 use crate::tests::application::sends_elsewhere;
 use crate::tests::apps::{records_each, sends};
@@ -42,19 +41,13 @@ struct Programs {
 }
 
 impl Programs {
-    /// Both, the sender set to more tries than a restart takes, if it is `patient`.
-    fn new(patient: bool) -> Programs {
+    /// Both, set as they are by default.
+    fn new() -> Programs {
         let mut w = Coordinator::on_an_app();
         let reserve = (Arm::Command, "ReserveStock");
         let reserve = sends("OrderPlaced", "inventory", reserve, "inv-7");
         sends_elsewhere(&mut w, POLICY, "inventory", vec![reserve]);
         w.business("order").sent("RecordOrderPlaced");
-        if patient {
-            w.retry = OnRetryable {
-                max_retries: 8,
-                ..OnRetryable::default()
-            };
-        }
         let hosted = w.hosted();
         hosted.waits_between_tries = true;
         hosted.settles = false;
@@ -79,12 +72,10 @@ impl Programs {
         block_on(records_each(&mut self.w, &records));
     }
 
-    /// The waits between tries that the sender has asked for, each about as long as
-    /// `of`.
-    fn waited(&mut self, of: Duration) -> usize {
+    /// Whether the sender waits for the first pause of some order.
+    fn waits(&mut self) -> bool {
         let slept = self.w.hosted().slept.lock().expect("not poisoned");
-        let about = of * 9 / 10..of * 11 / 10;
-        slept.iter().filter(|wait| about.contains(*wait)).count()
+        slept.contains(&PAUSES.initial.unsigned_abs())
     }
 
     /// Time passes until `holds`.
@@ -108,9 +99,7 @@ impl Programs {
         hold.blocks(1);
         let stopping = self.w.apps.processes[0].stopping(TEN_SECONDS);
         self.record(2..ORDERS);
-        until("the sender is refused", || {
-            self.waited(Duration::from_millis(100)) > 0
-        });
+        until("the sender is refused", || self.waits());
         hold.let_go();
         self.w.apps.processes[0].stops(stopping);
         let given = self.w.elsewhere(0).business("inventory").delivered();
@@ -150,16 +139,12 @@ impl Programs {
 }
 
 /// WHY: a program that is released again is away for seconds, and whoever runs its
-/// senders should not hear of it (ruling 583). With more tries they
-/// last for longer than the restart does: no dead letter is written, so nobody is
-/// alerted, though the default tries of every command were over by then.
+/// senders should not hear of it (ruling 583). It is back before the third try, of which
+/// somebody would be told.
 #[test]
-fn a_restart_passes_unnoticed_where_the_tries_outlast_it() {
-    let mut programs = Programs::new(true);
-    programs.target_stops(0..ORDERS);
-    programs.passes_until("a try more than the default", |all| {
-        all.waited(Duration::from_millis(800)) > 0
-    });
+fn a_short_restart_passes_unnoticed() {
+    let mut programs = Programs::new();
+    programs.target_stops(0..0);
     programs.target_starts();
     programs.passes_until("every event is handled", |all| {
         all.handled() == all.recorded
@@ -169,15 +154,14 @@ fn a_restart_passes_unnoticed_where_the_tries_outlast_it() {
     assert_eq!(programs.w.alerts(), Vec::<String>::new());
 }
 
-/// WHY: a restart can take longer than any number of tries, and whoever runs the
-/// senders has nothing to do after it all the same (rulings 686, 690). With the
-/// defaults the tries are over in less than a second: each order waits, somebody is
-/// told, and it goes on by itself with what follows, no order recording again.
+/// WHY: a restart can take hours, and whoever runs the senders has nothing to do after it
+/// all the same (rulings 686, 690): each order waits, somebody is told, and it goes on by
+/// itself with what follows, no order recording again.
 #[test]
 fn a_longer_absence_leaves_no_dead_letter() {
-    let mut programs = Programs::new(false);
+    let mut programs = Programs::new();
     programs.target_stops(0..ORDERS);
-    programs.passes_until("every order's tries are over", |all| {
+    programs.passes_until("somebody is told of every order", |all| {
         all.w.alerts().len() >= ORDERS
     });
     assert_eq!(programs.w.letters(), []);

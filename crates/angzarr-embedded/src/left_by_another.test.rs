@@ -79,6 +79,7 @@ async fn of_two_copies_that_take_up_one_event_one_position_lands_and_the_target_
         let on = super::OnTasks {
             spawn: &crate::event_handler::tests::Tasks,
             retry: crate::event_handler::tests::RETRY,
+            reconnect: crate::event_handler::tests::RETRY,
             conditions: &world.unwritable,
             told: Arc::new(move |_: &angzarr_bus::Report<'_>| *told.lock().unwrap() += 1),
         };

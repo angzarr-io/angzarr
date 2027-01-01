@@ -171,6 +171,7 @@ impl<R: Stores> App<R> {
             stores,
             may_block: true,
             retry: crate::report::RETRY,
+            pauses: angzarr_embedded::PAUSES,
             serve_report: crate::report::logged(crate::report::unheard()),
             exposure: Exposure::default(),
             spawn: None,

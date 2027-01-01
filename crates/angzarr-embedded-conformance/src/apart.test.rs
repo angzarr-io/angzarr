@@ -252,6 +252,7 @@ impl Coordinator {
         world.configured.registered = self.configured.registered;
         world.caught.inline = self.caught.inline;
         world.retry = self.retry;
+        world.crashes = self.crashes;
         let held = self.aggregates.keys();
         let aggregates = held.filter(|one| !self.absent.contains(*one)).cloned();
         let channel = (world.hosted()).block_outside(async { apart.line.channel() });

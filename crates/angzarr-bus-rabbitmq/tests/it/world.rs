@@ -18,14 +18,9 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::{Backoff, Publish as _, Scope};
 use angzarr_bus_rabbitmq::{RabbitError, RabbitTransport};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{
-    BoxFuture, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure, SignedDuration,
-    Spawn, StoreError, Write,
-};
+use angzarr_ports::{BoxFuture, EventStore as _, SignedDuration, Spawn, StoreError, Write};
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{
-    event_page, ComponentKind, Cover, Diagnostic, DiagnosticList, EventPage, Sequence, Uuid,
-};
+use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -174,11 +169,6 @@ impl World {
         }
     }
 
-    pub async fn has_a_letter(&self) -> bool {
-        let letters = self.store.letters(Some(HANDLER), None, None, 1).await;
-        !letters.expect("read").is_empty()
-    }
-
     /// One more copy, its connections through `port`: as its host, a task opens them and
     /// its feed again whenever they are lost.
     pub async fn copy_by(&mut self, port: u16) -> Copy {
@@ -288,36 +278,6 @@ impl Noted {
             Err(error) => panic!("a store in memory: {error}"),
         }
     }
-
-    async fn gives_up(&self, book: &Book, root: u8) -> Handled {
-        let position = book.pages[0].plain_sequence();
-        let failed = LetterFailure {
-            at: Default::default(),
-            reasons: DiagnosticList {
-                items: vec![Diagnostic {
-                    code: FAILURE.to_string(),
-                    ..Diagnostic::default()
-                }],
-            },
-        };
-        let failed_event = FailedEvent {
-            stream: book.stream.at(),
-            position,
-            handler_kind: ComponentKind::Projector,
-            event: &book.pages[0],
-            failure: &failed,
-            counts: None,
-            behind: false,
-        };
-        let marks = [book.mark(position).expect("nothing is deleted")];
-        let write = Write {
-            failure: Some(failed_event),
-            ..Write::marks(HANDLER, &marks)
-        };
-        self.seen
-            .send_modify(|seen| *seen.failed.entry(root).or_default() += 1);
-        self.landed(write, Handled::Stopped(failure())).await
-    }
 }
 
 impl Handler for Noted {
@@ -339,7 +299,9 @@ impl Handler for Noted {
         Box::pin(async move {
             let root = book.stream.cover().root.as_ref().expect("a root").value[0];
             if locked(&self.fails).contains(&root) {
-                return self.gives_up(&book, root).await;
+                self.seen
+                    .send_modify(|seen| *seen.failed.entry(root).or_default() += 1);
+                return Handled::NeedAway(failure());
             }
             tokio::time::sleep(self.works).await;
             let next = book.next();

@@ -5,7 +5,6 @@
 //! and the timer and runner a retry test drives the kernel with.
 
 use angzarr_embedded::Settings;
-use angzarr_proto::time::SignedDuration;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -21,8 +20,8 @@ use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, Letter, OnRetryable, Payload,
-    Registry, Rejected, Stream, StreamRef, Time, Timestamp, Upcaster,
+    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, Letter, Payload, Registry,
+    Rejected, Stream, StreamRef, Time, Timestamp, Upcaster,
 };
 
 use crate::adapters;
@@ -322,20 +321,6 @@ impl Time for Waits {
 
     fn steady(&self) -> Duration {
         Duration::ZERO
-    }
-}
-
-/// Two retries, 10 ms doubling, no jitter.
-pub fn two_retries() -> OnRetryable {
-    OnRetryable {
-        max_retries: 2,
-        backoff: angzarr_embedded::Backoff {
-            initial: SignedDuration::from_millis(10),
-            multiplier: 2.0,
-            max: SignedDuration::from_secs(1),
-            jitter: 0.0,
-        },
-        ..OnRetryable::default()
     }
 }
 

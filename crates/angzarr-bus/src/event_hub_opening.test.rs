@@ -67,11 +67,13 @@ fn what_waits_is_asked_for_again_on_the_hosts_curve() {
     world.disk.faulty.fail_outbox_reads(3);
     let _hub = world.start(1);
     world.run();
-    for seconds in [1, 2, 4] {
-        assert!(world.ledger.books().is_empty(), "before {seconds}");
-        world.pass(Duration::from_secs(seconds));
+    // Each a tenth less than the curve says, by the clock's chance.
+    let pauses = [900, 1800, 3600].map(Duration::from_millis);
+    for pause in pauses {
+        assert!(world.ledger.books().is_empty(), "before {pause:?}");
+        world.pass(pause);
     }
-    assert_eq!(world.time.asked(), [1, 2, 4].map(Duration::from_secs));
+    assert_eq!(world.time.asked(), pauses);
     assert_eq!(world.ledger.books_of(1), [[0]]);
 }
 

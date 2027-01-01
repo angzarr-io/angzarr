@@ -13,8 +13,8 @@ pub(crate) struct RetryPolicy {
 }
 
 impl Default for RetryPolicy {
-    /// After a second, then two, four and so on to a minute, each delay moved
-    /// up to a fifth of it either side at random: a failure worth retrying is
+    /// After a second, then two, four and so on to a minute, each delay less
+    /// up to a fifth of it at random: a failure worth retrying is
     /// one that something outside may mend, which takes seconds, not
     /// microseconds.
     fn default() -> Self {
@@ -35,16 +35,17 @@ impl RetryPolicy {
     pub(crate) const MIN_DELAY: SignedDuration = SignedDuration::from_millis(1);
 
     /// The delay after attempt `attempt` (0 the first), `draw` uniform
-    /// in `[0, 1)`: its backoff's ([`Backoff::delay`]: a draw of 0 the
-    /// least, 0.5 none), at least [`RetryPolicy::MIN_DELAY`].
+    /// in `[0, 1)`: its backoff's, less up to its jitter's fraction of it (0 takes off
+    /// the most, near 1 nothing), so none is longer than the curve's longest; at least
+    /// [`RetryPolicy::MIN_DELAY`].
     pub(crate) fn after(&self, attempt: u32, draw: f64) -> SignedDuration {
-        self.backoff.delay(attempt, draw).max(Self::MIN_DELAY)
+        self.backoff.delay(attempt, draw / 2.0).max(Self::MIN_DELAY)
     }
 
-    /// The curve's longest delay, `draw` as of [`RetryPolicy::after`]: for what waits
-    /// for a person, and not for something to pass.
-    pub(crate) fn longest(&self, draw: f64) -> SignedDuration {
-        self.after(u32::MAX, draw)
+    /// The curve's longest delay: what a broker is asked for, so that it brings nothing
+    /// before the stream's next try is due.
+    pub(crate) fn longest(&self) -> SignedDuration {
+        self.backoff.base(u32::MAX).max(Self::MIN_DELAY)
     }
 }
 

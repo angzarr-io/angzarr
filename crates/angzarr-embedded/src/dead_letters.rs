@@ -487,11 +487,6 @@ impl Kernel {
             .in_scope(|| runs.put_back(&stream, letter.sequence));
         if let Some(asked) = asked {
             let asked = begun(asked).await;
-            if !letter.behind {
-                // It is that stream's work from here on: a try that is not to be made yet
-                // answers the call, and the stream waits for the next.
-                runs.told(Touched::at(letter.stream.clone(), letter.sequence + 1));
-            }
             self.memory().give(GivenAgain { letter, asked });
         }
         Ok(())

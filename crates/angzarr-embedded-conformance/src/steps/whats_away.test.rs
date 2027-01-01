@@ -9,6 +9,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::metrics::Measure;
 use angzarr_embedded::angzarr_router::error::AngzarrReason;
+use angzarr_embedded::SignedDuration;
 use angzarr_embedded_host::angzarr_embedded_host_config::ComponentKindConfig;
 use angzarr_embedded_host::remote::causes;
 use cucumber::codegen::LocalBoxFuture;
@@ -21,9 +22,9 @@ use crate::tests::policy::internal;
 use crate::tests::projecting::{run_inline, Pace};
 use crate::tests::world::Coordinator;
 
-/// How often a handler is tried whose failure may pass: once more than for a call that its
-/// process still took as it ended.
-const TRIES: u32 = 2;
+/// How often an event may end its process, which is once more than here, and the pause
+/// before it is given again.
+const RETRIED: (u32, SignedDuration) = (2, SignedDuration::from_millis(20));
 /// How long the business logic takes, and how long the store does.
 const DECIDES: Duration = Duration::from_secs(3);
 const WRITES: Duration = Duration::from_secs(2);
@@ -228,7 +229,7 @@ fn fails_as_it_is_given<'a>(
 ) -> LocalBoxFuture<'a, ()> {
     if happens == "its business logic in a child process cannot be reached" {
         let projector = [(ComponentKindConfig::Projector, &*name)];
-        let children = Children::measured(&projector, TRIES, &w.metrics, |_| {});
+        let children = Children::measured(&projector, RETRIED, &w.metrics, |_| {});
         w.children = Some(Box::new(children));
         loses_its_handler(w, "order-1");
         return done();
@@ -250,7 +251,7 @@ fn fails_as_it_is_given<'a>(
     Box::pin(async move {
         w.handle(command).await;
         let clock = Arc::clone(&w.hosted().clock);
-        until_passing(&clock, "its dead letter", || !w.letters().is_empty());
+        until_passing(&clock, "a try ends", || !tries_of(w, &name).is_empty());
     })
 }
 
@@ -264,7 +265,7 @@ pub(crate) fn given_up(w: &mut Coordinator, happens: &str) {
         other => panic!("nothing happens so: {other}"),
     };
     let set = |child: &crate::tests::child::Child| child.is_unwell(silent);
-    let children = Children::measured(&[], TRIES, &w.metrics, set);
+    let children = Children::measured(&[], RETRIED, &w.metrics, set);
     w.children = Some(Box::new(children));
     until("it is given up", || {
         w.metrics
@@ -319,23 +320,24 @@ fn nothing_is_away(w: &Coordinator) {
 
 /// How each try of `handler` at order "order-1"'s event ended, once one did.
 fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> {
-    let mut tries = Vec::new();
-    until("a try ends", || {
-        let measures = w.metrics.measures().into_iter();
-        let of = measures.filter_map(|one| match one {
-            Measure::EventTook {
-                handler: of,
-                outcome,
-                why,
-                ..
-            } if of == handler => Some((outcome, why)),
-            _ => None,
-        });
-        // One before it was there at all.
-        tries = of.filter(|(outcome, _)| outcome != "handled").collect();
-        !tries.is_empty()
+    until("a try ends", || !tries_of(w, handler).is_empty());
+    tries_of(w, handler)
+}
+
+/// Those that have ended by now, and not with the event handled.
+fn tries_of(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> {
+    let measures = w.metrics.measures().into_iter();
+    let of = measures.filter_map(|one| match one {
+        Measure::EventTook {
+            handler: of,
+            outcome,
+            why,
+            ..
+        } if of == handler => Some((outcome, why)),
+        _ => None,
     });
-    tries
+    // One before it was there at all.
+    of.filter(|(outcome, _)| outcome != "handled").collect()
 }
 
 /// The application, started, whose order handles [`CONFIRMS`].

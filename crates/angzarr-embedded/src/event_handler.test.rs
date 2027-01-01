@@ -27,7 +27,7 @@ use crate::toys::{
     at, cover, ledger, ledger_root, letters, no_retries, nth, registry, Account, Named,
 };
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
-use crate::{Kernel, Observed, OnRetryable, Registry, Settings};
+use crate::{Kernel, Observed, Registry, Settings};
 
 pub(crate) const POLICY: &str = "scripted-policy";
 pub(crate) const PROJECTOR: &str = "scripted-view";
@@ -354,7 +354,7 @@ async fn called(hub: &Hub<EventHandler<MemoryStore>>, head: u64) -> Turned {
 // ------------------------------------------------------------- a failure
 
 /// Why (C-1158, C-1165, C-1170; the owner's ruling 44): whatever a handler
-/// fails on, it stays at the event, its letter kept, and the stream's next
+/// fails on for good, it stays at the event, its letter kept, and the stream's next
 /// event has it tried again: an event passed over for a letter is lost to the
 /// handler for good. One this build cannot read may be one a newer build can.
 /// ABORTED is the framework's alone to say: from business code it is a bug,
@@ -366,7 +366,7 @@ async fn a_failed_event_keeps_its_stream_and_its_letter_until_it_is_handled() {
         ..bug()
     };
     let unread = || CodedError::undecodable(PayloadKind::Event, "t", "m", "bad varint");
-    for failure in [away(), bug(), aborted(), unread()] {
+    for failure in [bug(), aborted(), unread()] {
         let scripted = || Scripted::failing([failure.clone()]);
         for (name, world) in [
             (PROJECTOR, World::projecting(&scripted())),
@@ -392,21 +392,20 @@ async fn a_failed_event_keeps_its_stream_and_its_letter_until_it_is_handled() {
 }
 
 /// Why (C-2251): a blip of a moment is over before there is anything to tell a
-/// person, so the few quick tries come first, and one that passes leaves no
-/// letter.
+/// person, so he hears of the third failed try and not of the first two.
 #[tokio::test(start_paused = true)]
-async fn a_blip_shorter_than_the_quick_tries_leaves_nothing() {
+async fn a_blip_shorter_than_three_tries_is_no_alert() {
     let view = Scripted::failing([away(), away()]);
-    let usual = OnRetryable::default();
-    let world = World::projecting_so(&view, |settings| settings.on_retryable(usual));
+    let world = World::projecting(&view);
     let told = Heard::default();
     let hub = world.telling_hub(PROJECTOR, &told);
     world.commit(1).await;
-    assert_eq!(called(&hub, 1).await, Turned::To { next: 1 });
-    assert_eq!(view.handed(), [0, 0, 0]);
+    hub.quiet().await;
+    assert_eq!((view.handed(), world.position(PROJECTOR)), (vec![0; 3], 1));
     assert_eq!(world.letters(), []);
-    let tried = (account(), Outcome::Tried);
-    assert_eq!(*told.lock().unwrap(), [tried.clone(), tried], "no alert");
+    let round = [Outcome::Tried, Outcome::Held { alert: false }];
+    let told: Vec<_> = told.lock().unwrap().iter().map(|(_, how)| *how).collect();
+    assert_eq!(told, [round, round].concat());
 }
 
 /// Why: a disk that takes no writes would fail every step at its end, after
@@ -701,8 +700,8 @@ async fn a_stream_on_which_nothing_waits_has_no_delivery_under_way() {
 #[tokio::test(start_paused = true)]
 async fn each_failed_try_and_each_letter_is_told_of_once() {
     for (name, world) in [
-        (PROJECTOR, World::projecting(&Scripted::failing([away()]))),
-        (POLICY, World::reacting(&Scripted::failing([away()]))),
+        (PROJECTOR, World::projecting(&Scripted::failing([bug()]))),
+        (POLICY, World::reacting(&Scripted::failing([bug()]))),
     ] {
         let told = Heard::default();
         let hub = world.telling_hub(name, &told);

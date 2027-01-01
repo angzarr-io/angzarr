@@ -5,21 +5,19 @@
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{Cover, EventPage};
-use angzarr_embedded::{log, SnapshotPolicy};
+use angzarr_embedded::SnapshotPolicy;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::business_process;
-use crate::tests::handler_failure::{event_of, gives, handed_to};
+use crate::tests::handler_failure::handed_to;
 use crate::tests::hosted::until;
-use crate::tests::policies::{of_its_rows_kind, reaction};
+use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Arm, Root};
 use crate::tests::processed::Midway;
-use crate::tests::projecting::{inline_named, run_inline};
-use crate::tests::streams::text;
+use crate::tests::projecting::inline_named;
 use crate::tests::world::{sref, Coordinator};
 
 /// The aggregate that several handlers tell of what happened.
@@ -90,20 +88,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // C-1485
-    given(
-        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>, set to three tries, that (answers UNAVAILABLE|crashes, its coordinator living on) each time it is handed an event of order "([\w-]+)"$"#,
-        |w, c| {
-            w.holds_for("logic runs", "in the application's own process");
-            w.retry.max_retries = 2;
-            let order = w.cover("order", c.text(3));
-            for event in ["OrderPlaced", "OrderConfirmed"] {
-                w.business("order").sent(&format!("Record{event}"));
-            }
-            cannot_answer(w, (c.text(0), c.text(1)), &order, c.text(2));
-            done()
-        },
-    ),
     when(
         r#"^order "([\w-]+)" and order "([\w-]+)" each record (\w+)$"#,
         |w, c| {
@@ -121,70 +105,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:projector|policy|reactor) "(\w+)" is handed the event of order "([\w-]+)" three times in quick succession, each failed try logged, and then no more$"#,
-        |w, c| {
-            let order = w.cover("order", c.text(1));
-            assert_eq!(of_stream(w, c.text(0), &order), ["OrderPlaced"; 3]);
-            // With no more time passing on the App's clock than a retry's
-            // backoff, which is none here: no step moves it.
-            let logged = w.logged.of(log::BUS);
-            let tries = logged.iter().map(|line| {
-                assert_eq!(line.field(log::SUBSCRIPTION), Some(c.text(0)));
-                assert_eq!(line.field(log::STREAM), Some(&*text(&order)));
-                line.field(log::OUTCOME).unwrap_or_default()
-            });
-            let tries: Vec<&str> = tries.collect();
-            // Each try, and then what came of the event.
-            assert_eq!(tries, ["tried", "tried", "tried", "dead_lettered"]);
-            done()
-        },
-    ),
-    then(
-        r"^one dead letter holds that event with the reason, counting three failures, and an alert is raised once$",
-        |w, _| {
-            let letters = w.letters();
-            let [letter] = &letters[..] else {
-                panic!("one letter: {letters:?}");
-            };
-            assert_eq!(event_of(letter), "OrderPlaced");
-            assert_eq!(letter.stream, w.cover("order", "order-1"));
-            let reason = match w.row["fault"].starts_with("crashes") {
-                true => "ANGZARR_REASON_HANDLER_PANICKED",
-                false => "LEDGER_OFFLINE",
-            };
-            assert!(gives(letter, reason), "{letter:?}");
-            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
-            done()
-        },
-    ),
-    then(
         r#"^meanwhile the (?:projector|policy|reactor) "(\w+)" handles the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
             let order = w.cover("order", c.text(2));
-            assert_eq!(of_stream(w, c.text(0), &order), [c.text(1)]);
             assert_eq!(w.position(c.text(0), &order), 1);
-            assert!(!w.letters().is_empty(), "while the other's is kept");
-            done()
-        },
-    ),
-    when(
-        r#"^it can answer, and order "([\w-]+)" records (\w+)$"#,
-        |w, c| {
-            Box::pin(async move {
-                let order = w.cover("order", c.text(0));
-                can_answer(w, &order);
-                w.record(&order, c.text(1), None).await;
-            })
-        },
-    ),
-    then(
-        r#"^it handles (\w+) and then (\w+) of order "([\w-]+)", each once, and the dead letter has left the DLQ$"#,
-        |w, c| {
-            let name = the_name(w);
-            let order = w.cover("order", c.text(2));
-            assert_eq!(of_stream(w, &name, &order), [c.text(0), c.text(1)]);
-            assert_eq!(w.position(&name, &order), 2);
-            assert_eq!(w.letters(), []);
+            assert_eq!(of_stream(w, c.text(0), &order), [c.text(1)]);
             done()
         },
     ),
@@ -331,44 +256,6 @@ fn crashed_in_the_middle(w: &mut Coordinator, name: &str, at: u64) {
         .collect();
     assert_eq!(handed, [at], "its read model has it");
     assert_eq!(w.position(name, &order), at, "its record does not");
-}
-
-// ------------------------------------------------- a failure that may pass
-
-/// The handler `name` of its `kind` fails on every event of `order`, as `how`
-/// says.
-fn cannot_answer(w: &mut Coordinator, (kind, name): (&str, &str), order: &Cover, how: &str) {
-    let away = CodedError {
-        code: Code::Unavailable,
-        ..CodedError::bug("LEDGER_OFFLINE", [])
-    };
-    if kind == "projector" {
-        let projector = run_inline(w, name, "order");
-        return match how {
-            "answers UNAVAILABLE" => projector.sticks_on(order, Some(away)),
-            _ => projector.crashes_on(order),
-        };
-    }
-    let script = w.policy(name, "order", "inventory");
-    of_its_rows_kind(w);
-    locked(&script).stuck = vec![(order.clone(), away)];
-}
-
-/// The scenario's handler answers again, and what it was handed is forgotten.
-fn can_answer(w: &mut Coordinator, order: &Cover) {
-    for projector in &w.projecting {
-        projector.sticks_on(order, None);
-        locked(&projector.handed).clear();
-    }
-    for def in &w.policies {
-        let mut script = locked(&def.script);
-        script.stuck.clear();
-        script.sources.clear();
-    }
-}
-
-fn the_name(w: &Coordinator) -> String {
-    crate::tests::handler_failure::the_handler(w)
 }
 
 /// The events of `stream` that `name` was handed.

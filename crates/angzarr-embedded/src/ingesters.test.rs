@@ -494,31 +494,26 @@ async fn crashes(feed: &str, ends: Ends) {
                 Ends::BeforeItIsRemoved => Fault::Unavailable,
                 _ => Fault::LandsThenFails,
             };
-            let (told, ended) = tokio::sync::oneshot::channel::<()>();
-            world.store.before_nth(At::Write, 3, move |_| {
-                let _ = told.send(());
-            });
-            world.store.fail([Fault::Sound, fault, Fault::Unavailable]);
+            world.store.fail([Fault::Sound, fault]);
             let live = world.started().await;
-            tokio::time::timeout(HOUR, ended)
-                .await
-                .expect("so far")
-                .ok();
+            while world.reports.tried().is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             live.crash().await;
             true
         }
     };
     world.store.fail([]);
     let live = world.started().await;
-    if !confirmed {
-        // Its source has it still: it asks where the feed stands, or sends it once more.
-        let at = match feed {
-            "" => String::new(),
-            feed => stands(&calls, feed).await,
-        };
-        if at != "p4" {
-            hand_in(&at).await.expect("confirmed");
-        }
+    // Its source has what was not confirmed still: it asks where the feed stands, or sends it
+    // once more.
+    let at = match (confirmed, feed) {
+        (true, _) => "p4".to_string(),
+        (false, "") => String::new(),
+        (false, feed) => stands(&calls, feed).await,
+    };
+    if at != "p4" {
+        hand_in(&at).await.expect("confirmed");
     }
     live.quiet().await;
     assert_eq!(world.recorded("stock", 7), [4], "{feed} {ends:?}");

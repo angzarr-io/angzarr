@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_ports::Processed as _;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventBook};
-use angzarr_embedded::StreamRef;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business_process;
+use crate::tests::handler_failure::still_hangs;
 use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
@@ -171,13 +171,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+)$"#,
-        |w, c| {
-            has_processed(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
     when(
         r#"^the coordinator delivers (?:the run of sequences (\d+) to (\d+) )?to "(\w+)"(?: and it answers a projection)?$"#,
         |w, c| Box::pin(async move { delivers_run(w, c.arg(0), c.arg(1), c.arg(2)).await }),
@@ -214,6 +207,9 @@ pub(crate) fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBoo
 
 fn handed_nothing(w: &mut Coordinator, name: String, order: String) {
     let cover = w.cover("order", &order);
+    if w.apps.hangs.is_some() {
+        return still_hangs(w, &name);
+    }
     assert_eq!(handed(w, &name, &cover), []);
 }
 
@@ -240,13 +236,6 @@ fn each_record(w: &mut Coordinator, order: String, payment: String) {
     for cover in [w.cover("order", &order), w.cover("payment", &payment)] {
         w.write(&cover, &["Happened", "Happened"]);
     }
-}
-
-fn has_processed(w: &mut Coordinator, name: String, order: String, n: u64) {
-    let cover = w.cover("order", &order);
-    let stream = StreamRef::try_from(&cover).unwrap();
-    let marked = angzarr_embedded::testing::mark(&w.store, &name, stream, n);
-    futures_ready(marked);
 }
 
 async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: String) {

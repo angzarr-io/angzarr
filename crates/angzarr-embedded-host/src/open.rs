@@ -28,9 +28,11 @@ pub(crate) struct Opening {
     pub(crate) watches: Arc<WriteWatches>,
     /// The wedge bound's multiple of each store's lock wait.
     pub(crate) wedged_write_factor: u32,
-    /// The backoff a store whose medium refused a write is tested on, and a
-    /// handler's held stream tried again on.
+    /// The backoff that a store whose medium refused a write is tested on, and a broker's
+    /// connection made again.
     pub(crate) backoff: Backoff,
+    /// The pauses of a stream that waits.
+    pub(crate) pauses: Backoff,
     /// The host's spawner: what runs beside a store runs on it.
     pub(crate) spawn: Arc<dyn Spawn>,
     /// The host's report callback.
@@ -103,7 +105,8 @@ impl Opening {
         };
         let on = OnTasks {
             spawn: &spawn,
-            retry: self.backoff,
+            retry: self.pauses,
+            reconnect: self.backoff,
             conditions: &self.conditions,
             told: crate::report::telling(&self.report, name),
         };

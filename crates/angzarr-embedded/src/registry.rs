@@ -29,7 +29,7 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
 use super::aggregate::{restored, Aggregate};
-use super::attempts::Attempts;
+use super::attempt::Attempt;
 use super::catalog::{aggregate_of, Catalog, Description};
 use super::error::PayloadError;
 use super::hatch::Projector;
@@ -116,7 +116,7 @@ impl PolicyEntry {
     pub(crate) async fn react(
         &self,
         req: &Arc<cpb::EventCall>,
-        tries: &Attempts<'_>,
+        tries: &Attempt<'_>,
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
         let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());
@@ -143,7 +143,7 @@ impl PolicyEntry {
     pub(crate) async fn handle_refusal(
         &self,
         req: &Arc<RefusedCommand>,
-        tries: &Attempts<'_>,
+        tries: &Attempt<'_>,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
         let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());

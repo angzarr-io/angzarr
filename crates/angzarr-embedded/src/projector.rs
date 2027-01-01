@@ -35,7 +35,7 @@
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_router::cpb::EventCall;
 
-use super::attempts::Attempts;
+use super::attempt::Attempt;
 use super::catalog::Catalog;
 use super::error::KernelError;
 
@@ -45,7 +45,7 @@ use super::error::KernelError;
 /// ([`angzarr_router::page_event`]). Refused with the upcast's error.
 pub(super) async fn event_call(
     catalog: &Catalog,
-    (cover, tries): (&Cover, &Attempts<'_>),
+    (cover, tries): (&Cover, &Attempt<'_>),
     page: EventPage,
 ) -> Result<Option<EventCall>, KernelError> {
     let upcast = catalog

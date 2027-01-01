@@ -12,9 +12,8 @@
 //! - **It stays** where the effect gave no answer ([`Acting::is_open`]): the effect may
 //!   still go on, so nobody acts there before the start is over.
 //!
-//! A try of the reactor's own call that fails ends its step
-//! ([`Tries::again`](super::attempts::Tries::again)), so that the start is no longer
-//! held while the event waits for its next try, which any copy may make.
+//! A try that fails ends the step, so that the start is no longer held while the event waits
+//! for its next try, which any copy may make.
 //!
 //! A reactor declared idempotent has none, nor one that no broker feeds and
 //! whose store no other copy uses ([`Store::is_shared`](angzarr_ports::Store::is_shared)):

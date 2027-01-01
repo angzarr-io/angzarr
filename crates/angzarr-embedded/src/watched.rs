@@ -140,18 +140,6 @@ impl Watch<'_> {
         let runs = self.memory.still_runs(self.component, stream);
         runs.then(|| unanswered(self.logic(stream), stream, STILL_RUNNING))
     }
-
-    /// As [`Watch::still_runs`], where that call left the event at `sequence` its
-    /// dead letter: another try would say nothing new.
-    pub(crate) fn has_letter(&self, stream: &Cover, sequence: u64) -> Option<CodedError> {
-        let kept = (self.memory).has_letter(self.component, stream, sequence);
-        kept.then(|| unanswered(self.logic(stream), stream, STILL_RUNNING))
-    }
-
-    /// The dead letter of `stream`'s event at `sequence` was kept.
-    pub(crate) fn letter_kept(&self, stream: &Cover, sequence: u64) {
-        (self.memory).letter_kept(self.component, stream, sequence);
-    }
 }
 
 /// Whether business logic gave no answer for `cause`: its time was over.

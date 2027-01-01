@@ -168,20 +168,26 @@ fn a_stream_has_one_key_and_a_malformed_one_has_none() {
     }
 }
 
-/// Why (C-2288): a handler that tried three times before it said that what it
-/// needs is away has spent its quick tries. Counted as one, the host's alert
-/// would come two attempts late.
+/// Why (ruling 903, C-2634): each new event of a busy stream would have it tried again at
+/// once, and use up the crashes that an event may have within seconds. After any other
+/// failure one does.
 #[test]
-fn a_held_stream_counts_the_tries_its_handler_made() {
-    let mut world = World::new();
-    world.ledger.next_on(1, Does::AwayAfter(3, "target-away"));
-    world.ledger.next_on(1, Does::Away("target-away"));
-    let _hub = world.start(1);
-    world.disk.commit(1, 1);
-    world.run();
-    world.pass(SECOND);
-    let away = |failures| (Some(0), "target-away".to_string(), failures);
-    assert_eq!(world.ledger.held(), [away(3), away(2)]);
+fn a_new_event_waits_for_the_pause_after_a_crash_alone() {
+    for (fails, waits) in [
+        (Does::Crashes("crashed"), true),
+        (Does::NeedAway("target-away"), false),
+    ] {
+        let mut world = World::one_a_call();
+        world.ledger.next_on(1, fails);
+        let _hub = world.start(1);
+        world.disk.commit(1, 1);
+        world.run();
+        world.disk.commit(1, 1);
+        world.run();
+        assert_eq!(world.disk.position(1), if waits { 0 } else { 2 });
+        world.pass(SECOND);
+        assert_eq!(world.disk.position(1), 2);
+    }
 }
 
 /// Why (C-2421, C-2423): the other copy may have died, and nobody says so: the pauses
@@ -202,26 +208,6 @@ fn a_stream_another_copy_is_at_is_tried_when_its_time_is_up_at_the_latest() {
         assert_eq!(world.disk.position(1), 1, "{left} ms left");
         assert_eq!(world.ledger.held(), []);
     }
-}
-
-/// Why: a handler has few places, and one that tries again by itself keeps its own
-/// while it pauses. It can leave that to the hub only if it is told that the stream
-/// waits already; told so of an event that never did, it would not try that again.
-#[test]
-fn a_handler_is_told_that_its_stream_has_waited() {
-    let mut world = World::one_a_call();
-    for _ in 0..2 {
-        world.ledger.next_on(1, Does::Away("target-away"));
-    }
-    let _hub = world.start(1);
-    world.disk.commit(1, 2);
-    world.disk.commit(2, 1);
-    world.run();
-    for _ in 0..8 {
-        world.pass(SECOND);
-    }
-    assert_eq!(world.ledger.waited_on(1), [false, true, true, false]);
-    assert_eq!(world.ledger.waited_on(2), [false]);
 }
 
 /// Why: the reason a stream waits at a hole reaches an operator as text, so

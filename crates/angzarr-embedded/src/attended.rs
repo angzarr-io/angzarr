@@ -1,5 +1,6 @@
 //! [`Attended`]: a kernel whose event handlers run in the caller's own task.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -15,7 +16,7 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, DeadLetterStore, Delete, Follower, ListStreams, Mark,
-    Processed, SignedDuration, Spawn, Time, Touched,
+    Processed, SignedDuration, Spawn, Time, TimeLimit, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{DeleteStreamResponse, StreamCatchUp};
@@ -23,7 +24,7 @@ use angzarr_proto_transport_distributed::v1::{DeleteStreamResponse, StreamCatchU
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
 use crate::dead_letters::{every, Kept};
-use crate::event_handlers::{Hears, Runs};
+use crate::event_handlers::{Hears, Runs, PAUSES};
 use crate::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
@@ -49,15 +50,6 @@ pub struct Attended {
     kernel: Kernel,
     told: Telling,
 }
-
-/// The pauses of a held stream that pass ([`Handlers::paused`]): the first of those that an
-/// application has unless its host says otherwise, without their random part.
-const PAUSES: Backoff = Backoff {
-    initial: SignedDuration::from_secs(1),
-    multiplier: 1.6,
-    max: SignedDuration::from_secs(120),
-    jitter: 0.0,
-};
 
 /// The delay before the hub's own next attempt on a held stream, which never passes
 /// ([`Held`]).
@@ -192,6 +184,7 @@ impl Attended {
         let on = OnTasks {
             spawn: &tasks,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &conditions,
             told: Holds::heard(&holds, Arc::clone(&self.told)),
         };
@@ -393,6 +386,9 @@ struct Holds(Mutex<Holding>);
 #[derive(Default)]
 struct Holding {
     held: Vec<Hold>,
+    /// How far the handlers were told that each stream goes, and the trace that brought the
+    /// last of it.
+    heads: HashMap<Cover, (u64, Option<Arc<TraceContext>>)>,
     /// Who waits for the next.
     waiting: Option<Waker>,
 }
@@ -402,7 +398,8 @@ struct Holding {
 struct Hold {
     handler: String,
     stream: Cover,
-    /// Past the event.
+    /// Past the event; where the handler could not say which it is at, as far as it was told
+    /// that the stream goes, and 0 where it was not told.
     head: u64,
     how: Stays,
     /// How many pauses of it have passed.
@@ -455,7 +452,8 @@ impl Holds {
         let before = (holds.held.iter()).position(|hold| hold.is_of(handler, stream));
         let before = before.map(|at| holds.held.remove(at));
         // At another event it is another failure, whose pauses begin anew.
-        let head = failed.sequence.map_or(0, |at| at.saturating_add(1));
+        let told = || (holds.heads.get(stream)).map_or(0, |(head, _)| *head);
+        let head = failed.sequence.map_or_else(told, |at| at.saturating_add(1));
         let before = before.filter(|before| before.head == head);
         holds.held.push(Hold {
             handler: handler.clone(),
@@ -483,22 +481,34 @@ impl Holds {
         (holds.held.iter()).any(|hold| hold.handler == handler && held(hold))
     }
 
-    /// The stream whose pause began first of those that pass.
+    /// The stream whose pause began first of those that pass. One that no handler was told
+    /// of yet goes on as they are.
     fn paused(&self) -> Option<Hold> {
         let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         (holds.held.iter())
-            .find(|hold| hold.how == Stays::Paused)
+            .find(|hold| hold.how == Stays::Paused && hold.head > 0)
             .cloned()
     }
 
-    /// `handler` is given `stream` again, if its pause was one that passes.
-    fn again(&self, handler: &str, stream: &Cover) {
+    /// `handler` is given `stream`, up to `head`, which `trace` brought, again if its pause
+    /// was one that passes: in which trace.
+    fn again(
+        &self,
+        handler: &str,
+        (stream, head): (&Cover, u64),
+        trace: Option<Arc<TraceContext>>,
+    ) -> Option<Arc<TraceContext>> {
         let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (told, brought) = holds.heads.entry(stream.clone()).or_default();
+        *told = head.max(*told);
+        *brought = trace.or(brought.take());
+        let trace = brought.clone();
         let held = holds.held.iter_mut();
         for hold in held.filter(|hold| hold.is_of(handler, stream) && hold.how == Stays::Paused) {
             hold.how = Stays::Again;
             hold.passed = hold.passed.saturating_add(1);
         }
+        trace
     }
 
     /// Resolves once `holds` does, asked again at every hold.
@@ -557,7 +567,9 @@ impl Handlers {
 
     /// The pause of `hold` waited out, and its handler given the stream again.
     async fn paused(&self, hold: &Hold) {
-        self.time.backoff(&PAUSES, hold.passed).await;
+        self.time
+            .sleep(TimeLimit::from(PAUSES.base(hold.passed)).into())
+            .await;
         let running = self.running.running.iter();
         for (name, runs) in running.filter(|(name, _)| *name == hold.handler) {
             self.given((name, &**runs), (&hold.stream, hold.head), None)
@@ -593,7 +605,7 @@ impl Handlers {
         (stream, head): (&Cover, u64),
         trace: Option<Arc<TraceContext>>,
     ) {
-        self.holds.again(name, stream);
+        let trace = self.holds.again(name, (stream, head), trace);
         let Ok(key) = StreamKey::try_from(stream) else {
             return;
         };

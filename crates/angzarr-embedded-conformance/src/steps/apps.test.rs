@@ -10,6 +10,7 @@ use angzarr_embedded::StoreError;
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::failed_messages::{goes_on_by_itself, outlasts_its_target};
 use crate::tests::handler_failure::handed_to;
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::on_tasks::starts_again;
@@ -241,9 +242,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the (?:policy|reactor) "(\w+)" of aggregate "([\w-]+)", set to three tries, that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "([\w-]+)" that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
         |w, c| {
-            w.retry.max_retries = 2;
+            outlasts_its_target(w);
             let script = w.policy(c.text(0), c.text(1), c.text(4));
             w.business(c.text(4)).declare_fact(c.text(3));
             let fact = sends(c.text(2), c.text(4), (Arm::Fact, c.text(3)), c.text(5));
@@ -259,6 +260,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^"([\w-]+)" "([\w-]+)" records the fact once, and the position of the (?:policy|reactor) "(\w+)" is past the OrderPlaced event$"#,
         |w, c| {
+            goes_on_by_itself(w);
             let target = w.cover(c.text(0), c.text(1));
             assert_eq!(w.pages(&target).len(), 1);
             assert_eq!(w.position(c.text(2), &w.order()), 1);

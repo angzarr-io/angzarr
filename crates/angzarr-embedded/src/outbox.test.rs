@@ -30,7 +30,7 @@ use crate::testing::Logged;
 use crate::toys::prelude::*;
 use crate::toys::{accepted, another_id, at, command, cover, registry, Account, AccountCmd, Named};
 use crate::v1::{Cover, EventPage, Sequence};
-use crate::{CommandBookExt as _, OnRetryable, Payload as _};
+use crate::{CommandBookExt as _, Payload as _};
 
 /// Time enough for whatever is not held up.
 const HOUR: Duration = Duration::from_secs(3600);
@@ -422,15 +422,12 @@ async fn an_event_for_a_handler_that_has_all_before_it_is_not_read_from_the_stor
     assert!(!store.ran(At::Read) && !store.ran(At::Outbox));
 }
 
-/// B9 (C-2468, BUS-STUCK-003). Why: a failure that may pass is tried as often at a
-/// start as at any other time;
-/// what waits behind it stays there, and a person is told once.
+/// B9 (C-2468, BUS-STUCK-003). Why: a failed event is given once more at a start where
+/// others wait behind it, which stay there if it fails again.
 #[tokio::test(start_paused = true)]
-async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_rest_back() {
-    let view = Scripted::failing(std::iter::repeat_n(away(), 6));
-    let world = World::projecting_so(&view, |settings| {
-        settings.on_retryable(OnRetryable::default())
-    });
+async fn a_failed_event_that_fails_again_at_a_start_holds_the_rest_back() {
+    let view = Scripted::failing(std::iter::repeat_n(crate::event_handler::tests::bug(), 6));
+    let world = World::projecting(&view);
     let handlers = world.running().await;
     world.commit(1).await;
     handlers.quiet().await;
@@ -440,7 +437,7 @@ async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_
 
     let handlers = world.running().await;
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0; 6]);
+    assert_eq!(view.handed(), [0; 2]);
     assert_eq!(world.letters().len(), 1);
 }
 
@@ -695,8 +692,7 @@ async fn a_handler_that_never_answers_its_first_call_holds_up_no_other_and_goes_
     assert!(waits.iter().all(|stream| other.of(stream) == [0]));
     let given = waits.iter().filter(|stream| !hangs.of(stream).is_empty());
     assert_eq!(given.count(), waits.len());
-    let letters: Vec<Cover> = world.letters().into_iter().map(|one| one.stream).collect();
-    assert_eq!(letters, [hangs.handed()[0].0.clone()]);
+    assert_eq!(world.letters(), []);
 }
 
 /// B14 (BUS-RUN-006, C-2471). Why: what a handler needs may be away as it starts, for
@@ -708,10 +704,10 @@ async fn streams_that_fail_make_room_for_those_behind_them() {
     for stream in &waiting(AHEAD + 10) {
         left(&world, stream, 1, &[PROJECTOR]).await;
     }
-    let handlers = world.running().await;
-    handlers.quiet().await;
+    let _handlers = world.running().await;
+    // Before the first of them is tried again.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(view.handed().len(), AHEAD + 10);
-    assert_eq!(world.letters().len(), AHEAD);
 }
 
 // ----------------------------------------------------- what a save answers
@@ -851,6 +847,7 @@ async fn an_event_saved_while_its_handler_starts_is_handed_to_it() {
         let on = OnTasks {
             spawn: &quick,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &world.unwritable,
             told: Arc::new(|_: &Report<'_>| {}),
         };

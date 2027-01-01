@@ -32,7 +32,7 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{Diagnostic, Report};
 
-use crate::event_handler::held;
+use crate::event_handler::{held, QUIET};
 use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State};
 use crate::handle::Kernel;
 use crate::v1::{Cover, EventPage};
@@ -150,9 +150,9 @@ impl<S: EventStore + 'static> Publishing<S> {
     /// nowhere.
     pub(crate) fn of(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> Option<Publishing<S>> {
         let to = Arc::clone(kernel.settings().publishes()?);
-        let (told, quick) = (Arc::clone(&on.told), kernel.retryable().max_retries);
+        let told = Arc::clone(&on.told);
         let left = move |stream: &StreamKey, at: Option<u64>, error: &CodedError, failures: u32| {
-            let alert = failures > quick;
+            let alert = failures > QUIET;
             let failed = held(PUBLISHER, (stream, at), error, alert);
             told(&angzarr_bus::Report::Failed(&failed));
         };
@@ -163,7 +163,7 @@ impl<S: EventStore + 'static> Publishing<S> {
             },
             store: Arc::clone(store),
             instances: AT_ONCE,
-            retry: on.retry,
+            retry: on.reconnect,
             coded: |error| CodedError::from_diagnostic(Code::Unavailable, &error.to_wire()),
             held: Arc::new(left),
         }))

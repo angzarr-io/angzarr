@@ -36,7 +36,7 @@ use angzarr_embedded_host::angzarr_embedded_host_config::{
 };
 use angzarr_embedded_host::remote::causes;
 use angzarr_embedded_host::report::Report;
-use angzarr_embedded_host::{App, Host, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, Host, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 use tokio::runtime::Runtime;
@@ -51,8 +51,13 @@ use crate::tests::world::{sref, Coordinator};
 /// of its order.
 const FOR_THE_COMMAND: usize = 2;
 const UPCASTER: &str = "OrderUpcaster";
-/// How many tries the platform gives a handler.
+/// How often an event may end its process before it is given up.
 const THREE: u32 = 3;
+/// A pause that no scenario sees the end of.
+const AN_HOUR: SignedDuration = SignedDuration::from_secs(60 * 60);
+/// A pause that is soon over, chance taking off up to all of it: so those that began
+/// together do not end so.
+const SHORT: SignedDuration = SignedDuration::from_millis(20);
 /// How much each of five events holds, so that all are more than a gRPC message
 /// may be by itself, four megabytes.
 const LARGE: usize = 3 << 19;
@@ -69,6 +74,8 @@ pub(crate) struct Children {
     logged: Logged,
     /// What it measures.
     metrics: Arc<Recorder>,
+    /// Each component that came up, as it did.
+    up: Told<String>,
     /// How often a stream had been read when the last When began.
     read: usize,
     /// How much each child had been given when the last When began.
@@ -107,16 +114,16 @@ impl Drop for Children {
 }
 
 impl Children {
-    /// The order aggregate, and `others` beside it, each in a child, every one
-    /// tried as often as a platform that sets `tries` has it.
-    fn run(others: &[(ComponentKindConfig, &str)], tries: u32) -> Children {
-        Children::measured(others, tries, &Default::default(), |_| {})
+    /// The order aggregate, and `others` beside it, each in a child, an event given up
+    /// after [`THREE`] crashes, and given again after a [`SHORT`] pause.
+    fn run(others: &[(ComponentKindConfig, &str)]) -> Children {
+        Children::measured(others, (THREE, SHORT), &Default::default(), |_| {})
     }
 
-    /// The same, measured by `metrics`, each child `set` before it starts.
+    /// The same after `pause`, measured by `metrics`, each child `set` before it starts.
     pub(crate) fn measured(
         others: &[(ComponentKindConfig, &str)],
-        tries: u32,
+        retried: (u32, SignedDuration),
         metrics: &Arc<Recorder>,
         set: impl Fn(&Child),
     ) -> Children {
@@ -128,9 +135,9 @@ impl Children {
         children.iter().for_each(set);
         let logged = Logged::new();
         let runtime = runtime(2, Some(&logged.dispatch()));
-        let (failed, suspended) = Default::default();
-        let told = (Arc::clone(&failed), Arc::clone(&suspended));
-        let app = runtime.block_on(started(&dir, &children, (tries, metrics), told));
+        let (failed, suspended, up) = Default::default();
+        let told = (Arc::clone(&failed), Arc::clone(&suspended), Arc::clone(&up));
+        let app = runtime.block_on(started(&dir, &children, (retried, metrics), told));
         Children {
             app,
             since: vec![0; children.len()],
@@ -139,6 +146,7 @@ impl Children {
             suspended,
             logged,
             metrics: metrics.clone(),
+            up,
             read: 0,
             sent: None,
             answered: None,
@@ -400,12 +408,12 @@ fn any(name: &str, value: Vec<u8>) -> Any {
 /// What the host was told, in order.
 type Told<T> = Arc<Mutex<Vec<T>>>;
 
-/// The App of `children`, over a file in `dir`: nothing waits long.
+/// The App of `children`, over a file in `dir`: nothing but an event waits long.
 async fn started(
     dir: &TestDir,
     children: &[Child],
-    (tries, metrics): (u32, &Arc<Recorder>),
-    (failed, suspended): (Told<Failed>, Told<String>),
+    ((crashes, pause), metrics): ((u32, SignedDuration), &Arc<Recorder>),
+    (failed, suspended, up): (Told<Failed>, Told<String>, Told<String>),
 ) -> App<Arc<SqliteStore>> {
     let ms = |ms| NonZeroU64::new(ms).expect("not zero");
     let config = HostConfig {
@@ -425,6 +433,12 @@ async fn started(
     let files = Arc::new(crate::tests::fs());
     // A socket's path is short, whatever `$TMPDIR` is.
     let host = Host::launcher(config, "/tmp", files, TokioTime::new()).metrics(metrics.clone());
+    let host = host.observed_by(Arc::new(move |name, event| {
+        if let SupervisorEvent::Applied(true) = event {
+            locked(&up).push(name.to_string());
+        }
+        Box::pin(std::future::ready(()))
+    }));
     let host = host.start().await;
     let host = host.expect("its children start");
     let mut registry = Registry::new();
@@ -432,21 +446,22 @@ async fn started(
     let file = dir.path().join("angzarr.db");
     let connections = connect::to_write(&file, &Default::default()).await;
     let store = SqliteStore::over(connections.expect("the file opens"));
-    let short = Backoff {
-        initial: SignedDuration::from_millis(20),
+    let paused = Backoff {
+        initial: pause,
         multiplier: 1.0,
-        max: SignedDuration::from_millis(20),
-        jitter: 0.0,
+        max: pause,
+        jitter: 1.0,
     };
     App::builder(Arc::new(store), registry, TokioTime::new())
         .host(host)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .metrics(metrics.clone())
-        .retry_on(short)
+        .retry_on(paused)
         .suspend_after(THREE)
+        .dead_letter_after_crashes(crashes)
+        // A client's message is tried once: whatever fails, he hears of.
         .on_retryable(OnRetryable {
-            max_retries: tries - 1,
-            backoff: short,
+            max_retries: 0,
             ..OnRetryable::default()
         })
         .on_serve_report(move |report: &Report<'_>| {
@@ -487,11 +502,21 @@ pub(crate) fn loses_its_handler(w: &mut Coordinator, order: &str) {
 /// The scenario's application, [`Children::run`]: its logic, or its upcaster, in
 /// children, as the row says. The feature's parser puts no value in the place of
 /// a header of two words.
-fn runs(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)], tries: u32) {
+fn runs(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)]) {
+    runs_with(w, others, (THREE, SHORT));
+}
+
+/// The same, an event given up after so many crashes, and given again after the pause.
+fn runs_with(
+    w: &mut Coordinator,
+    others: &[(ComponentKindConfig, &str)],
+    retried: (u32, SignedDuration),
+) {
     let place = ["logic runs", "upcaster runs"].map(|header| w.row.get(header));
     let place = place.into_iter().flatten().next().expect("a place");
     assert_eq!(place, "in a child process", "nothing here runs elsewhere");
-    w.children = Some(Box::new(Children::run(others, tries)));
+    let children = Children::measured(others, retried, &Default::default(), |_| {});
+    w.children = Some(Box::new(children));
 }
 
 fn children(w: &mut Coordinator) -> &mut Children {
@@ -530,12 +555,11 @@ fn breaks_off(w: &mut Coordinator, name: &str, (child, moment): (&str, When)) {
     children.sent = Some(message);
 }
 
-/// The order's upcaster runs in a child, `others` beside it, every one tried as often as a
-/// platform that sets `tries` has it, and was asked once.
-fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)], tries: u32) {
+/// The order's upcaster runs in a child, `others` beside it, and was asked once.
+fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)]) {
     let upcaster = [(ComponentKindConfig::Upcaster, UPCASTER)];
     let beside = [others, &upcaster].concat();
-    w.children = Some(Box::new(Children::run(&beside, tries)));
+    w.children = Some(Box::new(Children::run(&beside)));
     holds(w, "order-of-before", 1, ("PlaceOrderOfOld", 0));
 }
 
@@ -643,14 +667,48 @@ fn ends_each_time(w: &mut Coordinator, of: Option<String>) {
     });
 }
 
-/// What was given after the process ended with several events open, once nothing is
-/// owed any more: to the processes that came after it.
+/// What was given to the processes that came after the first.
 fn given_after(children: &Children) -> Vec<Given> {
-    children.block_on(children.app.quiet());
     let mut given = children.ends().given();
     let first = given.first().expect("it was given something").by;
     given.retain(|one| one.by != first);
     given
+}
+
+/// Each of the five orders' events waits for its next try.
+fn are_held(w: &mut Coordinator) {
+    let streams: Vec<Cover> = five().iter().map(|one| w.cover("order", one)).collect();
+    let children = children(w);
+    until("all five wait", || {
+        let failed = locked(&children.failed);
+        let held = |stream: &Cover| {
+            let held = |one: &Failed| matches!(one.outcome, Outcome::Held { .. });
+            failed.iter().any(|one| one.stream == *stream && held(one))
+        };
+        streams.iter().all(held)
+    });
+}
+
+/// Each of the five orders' events waited, and was given again.
+fn are_given_again(w: &mut Coordinator) {
+    are_held(w);
+    let roots: BTreeSet<String> = five().iter().map(|order| root_of(w, order)).collect();
+    let children = children(w);
+    until("all five are given again", || {
+        let given = given_after(children).into_iter().map(|one| one.of);
+        given.collect::<BTreeSet<_>>() == roots
+    });
+}
+
+/// The event of order "order-1" ends the process three times while it is the only one open.
+fn ends_it_three_times_alone(w: &mut Coordinator) {
+    let of = root_of(w, "order-1");
+    let children = children(w);
+    until("it has ended it three times alone", || {
+        let given = children.ends().given();
+        let alone = given.iter().filter(|one| one.of == of && one.open == 1);
+        alone.count() >= 3
+    });
 }
 
 /// `orders` are handled, and no try of theirs failed.
@@ -746,17 +804,16 @@ const HANDLERS: [(&str, ComponentKindConfig); 3] = [
     ("reactor", ComponentKindConfig::Reactor),
 ];
 
-/// The `kind` `name`, its logic and the order's each in a child, set to three
-/// tries.
-fn handler(w: &mut Coordinator, kind: &str, name: &str) {
+/// The `kind` `name`, its logic and the order's each in a child, `retried` so.
+fn handler(w: &mut Coordinator, (kind, name): (&str, &str), retried: (u32, SignedDuration)) {
     let of_kind = HANDLERS.iter().find(|(one, _)| *one == kind);
     let (_, kind) = of_kind.expect("a handler");
-    runs(w, &[(*kind, name)], THREE);
+    runs_with(w, &[(*kind, name)], retried);
 }
 
 /// The `kind` `name`, its logic in a child, has handled order "order-1" up to sequence 4.
 fn has_handled_to_4(w: &mut Coordinator, kind: &str, name: &str) {
-    handler(w, kind, name);
+    handler(w, (kind, name), (THREE, SHORT));
     holds(w, "order-1", 4, ("PlaceOrder", 0));
     let stream = order_1(w);
     let children = children(w);
@@ -792,7 +849,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the "order" upcaster cannot be reached, and order "order-2" holds only events of current types$"#,
         |w, _| {
-            has_an_upcaster(w, &[], 1);
+            has_an_upcaster(w, &[]);
             holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
             holds(w, "order-2", 0, ("PlaceOrder", 0));
             loses_its_upcaster(children(w));
@@ -844,7 +901,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r"^a coordinator whose configured upcaster sidecar cannot be reached$",
         |w, _| {
-            has_an_upcaster(w, &[], 1);
+            has_an_upcaster(w, &[]);
             loses_its_upcaster(children(w));
             done()
         },
@@ -857,7 +914,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             w.holds_for("upcaster runs", "in a child process");
             // An upcaster that ends while it is asked costs its event a try.
             let projector = (ComponentKindConfig::Projector, c.text(0));
-            has_an_upcaster(w, &[projector], THREE);
+            has_an_upcaster(w, &[projector]);
             done()
         },
     ),
@@ -938,7 +995,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the aggregate "order",(?: its business logic)? running <logic runs>$"#,
         |w, _| {
-            runs(w, &[], 1);
+            runs(w, &[]);
             done()
         },
     ),
@@ -946,7 +1003,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the upcaster of "order", all of these being of old forms,, running <logic runs>$"#,
         |w, _| {
             let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
-            runs(w, &[upcaster], 1);
+            runs(w, &[upcaster]);
             done()
         },
     ),
@@ -986,8 +1043,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the business logic of "order", running <logic runs>$"#,
         |w, _| {
-            // A client's message is tried once: whatever fails, he hears of.
-            runs(w, &[], 1);
+            runs(w, &[]);
             done()
         },
     ),
@@ -1067,9 +1123,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-2362
     given(
-        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>(?:, set to three tries)?(?:, and started again whenever it ends|, its platform setting three)?$"#,
+        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>(?:, set to three crashes)?(?:, and started again whenever it ends)?(, its platform setting three streams, and one crash as the number)?$"#,
         |w, c| {
-            handler(w, c.text(0), c.text(1));
+            let retried = match c.text(2) {
+                "" => (THREE, SHORT),
+                // What is asked is what the crash of several counts.
+                _ => (1, AN_HOUR),
+            };
+            handler(w, (c.text(0), c.text(1)), retried);
             done()
         },
     ),
@@ -1093,9 +1154,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
-            comes_to("a try counts", 1, || {
-                children.unanswered(causes::BROKEN_OFF)
-            });
+            comes_to("a try counts", 1, || children.tries(&stream));
             assert_eq!(children.position(c.text(0), &stream), 0);
             done()
         },
@@ -1104,11 +1163,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^however long the logic then stays away, no further try is counted and no dead letter is written$",
         |w, _| {
             // Far more tries than the three that it is set to.
+            let stream = order_1(w);
             let children = children(w);
             until("it is found away again and again", || {
                 children.unanswered(causes::NOT_RUNNING) >= 10
             });
-            assert_eq!(children.unanswered(causes::BROKEN_OFF), 1);
+            assert_eq!(children.tries(&stream), 1);
             assert_eq!(children.letters(), []);
             done()
         },
@@ -1167,12 +1227,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:projector|policy|reactor) "\w+" is given the event of order "order-1" alone three times, each once its logic is back, and then no more$"#,
+        r#"^the (?:projector|policy|reactor) "\w+" is given the event of order "order-1", each time once its logic is back, until it has ended the process three times while nothing else was open, and then no more$"#,
         |w, _| {
+            ends_it_three_times_alone(w);
             let of = root_of(w, "order-1");
             let children = children(w);
             until("its tries are over", || !children.letters().is_empty());
-            alone_three_times(&given_after(children), |one| one.of == of);
+            let given = || {
+                given_after(children)
+                    .iter()
+                    .filter(|one| one.of == of)
+                    .count()
+            };
+            children.block_on(children.app.quiet());
+            assert!(given() >= 2, "after the first time");
+            assert_eq!(children.tries(&letter(children).stream), 3);
             done()
         },
     ),
@@ -1195,7 +1264,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the "order" upcaster, running <upcaster runs>, and order "order-1" that holds events of old forms at sequences 0 to 4$"#,
         |w, _| {
             let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
-            runs(w, &[upcaster], 1);
+            runs(w, &[upcaster]);
             holds(w, "order-1", 4, ("PlaceOrderOfOld", 0));
             done()
         },
@@ -1245,11 +1314,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2382
     given(
-        r#"^the projector "(\w+)" of aggregate "order", set to three tries, whose upcaster, running <upcaster runs>, is started again whenever it ends$"#,
+        r#"^the projector "(\w+)" of aggregate "order", set to three crashes, whose upcaster, running <upcaster runs>, is started again whenever it ends$"#,
         |w, c| {
             let upcaster = (ComponentKindConfig::Upcaster, UPCASTER);
             let projector = (ComponentKindConfig::Projector, c.text(0));
-            runs(w, &[projector, upcaster], THREE);
+            runs(w, &[projector, upcaster]);
             done()
         },
     ),
@@ -1294,7 +1363,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^that counts as a try of none of them, and an alert names all five$",
+        r"^no failure is counted for any of them, and an alert names all five$",
         |w, _| {
             let named: Vec<String> = five().iter().map(|order| root_of(w, order)).collect();
             let children = children(w);
@@ -1303,28 +1372,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 line.level.to_string() == "ERROR"
                     && named.iter().all(|stream| streams.contains(stream))
             };
-            let named_all = || {
-                children
-                    .logged
-                    .of(HANDLER)
-                    .iter()
-                    .filter(|line| names(line))
-                    .count()
-                    == 1
-            };
+            let named_all = || children.logged.of(HANDLER).iter().any(names);
             let told = comes_within(SAFETY_NET, named_all);
-            assert!(told, "one alert names all five:\n{}", children.seen());
+            assert!(told, "an alert names all five:\n{}", children.seen());
             done()
         },
     ),
     then(
-        r"^each of the five is given again while nothing else is open$",
+        r"^each of the five is given again after its pause$",
         |w, _| {
-            let roots: BTreeSet<String> = five().iter().map(|order| root_of(w, order)).collect();
-            let given = given_after(children(w));
-            assert!(given.iter().all(|one| one.open == 1), "{given:?}");
-            let again: BTreeSet<String> = given.into_iter().map(|one| one.of).collect();
-            assert_eq!(again, roots);
+            are_given_again(w);
             done()
         },
     ),
@@ -1335,23 +1392,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^the event of order "order-1" is on the DLQ after it ended the process three times alone(?:, counting three failures)?$"#,
+    when(
+        r#"^the event of order "order-1" has ended the process three times while nothing else was open(?: there)?$"#,
         |w, _| {
-            let of = root_of(w, "order-1");
-            let children = children(w);
-            until("its dead letter", || !children.letters().is_empty());
-            let letter = letter(children);
-            assert_eq!(child::hex(letter.stream.root.as_ref()), of);
-            alone_three_times(&given_after(children), |one| one.of == of);
+            ends_it_three_times_alone(w);
             done()
         },
     ),
+    then(r"^that event is on the DLQ$", |w, _| {
+        let stream = order_1(w);
+        let children = children(w);
+        until("its dead letter", || !children.letters().is_empty());
+        assert_eq!(letter(children).stream, stream);
+        children.block_on(children.app.quiet());
+        assert_eq!(children.tries(&stream), 3, "{}", children.seen());
+        done()
+    }),
     // C-2440
     given(
         r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>, whose process ended while the events of five orders were open$"#,
         |w, c| {
-            handler(w, c.text(0), c.text(1));
+            handler(w, (c.text(0), c.text(1)), (THREE, AN_HOUR));
             let of = root_of(w, "order-1");
             ends_each_time(w, Some(of));
             children(w).ends().stays_away();
@@ -1359,45 +1420,80 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(r"^these five are being given again one by one$", |w, _| {
-        let children = children(w);
-        until("its logic is awaited", || {
-            children.unanswered(causes::NOT_RUNNING) > 0
-        });
-        done()
-    }),
+    given(
+        r"^the logic is back, and the pauses of these five are not over$",
+        |w, _| {
+            are_held(w);
+            let children = children(w);
+            let back = || {
+                let up = locked(&children.up);
+                up.iter().filter(|name| *name == children.handler()).count()
+            };
+            let before = back();
+            children.ends().can_be_reached();
+            until("the logic is back", || back() > before);
+            children.begins();
+            done()
+        },
+    ),
     when(r#"^order "order-9" records an event$"#, |w, _| {
         all_record(w, &[order(9)], "PlaceOrder");
-        children(w).ends().can_be_reached();
         done()
     }),
     then(
-        r#"^the (?:projector|policy|reactor) "\w+" is not given it before each of the five was handled or is on the DLQ$"#,
-        |w, _| {
-            let handler = children(w).handler().to_string();
-            is_handled(w, &handler, "order-9");
+        r#"^the (?:projector|policy|reactor) "(\w+)" handles it, and is given none of the five before that one's pause is over$"#,
+        |w, c| {
+            is_handled(w, c.text(0), "order-9");
             let nine = root_of(w, "order-9");
-            let given = given_after(children(w));
-            let (last, before) = given.split_last().expect("it was given them");
-            assert_eq!(last.of, nine, "{given:?}");
-            assert!(before.iter().all(|one| one.of != nine && one.open == 1));
-            are_handled(w, &five()[1..]);
-            letter(children(w));
+            let given = children(w).given(c.text(0));
+            assert!(given.iter().all(|one| one.of == nine), "{given:?}");
+            done()
+        },
+    ),
+    // C-2632
+    given(
+        r#"^its process ends each time it is given the OrderPlaced event of order "order-1", and an event of another order is open each time$"#,
+        |w, _| {
+            children(w).ends().gathers_each_time(2);
+            all_record(w, &[order(1), order(2)], "PlaceOrder");
+            done()
+        },
+    ),
+    when(r"^that has happened ten times$", |w, _| {
+        let children = children(w);
+        until("it has ended ten times", || {
+            children.ended(children.handler()) >= 10
+        });
+        done()
+    }),
+    then(
+        r"^no failure is counted, no dead letter is written, and an alert is raised$",
+        |w, _| {
+            let streams = [1, 2].map(|n| w.cover("order", &order(n))).into_iter();
+            let children = children(w);
+            assert_eq!(
+                streams.map(|stream| children.tries(&stream)).sum::<usize>(),
+                0,
+                "{}",
+                children.seen()
+            );
+            assert_eq!(children.letters(), []);
+            let lines = children.logged.of(HANDLER);
+            assert!(lines.iter().any(|line| line.level.to_string() == "ERROR"));
             done()
         },
     ),
     then(
-        r#"^after that it is given the events of several orders at once again, order "order-9" among them$"#,
+        r#"^the event of order "order-1" is given again after its pause$"#,
         |w, _| {
-            // None is answered before all three are open.
-            children(w).ends().gathers(3, false);
-            all_record(w, &[order(9), order(10), order(11)], "PlaceOrder");
-            are_handled(w, &[order(10), order(11)]);
-            let stream = w.cover("order", "order-9");
+            let of = root_of(w, "order-1");
             let children = children(w);
-            until("its next event is handled", || {
-                children.position(children.handler(), &stream) == 2
-            });
+            let given = || {
+                let given = children.ends().given();
+                given.iter().filter(|one| one.of == of).count()
+            };
+            let before = given();
+            until("it is given again", || given() > before);
             done()
         },
     ),
@@ -1420,9 +1516,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^"\w+" handles all five, no failure is counted for any of them, and no dead letter is written$"#,
+        r#"^"\w+" is given each again after its pause until it has handled all five, no failure is counted for any of them, and no dead letter is written$"#,
         |w, _| {
             are_handled(w, &five());
+            are_given_again(w);
             assert_eq!(children(w).letters(), []);
             done()
         },
@@ -1447,36 +1544,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     // C-2444
-    then(r#"^"\w+" is not suspended by that crash$"#, |w, _| {
-        // What suspends it is three dead letters, each of three tries alone.
-        let children = children(w);
-        if !locked(&children.suspended).is_empty() {
-            assert_eq!(children.letters().len(), THREE as usize);
-        }
-        done()
-    }),
     then(
-        r"^once each of the five was given alone, it is not suspended, and handled the other four$",
+        r#"^"\w+" is not suspended, and no dead letter is written$"#,
         |w, _| {
-            are_handled(w, &five()[1..]);
+            are_held(w);
             let children = children(w);
-            until("its dead letter", || !children.letters().is_empty());
-            letter(children);
-            assert!(locked(&children.suspended).is_empty());
-            done()
-        },
-    ),
-    then(
-        r"^once each of the five was given alone, it was suspended when the third of them was on the DLQ$",
-        |w, _| {
-            let children = children(w);
-            until("it is suspended", || {
-                !locked(&children.suspended).is_empty()
-            });
-            let given = given_after(children);
-            assert!(given.iter().all(|one| one.open == 1), "{given:?}");
-            assert_eq!(children.letters().len(), THREE as usize);
-            assert_eq!(*locked(&children.suspended), [children.handler()]);
+            assert_eq!(*locked(&children.suspended), [""; 0]);
+            assert_eq!(children.letters(), []);
             done()
         },
     ),
@@ -1719,7 +1793,7 @@ fn an_upcaster_that_is_stopped_in_a_call_and_stays_away_costs_one_try() {
         (ComponentKindConfig::Projector, PROJECTOR),
         (ComponentKindConfig::Upcaster, UPCASTER),
     ];
-    let mut children = Children::run(&beside, THREE);
+    let mut children = Children::run(&beside);
     let stream = an_order(1);
     children.ends().gathers(usize::MAX, false);
     children.records(&stream, "PlaceOrderOfOld", Vec::new());
@@ -1762,7 +1836,7 @@ fn a_projector_and_its_upcaster() -> Children {
         (ComponentKindConfig::Projector, PROJECTOR),
         (ComponentKindConfig::Upcaster, UPCASTER),
     ];
-    let mut children = Children::run(&beside, THREE);
+    let mut children = Children::run(&beside);
     let before = an_order(2);
     children.records(&before, "PlaceOrderOfOld", Vec::new());
     until("it is up", || children.position(PROJECTOR, &before) == 1);

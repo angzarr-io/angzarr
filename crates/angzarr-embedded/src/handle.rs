@@ -66,7 +66,7 @@ use angzarr_router::cpb;
 
 use super::aggregate::Aggregate;
 use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Recorded};
-use super::attempts::{may_pass, reason, Attempts, Ended};
+use super::attempt::{may_pass, reason, Attempt, Ended};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, known_edition, Arm, Checked, Identified, Input};
@@ -103,23 +103,18 @@ pub use angzarr_coordinator_base::rules::{
     DEFAULT_MAX_HOPS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 
-/// What the kernel does with a failure that may pass (decision 14.37: one that
+/// What the kernel does with a client's command or fact whose failure may pass (decision 14.37: one that
 /// is neither a business refusal nor a bug, the kernel's
 /// [`Recovery::Retry`](super::Recovery::Retry): UNAVAILABLE, a crash among
-/// them, UNIMPLEMENTED, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the like):
-/// make the call again after a backoff, up to `max_retries` times. Then it is
-/// given up: a command or a fact its caller waits for is answered as it last
-/// failed (owner ruling; decision 14.120), and the event of a
-/// handler whose own call it was, or whose message, is its dead letter, tried
-/// again when something has its stream looked at. The `n`th retry (from 0)
+/// them, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the like):
+/// make the call again after a backoff, up to `max_retries` times. Then its caller, who
+/// waits, is answered as it last failed (owner ruling; decision 14.120). An event of a
+/// handler's, its messages among it, is tried once in a step, and again after pauses of its
+/// own, for as long as it takes. The `n`th retry (from 0)
 /// waits its `backoff` curve's delay `n` ([`Backoff::delay`]: `initial` times
 /// `multiplier` to the `n`, at most `max`, moved at random either side by up to
 /// `jitter` of it), its draw the host's ([`Time::draw`]). On by default;
 /// `max_retries = 0` turns it off: one call, and given up.
-///
-/// An event that a broker does not take ([`Settings::publish_to`]) is never given
-/// up: `max_retries` is how many of its tries fail before the host is told with an
-/// alert.
 ///
 /// A command or fact that loses the race at its write (another write to
 /// its stream landed between its load and its append) is run again on the
@@ -934,9 +929,6 @@ enum Sent {
     Untaken,
     /// A command, refused with this typed refusal, packed.
     Refused(Written),
-    /// A command that another copy of the handler sent too, whose refusal is compensated
-    /// since this one was tried first.
-    Compensated,
 }
 
 /// What is known of whether an event was handled before, in part, when it is handed to a
@@ -961,7 +953,7 @@ pub(crate) struct Known {
 struct Turn<'a> {
     policy: &'a PolicyEntry,
     event: &'a EventBook,
-    tries: &'a Attempts<'a>,
+    attempt: &'a Attempt<'a>,
     known: Known,
     /// What is sent for it now is the compensation of a refusal.
     compensates: bool,
@@ -976,7 +968,7 @@ async fn is_any_caused<S: Store>(
     turn: Turn<'_>,
     ids: &[Uuid],
 ) -> Result<bool, StoreError> {
-    let (stream, at) = (turn.tries.stream, turn.event.pages.last());
+    let (stream, at) = (turn.attempt.stream, turn.event.pages.last());
     let at = at.map(EventPage::plain_sequence);
     if let Some(events) = elsewhere {
         // It answers its events, and is not asked for an id.
@@ -1300,8 +1292,8 @@ impl<'k> Run<'k> {
         }
         let refusal = match on_heap(|| self.answered_by(port, turn, &delivered)).await? {
             Sent::Refused(refusal) => refusal,
-            Sent::Over(error) => return Err(turn.tries.over(error)),
-            Sent::Untaken | Sent::Taken | Sent::Compensated => return Ok(()),
+            Sent::Over(error) => return Err(turn.attempt.over(error)),
+            Sent::Untaken | Sent::Taken => return Ok(()),
         };
         let fact = on_heap(|| self.handle_refusal(port, turn, &refusal, &delivered));
         let Some(fact) = fact.await? else {
@@ -1314,8 +1306,8 @@ impl<'k> Run<'k> {
         };
         let fact = fact.identify();
         match on_heap(|| self.answered_by(port, turn, &fact)).await? {
-            Sent::Over(error) => Err(turn.tries.over(error)),
-            Sent::Refused(_) | Sent::Untaken | Sent::Taken | Sent::Compensated => Ok(()),
+            Sent::Over(error) => Err(turn.attempt.over(error)),
+            Sent::Refused(_) | Sent::Untaken | Sent::Taken => Ok(()),
         }
     }
 
@@ -1337,7 +1329,7 @@ impl<'k> Run<'k> {
                     payload: crate::pack(&reason(why)),
                     serialization: None,
                 }),
-                Sent::Taken | Sent::Untaken | Sent::Compensated => None,
+                Sent::Taken | Sent::Untaken => None,
             };
             hearers.answered(message, refused);
         }
@@ -1363,17 +1355,12 @@ impl<'k> Run<'k> {
         if message.arm() != Arm::Command || !self.may_be_compensated(port, turn).await? {
             return Ok(false);
         }
-        let (stream, registry) = (turn.tries.stream, self.kernel.registry());
+        let (stream, registry) = (turn.attempt.stream, self.kernel.registry());
         let declared = turn.policy.declared();
         let ids = compensation_ids(declared, registry.catalog(), message.command_id(), stream);
-        let mut tries = turn.tries.tries();
-        loop {
-            let elsewhere = registry.events_elsewhere(&stream.aggregate);
-            match is_any_caused(port, elsewhere, turn, &ids).await {
-                Ok(found) => return Ok(found),
-                Err(error) => tries.again(KernelError::Store(error)).await?,
-            }
-        }
+        let elsewhere = registry.events_elsewhere(&stream.aggregate);
+        let found = is_any_caused(port, elsewhere, turn, &ids).await;
+        found.map_err(|error| turn.attempt.failed(KernelError::Store(error)))
     }
 
     /// Whether a command of `turn`'s event may have been refused and compensated before.
@@ -1392,9 +1379,9 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
     ) -> Result<bool, Ended> {
-        let Attempts {
+        let Attempt {
             handler, stream, ..
-        } = *turn.tries;
+        } = *turn.attempt;
         if !self.is_noted(port, stream) {
             return Ok(turn.known.again);
         }
@@ -1402,12 +1389,9 @@ impl<'k> Run<'k> {
         let Some(stands) = turn.known.stands else {
             return Ok(true);
         };
-        let mut tries = turn.tries.tries();
-        loop {
-            match port.standing(handler, stream, stands).await {
-                Ok(standing) => return Ok(turn.known.read || standing.compensates),
-                Err(error) => tries.again(turn.tries.moved(error)?).await?,
-            }
+        match port.standing(handler, stream, stands).await {
+            Ok(standing) => Ok(turn.known.read || standing.compensates),
+            Err(error) => Err(turn.attempt.not_noted(error)),
         }
     }
 
@@ -1436,46 +1420,30 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
     ) -> Result<(), Ended> {
-        let Attempts {
+        let Attempt {
             handler, stream, ..
-        } = *turn.tries;
+        } = *turn.attempt;
         let noted = self.is_noted(port, stream);
         let Some(stands) = turn.known.stands.filter(|_| noted) else {
             return Ok(());
         };
-        let mut tries = turn.tries.tries();
-        loop {
-            match port.note_compensation((handler, stream), stands).await {
-                Ok(()) => return Ok(()),
-                Err(error) => tries.again(turn.tries.moved(error)?).await?,
-            }
-        }
+        let noted = port.note_compensation((handler, stream), stands).await;
+        noted.map_err(|error| turn.attempt.not_noted(error))
     }
 
-    /// `message`, of `turn`'s event, as a step of its own, sent a few times
-    /// under its one id while it fails. Before each further try it is looked for as it was
-    /// before the first ([`Run::is_compensated`]): between two tries another copy may
-    /// have been refused, have compensated, and be done with the event.
+    /// `message`, of `turn`'s event, sent as a step of its own, under its one id.
     async fn delivered<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
         message: &Identified,
     ) -> Result<Sent, Ended> {
-        let mut tries = turn.tries.sending(Some(message.command_id()));
-        loop {
-            let sent = self.sent(port, turn, message);
-            match sent.instrument(turn.tries.at.step()).await {
-                Ok(sent) => return Ok(sent),
-                Err(error) => tries.again(error).await?,
-            }
-            if self.is_compensated(port, turn, message).await? {
-                return Ok(Sent::Compensated);
-            }
-        }
+        let sent = self.sent(port, turn, message);
+        let sent = sent.instrument(turn.attempt.at.step()).await;
+        sent.map_err(|error| turn.attempt.failed_at_target(error))
     }
 
-    /// `turn`'s answer to its event (one stored event), tried a few times: its
+    /// `turn`'s answer to its event (one stored event): its
     /// outputs, addressed and checked ([`addressed`]) and each stamped, the
     /// event its trigger. An answer that is
     /// malformed (decision 14.141 among them, and an output the kernel would
@@ -1485,7 +1453,7 @@ impl<'k> Run<'k> {
     /// that runs nowhere, is left out ([`Run::tell_untaken`]).
     async fn orders(&mut self, turn: Turn<'_>) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
-        let on = turn.tries;
+        let on = turn.attempt;
         let request = &Arc::new(cpb::EventCall {
             cover: event.cover.clone().unwrap_or_default(),
             event: event.pages.first().cloned().unwrap_or_default(),
@@ -1493,7 +1461,7 @@ impl<'k> Run<'k> {
         });
         let run = &*self;
         let catalog = run.kernel.registry().catalog();
-        let reacted = || async move {
+        let reacted = async {
             let answer = policy.react(request, on).await.map_err(handlers_own)?;
             let already_done = answer.already_done;
             let orders = checked_orders(policy, catalog, event, answer.outputs);
@@ -1502,7 +1470,7 @@ impl<'k> Run<'k> {
             let (left, orders): (Vec<_>, Vec<_>) = orders.into_iter().partition(to_nobody);
             Ok((run.sound(orders)?, left, already_done))
         };
-        let (orders, left, already_done) = turn.tries.asking(reacted).await?;
+        let (orders, left, already_done) = on.made(reacted).await?;
         if let Some(hearers) = &mut self.hearers {
             hearers.already_done(already_done);
         }
@@ -1618,7 +1586,7 @@ impl<'k> Run<'k> {
 
     /// The refusal callback of `turn`'s policy (decision 46 #5, the one
     /// refusal path) for `delivered`, sent for its event and refused with
-    /// `refusal`, tried a few times: its compensation, one fact or none, checked,
+    /// `refusal`: its compensation, one fact or none, checked,
     /// addressed and stamped ([`compensation`]). Its failure is the event's, as
     /// React's is, and so is an answer its checks refuse: the dead letter holds the
     /// trigger, never the refusal (C-1521).
@@ -1629,17 +1597,11 @@ impl<'k> Run<'k> {
         refusal: &Written,
         delivered: &Identified,
     ) -> Result<Option<Checked>, Ended> {
-        let mut tries = turn.tries.asks();
-        loop {
-            let told = self.told_of(port, turn, refusal, delivered);
-            match told.instrument(turn.tries.at.step()).await {
-                Ok(compensation) => return Ok(compensation),
-                Err(error) => tries.again(error).await?,
-            }
-        }
+        let told = self.told_of(port, turn, refusal, delivered);
+        turn.attempt.made(told).await
     }
 
-    /// One try of [`Run::handle_refusal`]. The callback is told of the event as it
+    /// The call of [`Run::handle_refusal`]. The callback is told of the event as it
     /// is now: of one whose stream was deleted meanwhile, that it was, and nothing
     /// that it held ([`deletes::unless_deleted`]).
     async fn told_of<S: Store>(
@@ -1653,7 +1615,7 @@ impl<'k> Run<'k> {
         let now = deletes::unless_deleted(port, event).await;
         let now = now.map_err(KernelError::Store)?;
         let request = &Arc::new(refusal_request(refusal, now, delivered.to_command()));
-        let answer = policy.handle_refusal(request, turn.tries).await;
+        let answer = policy.handle_refusal(request, turn.attempt).await;
         let answer = answer.map_err(handlers_own)?;
         let Some(payload) = answer.compensation else {
             return Ok(None);

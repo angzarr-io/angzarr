@@ -228,9 +228,9 @@ pub enum Outcome {
         /// `next`, something was left, and the stream takes another turn.
         end: u64,
     },
-    /// A failure that may pass: what is owed on the stream is tried again once
-    /// `after` has passed. Nothing is, where nobody told of it: a call that owes
-    /// nothing ([`Step::owes`]) is not tried again.
+    /// A failure that may pass: the stream is tried again once `after` has passed, up to
+    /// where it is owed. Where nobody told of it, as after a call that owes
+    /// nothing ([`Step::owes`]), the store is looked at for what it has ([`Behind::look`]).
     Held {
         after: SignedDuration,
         error: CodedError,

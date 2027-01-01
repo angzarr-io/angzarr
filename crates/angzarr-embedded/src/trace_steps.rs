@@ -56,6 +56,7 @@ use tracing::{info_span, Instrument as _, Span};
 use super::check::{Arm, Identified};
 use super::coordinator::{Contextual, Deduplicated};
 use super::error::{coded_told_as, told_as, Failure, KernelError};
+use super::failures::EventAt;
 use super::handle::Kernel;
 use super::payload::type_name;
 use super::route::Rejected;
@@ -340,6 +341,20 @@ pub(crate) struct Given<'a> {
     pub(crate) stream: &'a Cover,
     pub(crate) page: &'a EventPage,
     pub(crate) trace: Option<&'a TraceContext>,
+    /// Whether the handler went on past it before.
+    pub(crate) behind: bool,
+}
+
+impl<'a> Given<'a> {
+    /// It at `handler`, for what is counted of it.
+    fn at(&self, handler: &'a str) -> EventAt<'a> {
+        EventAt {
+            handler,
+            stream: self.stream,
+            sequence: self.page.plain_sequence(),
+            behind: self.behind,
+        }
+    }
 }
 
 /// One event at one handler: a step, and a measure, for each try of it, and how late it
@@ -379,9 +394,8 @@ impl<'a> AtHandler<'a> {
         event: Given<'a>,
         missed: Span,
     ) -> AtHandler<'a> {
-        let at = (handler.0, event.stream, event.page.plain_sequence());
         let tries = Tries {
-            begun: kernel.memory().begun(at),
+            begun: kernel.memory().begun(event.at(handler.0)),
             missed,
             present: None,
             asked: false,
@@ -415,6 +429,7 @@ impl<'a> AtHandler<'a> {
             stream,
             page,
             trace,
+            ..
         } = self.event;
         let at = (stream, page.plain_sequence());
         let step = match missed.is_disabled() {
@@ -460,12 +475,11 @@ impl<'a> AtHandler<'a> {
         self.kernel.measured_by().event_lag(self.handler.0, lag);
     }
 
-    /// What the handler needs is away: its tries are counted on from here.
+    /// The event is tried again: its tries are counted on from here.
     pub(crate) fn kept(&self) {
         let begun = (self.tries.lock().unwrap_or_else(PoisonError::into_inner)).begun;
-        let Given { stream, page, .. } = self.event;
-        let at = (self.handler.0, stream, page.plain_sequence());
-        self.kernel.memory().keep_begun(at, begun);
+        let event = self.event.at(self.handler.0);
+        self.kernel.memory().keep_begun(event, begun);
     }
 
     /// The try under way, if one is, failed with `error`; where that says only that what the

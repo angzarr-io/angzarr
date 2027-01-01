@@ -10,7 +10,7 @@ use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
 use super::super::fixture::{event, key, ledger, trace};
-use super::super::reader::Ended;
+use super::super::reader::{Ended, Why};
 use super::{Roots, KEPT};
 
 /// When a turn ends, and how long a stream that stopped then waits.
@@ -32,8 +32,7 @@ fn away(after: Duration) -> Ended {
     Ended::Away {
         at: Some(0),
         after: TimeLimit::from(after).into(),
-        alone: false,
-        elsewhere: false,
+        why: Why::Away,
         error,
     }
 }
@@ -320,25 +319,19 @@ fn ends(roots: &mut Roots<char>, root: u8, ended: &Ended, now: Duration) {
 }
 
 /// Why (ruling 634): what had come waits for the next try, and what is new does not, unless
-/// another copy was brought it before. A clock that is set back must not make the wait
-/// longer than the delay.
+/// another copy was brought it before.
 #[test]
 fn a_held_stream_gives_back_what_had_come_until_its_next_try() {
     let mut roots = Roots::new();
-    assert_eq!(
-        roots.pause(&key(1), (1, true), NOW),
-        None,
-        "no try is known"
-    );
+    assert!(!roots.waits(&key(1), (1, true), NOW), "no try is known");
     ends(&mut roots, 1, &away(LATER), NOW);
-    let second = Duration::from_secs(1);
-    let left = |root, of, now| roots.pause(&key(root), of, now);
-    assert_eq!(left(1, (1, false), NOW + second), Some(LATER - second));
-    assert_eq!(left(1, (1, false), NOW - second), Some(LATER));
-    assert_eq!(left(1, (2, false), NOW), None, "it is new");
-    assert_eq!(left(1, (2, true), NOW), Some(LATER), "another copy had it");
-    assert_eq!(left(1, (2, true), NOW + LATER), None, "it is due");
-    assert_eq!(left(2, (1, false), NOW), None, "another stream's");
+    let soon = NOW + LATER - Duration::from_millis(1);
+    let waits = |root, of, now| roots.waits(&key(root), of, now);
+    assert!(waits(1, (1, false), soon));
+    assert!(!waits(1, (2, false), NOW), "it is new");
+    assert!(waits(1, (2, true), NOW), "another copy had it");
+    assert!(!waits(1, (2, true), NOW + LATER), "it is due");
+    assert!(!waits(2, (1, false), NOW), "another stream's");
     assert!(roots.wakes(&key(1), 2));
     assert!(!roots.wakes(&key(1), 1) && !roots.wakes(&key(2), 1));
 }
@@ -369,27 +362,25 @@ fn what_was_told_of_by_a_try_is_never_new_again() {
     }
 }
 
-/// Why (ruling 633, HANDLER-ACT-002): the act that another copy is at may be going on still,
-/// and an event that is new does not end it.
+/// Why (rulings 633 and 903, HANDLER-ACT-002, BUS-FEED-006): the act that another copy is at
+/// may be going on still, and a busy stream would use up its crashes within seconds.
 #[test]
-fn a_stream_that_another_copy_is_at_waits_whatever_is_new() {
-    let mut roots = Roots::new();
-    let Ended::Away {
-        at, after, error, ..
-    } = away(LATER)
-    else {
-        panic!("it is away");
-    };
-    let elsewhere = Ended::Away {
-        at,
-        after,
-        alone: true,
-        elsewhere: true,
-        error,
-    };
-    ends(&mut roots, 1, &elsewhere, NOW);
-    assert_eq!(roots.pause(&key(1), (99, false), NOW), Some(LATER));
-    assert!(!roots.wakes(&key(1), 99));
+fn a_new_event_waits_for_another_copy_and_after_a_crash() {
+    for (now, wakes) in [
+        (Why::Away, true),
+        (Why::NeedAway, true),
+        (Why::Crashed, false),
+        (Why::Elsewhere, false),
+    ] {
+        let mut roots = Roots::new();
+        let mut held = away(LATER);
+        if let Ended::Away { why, .. } = &mut held {
+            *why = now;
+        }
+        ends(&mut roots, 1, &held, NOW);
+        assert_eq!(roots.waits(&key(1), (99, false), NOW), !wakes, "{now:?}");
+        assert_eq!(roots.wakes(&key(1), 99), wakes, "{now:?}");
+    }
 }
 
 /// Why: a turn that handled nothing, as of a caller whose event was handled before, leaves

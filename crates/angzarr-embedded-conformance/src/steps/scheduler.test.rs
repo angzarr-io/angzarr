@@ -30,7 +30,7 @@ use tonic::Status;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::failed_messages::away;
-use crate::tests::hosted::{until, Running};
+use crate::tests::hosted::{until, until_passing, Running};
 use crate::tests::messages::sends;
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Reaction, Root};
@@ -695,6 +695,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2615
+    given(
+        r#"^the alarm "(\w+)" of order "([\w-]+)" is set for (\d\d:\d\d), and the scheduler's list did not take it in the time that a step may last$"#,
+        |w, c| {
+            let target = w.cover("order", c.text(1));
+            is_set_in_vain(w, &target, c.text(0), c.text(2));
+            done()
+        },
+    ),
+    when(
+        r"^the list can be written again, and nobody does anything more$",
+        |w, _| {
+            w.hosted().keeps_busy_no_more();
+            let list = w.last_failed();
+            let clock = Arc::clone(&w.hosted().clock);
+            until_passing(&clock, "the list has it", || {
+                w.position(&list.subscription, &list.stream) == 1
+            });
+            w.hosted().settles = true;
+            done()
+        },
+    ),
     // C-2272
     given(
         r#"^a client that is subscribed to aggregate "(\w+)"$"#,
@@ -903,6 +925,39 @@ fn sets_at(w: &mut Coordinator, target: &Cover, alarm: &str, at: Timestamp) {
         ticking(w).looked_since(looks);
         rests(w);
     }
+}
+
+/// The alarm `alarm` of `target` set for `text`, another writer having the list from the
+/// moment that the scheduler has recorded it until the call that puts it there is given up.
+fn is_set_in_vain(w: &mut Coordinator, target: &Cover, alarm: &str, text: &str) {
+    speaks_of(w, target, alarm);
+    w.hosted().settles = false;
+    w.hosted().logic_within = Some(MINUTE);
+    w.started();
+    rests(w);
+    let (target, alarm, at) = (target.clone(), alarm.to_string(), instant(text));
+    let running = w.hosted().running();
+    let goes_on = Arc::new(tokio::sync::Notify::new());
+    let held = Arc::clone(&goes_on);
+    (running.store).answer_late(async move { held.notified().await });
+    let client = SchedulerAggregateClient::new(Arc::clone(&running.app));
+    let call = running.begin(async move {
+        let arm = client.arm_alarm(scheduler_of(&target)).target(target);
+        arm.alarm_id(&alarm).at(at).send(root("arm")).await
+    });
+    until("it is recorded", || !w.store_covers("scheduler").is_empty());
+    w.hosted().keep_busy();
+    goes_on.notify_one();
+    let set = w.hosted().running().block_on("the call", call);
+    set.expect("the call ends").expect("accepted");
+    let clock = Arc::clone(&w.hosted().clock);
+    let ends = clock.elapsed() + MINUTE;
+    until("the list is being written", || {
+        clock.wakes().contains(&ends)
+    });
+    clock.advance(MINUTE);
+    let told = Arc::clone(&w.failed);
+    until("it is given up", || !locked(&told).is_empty());
 }
 
 /// `alarm`, of the target that the steps speak of, cancelled.

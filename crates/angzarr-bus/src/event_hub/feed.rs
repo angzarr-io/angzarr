@@ -203,7 +203,7 @@ impl<T: MaybeSend> Reply for Due<T> {
 impl<H: Handler> Taker<H> {
     /// How long a message waits that no turn is made for.
     fn later(&self) -> SignedDuration {
-        self.retry.longest(self.time.draw())
+        self.retry.longest()
     }
 
     /// Whether a message of `stream` is not this copy's to take: nobody knows an
@@ -228,7 +228,7 @@ impl<H: Handler> Taker<H> {
             let mut mail = locked(&self.mail);
             let asked_for = mail.is_back(&stream, head);
             if !handled {
-                mail.gives_back(&stream, head, self.until(later));
+                mail.gives_back(&stream, head, self.until());
             }
             asked_for
         };
@@ -241,13 +241,11 @@ impl<H: Handler> Taker<H> {
         Answer::Done
     }
 
-    /// Until when a message is remembered that is given back to come again `after` that:
+    /// Until when a message is remembered that is given back to come again [`Taker::later`]:
     /// a broker may take its time.
-    fn until(&self, after: SignedDuration) -> Duration {
-        let (after, slack) = (TimeLimit::from(after), TimeLimit::from(self.later()));
-        (self.time.steady())
-            .saturating_add(after.into())
-            .saturating_add(slack.into())
+    fn until(&self) -> Duration {
+        let later = Duration::from(TimeLimit::from(self.later()));
+        (self.time.steady()).saturating_add(later.saturating_mul(2))
     }
 
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
@@ -282,21 +280,17 @@ impl<H: Handler> Taker<H> {
                 due.give(Answer::Left);
                 return;
             }
-            match mail.pause(&stream, (head, redelivered), self.time.steady()) {
-                Some(left) => {
-                    let left = TimeLimit::from(left).into();
-                    // One that was given back before is still the one message.
-                    mail.is_back(&stream, head);
-                    mail.gives_back(&stream, head, self.until(left));
-                    drop(mail);
-                    due.give(Answer::Again(left));
-                }
-                None => {
-                    let one_too_many = mail.came(&stream, (head, redelivered), due);
-                    drop(mail);
-                    if one_too_many {
-                        self.handler.skipped(&stream, &[head.saturating_sub(1)]);
-                    }
+            if mail.waits(&stream, (head, redelivered), self.time.steady()) {
+                // One that was given back before is still the one message.
+                mail.is_back(&stream, head);
+                mail.gives_back(&stream, head, self.until());
+                drop(mail);
+                due.give(Answer::Again(self.later()));
+            } else {
+                let one_too_many = mail.came(&stream, (head, redelivered), due);
+                drop(mail);
+                if one_too_many {
+                    self.handler.skipped(&stream, &[head.saturating_sub(1)]);
                 }
             }
         }

@@ -747,7 +747,7 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// implements as it is. Policies should not fail for business reasons:
 /// they react to events the application's own aggregates created, so an `Err`
 /// is a [`Bug`], its event dead-lettered at once, or, marked retryable
-/// ([`Bug::retryable`]), after its few tries.
+/// ([`Bug::retryable`]), tried again after ever longer pauses until it is handled.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
 pub use super::reactor::{ReactorContext, Verdict};
 
@@ -974,7 +974,8 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// does, on the projector port ([`Projected`]): registered with
 /// [`Registry::projector`](super::Registry::projector), run apart
 /// from the call that committed the events: an event it has a bug on is
-/// dead-lettered at once, one it fails on retryably after its few tries. Projectors run on the async
+/// dead-lettered at once, one it fails on retryably is tried again until it is handled.
+/// Projectors run on the async
 /// command path, the only one (async everywhere), so there is no guard
 /// against blocking on a synchronous one. Several
 /// projectors on one aggregate each receive every committed event of it they

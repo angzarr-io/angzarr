@@ -18,7 +18,7 @@ async fn one_poisonous_stream_with_many_waiting_is_tried_once_a_pause_by_each_co
     const OTHERS: u8 = 30;
     const PAUSE: Duration = Duration::from_secs(2);
     let world = World::new(Settings::default()).await;
-    (0..10_000).for_each(|_| world.fails_on(POISON));
+    (0..10_000).for_each(|_| world.is_away_for(POISON));
     let copies = [world.attached(PAUSE).await, world.attached(PAUSE).await];
     world.write(POISON, 1 + BEHIND).await;
     for root in 1..=OTHERS {

@@ -148,13 +148,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r"^the (?:fact|reaction) is dead-lettered(.*?)(?:, and an alert is raised| and alerted)$",
-        |w, c| {
-            dead_lettered(w, c.arg(0));
-            done()
-        },
-    ),
 ];
 
 fn fails_with_reason(
@@ -197,49 +190,6 @@ pub(crate) fn answered_with_reason(
 fn nothing_dead_lettered(w: &mut Coordinator) {
     assert_eq!(w.letters(), []);
     assert_eq!(w.alerts(), [] as [String; 0]);
-}
-
-/// `the fact is dead-lettered with reason R, its args, and an alert is
-/// raised`; `..., its reason the handler
-/// failure's key` (the failure business code answered).
-fn dead_lettered(w: &mut Coordinator, text: String) {
-    let letters = w.letters();
-    let reason = text
-        .split("with reason ")
-        .nth(1)
-        .and_then(|r| r.split([' ', ',']).next())
-        .map(str::to_string);
-    let letter = match &reason {
-        Some(reason) => letters
-            .iter()
-            .find(|l| reason_of(l).is_some_and(|r| r.code == *reason))
-            .unwrap_or_else(|| panic!("no dead letter of {reason}: {letters:?}")),
-        None => letters.last().unwrap_or_else(|| panic!("a dead letter")),
-    };
-    let why = reason_of(letter).expect("a reason");
-    if text.contains("its reason the handler failure's key") {
-        assert!(why.code.ends_with("TIMEOUT_HANDLER_FAILED"), "{letter:?}");
-    }
-    let rest = match &reason {
-        Some(reason) => text
-            .split(reason.as_str())
-            .nth(1)
-            .unwrap_or_default()
-            .to_string(),
-        None => text.clone(),
-    };
-    let flat: std::collections::BTreeMap<String, String> = why.flat_args().into_iter().collect();
-    for (name, value) in named(&rest) {
-        let arg = flat
-            .get(&name)
-            .unwrap_or_else(|| panic!("no {name} in {letter:?}"));
-        // A type is named by its bare name: `AddItem` for orders.v1.AddItem.
-        assert!(
-            arg == &value || arg.ends_with(&format!(".{value}")),
-            "{name} of {letter:?}"
-        );
-    }
-    assert!(!w.alerts().is_empty(), "an alert");
 }
 
 /// Why a dead letter's event last failed, if it is one reason (decision 14.101).

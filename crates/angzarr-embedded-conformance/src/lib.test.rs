@@ -212,6 +212,8 @@ pub(crate) mod sync_modes;
 mod told;
 #[path = "steps/traces.test.rs"]
 pub(crate) mod traces;
+#[path = "steps/tries.test.rs"]
+pub(crate) mod tries;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -316,6 +318,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         streams::STEPS,
         subscriptions::STEPS,
         suspension::STEPS,
+        tries::STEPS,
         sync_modes::STEPS,
         named_handlers::STEPS,
         upcasting::STEPS,

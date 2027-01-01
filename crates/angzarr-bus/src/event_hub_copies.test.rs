@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use angzarr_ports::{SignedDuration, Touched};
+use angzarr_ports::Touched;
 
 use super::fixture::{event, failure, key, ledger, Attached, Broker, Does, Ledger, World, LATER};
 use super::{Answer, Handled, Hub, Turned};
@@ -237,7 +237,7 @@ fn what_comes_back_during_a_try_causes_no_second_one() {
     for whole in [true, false] {
         let ([mut first, _second], broker) = both_wait(whole);
         let (fail, failing) = futures_channel::oneshot::channel();
-        let away = Handled::NeedAway(failure("target-away"), 1);
+        let away = Handled::NeedAway(failure("target-away"));
         let does = Does::WaitsAndFinds(failing, away);
         first.world.ledger.first_on(1, does);
         first.world.time.pass(SECOND);
@@ -246,8 +246,7 @@ fn what_comes_back_during_a_try_causes_no_second_one() {
         first.world.run();
         fail.send(()).expect("it is at it");
         assert_eq!(first.tries(), 2, "whole: {whole}");
-        let again = Answer::Again(SignedDuration::from_secs(2));
-        assert_eq!(broker.answers()[2..], [(1, again)]);
+        assert_eq!(broker.answers()[2..], [(1, LATER)]);
     }
 }
 

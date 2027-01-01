@@ -6,11 +6,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_proto::unreachable::{self, TIMEOUT};
+use angzarr_embedded::angzarr_proto::unreachable;
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::testing::Fault;
 use angzarr_embedded::Input;
-use angzarr_proto_status::call::{unavailable, Logic};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
 use crate::tests::away_targets::its_target_starts;
@@ -312,10 +311,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1166
     given(
-        r#"^the (?:policy|reactor) "(\w+)" of "order", set to three tries, answers OrderPlaced with a (\w+) (command|fact) for "inventory" "([\w-]+)" and OrderShipped with a command for "shipping"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of "order" answers OrderPlaced with a (\w+) (command|fact) for "inventory" "([\w-]+)" and OrderShipped with a command for "shipping"$"#,
         |w, c| {
             let header = from_orders(c.arg(0));
-            w.retry.max_retries = 2;
             let message = Reaction {
                 arm: arm_of(c.text(2)),
                 ..stock(c.text(1), c.text(3))
@@ -344,14 +342,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"inventory"'s business process is given it, and does not answer in time$"#,
-        |w, _| {
-            let late = unavailable(Logic::Aggregate("inventory"), TIMEOUT);
-            (w.business("inventory")).every(|answer| answer.refuse = Some(late.clone().into()));
-            done()
-        },
-    ),
-    given(
         r"^every write of the ReserveStock command loses its race until the race re-run cap$",
         |w, _| {
             w.business("inventory")
@@ -360,33 +350,22 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the \w+ (?:command|fact) is sent three times under the same id, and the handler's business code is asked nothing meanwhile, neither for a verdict nor through its refusal callback$"#,
+        r"^the \w+ (?:command|fact) is sent again and again under the same id, and no dead letter is written$",
         |w, _| {
-            let ids = ids(w);
-            assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
-            // One that loses its race is decided again within each of the three.
-            if !w.row["target"].contains("race") {
-                assert_eq!(ids.len(), 3);
-            }
-            let script = locked(&w.policies.last().expect("a policy").script);
-            assert_eq!((script.sources.len(), script.refusals.len()), (1, 0));
-            drop(script);
-            done()
+            Box::pin(async move {
+                goes_on(w).await;
+                let ids = ids(w);
+                assert!(ids.len() > 3, "{ids:?}");
+                assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+                waits(w);
+            })
         },
     ),
     then(
-        r"^one dead letter of the handler holds the OrderPlaced event, with (\w+), and an alert is raised once$",
-        |w, c| {
-            the_events_letter(w, PLACED, c.text(0));
-            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
-            done()
-        },
-    ),
-    then(
-        r#"^its position does not pass the OrderPlaced event, and when order "([\w-]+)" records OrderShipped, "shipping" handles the command that answers it$"#,
+        r#"^the position of the (?:policy|reactor) "\w+" does not pass the OrderPlaced event, and when order "([\w-]+)" records OrderShipped, "shipping" handles the command that answers it$"#,
         |w, c| {
             Box::pin(async move {
-                passes(w, false);
+                waits(w);
                 let order = w.cover("order", c.text(0));
                 w.record(&order, "OrderShipped", None).await;
                 assert_eq!(held(w, "shipping", "ship-1"), 1);
@@ -394,7 +373,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once .+ and the dead letter is put back, "inventory" "([\w-]+)" records it once, its position is past the OrderPlaced event, and the dead letter has left the DLQ$"#,
+        r#"^once [^,]+, "inventory" "([\w-]+)" records it once, and the position of the (?:policy|reactor) "\w+" is past the OrderPlaced event$"#,
         |w, c| {
             Box::pin(async move {
                 let before = held(w, "inventory", c.text(0));
@@ -402,7 +381,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     answer.race = None;
                     answer.refuse = None;
                 });
-                put_back(w).await;
+                goes_on(w).await;
                 assert_eq!(held(w, "inventory", c.text(0)) - before, 1);
                 passes(w, true);
             })

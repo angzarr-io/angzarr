@@ -19,7 +19,7 @@ use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 
-use super::{Attempts, Ended, Known};
+use super::{Attempt, Ended, Known};
 use crate::testing::Attended;
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -141,14 +141,15 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
 ) -> Result<(), Ended> {
     let (account, policy) = (cover("account", 1), entry_of(served));
     let calls = crate::open_calls::OpenCalls::default();
-    let step = calls.step((policy.name(), &account), false);
+    let step = calls.step((policy.name(), &account));
     let event = crate::trace_steps::Given {
         stream: &account,
         page,
         trace: None,
+        behind: false,
     };
     let handler = (policy.name(), crate::v1::ComponentKind::Policy);
-    let tries = Attempts {
+    let tries = Attempt {
         at: &crate::trace_steps::AtHandler::new(kernel, handler, event, tracing::Span::none()),
         kernel,
         handler: policy.name(),
@@ -158,7 +159,7 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
         delivery: Default::default(),
         step: &step,
         acting: None,
-        has_waited: false,
+        behind: false,
     };
     let (at, sampled) = ((&account, page), at_clock());
     let step = kernel.react_served(store, policy, at, (sampled, &tries, FIRST));
@@ -454,27 +455,18 @@ async fn a_served_policy_is_handed_a_delete_and_an_end_and_no_meta_event() {
     }
 }
 
-/// A served policy's output whose destination's write keeps failing (the
-/// store unavailable) is run again to the retry cap, and then the store is what
-/// the event waits for: no failure of its own.
+/// Where the store does not take what a served policy's output has its destination write,
+/// the store is what the event waits for: no failure of its own.
 #[tokio::test]
-async fn a_served_output_that_fails_to_the_retry_cap_holds_its_event() {
+async fn a_served_output_whose_write_fails_holds_its_event() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 0);
-    let retry = crate::OnRetryable {
-        max_retries: 2,
-        ..crate::OnRetryable::default()
-    };
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(retry)
-            .time_with(Arc::new(Soon)),
-    );
+    let kernel = Kernel::new(Settings::new(registry.clone()).time_with(Arc::new(Soon)));
     let bookkeeping = crate::toys::serving(crate::toys::Bookkeeping);
     let page = account_page(store.inner(), 0);
-    store.fail(std::iter::repeat_n(Fault::Unavailable, 3));
+    store.fail([Fault::Unavailable]);
     let stepped = stepped(&store, &kernel, &bookkeeping, &page).await;
     let wrote = store.writes();
     let tried = (wrote.iter())
@@ -484,7 +476,7 @@ async fn a_served_output_that_fails_to_the_retry_cap_holds_its_event() {
                 .is_some_and(|(c, _)| c.aggregate == "ledger")
         })
         .count();
-    assert_eq!(tried, 3, "run to the cap: {wrote:?}");
+    assert_eq!(tried, 1, "one try: {wrote:?}");
     assert!(store_away(&stepped), "{:?}", stepped.err());
 }
 
@@ -614,8 +606,7 @@ async fn a_refusal_callbacks_failure_is_its_events() {
 }
 
 /// A served policy's refusal callback failing as a retryable bug is run
-/// again under the kernel's retry policy, as its React is
-/// (command-handling.md §3): its answer lands and nothing is dead-lettered. Guards the
+/// again with its event, as its React is: its answer lands and nothing is dead-lettered. Guards the
 /// callback's retryable bug dead-lettered at once.
 #[tokio::test]
 async fn a_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers() {
@@ -629,18 +620,10 @@ async fn a_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers(
         fail_first: 2,
         calls: Arc::clone(&calls),
     }));
-    let kernel = Kernel::new(
-        Settings::new(flaky)
-            .on_retryable(crate::OnRetryable {
-                max_retries: 2,
-                ..no_retries()
-            })
-            .time_with(waits.clone()),
-    );
-    let failed = handed(&store, &kernel).await;
-    assert!(failed.is_empty(), "{failed:?}");
+    let kernel = Kernel::new(Settings::new(flaky).time_with(waits.clone()));
+    handed(&store, &kernel).await;
     assert_eq!(calls.load(Ordering::SeqCst), 3, "called again twice");
-    assert_eq!(waits.waited().len(), 2, "after a backoff each");
+    assert_eq!(waits.waited().len(), 2, "after a pause each");
     assert_eq!(refusals_answered(&store), 1, "the refusal answered");
     assert!(stored_letters(&store).is_empty(), "nothing dead-lettered");
 }
@@ -674,11 +657,13 @@ fn faulty() -> angzarr_router::error::HandlerError {
 /// Decision 14.120 for a command, C-1526: a target that fails, whatever its
 /// failure (away, broken for good, or ABORTED of its own, which is the
 /// coordinator's alone to say and so its bug), has neither taken nor refused the
-/// message: no refusal is answered, and the event is unhandled, its letter
-/// the one there is.
+/// message: no refusal is answered, and the event is unhandled. It has a letter where no wait
+/// mends that.
 #[tokio::test]
 async fn a_targets_own_failure_is_no_answer_and_leaves_the_event_unhandled() {
-    for how in [aborted, unavailable, faulty] {
+    type How = fn() -> angzarr_router::error::HandlerError;
+    let all: [(How, bool); 3] = [(aborted, true), (unavailable, false), (faulty, true)];
+    for (how, fails) in all {
         let store = MemoryStore::new();
         let mut answering = crate::toys::failing_ledger(how);
         answering.declared_policy(Answering).unwrap();
@@ -688,8 +673,10 @@ async fn a_targets_own_failure_is_no_answer_and_leaves_the_event_unhandled() {
         assert_eq!(received(&store), 0, "{key}: no refusal answered");
         let account = cover("account", 1);
         assert_eq!(position(&store, "answering", &account), 0, "{key}");
-        let letter = one_letter(&store);
-        assert_eq!((&*letter.handler, &letter.stream), ("answering", &account));
+        let of = |letter: crate::Letter| (letter.handler, letter.stream);
+        let letters: Vec<_> = letters(&store).into_iter().map(of).collect();
+        let its = fails.then(|| ("answering".to_string(), account));
+        assert_eq!(letters, Vec::from_iter(its), "{key}");
         assert!(!failed.is_empty(), "{key}: told of");
     }
 }
@@ -846,8 +833,6 @@ async fn a_served_step_whose_target_meets_a_lost_store_is_no_failure_and_one_tha
         cause: angzarr_ports::Cause::new("toy-damaged", []),
     };
     let stepped = bookkeeping_reading_through(damaged).await;
-    let Err(Ended::Failed(tried)) = &stepped else {
-        panic!("not a failure: {:?}", stepped.err());
-    };
-    assert_eq!(tried.tries.get(), 1);
+    let failed = matches!(stepped, Err(Ended::Failed(_)));
+    assert!(failed, "not a failure: {:?}", stepped.err());
 }

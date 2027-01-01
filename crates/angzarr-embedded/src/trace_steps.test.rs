@@ -982,10 +982,9 @@ impl cpb::CommandHandlerService for Down {
 async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_none() {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(&mut registry, crate::toys::account_upcaster()).unwrap();
-    // Three quick ones in the first round, then one in each of two.
     let toys = crate::toys::registry();
     let ledger = Down {
-        calls: 5.into(),
+        calls: 3.into(),
         logic: Arc::clone(toys.handler("ledger").expect("registered")),
     };
     let descriptor = crate::toys::generated::<crate::toys::Ledger>();
@@ -995,11 +994,7 @@ async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_
     let policy = Books(Scripted::default());
     registry.component_policy(policy).unwrap();
     let listened = Listened::to(registry, |set| {
-        let set = set.time_with(Arc::new(Steady(tokio::time::Instant::now())));
-        set.on_retryable(crate::OnRetryable {
-            max_retries: 2,
-            ..Default::default()
-        })
+        set.time_with(Arc::new(Steady(tokio::time::Instant::now())))
     });
     let world = &listened.world;
     let handlers = world.running().await;
@@ -1024,7 +1019,7 @@ async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_
     assert_eq!(
         says,
         [
-            (["1", "failed", down], 3),
+            (["1", "failed", down], 1),
             (["2", "failed", down], 1),
             (["3", "failed", down], 1),
             (["4", "handled", ""], 1),
@@ -1036,14 +1031,8 @@ async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_
             _ => None,
         })
         .collect();
-    let [(first, quick), rest @ ..] = &measured[..] else {
-        panic!("one a round: {measured:?}");
-    };
-    assert_eq!(first, "away");
-    assert!(
-        *quick < Duration::from_secs(1),
-        "its quick tries: {quick:?}"
-    );
     let none = |outcome: &str| (outcome.to_string(), Duration::ZERO);
-    assert_eq!(rest, [none("away"), none("away"), none("handled")]);
+    let away = [(); 3].map(|()| none("away"));
+    assert_eq!(measured[..3], away);
+    assert_eq!(measured[3..], [none("handled")]);
 }

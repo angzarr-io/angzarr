@@ -803,7 +803,7 @@ async fn the_last_try_without_an_answer_leaves_the_dead_letter_at_once() {
     let world = World::with(1).await;
     let broken = || Act::Fails(unanswered(BROKEN_OFF));
     world.outside.next_acts([broken(), broken(), broken()]);
-    let one = world.copy(1, |set| set);
+    let one = world.copy(1, |set| set.dead_letter_after_crashes(3));
     one.brought_for(0, HOLDS * 2 - secs(5)).await;
     assert_eq!(world.outside.asked().len(), 2);
     assert_eq!(letters(&world.store), []);
@@ -822,7 +822,7 @@ async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
         let world = World::with(1).await;
         let unheard = Act::BooksUnheard(unanswered(BROKEN_OFF));
         world.outside.next_acts([unheard]);
-        let one = world.copy(1, |set| set.on_retryable(crate::toys::no_retries()));
+        let one = world.copy(1, |set| set.dead_letter_after_crashes(1));
         one.brought(0).await;
         assert_eq!(letters(&world.store).len(), 1);
         let told = one.told();
@@ -1067,14 +1067,10 @@ async fn a_copy_at_work_keeps_its_start_however_long_that_takes() {
             "act" => world.outside.next_acts([Act::Waits(Arc::clone(&hour))]),
             _ => {}
         }
-        let slow = OnRetryable {
-            max_retries: 100,
-            ..OnRetryable::default()
-        };
-        let one = world.copy(1, |set| set.on_retryable(slow).logic_without_limit());
+        let one = world.copy(1, |set| set.logic_without_limit());
         if what == "message" {
-            let away = std::iter::repeat_with(|| Fault::Unavailable).take(60);
-            one.store.fail(away);
+            let late = Arc::clone(&hour);
+            one.store.answer_late(async move { late.notified().await });
         }
         let two = world.copy(2, |set| set);
         one.brought(0).await;
@@ -1347,10 +1343,8 @@ async fn a_store_that_is_away_lets_nobody_begin_and_stops_nobody() {
 async fn an_act_whose_position_was_not_saved_is_found_done() {
     let world = World::with(1).await;
     let (one, two) = world.two();
-    let unsaved = std::iter::repeat_with(|| Fault::Unavailable).take(3);
-    one.store.fail(std::iter::once(Fault::Sound).chain(unsaved));
+    one.store.fail([Fault::Sound, Fault::Unavailable]);
     one.brought(0).await;
-    tokio::time::sleep(secs(3)).await;
     one.dies();
     assert_eq!(world.position(), 0);
     two.brought_for(0, RETURN).await;
@@ -1437,6 +1431,7 @@ async fn a_reactor_whose_broker_is_away_begins_as_one_behind_it() {
         let on = OnTasks {
             spawn: &program,
             retry: PAUSE,
+            reconnect: PAUSE,
             conditions: &angzarr_ports::runtime_readiness::RuntimeConditions::starting(),
             told: Arc::new(|_| {}),
         };

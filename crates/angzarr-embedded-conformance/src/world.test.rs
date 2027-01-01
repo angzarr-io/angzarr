@@ -160,6 +160,8 @@ pub(crate) struct Coordinator {
     /// How many streams may stop a handler before it is suspended, where the
     /// scenario's platform says.
     pub(crate) suspend_after: Option<NonZeroU32>,
+    /// How often an event may crash its handler, if a Given says.
+    pub(crate) crashes: Option<u32>,
     /// How long a chain of reactions may be, where the scenario's platform says.
     pub(crate) max_hops: Option<NonZeroU32>,
     pub(crate) waits: Arc<Waits>,
@@ -606,6 +608,7 @@ impl Coordinator {
             built_here: None,
             retry: OnRetryable::default(),
             suspend_after: None,
+            crashes: None,
             max_hops: None,
             waits: Arc::new(Waits::at(angzarr_embedded::Timestamp::UNIX_EPOCH)),
             pending: Vec::new(),
@@ -1330,6 +1333,10 @@ impl Coordinator {
         };
         let settings = match self.suspend_after {
             Some(streams) => settings.suspend_after(streams),
+            None => settings,
+        };
+        let settings = match self.crashes {
+            Some(crashes) => settings.dead_letter_after_crashes(crashes),
             None => settings,
         };
         let settings = match self.max_hops {

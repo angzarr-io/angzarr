@@ -40,8 +40,8 @@ use angzarr_ports::buffer::Buffer;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, DeadLetterStore, Delete, EventRead, MaybeSend, MaybeSync, Spawn, Store,
-    Time, TimeLimit, Touched,
+    Backoff, BoxFuture, DeadLetterStore, Delete, EventRead, MaybeSend, MaybeSync, SignedDuration,
+    Spawn, Store, Time, TimeLimit, Touched,
 };
 use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::AngzarrReason;
@@ -266,12 +266,26 @@ pub(crate) fn stopped<H>(
     Box::pin(ends)
 }
 
+/// The pauses of a stream that is held ([`OnTasks::retry`]) unless the host says otherwise:
+/// 1 s, each 1.6 times the one before, at most 10 minutes, up to a fifth of each taken off at
+/// random. So a short failure is over soon, and a long one costs few calls.
+// @spec BUS-STUCK-010
+pub const PAUSES: Backoff = Backoff {
+    initial: SignedDuration::from_secs(1),
+    multiplier: 1.6,
+    max: SignedDuration::from_secs(600),
+    jitter: 0.2,
+};
+
 /// What a store's event handlers run on: the host's.
 pub struct OnTasks<'a> {
     /// Where their tasks go.
     pub spawn: &'a dyn Spawn,
-    /// The delays between the attempts on a stream that is held.
+    /// The pauses between the tries of a stream that is held ([`PAUSES`]).
     pub retry: Backoff,
+    /// The delays between the tries of what every stream waits for: a connection that brings
+    /// events, and the broker that is given them.
+    pub reconnect: Backoff,
     /// While these hold UNWRITABLE for the store, no step begins; the host sets STOPPING
     /// before it stops them ([`EventHandler::paused_by`]).
     pub conditions: &'a RuntimeConditions,
@@ -300,9 +314,8 @@ impl Starting<'_> {
         R: EventRead + 'static,
     {
         let name = handler.name().to_string();
-        let handler = (handler.paused_by(self.on.conditions.clone()))
-            .telling(Arc::clone(&self.on.told))
-            .waiting(self.on.retry, Arc::clone(&self.time));
+        let handler =
+            (handler.paused_by(self.on.conditions.clone())).telling(Arc::clone(&self.on.told));
         let handler = Arc::new(handler);
         let at_once = self.kernel.settings().streams_at_once(&name);
         let parts = Parts {
@@ -470,7 +483,7 @@ impl EventHandlers {
         let (disconnect, stop) = angzarr_bus::stop();
         let keeping = Keeping {
             kernel,
-            retry: on.retry,
+            retry: on.reconnect,
             time: &starting.time,
             told: &on.told,
             stop: &stop,
@@ -485,7 +498,7 @@ impl EventHandlers {
         }
         let (gives, started) = futures_channel::oneshot::channel();
         if !running.is_empty() {
-            let giving = Giving::new(kernel, store, (on.retry, &starting.time));
+            let giving = Giving::new(kernel, store, (on, &starting.time));
             let giving = first(Box::pin(giving.runs(gives)), Box::pin(stop.fired()));
             beside.push(spawned(on.spawn, Box::pin(giving)));
         }

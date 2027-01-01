@@ -19,7 +19,7 @@ use crate::toys::{
     Account, AccountCmd, AccountEvent, Edit as _,
 };
 use crate::v1::{CommandBook, Cover};
-use crate::{Kernel, OnRetryable, Payload as _, Registry};
+use crate::{Kernel, Payload as _, Registry};
 
 /// How [`Fails`] fails a book of a stream it is told to.
 #[derive(Clone, Copy)]
@@ -187,12 +187,11 @@ fn a_projectors_failure_keeps_its_stream_alone() {
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2], "flows");
 }
 
-/// C-1485, C-1487: a projector's failure that may pass is tried three times,
-/// then its letter says so; the stream's next event, after a restart, has it
-/// handed again, in order, and the letter ends with it. Guards a passing
-/// failure given up at once, and a letter that outlives its event's handling.
+/// C-1485, C-1487: a projector's failure that may pass leaves no dead letter, and the
+/// stream's next event, after a restart, has it
+/// handed again, in order. Guards a passing failure given up.
 #[test]
-fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
+fn a_retryable_failure_is_tried_again_with_the_next_event() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
     let registry = Arc::new(with(&projector));
     let kernel = || crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
@@ -202,7 +201,7 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
         .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
-    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
+    assert_eq!(letters(&store), []);
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
 
     projector.mended();
@@ -249,47 +248,36 @@ fn a_projector_that_crashes_in_the_router_is_tried_again() {
     assert_eq!(letters(&store), []);
 }
 
-/// C-1485, C-2256, C-1138: a projector inside angzarr-router that answers
-/// UNAVAILABLE is tried as often as the settings say, three times where they
-/// say nothing, and its letter gives its own reason. Guards that answer taken
+/// C-1485, C-1138: a projector inside angzarr-router that answers
+/// UNAVAILABLE is tried until it can. Guards that answer taken
 /// for a fold with a bug, which is never tried again: one letter for each blink
 /// of the projector's database.
 #[test]
-fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
-    let five = OnRetryable {
-        max_retries: 4,
-        ..OnRetryable::default()
-    };
-    for (tries, times) in [(OnRetryable::default(), 3), (five, 5)] {
-        let calls = Arc::new(AtomicU32::new(0));
-        let called = calls.clone();
-        let opened_type = AccountEvent::Opened.into_any().type_url;
-        let projector = ProjectorDispatch::new("summary", || ()).on_event(
-            type_name(&opened_type),
-            move |_, _, _| {
-                called.fetch_add(1, Ordering::Relaxed);
+fn a_projector_that_answers_unavailable_in_the_router_is_tried_again() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let called = calls.clone();
+    let opened_type = AccountEvent::Opened.into_any().type_url;
+    let projector = ProjectorDispatch::new("summary", || ()).on_event(
+        type_name(&opened_type),
+        move |_, _, _| match called.fetch_add(1, Ordering::Relaxed) {
+            0 | 1 => {
                 let away = RetryableStatus::Unavailable;
                 Err(CodedError::retryable_bug(away, "toy-view-away", []).into())
-            },
-        );
-        let mut registry = registry_without();
-        (registry.handler_projector(&["account"], projector)).unwrap();
-        let store = MemoryStore::new();
-        let settings = Settings::new(registry).on_retryable(tries);
-        let open = command(cover("account", 1), AccountCmd::Open.into_any());
-        let handled = crate::testing::Attended::new(Kernel::new(settings))
-            .handle::<Account, _>(&store, open.id(1), at(10))
-            .ready();
-        assert!(handled.is_ok(), "{handled:?}");
-        assert_eq!(calls.load(Ordering::Relaxed), times);
-        let letter = one_letter(&store);
-        let why = [("cause", "toy-view-away")];
-        assert_letter(
-            &letter,
-            ("summary", &cover("account", 1), 0),
-            &reason("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR", &why),
-        );
-    }
+            }
+            _ => Ok(()),
+        },
+    );
+    let mut registry = registry_without();
+    (registry.handler_projector(&["account"], projector)).unwrap();
+    let store = MemoryStore::new();
+    let open = command(cover("account", 1), AccountCmd::Open.into_any());
+    let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
+        .handle::<Account, _>(&store, open.id(1), at(10))
+        .ready();
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(position(&store, "summary", &cover("account", 1)), 1);
+    assert_eq!(letters(&store), []);
 }
 
 /// Why: a SIMPLE call has its named projector handle all the stream owes it,

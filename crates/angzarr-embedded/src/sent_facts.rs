@@ -5,8 +5,8 @@ use super::*;
 use angzarr_ports::buffer::fact_of;
 
 impl Kernel {
-    /// The fact in `page`, of an ingester's line, sent to the aggregate that it names, a few
-    /// times under its one id while that fails.
+    /// The fact in `page`, of an ingester's line, sent to the aggregate that it names,
+    /// under its one id.
     ///
     /// # Errors
     ///
@@ -18,24 +18,21 @@ impl Kernel {
         &self,
         store: &S,
         page: &EventPage,
-        tries: &Attempts<'_>,
+        attempt: &Attempt<'_>,
     ) -> Result<(), Ended> {
-        let kept = || async move {
+        let kept = async {
             let book = fact_of(page).and_then(|kept| kept.fact);
             let checked = check(book.unwrap_or_default(), self.registry().catalog());
             checked.map_err(KernelError::Malformed)
         };
-        let fact = tries.trying(kept).await?.identify();
+        let fact = attempt.made(kept).await?.identify();
         let mut port = self.port(store);
         let mut run = Run::new(self, self.time().now());
-        let mut sending = tries.sending(Some(fact.command_id()));
-        loop {
-            let sent = run.fact_sent(&mut port, &fact);
-            match sent.instrument(tries.at.step()).await {
-                Ok(Sent::Over(error)) => return Err(tries.over(error)),
-                Ok(_) => return Ok(()),
-                Err(error) => sending.again(error).await?,
-            }
+        let sent = run.fact_sent(&mut port, &fact);
+        match sent.instrument(attempt.at.step()).await {
+            Ok(Sent::Over(error)) => Err(attempt.over(error)),
+            Ok(_) => Ok(()),
+            Err(error) => Err(attempt.failed_at_target(error)),
         }
     }
 }

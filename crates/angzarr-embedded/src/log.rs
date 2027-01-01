@@ -806,8 +806,8 @@ pub(crate) fn only_copy_lost(ingester: &str, fact: &FactNamed) {
     );
 }
 
-/// `program` ended while the events of `streams` were open there: none of them loses
-/// a try, and each is given again alone.
+/// `program` ended while the events of `streams` were open there: none of them counts as
+/// failed, and each is given again.
 pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
     let open: Vec<String> = streams.iter().map(cover_text).collect();
     tracing::error!(
@@ -816,7 +816,7 @@ pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
         component = program,
         reason = angzarr_proto::unreachable::BROKEN_OFF,
         stream = open.join(", "),
-        "business logic ended while several events were open: each is given again alone",
+        "business logic ended while several events were open: none counts as failed, and each is given again",
     );
 }
 

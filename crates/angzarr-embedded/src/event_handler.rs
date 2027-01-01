@@ -5,12 +5,20 @@
 //! The hub decides which events it gets, in what order, and what waits. What
 //! is here is one step of it:
 //!
-//! - **An event that fails** is tried a few times ([`Attempts`]), its handler's
-//!   own call as a message's target, and is then the dead letter: kept with its
+//! - **An event that fails for good** ([`Attempt`]), its handler's
+//!   own call as a message's target, is the dead letter: kept with its
 //!   reasons, the position before it, in one write. The host is told once. The
 //!   handler is handed nothing of the stream until something has the stream
 //!   looked at again, and then the same event first; every other stream goes
 //!   on.
+//! - **An event whose failure can pass** is no dead letter: the hub holds its stream, and
+//!   tries again by itself after ever longer pauses, for as long as it takes. The host is
+//!   told each time, and from the third on with an alert.
+//! - **An event that crashes its handler, or its target,** is tried again so too, but for a
+//!   new event of its stream, which causes no try then; and after so many crashes in a row
+//!   as the platform sets
+//!   ([`Settings::dead_letter_after_crashes`](crate::Settings::dead_letter_after_crashes))
+//!   it is the dead letter. The count is this copy's own, in memory alone.
 //! - **An event whose messages met streams that are over**, all else of it done, is a
 //!   dead letter too, at once, and the handler goes on: the position moves past it in
 //!   the same write, for there is no order left to keep (BUS-STUCK-008). Such a dead
@@ -19,28 +27,18 @@
 //! - **A handler stopped so on too many streams** is suspended by the write of
 //!   that dead letter, and is handed nothing of any stream ([`super::suspension`]).
 //!   The host is told of it apart, once.
-//! - **What the event needs being away** (the store, the handler's logic, an upcaster,
-//!   the target of a message) is no
-//!   failure of the event: the hub holds the stream and goes on by itself, for
-//!   as long as it takes. No dead letter is written, and the host is told each time.
-//! - **An event whose handling runs past its limit** is the dead letter at once.
-//!   While the call that was given up still runs, the handler is handed nothing of
-//!   the stream, and whoever has it looked at again is told so. A caller's own
+//! - **An event whose handling runs past its limit** is tried again. While the call that was
+//!   given up still runs, a try makes no second one, and fails. A caller's own
 //!   deadline ends his wait alone.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]), and one that it kept from being saved is
 //!   made again as soon as it takes them. Who waits for the handler's answer is
 //!   told of the failure meanwhile ([`EventHandler::unsaved`]).
 //!
-//! - **Events that were open together when their program ended** lost no try
-//!   ([`super::open_calls`]): the step of each gives it again until it was handled or
-//!   is the dead letter, alone, and holds its stream meanwhile. Every other event of
-//!   the handler waits for the last of them, or is asked for again, where a broker
-//!   can take it to another copy.
-//!
 //! One event a call, whatever the handler declares.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -53,8 +51,8 @@ use angzarr_ports::metrics::{DISCARDED, SKIPPED};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, Delete, DynEventRead, EventRead, FailedEvent,
-    Letter, Mark, Pending, SignedDuration, StoredInstant as _, Time, Timestamp, Write,
+    tombstone, BoxFuture, DeadLetterStore, Delete, DynEventRead, EventRead, FailedEvent, Letter,
+    Mark, Pending, SignedDuration, StoredInstant as _, Timestamp, Write,
 };
 use angzarr_proto::unreachable::Logic;
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
@@ -66,12 +64,13 @@ use coded_diagnostic::{code, Diagnostic};
 use futures_util::future::{select, Either};
 use tracing::Span;
 
-use super::attempts::{is_unmade, Attempts, Ended, Tried};
+use super::attempt::{is_unmade, Attempt, Ended, Tried};
 use super::buffered::{Buffered, OfLines};
 use super::dead_letters;
 use super::deliveries::Deliveries;
 use super::disk_waits::{DiskWaits, Found};
-use super::error::{ended_at, fault_of_kernel, on_write, unreadable, KernelError};
+use super::error::{fault_of_kernel, on_write, unreadable, KernelError};
+use super::failures::EventAt;
 use super::handle::{Kernel, Known, Reacted};
 use super::hatch::Projector;
 use super::log;
@@ -105,6 +104,10 @@ pub enum Answered {
     NotHandled,
 }
 
+/// How many tries in a row fail before an operator is alerted: a failure that is over
+/// within seconds needs nobody `[proposed]`.
+pub(crate) const QUIET: u32 = 2;
+
 /// What an event handler tells its host of ([`EventHandler::telling`]):
 /// each event that failed, and that it is suspended.
 pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
@@ -129,9 +132,6 @@ pub struct EventHandler<S> {
     /// As of [`Self::unsure`].
     unsure: Mutex<HashMap<Cover, Arc<()>>>,
     told: Option<Telling>,
-    /// The delays between the attempts on an event that is given alone, and the time
-    /// that they are waited out on.
-    alone: (Backoff, Arc<dyn Time>),
 }
 
 /// What it runs.
@@ -198,10 +198,6 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 deliveries: Deliveries::default(),
                 unsure: Mutex::default(),
                 told: None,
-                alone: (
-                    kernel.retryable().backoff,
-                    Arc::clone(kernel.settings().time()),
-                ),
             }
         })
         .collect()
@@ -224,15 +220,6 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     pub fn telling(self, told: Telling) -> EventHandler<S> {
         EventHandler {
             told: Some(told),
-            ..self
-        }
-    }
-
-    /// It, trying an event that is given alone again after `retry`'s delays, on
-    /// `time`, for as long as its logic is away.
-    pub(crate) fn waiting(self, retry: Backoff, time: Arc<dyn Time>) -> EventHandler<S> {
-        EventHandler {
-            alone: (retry, time),
             ..self
         }
     }
@@ -357,12 +344,12 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         &self,
         book: &Book,
         page: &EventPage,
-        (error, tries): (CodedError, u32),
+        error: CodedError,
     ) -> Handled<Answered> {
-        self.held(&book.stream, Some(page.plain_sequence()), &error, tries);
+        self.held(&book.stream, Some(page.plain_sequence()), &error, 1);
         match self.writable(&book.stream, Some(&error)).await {
             Ok(()) => Handled::Moved,
-            Err(stopped) => Handled::Away(self.coded(&stopped), 1),
+            Err(stopped) => Handled::Away(self.coded(&stopped)),
         }
     }
 
@@ -417,40 +404,40 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     ) -> Handled<Answered> {
         if tombstone::is(page) {
             if let Err(error) = self.erased(&book.stream, page.plain_sequence()).await {
-                return Handled::Away(self.coded(&error), 1);
+                return Handled::Away(self.coded(&error));
             }
         }
-        let attempts = Attempts {
+        let attempt = Attempt {
             kernel: &self.kernel,
             handler: self.name(),
             stream: book.stream.cover(),
             sequence: page.plain_sequence(),
+            behind: book.is_behind(),
             told: self.told.as_ref(),
             step,
             acting,
             at,
-            has_waited: book.has_waited(),
             delivery: self.delivery(book, page),
         };
         if page.body.is_none() {
-            return self.without_its_content(book, page, &attempts).await;
+            return self.without_its_content(book, page, &attempt).await;
         }
         let stepped = match &self.receives {
-            Receives::Projector(projector) => self.projected(projector, page, &attempts).await,
-            Receives::Reacts(policy) => match self.reacted(policy, book, page, &attempts).await {
+            Receives::Projector(projector) => self.projected(projector, page, &attempt).await,
+            Receives::Reacts(policy) => match self.reacted(policy, book, page, &attempt).await {
                 Ok(Reacted::Deleted) => return Handled::Moved,
                 Ok(Reacted::Sent) => Ok(Answered::Nothing),
                 Err(ended) => Err(ended),
             },
             Receives::Ingester(_) => {
-                let sent = self.kernel.send_fact(&*self.store, page, &attempts);
+                let sent = self.kernel.send_fact(&*self.store, page, &attempt);
                 Box::pin(sent).await.map(|()| Answered::Nothing)
             }
         };
         // The one thing left of the step that did all else.
         let ended = match stepped {
             Err(ended) => ended,
-            Ok(answer) => match attempts.trying(|| self.passed(book)).await {
+            Ok(answer) => match attempt.made(self.passed(book)).await {
                 Err(ended) => ended,
                 Ok(false) => return Handled::Moved,
                 Ok(true) => {
@@ -462,7 +449,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 }
             },
         };
-        self.not_stepped(book, page, (&attempts, ended)).await
+        self.not_stepped(book, page, (&attempt, ended)).await
     }
 
     /// The step on `page` ended in none of its writes.
@@ -470,40 +457,47 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         &self,
         book: &Book,
         page: &EventPage,
-        (attempts, ended): (&Attempts<'_>, Ended),
+        (attempt, ended): (&Attempt<'_>, Ended),
     ) -> Handled<Answered> {
-        let failed = |tried: &Tried, away| {
-            // Where it was a message that failed, the try is under way still.
-            if !is_unmade(&tried.error) {
-                attempts.at.failed(&tried.error, away);
-            }
+        let ended = match ended {
+            Ended::Away(tried) if self.is_given_up((attempt, &tried)) => Ended::Failed(tried),
+            ended => ended,
         };
+        if let Ended::Away(tried) | Ended::Failed(tried) | Ended::Over(tried) = &ended {
+            if !is_unmade(&tried.error) {
+                attempt.at.failed(&tried.error, tried.away);
+            }
+        }
         match ended {
             Ended::Moved(error) => {
                 self.moved(&error, book);
                 Handled::Moved
             }
             Ended::Away(tried) => {
-                failed(&tried, true);
-                attempts.at.kept();
-                if tried.at_target {
-                    attempts.step.outlived();
-                }
-                let (error, tries) = (coded(&tried.error), tried.tries.get());
-                match tried.is_its_own_need() {
-                    true => Handled::NeedAway(error, tries),
-                    false => Handled::Away(error, tries),
+                attempt.at.kept();
+                let error = coded(&tried.error);
+                match (tried.crashed, tried.is_its_own_need()) {
+                    (true, _) => Handled::Crashed(error),
+                    (false, true) => Handled::NeedAway(error),
+                    (false, false) => Handled::Away(error),
                 }
             }
             Ended::Failed(tried) if !book.is_behind() => {
-                failed(&tried, false);
-                self.given_up(book, page, (attempts, *tried)).await
+                self.given_up(book, page, (attempt, *tried)).await
             }
             Ended::Failed(tried) | Ended::Over(tried) => {
-                failed(&tried, false);
-                self.left(book, page, (attempts, *tried)).await
+                self.left(book, page, (attempt, *tried)).await
             }
         }
+    }
+
+    /// Whether the event of `attempt` crashed with `tried`, and by now as often as its
+    /// platform sets.
+    // @spec BUS-STUCK-002
+    fn is_given_up(&self, (attempt, tried): (&Attempt<'_>, &Tried)) -> bool {
+        let is_last =
+            |most: NonZeroU32| self.kernel.memory().crashed(attempt.event()) >= most.get();
+        tried.crashed && self.kernel.settings().crashes().is_some_and(is_last)
     }
 
     /// The step on `page`, whose content the process that has it could not give
@@ -513,11 +507,11 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         &self,
         book: &Book,
         page: &EventPage,
-        attempts: &Attempts<'_>,
+        attempt: &Attempt<'_>,
     ) -> Handled<Answered> {
         let registry = self.kernel.registry();
-        let events = registry.events_elsewhere(&attempts.stream.aggregate);
-        let read = || async {
+        let events = registry.events_elsewhere(&attempt.stream.aggregate);
+        let read = async {
             let read = match events {
                 Some(events) => readable(events, (&book.stream, page)).await,
                 None => Ok(()),
@@ -525,16 +519,16 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             read.map_err(|error| match error {
                 // Damage to that one event, there: no wait mends it.
                 error @ StoreError::Unreadable { .. } => unreadable(
-                    attempts.stream,
-                    attempts.sequence,
+                    attempt.stream,
+                    attempt.sequence,
                     coded_diagnostic::Report::of(&error),
                 ),
                 error => KernelError::Store(error),
             })
         };
-        match attempts.trying(read).await {
+        match attempt.made(read).await {
             Ok(()) => Handled::Moved,
-            Err(ended) => self.not_stepped(book, page, (attempts, ended)).await,
+            Err(ended) => self.not_stepped(book, page, (attempt, ended)).await,
         }
     }
 
@@ -566,14 +560,14 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         let held = match begun {
             Ok(Ok(held)) => held,
             Ok(Err(left)) => return self.not_begun(book, left).await,
-            Err(error) => return Handled::Away(self.coded(&error), 1),
+            Err(error) => return Handled::Away(self.coded(&error)),
         };
         // No position tells that another copy has handled an event left behind.
         if book.is_behind() {
             let handled = match self.letter_behind(&book.stream, sequence_of(book)).await {
                 Ok(Some(_)) => None,
                 Ok(None) => Some(Handled::Moved),
-                Err(error) => Some(Handled::Away(self.coded(&error), 1)),
+                Err(error) => Some(Handled::Away(self.coded(&error))),
             };
             if let Some(handled) = handled {
                 held.end().await;
@@ -590,7 +584,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         }
         match handled {
             // It ran out before its effect was begun.
-            Handled::Away(error, _) if is_at_work(&error) => {
+            Handled::Away(error) if is_at_work(&error) => {
                 Handled::Elsewhere(error, SignedDuration::ZERO)
             }
             handled => handled,
@@ -603,7 +597,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         match self.positions.position(&book.stream).await {
             Ok(next) if next != book.position() && !book.is_behind() => Handled::Moved,
             Ok(_) => Handled::Elsewhere(at_work(), left),
-            Err(error) => Handled::Away(self.coded(&error), 1),
+            Err(error) => Handled::Away(self.coded(&error)),
         }
     }
 
@@ -633,7 +627,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     /// The step on `book`'s event as its calls know it. Its dead letter, if it has one, is
     /// given again from now on; or it rests, and the step ends before it begins.
     async fn step(&self, book: &Book) -> Result<Step, Box<Handled<Answered>>> {
-        let away = |error| Box::new(Handled::Away(self.coded(&error), 1));
+        let away = |error| Box::new(Handled::Away(self.coded(&error)));
         let letter = match book.may_be_again() {
             true => self.its_letter(book).await.map_err(away)?,
             false => None,
@@ -645,9 +639,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             let now = self.kernel.time().now();
             self.store.give_again(rests.id, now).await.map_err(away)?;
         }
-        let ended_it = letter.is_some_and(|letter| ended_at(&letter.failure));
         let calls = self.kernel.registry().catalog().open_calls();
-        Ok(calls.step((self.name(), book.stream.cover()), ended_it))
+        Ok(calls.step((self.name(), book.stream.cover())))
     }
 
     /// Whether the event of `book`, whose dead letter `rests`, is given again: an operator
@@ -679,67 +672,28 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         dead_letters::on(&*self.store, (self.name(), book.stream.at()), is_its).await
     }
 
-    /// The step on `page`, once, and where it is a suspect ([`Step::is_suspect`]) or
-    /// becomes one, again and again, for as long as its logic is away: each time in
-    /// its turn, and after a delay where the logic was not reached. Where only the
-    /// target of its message is away, the others need not wait for it.
-    async fn given_alone(
+    /// The step on `page`, once; where the medium of its store refused to save it, again as
+    /// soon as that takes a write.
+    async fn tried(
         &self,
         (book, page): (&Book, &EventPage),
         (step, missed): (&Step, Span),
     ) -> Handled<Answered> {
-        let mut waited = 0;
         let handler = (self.name(), self.receives.kind());
         let event = Given {
             stream: book.stream.cover(),
             page,
             trace: book.trace(page.plain_sequence()),
+            behind: book.is_behind(),
         };
         let at = AtHandler::new(&self.kernel, handler, event, missed);
-        loop {
-            if step.is_suspect() {
-                step.calls().turn(step).await;
-                if self.is_stopping() {
-                    return not_now();
-                }
-                match self.is_given(book).await {
-                    Ok(true) => {}
-                    Ok(false) => return Handled::Moved,
-                    Err(error) => return Handled::Away(self.coded(&error), 1),
-                }
+        match on_heap(|| self.acted((book, page), (step, &at))).await {
+            Handled::Away(error) | Handled::NeedAway(error) | Handled::Crashed(error)
+                if self.refused(&error) =>
+            {
+                self.once_writable(book, page, error).await
             }
-            step.begins_again();
-            let (error, tries) = match on_heap(|| self.acted((book, page), (step, &at))).await {
-                Handled::Away(error, tries) | Handled::NeedAway(error, tries)
-                    if self.refused(&error) =>
-                {
-                    match self.once_writable(book, page, (error, tries)).await {
-                        // Elsewhere it would not be alone.
-                        Handled::Moved if step.is_suspect() => continue,
-                        handled => return handled,
-                    }
-                }
-                // Another copy is at it. It is found to be a suspect again.
-                Handled::Elsewhere(error, left) if step.is_known() => {
-                    return Handled::Elsewhere(error, left);
-                }
-                Handled::Elsewhere(error, _) if step.is_suspect() => (error, 1),
-                Handled::Away(error, tries) | Handled::NeedAway(error, tries)
-                    if step.is_suspect() =>
-                {
-                    (error, tries)
-                }
-                handled => return handled,
-            };
-            if step.was_beside() {
-                continue;
-            }
-            let failures = tries.saturating_add(waited);
-            self.held(&book.stream, Some(page.plain_sequence()), &error, failures);
-            if !self.waited(waited).await {
-                return Handled::Away(error, tries);
-            }
-            waited = waited.saturating_add(1);
+            handled => handled,
         }
     }
 
@@ -752,48 +706,14 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         }
     }
 
-    /// Whether `book`'s event is still to be given: its stream is not deleted, and the
-    /// handler is not suspended.
-    async fn is_given(&self, book: &Book) -> Result<bool, StoreError> {
-        Ok(!book.is_deleted() && !self.paused(&book.stream).await?)
-    }
-
-    /// Whether the runtime stops, as far as its host says ([`Self::paused_by`]).
-    fn is_stopping(&self) -> bool {
-        let stopping = crate::v1::RuntimeCondition::Stopping;
-        (self.conditions.as_ref()).is_some_and(|conditions| conditions.holds(stopping))
-    }
-
-    /// The delay before attempt `attempt` (from 0) on an event that is given alone,
-    /// waited out: false if the runtime stops first.
-    async fn waited(&self, attempt: u32) -> bool {
-        let (retry, time) = &self.alone;
-        let delay = time.backoff(retry, attempt);
-        let Some(conditions) = &self.conditions else {
-            delay.await;
-            return true;
-        };
-        let stopping = async {
-            loop {
-                let seen = conditions.version();
-                if self.is_stopping() {
-                    return;
-                }
-                conditions.changed(seen).await;
-            }
-        };
-        matches!(select(delay, pin!(stopping)).await, Either::Left(_))
-    }
-
-    /// What `book` comes to while other events of the handler are given one by one:
-    /// it is looked at again after the last of them, or, where a broker brought it,
-    /// asked for again at once, so that another copy may take it.
-    async fn after_the_suspects(&self, book: &Book, step: &Step) -> Handled<Answered> {
-        if book.is_brokered() {
-            return not_now();
+    /// `book`'s event, for what is counted of it.
+    fn event<'a>(&'a self, book: &'a Book) -> EventAt<'a> {
+        EventAt {
+            handler: self.name(),
+            stream: book.stream.cover(),
+            sequence: sequence_of(book),
+            behind: book.is_behind(),
         }
-        step.calls().cleared(step).await;
-        Handled::Moved
     }
 
     /// The synchronous calls that wait for what the projector makes of `stream`'s
@@ -802,17 +722,6 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         for call in (self.kernel.memory()).hearers(self.name(), stream, page) {
             call.hear(self.name(), page.plain_sequence(), Told::default());
         }
-    }
-
-    /// What `book` comes to while the call that left its event `page` a dead letter
-    /// still runs: nothing is tried, and nothing is written.
-    fn held_by_a_call(&self, book: &Book, page: &EventPage) -> Option<Handled<Answered>> {
-        let watch = self.kernel.watch(self.name())?;
-        let runs = watch.has_letter(book.stream.cover(), page.plain_sequence())?;
-        Some(match book.mark(book.next()) {
-            Some(_) => Handled::Stopped(runs),
-            None => Handled::Moved,
-        })
     }
 
     /// The position saved past `book`, with nothing else in the write: false
@@ -862,7 +771,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         }
         let gone = dead_letters::given_up(&*self.store, letter).await;
         asked.ends(gone.clone());
-        (self.kernel.memory()).forget_tried(self.name(), stream.cover());
+        self.forget(letter);
         Some(gone)
     }
 
@@ -876,8 +785,19 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         let is_before = |one: &Letter| one.event.plain_sequence() < sequence;
         while let Some(letter) = dead_letters::on(&*self.store, on, is_before).await? {
             self.store.discard(letter.id, false).await?;
+            self.forget(&letter);
         }
         Ok(())
+    }
+
+    /// The event of `letter` is given no more: what is counted of it goes.
+    fn forget(&self, letter: &Letter) {
+        self.kernel.memory().forget(EventAt {
+            handler: &letter.handler,
+            stream: &letter.stream,
+            sequence: letter.event.plain_sequence(),
+            behind: letter.behind,
+        });
     }
 
     /// The dead letter of the event of `stream` at `sequence`, which this went on past.
@@ -908,14 +828,14 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         true
     }
 
-    /// The event `stored`, `book`'s, its tries `tried` over: its dead letter, the
+    /// The event `stored`, `book`'s, failed for good with `tried`, or crashed too often: its dead letter, the
     /// position staying at it, the handler suspended if that is one too many,
     /// and the host told of each once.
     async fn given_up(
         &self,
         book: &Book,
         stored: &EventPage,
-        (attempts, tried): (&Attempts<'_>, Tried),
+        (attempt, tried): (&Attempt<'_>, Tried),
     ) -> Handled<Answered> {
         // Where the hub was told that the event is deleted, the store refuses its dead
         // letter, which is logged as any write refused is; but only of its own streams.
@@ -923,10 +843,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         if mark.is_none() && self.is_elsewhere(&book.stream) {
             return Handled::Moved;
         }
-        let position = mark.map_or(attempts.sequence, |mark| self.saved(&mark));
+        let position = mark.map_or(attempt.sequence, |mark| self.saved(&mark));
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
-        let counts = tried.counts && !tombstone::is(stored);
+        let counts = !tombstone::is(stored);
         let failure = FailedEvent {
             stream: book.stream.at(),
             position,
@@ -943,11 +863,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         };
         match on_heap(|| self.store.write(write)).await {
             Ok(written) => {
-                if let Some(watch) = self.kernel.watch(self.name()) {
-                    watch.letter_kept(attempts.stream, attempts.sequence);
-                }
                 if written.dead_letter {
-                    attempts.tell(&tried.error, Outcome::DeadLettered { behind: false });
+                    attempt.tell(&tried.error, Outcome::DeadLettered { behind: false });
                 }
                 if written.suspended {
                     self.kernel.measured_by().suspended(self.name(), true);
@@ -959,7 +876,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 Handled::Stopped(coded(&tried.error))
             }
             Err(error) if self.moved(&error, book) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error), tried.tries.get()),
+            Err(error) => Handled::Away(self.coded(&error)),
         }
     }
 
@@ -972,7 +889,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         &self,
         book: &Book,
         stored: &EventPage,
-        (attempts, tried): (&Attempts<'_>, Tried),
+        (attempt, tried): (&Attempt<'_>, Tried),
     ) -> Handled<Answered> {
         // The hub was told that the event is deleted, and its dead letters with it.
         let Some(mark) = book.mark(book.next()) else {
@@ -982,7 +899,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         let marks = [Mark { expected, ..mark }];
         let failure = FailedEvent {
             stream: book.stream.at(),
-            position: attempts.sequence,
+            position: attempt.sequence,
             handler_kind: self.receives.kind(),
             event: stored,
             failure: &tried.failure,
@@ -998,7 +915,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         match on_heap(|| self.store.write(write)).await {
             Ok(written) => {
                 if written.dead_letter {
-                    attempts.tell(&tried.error, Outcome::DeadLettered { behind: true });
+                    attempt.tell(&tried.error, Outcome::DeadLettered { behind: true });
                 }
                 match book.is_behind() {
                     true => Handled::Stopped(coded(&tried.error)),
@@ -1006,33 +923,33 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 }
             }
             Err(error) if self.moved(&error, book) => Handled::Moved,
-            Err(error) => Handled::Away(self.coded(&error), tried.tries.get()),
+            Err(error) => Handled::Away(self.coded(&error)),
         }
     }
 
-    /// `projector` handed `stored`, tried a few times: its answer; none, it was
+    /// `projector` handed `stored`: its answer; none, it was
     /// not asked: a framework page is handed to nobody, and its sequence
     /// counts.
     async fn projected(
         &self,
         projector: &Projector,
         stored: &EventPage,
-        attempts: &Attempts<'_>,
+        attempt: &Attempt<'_>,
     ) -> Result<Answered, Ended> {
         let catalog = self.kernel.registry().catalog();
-        let project = || async move {
-            let of = (attempts.stream, attempts);
+        let project = async {
+            let of = (attempt.stream, attempt);
             let event = event_call(catalog, of, stored.clone()).await?;
             let Some(event) = event else {
                 return Ok(Answered::Nothing);
             };
             let service = Arc::clone(projector.service());
             let work = move || async move { service.project(&event, Deadline::NONE).await };
-            let answered = attempts.asked(work).await;
+            let answered = attempt.asked(work).await;
             (answered.map(|_| Answered::Projected))
                 .map_err(|error| KernelError::Router(route::from_handler(error)))
         };
-        attempts.trying(project).await
+        attempt.made(project).await
     }
 
     /// `policy`'s step on `stored`, `book`'s, but for its write.
@@ -1041,10 +958,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         policy: &PolicyEntry,
         book: &Book,
         stored: &EventPage,
-        attempts: &Attempts<'_>,
+        attempt: &Attempt<'_>,
     ) -> Result<Reacted, Ended> {
         let now = self.kernel.time().now();
-        let at = (attempts.stream, stored);
+        let at = (attempt.stream, stored);
         let known = Known {
             again: book.may_be_again(),
             read: book.was_read(),
@@ -1053,7 +970,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
                 false => Some(self.stood(book, book.position())),
             },
         };
-        let step = (now, attempts, known);
+        let step = (now, attempt, known);
         let step = on_heap(|| (self.kernel).react_served(&*self.store, policy, at, step));
         step.await
     }
@@ -1160,7 +1077,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
         Box::pin(async move {
             let missed = book.take_step();
             if let Err(full) = self.writable(&book.stream, None).await {
-                return Handled::Away(self.coded(&full), 1);
+                return Handled::Away(self.coded(&full));
             }
             // One event a call.
             let Some(page) = book.pages.first() else {
@@ -1169,12 +1086,12 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
             match self.passes(&book.stream, page).await {
                 Ok(false) => {}
                 Ok(true) => return Handled::Moved,
-                Err(error) => return Handled::Away(self.coded(&error), 1),
+                Err(error) => return Handled::Away(self.coded(&error)),
             }
             if let Some(deleted) = self.mark_of_the_deleted(&book, page) {
                 return match self.forgotten(deleted).await {
                     Ok(()) => Handled::Moved,
-                    Err(error) => Handled::Away(self.coded(&error), 1),
+                    Err(error) => Handled::Away(self.coded(&error)),
                 };
             }
             book.begun();
@@ -1190,14 +1107,8 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
                     Err(error) => Handled::Stopped(error),
                 };
             }
-            if let Some(held) = self.held_by_a_call(&book, page) {
-                return held;
-            }
             let handled = match self.step(&book).await {
-                Ok(step) if step.calls().is_behind(&step) => {
-                    return self.after_the_suspects(&book, &step).await;
-                }
-                Ok(step) => on_heap(|| self.given_alone((&book, page), (&step, missed))).await,
+                Ok(step) => on_heap(|| self.tried((&book, page), (&step, missed))).await,
                 Err(ended) => *ended,
             };
             match &handled {
@@ -1207,9 +1118,12 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
             }
             if !matches!(
                 handled,
-                Handled::Away(..) | Handled::NeedAway(..) | Handled::Elsewhere(..)
+                Handled::Away(_)
+                    | Handled::NeedAway(_)
+                    | Handled::Crashed(_)
+                    | Handled::Elsewhere(..)
             ) {
-                (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
+                self.kernel.memory().forget(self.event(&book));
             }
             handled
         })
@@ -1220,11 +1134,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> 
         let Some(told) = &self.told else {
             return;
         };
-        if error.key == GivenAlone.code() || is_at_work(error) {
+        if is_at_work(error) {
             return;
         }
-        // The few quick tries first.
-        let alert = failures > self.kernel.retryable().max_retries;
+        let alert = failures > QUIET;
         let failed = held(self.name(), (stream, next), error, alert);
         told(&Report::Failed(&failed));
     }
@@ -1326,33 +1239,6 @@ fn gone_past(book: &Book, page: &EventPage, answer: Answered) -> Handled<Answere
     Handled::To { next, answer }
 }
 
-/// The answer for an event that is not given now ([`GivenAlone`]).
-fn not_now() -> Handled<Answered> {
-    let error = CodedError::from_diagnostic(Code::Unavailable, &GivenAlone.to_wire());
-    Handled::Away(error, 1)
-}
-
-/// Why an event is not given now: others of its handler were open together when
-/// their program ended, and are given one by one. No failure, and told to nobody.
-#[derive(Debug)]
-pub(crate) struct GivenAlone;
-
-impl std::fmt::Display for GivenAlone {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for GivenAlone {
-    fn code(&self) -> &str {
-        code!("others-given-alone")
-    }
-
-    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        Vec::new()
-    }
-}
-
 /// Why a step that waited for its store to take writes again did not begin:
 /// the runtime stopped first.
 #[derive(Debug)]
@@ -1394,8 +1280,8 @@ pub(crate) mod tests;
 mod hangs_tests;
 
 #[cfg(test)]
-#[path = "given_alone.test.rs"]
-mod given_alone_tests;
+#[path = "crashes.test.rs"]
+mod crashes_tests;
 
 #[cfg(test)]
 #[path = "duplicates.test.rs"]

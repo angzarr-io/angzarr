@@ -18,8 +18,8 @@ use tokio::sync::Notify;
 use super::direct_tests::{does, message, notes, unanswered, Does, Live, Rule, World};
 use super::feeds_tests::{deleted, there, Broker, POLICY};
 use super::first_time_tests::{
-    at, here, is_noted, letters, put_back, recorded, rule, stands, trying, until, Door, Files,
-    Kept, Kind, Recording, BANK, COMPENSATION, NOTED, STOCK,
+    at, here, is_noted, letters, put_back, recorded, rule, stands, until, Door, Files, Kept, Kind,
+    Recording, BANK, COMPENSATION, NOTED, STOCK,
 };
 use crate::angzarr_router::error::CodedError;
 use crate::testing::{FaultyStore, MemoryStore};
@@ -48,7 +48,7 @@ async fn both_at_it<S: Kept>(store: S, more: bool) -> Two<S> {
     let rules = [0, 1].map(|nth| rule(Kind::Policy, more, Some(&gates[nth])));
     let told = [0, 1].map(|nth| Arc::clone(&rules[nth].1));
     let mut rules = rules.into_iter().map(|(rule, _)| rule);
-    let copies = [0, 1].map(|nth| trying(2, &doors[nth], &broker, rules.next().expect("two")));
+    let copies = [0, 1].map(|nth| here(&doors[nth], &broker, rules.next().expect("two")));
     let mut lives = vec![there.started().await];
     for copy in &copies {
         lives.push(copy.started_over(&store).await);
@@ -309,10 +309,6 @@ async fn a_compensation_that_lands_late_stands_beside_the_command() {
     let _bank = there.started().await;
     let live = here.started().await;
     there.records("bank", BANK, 10).await;
-    until("given up", async || !here.letters().is_empty()).await;
-    let which = crate::toys::Which::Handler(POLICY.to_string());
-    let back = here.kernel.put_back(&*here.store, Some(which)).await;
-    assert_eq!(back.expect("put back").put_back.len(), 1);
     let taken = async || recorded(&here.store, STOCK).await == 1;
     until("sent again, and taken", taken).await;
     assert!(door.reads() > 0, "it was looked for");
@@ -479,7 +475,7 @@ fn at_random(run: &Arc<Run>, there: &Arc<World>, broker: &Broker) -> World {
         let of = of_root(command.cover.as_ref().expect("a cover"));
         Some(message("bank", "Note", COMPENSATIONS + of as u64))
     });
-    let copy = trying(2, &door, broker, rule);
+    let copy = here(&door, broker, rule);
     let of = Arc::clone(run);
     let chance = move |stream| -> BoxFuture<'static, Does> {
         let run = Arc::clone(&of);

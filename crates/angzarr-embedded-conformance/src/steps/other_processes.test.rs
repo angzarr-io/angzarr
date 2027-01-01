@@ -18,7 +18,7 @@ use crate::tests::apps::{records_each, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Refusal;
 use crate::tests::failed_messages::{goes_on_by_itself, outlasts_its_target, waits};
-use crate::tests::hosted::{until, Store, SAFETY_NET, TEN_SECONDS};
+use crate::tests::hosted::{until, until_passing, Store, SAFETY_NET, TEN_SECONDS};
 use crate::tests::policy::{locked, payload, Arm, Translation};
 use crate::tests::processes::{Line, Process, Reached};
 use crate::tests::refusals::events_of;
@@ -87,7 +87,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^the event waits, with an alert and no dead letter, and once that process runs "([\w-]+)" records it once$"#,
         |w, c| {
-            until("an alert", || !w.alerts().is_empty());
+            let clock = Arc::clone(&w.hosted().clock);
+            until_passing(&clock, "an alert", || !w.alerts().is_empty());
             waits(w);
             w.apps.processes[0].starts();
             goes_on_by_itself(w);

@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::RuntimeStore as _;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError, PayloadKind};
-use angzarr_embedded::testing::{block_on_ready, Fault};
+use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::{
     ComponentKind, ComponentReadiness, Cover, EventBook, EventPage, ReadinessCondition, Suspension,
 };
-use angzarr_embedded::{OnRetryable, Timestamp, WireTime};
+use angzarr_embedded::{Timestamp, WireTime};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
@@ -19,9 +19,10 @@ use crate::tests::policies::reaction;
 use crate::tests::policy::{internal, locked, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
 use crate::tests::processed::{handed, Projected};
-use crate::tests::projecting::run_inline;
+use crate::tests::projecting::{run_inline, Broken};
 use crate::tests::scheduler::{hour, since_epoch};
 use crate::tests::suspension::{suspended, suspended_by, suspends_after};
+use crate::tests::tries::breaks;
 use crate::tests::world::{package, Coordinator, Waits};
 
 /// An order that a scenario does not speak of.
@@ -39,6 +40,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             Box::pin(async move {
                 runs(w, c.text(0), c.text(1));
+                w.crashes = Some(1);
                 let other = w.cover("order", ELSE);
                 w.record(&other, PLACED, None).await;
                 assert_eq!(w.position(c.text(1), &other), 1);
@@ -46,7 +48,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^(every one of the few tries failed UNAVAILABLE|the event could not be decoded|it answered with a message it does not declare, which is a permanent failure|it failed on the refusal of a command it sent|the target of its command lost its race at every one of the few tries|the target of its command failed on it for good), for an event of order "([\w-]+)"$"#,
+        r#"^(it crashed as often as its platform sets|the event could not be decoded|it answered with a message it does not declare, which is a permanent failure|it failed on the refusal of a command it sent|the target of its command failed on it for good), for an event of order "([\w-]+)"$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(1));
@@ -247,19 +249,17 @@ pub(crate) fn runs(w: &mut Coordinator, kind: &str, name: &str) {
 
 /// The handler fails on what `order` records, as `how` says.
 fn fails(w: &mut Coordinator, order: &Cover, how: &str) {
-    let why = match how {
-        "every one of the few tries failed UNAVAILABLE" => unavailable(UNHANDLED),
+    let how = match how {
+        "it crashed as often as its platform sets" => Broken::Crashes,
         "the event could not be decoded" => {
             let event = w.type_url("order", PLACED);
             let full = event.trim_start_matches('/');
-            CodedError::undecodable(PayloadKind::Event, &event, full, "cut short")
+            let cut_short = CodedError::undecodable(PayloadKind::Event, &event, full, "cut short");
+            Broken::Fails(cut_short)
         }
         _ => return fails_by_its_command(w, how),
     };
-    match w.policies.last() {
-        Some(def) => locked(&def.script).stuck.push((order.clone(), why)),
-        None => w.projecting[0].sticks_on(order, Some(why)),
-    }
+    breaks(w, &the_handler(w), order, Some(how));
 }
 
 /// [`fails`], by the command that the policy answers with.
@@ -277,14 +277,6 @@ fn fails_by_its_command(w: &mut Coordinator, how: &str) {
             let refusal = rejection(&package("inventory"), SHORT);
             inventory.every(|answer| answer.refuse = Some(refusal));
             locked(&script).translation = Some(Translation::Fails(internal(UNHANDLED)));
-        }
-        "the target of its command lost its race at every one of the few tries" => {
-            // After the event's own write.
-            let retry = OnRetryable::default();
-            let runs = retry.max_race_runs.get() * (1 + retry.max_retries);
-            let lost = std::iter::repeat_n(Fault::Conflict, runs as usize);
-            let faults = std::iter::once(Fault::Sound).chain(lost);
-            w.started().store.fail(faults);
         }
         "the target of its command failed on it for good" => {
             inventory.every(|answer| answer.refuse = Some(internal(UNHANDLED).into()));

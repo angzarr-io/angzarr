@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::direct_tests::Does;
 use super::feeds_tests::{there, Broker, POLICY};
 use super::first_time_tests::{
-    letters, recorded, rule, stands, trying, until, Door, Files, Kept, Kind, BANK, STOCK,
+    here, letters, recorded, rule, stands, until, Door, Files, Kept, Kind, BANK, STOCK,
 };
 use crate::testing::{FaultyStore, MemoryStore};
 use crate::toys::cover;
@@ -26,7 +26,7 @@ async fn leaves<S: Kept>(kind: Kind, store: S) {
     let door = Door::of(&there);
     let store = Arc::new(FaultyStore::new(store));
     let _bank = there.started().await;
-    let copy = trying(0, &door, &broker, rule(kind, false, None).0);
+    let copy = here(&door, &broker, rule(kind, false, None).0);
     let stock = cover("stock", STOCK);
     let away = std::iter::repeat_n(Does::Away, 999);
     copy.desk.answers(&stock, away);
@@ -44,7 +44,7 @@ async fn leaves<S: Kept>(kind: Kind, store: S) {
 
     // What it answered as it went the broker heard; what is left is another's.
     broker.breaks();
-    let next = trying(0, &door, &broker, rule(kind, false, None).0);
+    let next = here(&door, &broker, rule(kind, false, None).0);
     let live = next.started_over(&store).await;
     until("handled", async || stands(&store).await == 1).await;
     live.quiet().await;

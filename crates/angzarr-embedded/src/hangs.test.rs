@@ -1,17 +1,14 @@
-//! An event handler whose logic hangs, on its hub: the event's letter at once,
-//! the logic asked no second time while the first call runs, and every other
-//! stream going on.
+//! An event handler whose logic hangs, on its hub: a person told, the logic asked no second
+//! time while the first call runs, and every other stream going on.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
+use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_bus::Outcome;
-use angzarr_ports::faulty::{Fault, FaultyStore};
-use angzarr_ports::{BoxFuture, CommitNotify as _};
+use angzarr_ports::BoxFuture;
 
-use super::tests::{account, key, told_by, Clock, Tasks, World, POLICY, PROJECTOR, RETRY};
-use super::EventHandler;
+use super::tests::{account, key, Clock, World, POLICY, PROJECTOR};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::angzarr_router::policy::{caused_by, command};
@@ -20,7 +17,7 @@ use crate::by_hand::{now, Hold, Host};
 use crate::toys::prelude::*;
 use crate::toys::{cover, ledger, ledger_root, registry, Account, AccountCmd, Named};
 use crate::v1::{Cover, EventBook};
-use crate::{OnRetryable, Payload as _, Settings};
+use crate::{Payload as _, Settings};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -113,7 +110,7 @@ impl Named for Books {
 }
 
 /// An application whose projector or policy is `handed` its events, on `host`,
-/// with the usual few tries.
+/// [`LIMIT`] on it.
 fn world(host: &Host, name: &str, handed: &Handed) -> World {
     let mut registry = registry();
     match name {
@@ -121,12 +118,7 @@ fn world(host: &Host, name: &str, handed: &Handed) -> World {
         _ => registry.component_policy(Books(handed.clone())),
     }
     .unwrap();
-    World::new(registry, usual(host))
-}
-
-/// [`LIMIT`] on `host`, with the usual few tries.
-fn usual(host: &Host) -> impl FnOnce(Settings) -> Settings + '_ {
-    |settings| host.within(LIMIT, settings.on_retryable(OnRetryable::default()))
+    World::new(registry, |settings| host.within(LIMIT, settings))
 }
 
 impl World {
@@ -146,17 +138,18 @@ impl World {
     }
 }
 
-/// The hub at rest, its host's time past the limit of the call that hangs.
-async fn given_up(hub: &Hub<EventHandler<MemoryStore>>, host: &Host, handed: &Handed) {
-    handed.hold.asked(1).await;
+/// The call that hangs past its limit, and an hour after it: whatever is tried again by
+/// itself was, many times over.
+async fn past_its_limit(host: &Host, hold: &Hold) {
+    hold.asked(1).await;
     host.time.pass(LIMIT);
-    hub.quiet().await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
 }
 
 /// Why (C-1538, C-2104): a thread that is blocked cannot be ended, so a second
 /// call would block a second one, and so on until none is left. The person is
-/// told at once, once; the stream waits, and what waited comes in its order; the
-/// other streams never notice.
+/// told; the stream waits, and what waited comes in its order as soon as the call has
+/// ended; the other streams never notice.
 #[tokio::test(start_paused = true)]
 async fn logic_that_hangs_is_not_asked_again_until_its_call_has_ended() {
     for name in [PROJECTOR, POLICY] {
@@ -165,31 +158,25 @@ async fn logic_that_hangs_is_not_asked_again_until_its_call_has_ended() {
         let told = Arc::default();
         let hub = world.telling_hub(name, &told);
         handed.hold.hang([&account()]);
-        world.holds(&account(), 1).await;
-        given_up(&hub, &host, &handed).await;
-        let letters = world.letters();
-        assert_eq!(letters.len(), 1, "{name}");
-        let why = crate::toys::last_code(&letters[0]);
-        assert_eq!(why, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
-        let said = [Outcome::Tried, Outcome::DeadLettered { behind: false }];
-        assert_eq!(*told.lock().unwrap(), said.map(|how| (account(), how)));
-
         world.holds(&account(), 2).await;
+        past_its_limit(&host, &handed.hold).await;
+        let alert = (account(), Outcome::Held { alert: true });
+        assert_eq!(told.lock().unwrap().last(), Some(&alert), "{name}");
+        assert_eq!(world.letters(), [], "{name}");
+
         let other = cover("account", 2);
         world.holds(&other, 1).await;
-        hub.quiet().await;
-        assert_eq!(handed.of(&other), [0], "{name}: the others go on");
+        while handed.of(&other).is_empty() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         assert_eq!((handed.hold.calls(), handed.hold.inside()), (2, 1));
-        assert_eq!(world.letters(), letters, "as it was");
-        assert_eq!(told.lock().unwrap().len(), 2, "no second alert");
 
         handed.hold.let_go();
         host.threads.ended();
         assert_eq!(world.position(name), 0, "the late answer is nobody's");
-        world.holds(&account(), 3).await;
         hub.quiet().await;
         // The first of them is the call that nobody waited for.
-        assert_eq!(handed.of(&account()), [0, 0, 1, 2], "{name}");
+        assert_eq!(handed.of(&account()), [0, 0, 1], "{name}");
         assert_eq!(world.letters(), []);
     }
 }
@@ -204,73 +191,16 @@ async fn whoever_asks_meanwhile_is_told_that_an_earlier_call_still_runs() {
     let hub = world.hub(PROJECTOR);
     handed.hold.hang([&account()]);
     world.holds(&account(), 1).await;
-    given_up(&hub, &host, &handed).await;
-    let letters = world.letters();
+    past_its_limit(&host, &handed.hold).await;
     for asked in [hub.call(&key(), 1, Deadline::NONE), hub.backfill(&key(), 0)] {
         match asked.await.expect("answered").turned {
-            Turned::Stopped(why) => assert_eq!(why.args["cause"], "still-running"),
+            Turned::Away(why) | Turned::NeedAway(why) => {
+                assert_eq!(why.args["cause"], "still-running");
+            }
             other => panic!("{other:?}"),
         }
     }
-    assert_eq!((handed.hold.calls(), world.letters()), (1, letters));
-    handed.hold.let_go();
-    host.threads.ended();
-}
-
-/// Why (C-2104): a hang is trouble of one stream, not of the handler, so it does
-/// not go towards suspending it.
-#[tokio::test(start_paused = true)]
-async fn a_hang_does_not_suspend_its_handler() {
-    let (host, handed) = (Host::default(), Handed::default());
-    let mut registry = registry();
-    let view = View(handed.clone());
-    registry.handler_projector(&["account"], view).unwrap();
-    let world = World::new(registry, |settings| {
-        usual(&host)(settings.suspend_after(std::num::NonZeroU32::MIN))
-    });
-    let hub = world.hub(PROJECTOR);
-    handed.hold.hang([&account()]);
-    world.holds(&account(), 1).await;
-    given_up(&hub, &host, &handed).await;
-    assert_eq!(world.letters().len(), 1);
-    world.holds(&cover("account", 2), 1).await;
-    hub.quiet().await;
-    assert_eq!(handed.of(&cover("account", 2)), [0]);
-    handed.hold.let_go();
-    host.threads.ended();
-}
-
-/// Why: the letter is written after the call was given up, and may fail to land.
-/// Were the event taken to have it all the same, its stream would stop with
-/// nobody told.
-#[tokio::test(start_paused = true)]
-async fn a_letter_that_did_not_land_is_written_while_the_call_still_runs() {
-    let (host, handed) = (Host::default(), Handed::default());
-    let world = world(&host, PROJECTOR, &handed);
-    let hub = |store: &Arc<FaultyStore<Arc<MemoryStore>>>| {
-        let handler = EventHandler::all(&world.kernel, store).remove(0);
-        let parts = Parts {
-            positions: handler.positions(),
-            handler: Arc::new(handler),
-            events: Arc::new(Events::new(Arc::clone(store))),
-            instances: std::num::NonZeroUsize::MIN,
-            retry: RETRY,
-        };
-        told_by(
-            start(PROJECTOR, parts, &Tasks, Arc::new(Clock)),
-            world.store.follow(),
-        )
-    };
-    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
-    let hub = hub(&store);
-    store.fail([Fault::Unavailable]);
-    handed.hold.hang([&account()]);
-    world.holds(&account(), 1).await;
-    handed.hold.asked(1).await;
-    host.time.pass(LIMIT);
-    hub.quiet().await;
-    assert_eq!((store.attempts(), world.letters().len()), (2, 1));
-    assert_eq!(handed.hold.calls(), 1);
+    assert_eq!((handed.hold.calls(), world.letters()), (1, vec![]));
     handed.hold.let_go();
     host.threads.ended();
 }
@@ -294,11 +224,11 @@ impl cpb::CommandHandlerService for HeldLedger {
     }
 }
 
-/// Why (BUS-STUCK-002): a hang in the application's own process is given up at
-/// once, a target's as the handler's own: another try would find the same call
-/// still running, and hold the policy for nothing.
+/// Why (C-1538): a target that hangs in the application's own process is given no second
+/// message while its call runs either, however often the event is tried, and takes it once
+/// that has ended.
 #[tokio::test(start_paused = true)]
-async fn a_message_whose_target_hangs_is_its_events_letter_at_once() {
+async fn a_target_that_hangs_is_not_asked_again_until_its_call_has_ended() {
     let (host, handed) = (Host::default(), Handed::default());
     let toys = registry();
     let logic = |name| Arc::clone(toys.handler(name).expect("registered"));
@@ -309,7 +239,7 @@ async fn a_message_whose_target_hangs_is_its_events_letter_at_once() {
     let descriptor = crate::toys::generated::<crate::toys::Ledger>();
     (registry.command_handler("ledger", ledger, descriptor)).unwrap();
     registry.component_policy(Books(handed.clone())).unwrap();
-    let world = World::new(registry, usual(&host));
+    let world = World::new(registry, |settings| host.within(LIMIT, settings));
     let hub = world.hub(POLICY);
     let ledger = Cover {
         aggregate: "ledger".to_string(),
@@ -318,19 +248,14 @@ async fn a_message_whose_target_hangs_is_its_events_letter_at_once() {
     };
     hold.hang([&ledger]);
     world.holds(&account(), 1).await;
-    hold.asked(1).await;
-    host.time.pass(LIMIT);
-    hub.quiet().await;
-    let letters = world.letters();
-    assert_eq!(letters.len(), 1);
-    assert_eq!((handed.of(&account()), hold.calls()), (vec![0], 1));
+    past_its_limit(&host, &hold).await;
+    assert_eq!((world.letters(), hold.calls()), (vec![], 1));
 
     hold.let_go();
     host.threads.ended();
-    world.holds(&account(), 2).await;
     hub.quiet().await;
-    assert_eq!(world.letters(), []);
-    assert_eq!(crate::toys::pages(&*world.store, &ledger).len(), 2);
+    assert_eq!(world.position(POLICY), 1);
+    assert_eq!(crate::toys::pages(&*world.store, &ledger).len(), 1);
 }
 
 /// Why (C-0677, too late): what a caller waits for is not cut short by his
@@ -409,10 +334,7 @@ fn on(tasks: &Arc<Drops>, name: &str, scripted: &super::tests::Scripted) -> Worl
     let set = |settings: Settings| {
         let settings = settings.time_with(Arc::new(Clock)).logic_within(LIMIT);
         let settings = settings.spawn_on(tasks.clone());
-        settings.on_retryable(OnRetryable {
-            max_retries: 2,
-            ..OnRetryable::default()
-        })
+        settings.dead_letter_after_crashes(3)
     };
     match name {
         PROJECTOR => World::projecting_so(scripted, set),
@@ -458,7 +380,7 @@ async fn an_event_whose_program_ends_under_its_logic_is_given_again_at_the_next_
 }
 
 /// Why: an executor that goes on and drops whatever it has begun does so for good. A
-/// person has to hear of it, so the event's tries end there as where a program crashes at
+/// person has to hear of it, so the event's crashes are counted there as where a program crashes at
 /// it each time.
 #[tokio::test(start_paused = true)]
 async fn logic_that_its_executor_always_breaks_off_leaves_a_dead_letter() {

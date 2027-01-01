@@ -684,11 +684,6 @@ impl World {
         World::over(Registry::new(), 0, rules)
     }
 
-    /// Each message sent again up to `retries` times within its event's step.
-    pub(super) fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
-        World::over(Registry::new(), retries, rules)
-    }
-
     /// Tried as often as a platform that says nothing of it has it.
     pub(super) fn usual(rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), OnRetryable::default().max_retries, rules)
@@ -702,7 +697,8 @@ impl World {
         World::set(registry, retries, rules, |settings| settings)
     }
 
-    /// [`World::over`], its platform setting what `set` does too.
+    /// [`World::over`], its platform setting what `set` does too. An event is given up at
+    /// its third crash until `set` says another number.
     pub(super) fn set(
         mut registry: Registry,
         retries: u32,
@@ -735,6 +731,7 @@ impl World {
         };
         let settings = Settings::new(registry)
             .on_retryable(burst)
+            .dead_letter_after_crashes(3)
             .time_with(Arc::new(Clock));
         World {
             desk,
@@ -769,6 +766,7 @@ impl World {
         let on = OnTasks {
             spawn: &process,
             retry: RETRY,
+            reconnect: RETRY,
             conditions: &RuntimeConditions::new(),
             told: self.reports.told(),
         };
@@ -1062,27 +1060,6 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
 pub(super) fn three() -> Rule {
     let to = |value, _: &Cover| [7, 8, 9].map(|n| notes("stock", n, value)).to_vec();
     Rule::new((POLICY, "order"), to)
-}
-
-/// Why (C-1521, C-2289, ruling 409): the messages of one answer have no order
-/// among them. One that fails holds back neither those before it nor those
-/// after it, and they are not sent again with it.
-#[tokio::test(start_paused = true)]
-async fn of_three_messages_only_the_one_that_failed_is_sent_again() {
-    let world = World::trying(3, [three()]);
-    let eighth = cover("stock", 8);
-    world.desk.answers(&eighth, [Does::Away; 2]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    for (n, times) in [(7, 1), (8, 3), (9, 1)] {
-        let reached = world.desk.reached(&cover("stock", n));
-        assert_eq!(reached.len(), times, "stock {n}");
-        assert!(reached.iter().all(|one| one.id == reached[0].id));
-        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
-    }
-    assert_eq!(world.asked(POLICY), [10], "asked nothing meanwhile");
-    assert_eq!(world.stands_at(1), 1);
 }
 
 // ------------------------------------------------- what a target can answer

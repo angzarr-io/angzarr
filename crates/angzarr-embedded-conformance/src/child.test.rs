@@ -77,8 +77,9 @@ const BREAKS: &str = "breaks";
 const AWAY: &str = "away";
 
 /// Its file of how many calls are to be open before any is answered, and whether the
-/// process ends then. It is gone once they were.
+/// process ends then. It is gone once they were, unless it is so [`EACH_TIME`].
 const GATHERS: &str = "gathers";
+const EACH_TIME: &str = "each";
 /// Its file of how it answers of its liveness from the moment that it is up.
 const HEALTH: &str = "health";
 /// Its file of the sequence of the event that it does not answer yet.
@@ -261,6 +262,11 @@ impl Child {
     /// No call is answered before `open` of them are, and if it `ends` then, none is.
     pub(crate) fn gathers(&self, open: usize, ends: bool) {
         writes(&self.file(GATHERS), &format!("{open} {ends}"));
+    }
+
+    /// No call is answered before `open` of them are, and then the process ends, each time.
+    pub(crate) fn gathers_each_time(&self, open: usize) {
+        writes(&self.file(GATHERS), &format!("{open} {EACH_TIME}"));
     }
 
     /// Each of its processes says of itself that it is not well, or, `silent`, not how it
@@ -518,8 +524,10 @@ fn goes_on() -> bool {
     if whole < many.parse().expect("a count") {
         return false;
     }
-    let _ = fs().remove_file(&shared(GATHERS));
-    if ends == "true" {
+    if ends != EACH_TIME {
+        let _ = fs().remove_file(&shared(GATHERS));
+    }
+    if ends != "false" {
         // Time for any other to be answered, if it could be.
         tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(20)));
         std::process::exit(7);

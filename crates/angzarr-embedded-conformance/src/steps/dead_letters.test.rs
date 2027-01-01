@@ -5,7 +5,6 @@
 
 use angzarr_embedded::Letter;
 
-use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policy::{internal, locked};
@@ -76,12 +75,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-/// The dead letters a scenario starts with: each handler cannot answer now, and
+/// The dead letters a scenario starts with: each handler fails for good, and
 /// a projector goes on so, on that order alone.
 async fn holds(w: &mut Coordinator, row: &[String]) {
     let words = |text: &str| crate::tests::policies::quoted(text);
-    let mut why = internal(&row[3]);
-    why.code = status("UNAVAILABLE");
+    let why = internal(&row[3]);
     let handler = &words(&row[1])[0];
     let order = &words(&row[2])[0];
     let cover = w.cover("order", order);

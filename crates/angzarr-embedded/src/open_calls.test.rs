@@ -30,12 +30,11 @@ fn upcaster() -> Program {
 }
 
 /// Why (C-2447): a command's old events may have ended the upcaster, and an event that
-/// was open beside it would lose a try for it. The command waits for nobody: its caller
-/// would be kept waiting by an event he knows nothing of.
+/// was open beside it would count as failed for it.
 #[test]
-fn a_command_at_the_upcaster_is_open_beside_an_event_and_waits_for_none() {
+fn a_command_at_the_upcaster_is_open_beside_an_event() {
     let calls = OpenCalls::default();
-    let step = calls.step(("view", &cover("account", 1)), false);
+    let step = calls.step(("view", &cover("account", 1)));
     let (of_command, told) = oneshot::channel();
     let mut command = pin!(calls.called(upcaster(), None, (answers(told), broke_off)));
     let (of_event, told) = oneshot::channel();
@@ -44,31 +43,26 @@ fn a_command_at_the_upcaster_is_open_beside_an_event_and_waits_for_none() {
     assert!(poll(event.as_mut()).is_pending());
     of_event.send(Err(BROKE_OFF)).unwrap();
     assert_eq!(poll(event), Poll::Ready(Err(BROKE_OFF)));
-    assert!(step.was_beside() && step.is_suspect());
+    assert!(step.was_beside());
 
-    // The event again, alone: only once the command has ended.
-    step.begins_again();
+    // The event again, the only one open there.
+    let step = calls.step(("view", &cover("account", 1)));
     let (of_event, told) = oneshot::channel();
     let mut event = pin!(calls.called(upcaster(), Some(&step), (answers(told), broke_off)));
     assert!(poll(event.as_mut()).is_pending());
-    let (of_another, told) = oneshot::channel();
-    let mut another = pin!(calls.called(upcaster(), None, (answers(told), broke_off)));
-    assert!(poll(another.as_mut()).is_pending());
-    of_another.send(Ok(())).unwrap();
-    assert_eq!(poll(another), Poll::Ready(Ok(())), "it was begun at once");
     of_command.send(Err(BROKE_OFF)).unwrap();
     assert_eq!(poll(command), Poll::Ready(Err(BROKE_OFF)));
     of_event.send(Err(BROKE_OFF)).unwrap();
     assert_eq!(poll(event), Poll::Ready(Err(BROKE_OFF)));
-    assert!(!step.was_beside(), "it was open alone: a try");
+    assert!(!step.was_beside(), "it was open alone");
 }
 
 /// Why: of two calls that a program ended with, the one that hears of it second
-/// finds nothing open beside it any more, and would count a try.
+/// finds nothing open beside it any more, and would count as failed.
 #[test]
 fn the_second_to_hear_of_the_end_was_open_beside_the_first_all_the_same() {
     let calls = OpenCalls::default();
-    let steps = [1, 2].map(|n| calls.step(("view", &cover("account", n)), false));
+    let steps = [1, 2].map(|n| calls.step(("view", &cover("account", n))));
     let program = || Program::Handler("view".to_string());
     let (ends, told): (Vec<_>, Vec<_>) = [(); 2].map(|()| oneshot::channel()).into_iter().unzip();
     let mut open: Vec<_> = (steps.iter().zip(told))
@@ -83,38 +77,5 @@ fn the_second_to_hear_of_the_end_was_open_beside_the_first_all_the_same() {
         end.send(Err(BROKE_OFF)).unwrap();
         assert!(poll(call.as_mut()).is_ready());
     }
-    assert!(steps
-        .iter()
-        .all(|step| step.was_beside() && step.is_suspect()));
-}
-
-/// Why: two handlers whose old events the one upcaster takes are at rest in different
-/// hubs. Each has its own to give alone, and neither may wait for the other's end while
-/// the other waits for its own.
-#[test]
-fn suspects_of_two_handlers_at_one_upcaster_do_not_wait_for_each_others_turn() {
-    let calls = OpenCalls::default();
-    let steps = ["view", "wallet"].map(|name| calls.step((name, &cover("account", 1)), true));
-    for step in &steps {
-        assert!(poll(pin!(calls.turn(step))).is_ready());
-        let call = async { Ok::<_, &str>(()) };
-        let called = calls.called(upcaster(), Some(step), (call, broke_off));
-        assert_eq!(poll(pin!(called)), Poll::Ready(Ok(())));
-    }
-}
-
-/// Why: a suspect whose step is dropped, by a runtime that cuts it off, would keep every
-/// other event of its handler waiting for good.
-#[test]
-fn a_suspect_that_is_dropped_keeps_nobody_waiting() {
-    let calls = OpenCalls::default();
-    let suspect = calls.step(("view", &cover("account", 1)), true);
-    assert!(poll(pin!(calls.turn(&suspect))).is_ready());
-    let next = calls.step(("view", &cover("account", 2)), true);
-    let other = calls.step(("view", &cover("account", 3)), false);
-    assert!(calls.is_behind(&other) && poll(pin!(calls.turn(&next))).is_pending());
-    drop(suspect);
-    assert!(poll(pin!(calls.turn(&next))).is_ready());
-    drop(next);
-    assert!(!calls.is_behind(&other) && poll(pin!(calls.cleared(&other))).is_ready());
+    assert!(steps.iter().all(Step::was_beside));
 }

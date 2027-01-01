@@ -237,16 +237,11 @@ impl crate::Time for Passing {
 
 /// A process of the policy, fed by `broker` and reaching the bank by `door`.
 pub(super) fn here(door: &Door, broker: &Broker, rule: Rule) -> World {
-    trying(0, door, broker, rule)
-}
-
-/// [`here`], a message tried so often again.
-pub(super) fn trying(retries: u32, door: &Door, broker: &Broker, rule: Rule) -> World {
     let mut registry = Registry::new();
     let remote = Remote::new(door.clone()).events(door.clone());
     registry.remote("bank", remote).expect("registered");
     let feeds = Arc::new(broker.clone());
-    World::set(registry, retries, [rule], |settings: Settings| {
+    World::set(registry, 0, [rule], |settings: Settings| {
         let time = Arc::new(Passing(tokio::time::Instant::now()));
         settings.fed_by(&["bank"], feeds).time_with(time)
     })
@@ -447,7 +442,7 @@ async fn dies<S: Kept>(kind: Kind, dies: Dies, store: Arc<FaultyStore<S>>) {
 #[derive(Clone, Copy, Debug)]
 enum Fails {
     /// The policy stays at the event.
-    Late,
+    Wrong,
     /// The stream is over, and the policy goes on.
     Over,
 }
@@ -456,7 +451,7 @@ impl Fails {
     /// What the other message's target does.
     fn target(self) -> Does {
         match self {
-            Fails::Late => Does::Late,
+            Fails::Wrong => Does::Fails(Code::Internal, "test-wrong"),
             Fails::Over => {
                 let over = AngzarrReason::StreamEnded.as_str_name();
                 Does::Fails(Code::FailedPrecondition, over)
@@ -552,7 +547,7 @@ async fn every_row<S: Kept>(kind: Kind, fresh: impl AsyncFn() -> S) {
     for at in Dies::EVERY {
         dies(kind, at, store().await).await;
     }
-    for fails in [Fails::Late, Fails::Over] {
+    for fails in [Fails::Wrong, Fails::Over] {
         is_put_back(kind, fails, store().await).await;
     }
     comes_again_once_it_is_handled(kind, store().await).await;

@@ -68,16 +68,6 @@ fn mended(w: &Coordinator, name: &str, order: Option<&str>) {
     locked(script).fails_on.retain(keeps);
 }
 
-/// The projector `name` of `source`, which cannot answer now, whatever it is
-/// handed.
-fn unavailable(w: &mut Coordinator, name: &str, source: &str) {
-    let away = CodedError {
-        code: Code::Unavailable,
-        ..CodedError::bug("LEDGER_OFFLINE", [])
-    };
-    *run_inline(w, name, source).every.lock().unwrap() = Some(away);
-}
-
 /// `event` recorded on order `order`, through the chain.
 async fn records(w: &mut Coordinator, order: &str, event: &str) {
     w.begin();
@@ -102,10 +92,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r#"^"(\w+)" is handed the events of orders? "([\w-]+)"(?: and "([\w-]+)")?$"#,
-        |w, c| Box::pin(async move { handed_the_events(w, c.arg(0), c.arg(1), c.arg(2)).await }),
-    ),
     then(
         r#"^(?:"(\w+)" projects|the projector "(\w+)" handles) the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
@@ -115,35 +101,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^an application whose platform (?:names no number of tries|sets the tries to (five)), with the projector "(\w+)" of aggregate "([\w-]+)" that answers UNAVAILABLE to every event$"#,
-        |w, c| {
-            if c.text(0) == "five" {
-                w.retry.max_retries = 4;
-            }
-            unavailable(w, c.text(1), c.text(2));
-            done()
-        },
-    ),
-    then(
-        r#"^the projector "(\w+)" is handed the event (three|five) times, and then one dead letter holds it$"#,
-        |w, c| {
-            let tries = if c.text(1) == "three" { 3 } else { 5 };
-            let handed = handed_to(w, c.text(0));
-            assert_eq!(handed.len(), tries, "{handed:?}");
-            let letters = w.letters();
-            let [letter] = &letters[..] else {
-                panic!("one letter: {letters:?}");
-            };
-            let held = (letter.stream.clone(), event_of(letter));
-            assert!(handed.iter().all(|one| *one == held), "{handed:?}");
-            done()
-        },
-    ),
-    given(
         r#"^the projector "(\w+)" of aggregate "([\w-]+)" that failed on the (\w+) event of order "([\w-]+)", its dead letter kept$"#,
         |w, c| {
             Box::pin(async move {
-                unavailable(w, c.text(0), c.text(1));
+                let fails = internal("LEDGER_MISMATCH");
+                *locked(&run_inline(w, c.text(0), c.text(1)).every) = Some(fails);
                 records(w, c.text(3), c.text(2)).await;
                 assert_eq!(w.letters().len(), 1);
             })
@@ -180,10 +142,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         attempted_once(w);
         done()
     }),
-    when(
-        r#"^an? (\w+) command for order "([\w-]+)" is sent awaiting the decision$"#,
-        |w, c| Box::pin(async move { sent_awaiting(w, c.arg(0), c.arg(1)).await }),
-    ),
     given(
         r#"^the projector "(\w+)" of aggregate "([\w-]+)" whose business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
@@ -312,13 +270,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move { runs_on(w, c.text(0), c.text(1), (c.text(3), c.text(2))).await })
         },
     ),
-    then(
-        r#"^a dead letter says so at once, an alert is raised, and "(\w+)" is not called a second time$"#,
-        |w, c| {
-            still_hangs(w, c.text(0));
-            done()
-        },
-    ),
     when(
         r#"^order "([\w-]+)" records (\w+) while that call runs$"#,
         |w, c| {
@@ -350,24 +301,29 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    when(
-        r#"^that call has ended, and order "([\w-]+)" records (\w+)$"#,
+    then(
+        r#"^no dead letter is written, an alert is raised, and "(\w+)" is not called a second time$"#,
         |w, c| {
-            Box::pin(async move {
-                let hold = w.apps.hangs.take().expect("it hangs");
-                w.hosted().running().lets_go(&hold);
-                w.hosted().settles = true;
-                records_each(w, &[(c.text(0), &format!("Record{}", c.text(1)))]).await;
-            })
+            still_hangs(w, c.text(0));
+            done()
         },
     ),
+    when(r"^that call has ended$", |w, _| {
+        let hold = w.apps.hangs.take().expect("it hangs");
+        w.hosted().running().lets_go(&hold);
+        done()
+    }),
     // Its first call for the first event, which was given up, counts for nothing.
     then(
-        r#"^"(\w+)" projects (\w+), (\w+) and (\w+) of it, in that order$"#,
+        r#"^"(\w+)" projects (\w+) and (\w+) of it, in that order, with no later event of the order needed$"#,
         |w, c| {
+            let (clock, order) = (Arc::clone(&w.hosted().clock), w.cover("order", "order-1"));
+            until_passing(&clock, "both are handled", || {
+                w.position(c.text(0), &order) == 2
+            });
             let handed = handed(w, c.text(0), "order-1");
-            assert_eq!(handed[1..], [c.text(1), c.text(2), c.text(3)]);
-            assert!(w.letters().is_empty(), "{:?}", w.letters());
+            assert_eq!(handed[1..], [c.text(1), c.text(2)]);
+            assert_eq!(w.letters(), []);
             done()
         },
     ),
@@ -408,13 +364,6 @@ fn business_fixed(w: &mut Coordinator, name: String) {
     mended(w, &name, None);
 }
 
-// ------------------------------------------------------------------- whens
-
-async fn handed_the_events(w: &mut Coordinator, _name: String, _first: String, _second: String) {
-    w.begin();
-    w.catch_up_all().await;
-}
-
 // ------------------------------------------------------------------- thens
 
 fn projects(w: &mut Coordinator, name: String, event: String, order: String) {
@@ -444,14 +393,6 @@ fn attempted_once(w: &mut Coordinator) {
 
 // ------------------------------------------- a component's own runtime status
 
-async fn sent_awaiting(w: &mut Coordinator, command: String, order: String) {
-    w.speak_of(&order);
-    w.begin();
-    let cover = w.cover("order", &order);
-    let book = w.command(&cover, &command);
-    w.handle(book).await;
-}
-
 fn projector_answers_status(
     w: &mut Coordinator,
     name: String,
@@ -477,8 +418,6 @@ async fn delivered_to_projector(w: &mut Coordinator, event: String, order: Strin
     records(w, &order, &event).await;
 }
 
-// ------------------------------------------- an output its destination fails
-
 // ------------------------------------------- a call that hangs
 
 /// The projector `name` of `aggregate` is still in its call for the `event` of
@@ -496,20 +435,15 @@ async fn runs_on(w: &mut Coordinator, name: &str, aggregate: &str, (order, event
     records_each(w, &[(order, &records)]).await;
     hold.blocks(1);
     let clock = Arc::clone(&w.hosted().clock);
-    until_passing(&clock, "the call is given up", || !w.letters().is_empty());
+    until_passing(&clock, "the call is given up", || !w.alerts().is_empty());
     w.apps.hangs = Some(hold);
 }
 
 /// The projector `name` was called for the first event of order "order-1" and
-/// for no other of it, and that has one dead letter and one alert.
-fn still_hangs(w: &mut Coordinator, name: &str) {
-    let running = w.hosted().running();
-    running.block_on("the handlers' work", running.app.quiet());
+/// for no other of it, which left no dead letter, and a person was told.
+pub(crate) fn still_hangs(w: &mut Coordinator, name: &str) {
+    let (clock, tried) = (Arc::clone(&w.hosted().clock), w.alerts().len());
+    until_passing(&clock, "it is tried again", || w.alerts().len() > tried);
     assert_eq!(handed(w, name, "order-1"), ["OrderPlaced"]);
-    let letters = w.letters();
-    let [letter] = &letters[..] else {
-        panic!("one letter: {letters:?}");
-    };
-    assert_eq!(event_of(letter), "OrderPlaced");
-    assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
+    assert_eq!(w.letters(), []);
 }

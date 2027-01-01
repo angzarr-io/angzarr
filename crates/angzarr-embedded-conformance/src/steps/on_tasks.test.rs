@@ -24,7 +24,8 @@ use crate::tests::hosted::{runtime, until, SAFETY_NET};
 use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{internal, locked};
 use crate::tests::processed::Midway;
-use crate::tests::projecting::{event_names, inline_named, run_inline, Pace};
+use crate::tests::projecting::{event_names, inline_named, run_inline, Broken, Pace};
+use crate::tests::tries::breaks;
 use crate::tests::world::Coordinator;
 
 /// The App of a scenario whose handlers run on tasks, and what its steps say of
@@ -357,14 +358,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^it failed for good with its own (\w+) on the event at sequence 3, and a dead letter was saved$",
+        r"^it (?:failed for good with its own (\w+)|crashed as often as its platform sets) on the event at sequence 3, and a dead letter was saved$",
         |w, c| {
             let name = w.apps.on_tasks.name.clone();
-            fails_with(w, &name, Some(internal(c.text(0))));
+            let (how, why) = match c.text(0) {
+                "" => (Broken::Crashes, "ANGZARR_REASON_HANDLER_PANICKED"),
+                own => (Broken::Fails(internal(own)), own),
+            };
             let order = the_stream(w);
+            breaks(w, &name, &order, Some(how));
             records(w, &order, EVENTS[3]);
-            quiet(w);
-            holds_the_third(w, c.text(0));
+            passes_until(w, "it is given up", |w| !of_the_stream(w).is_empty());
+            holds_the_third(w, why);
             done()
         },
     ),
@@ -547,15 +552,10 @@ pub(crate) fn is_run(w: &mut Coordinator, kind: &str, name: &str) {
 /// `name` fails so on every event of the stream; on none, with none.
 pub(crate) fn fails_with(w: &mut Coordinator, name: &str, why: Option<CodedError>) {
     let stream = the_stream(w);
-    if let Some(projector) = inline_named(w, name) {
-        return projector.sticks_on(&stream, why);
+    match w.projectors.get(name) {
+        Some(projected) => *locked(&projected.down) = why,
+        None => breaks(w, name, &stream, why.map(Broken::Fails)),
     }
-    if let Some(projected) = w.projectors.get(name) {
-        *locked(&projected.down) = why;
-        return;
-    }
-    let script = w.policy(name, "order", "inventory");
-    locked(&script).stuck = why.map(|why| (stream, why)).into_iter().collect();
 }
 
 /// The App started on the world's components and what its store holds.
@@ -590,6 +590,19 @@ pub(crate) fn starts_again(w: &mut Coordinator) {
 /// The clock of the App that runs: it stands until a step moves it.
 pub(crate) fn clock(w: &Coordinator) -> Arc<ManualClock> {
     Arc::clone(&w.apps.on_tasks.running().clock)
+}
+
+/// The pauses between the tries of a stream that waits pass, one after another, until
+/// `holds`. No call is given up meanwhile.
+pub(crate) fn passes_until(w: &Coordinator, what: &str, holds: impl Fn(&Coordinator) -> bool) {
+    let clock = clock(w);
+    until(what, || {
+        let pause = (clock.wakes().first()).map(|wakes| *wakes - clock.elapsed());
+        if let Some(pause) = pause.filter(|pause| *pause < Duration::from_secs(60 * 60)) {
+            clock.advance(pause);
+        }
+        holds(w)
+    });
 }
 
 /// The clock of the App reads `at`, since the epoch: now, or once it starts. No wait of
@@ -667,6 +680,10 @@ fn starts_as_it_is(w: &mut Coordinator) {
 /// The process ends, with no stop.
 pub(crate) fn crash(w: &mut Coordinator) {
     let running = w.apps.on_tasks.running.take().expect("the App runs");
+    // The next start is no sooner.
+    let now = angzarr_embedded::Time::now(&*running.clock);
+    let reads = Duration::try_from(now.duration_since(Timestamp::default()));
+    w.apps.on_tasks.reads = reads.expect("after the epoch");
     running.runtime.shutdown_timeout(SAFETY_NET);
 }
 

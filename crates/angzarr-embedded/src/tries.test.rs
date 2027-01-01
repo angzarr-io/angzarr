@@ -1,6 +1,8 @@
-//! A handler that fails on an event is tried a few times, and then the event
+//! What becomes of an event that its handler fails on. For what can pass its stream waits,
+//! and is tried again for as long as that takes. A crash is tried again a few times, three
+//! here, and any other failure not at all: then the event
 //! waits with its stream, for that handler alone, until something has the
-//! stream looked at again: nothing tries it by itself.
+//! stream looked at again, and nothing tries it by itself.
 //!
 //! The clock is tokio's, stopped: a wait of an hour is one in which whatever
 //! would try again by itself has tried many times over.
@@ -33,13 +35,12 @@ async fn left_alone(live: &Live) {
     tokio::time::sleep(HOUR).await;
 }
 
-/// Why (C-1485, C-2256, ruling 436a): a failure that may pass is given three
-/// calls and no more, a crash as an answer. Tried for ever, a handler that
-/// cannot do its event would cost its host without end; and its other streams
-/// must not wait for it.
+/// Why (C-2378): tried for ever, a handler that crashes on its event would cost its host
+/// without end; and its other streams must not wait for it.
 #[tokio::test(start_paused = true)]
-async fn an_event_is_tried_three_times_and_again_with_the_next() {
-    for (fails, last) in [(AWAY, "test-away"), (Fails::Panics, UNHANDLED)] {
+async fn an_event_that_crashes_is_tried_three_times_and_again_with_the_next() {
+    let broken = Fails::Unanswered(unreachable::BROKEN_OFF);
+    for (fails, last) in [(broken, UNAVAILABLE), (Fails::Panics, UNHANDLED)] {
         let world = World::usual([noting().failing([fails; 3])]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
@@ -65,16 +66,36 @@ async fn an_event_is_tried_three_times_and_again_with_the_next() {
     }
 }
 
-/// Why (C-2256): how many calls a failure is given is the application's to
-/// say.
+/// Why (C-2256, C-2616): after how many crashes an event is given up is the platform's to
+/// say, and 0 is after none.
 #[tokio::test(start_paused = true)]
-async fn an_application_that_wants_five_tries_has_five() {
-    let world = World::trying(4, [noting().failing([AWAY; 5])]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    left_alone(&live).await;
-    assert_eq!(world.asked(POLICY).len(), 5);
-    assert_eq!(world.letter(), (0, "test-away".to_string()));
+async fn a_platform_that_allows_five_crashes_has_five() {
+    for (crashes, asked, letters) in [(5, 5, 1), (0, 21, 0)] {
+        let crashing = [noting().failing([Fails::Panics; 20])];
+        let world = World::set(Registry::new(), 0, crashing, |settings| {
+            settings.dead_letter_after_crashes(crashes)
+        });
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY).len(), asked);
+        assert_eq!(world.letters().len(), letters);
+    }
+}
+
+/// Why (C-1485, C-2306, C-2611): what says that it cannot now, or is too slow, can
+/// pass, and a dead letter for each event of a bad hour would be work for nobody's fault.
+#[tokio::test(start_paused = true)]
+async fn an_event_is_tried_for_as_long_as_its_failure_can_pass() {
+    for fails in [AWAY, Fails::Unanswered(unreachable::TIMEOUT)] {
+        let world = World::usual([noting().failing([fails; 30])]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY).len(), 31, "{fails:?}");
+        assert_eq!((world.stands_at(1), world.letters()), (1, vec![]));
+        assert_eq!(alerts_of(30), alerted(&world), "{fails:?}");
+    }
 }
 
 /// Why (C-1158, C-1165): a failure that will not pass is called once for each
@@ -104,7 +125,7 @@ async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
 #[tokio::test(start_paused = true)]
 async fn a_start_tries_no_failed_event() {
     for fails in [
-        vec![AWAY; 3],
+        vec![Fails::Panics; 3],
         vec![Fails::With(Code::Internal, "test-wrong")],
     ] {
         let world = World::usual([noting().failing(fails.clone())]);
@@ -123,19 +144,19 @@ async fn a_start_tries_no_failed_event() {
     }
 }
 
-/// Why (C-1166, C-2289, C-0981): a message that its target was given and failed on
-/// is sent three times under one id, and the handler asked nothing meanwhile, a
-/// reactor's verdict neither: it would run an effect in the world again. Then
-/// it is the event that waits. The other messages are there, once.
+/// Why (C-1166, C-0981, C-1521, ruling 409): a try is of the whole event, so its messages go again, and under
+/// their first ids: those that were taken are not taken twice. One that its target failed
+/// on for what can pass goes until it is taken; one that crashes the target would go for
+/// ever, so the event is given up at the third.
 #[tokio::test(start_paused = true)]
-async fn a_message_is_sent_three_times_and_then_its_event_waits() {
+async fn a_message_that_failed_is_sent_again_with_its_event_and_no_other_is_recorded_twice() {
     let transient = Does::Fails(Code::Unavailable, "test-away");
-    for (reactor, how, last) in [
-        (false, transient, "test-away"),
-        (true, transient, "test-away"),
-        (false, Does::Panics, UNHANDLED),
-        (false, Does::Ends, UNAVAILABLE),
-        (false, Does::Late, UNAVAILABLE),
+    for (reactor, how, given_up) in [
+        (false, transient, None),
+        (true, transient, None),
+        (false, Does::Late, None),
+        (false, Does::Panics, Some(UNHANDLED)),
+        (true, Does::Ends, Some(UNAVAILABLE)),
     ] {
         let rule = if reactor { three().reactor() } else { three() };
         let verdicts = std::sync::Arc::clone(&rule.verdicts);
@@ -145,21 +166,28 @@ async fn a_message_is_sent_three_times_and_then_its_event_waits() {
         let live = world.started().await;
         world.records("order", 1, 10).await;
         left_alone(&live).await;
-        let reached = world.desk.reached(&eighth);
-        assert_eq!(reached.len(), 3, "reactor: {reactor}");
-        assert!(reached.iter().all(|one| one.id == reached[0].id));
-        assert_eq!(world.asked(POLICY), [10], "reactor: {reactor}");
-        assert_eq!(*verdicts.lock().unwrap(), u32::from(reactor));
-        assert_eq!(world.stands_at(1), 0);
-        assert_eq!(world.letter(), (0, last.to_string()), "reactor: {reactor}");
-        assert_eq!(world.alerts(), 1);
+        let tries = if given_up.is_some() { 3 } else { 4 };
+        assert_eq!(world.desk.reached(&eighth).len(), tries, "{how:?}");
+        assert_eq!(world.asked(POLICY), vec![10; tries], "{how:?}");
+        let asked = if reactor { tries as u32 } else { 0 };
+        assert_eq!(*verdicts.lock().unwrap(), asked, "{how:?}");
+        assert_eq!(world.alerts(), 1, "{how:?}");
+        match given_up {
+            Some(why) => {
+                assert_eq!(world.letter(), (0, why.to_string()));
+                let others = [7, 9].map(|n| world.recorded("stock", n));
+                assert_eq!(others, [[10], [10]], "{how:?}: held back by nothing");
+            }
+            None => assert_eq!(world.stands_at(1), 1, "{how:?}"),
+        }
 
         world.records("order", 1, 11).await;
         left_alone(&live).await;
         for n in [7, 8, 9] {
             assert_eq!(world.recorded("stock", n), [10, 11], "stock {n}");
         }
-        assert_eq!(world.desk.reached(&eighth)[3].id, reached[0].id);
+        let reached = world.desk.reached(&eighth);
+        assert!(reached[..4].iter().all(|one| one.id == reached[0].id));
         assert_eq!(world.stands_at(1), 2);
     }
 }
@@ -190,7 +218,7 @@ async fn while_the_target_of_its_message_is_away_an_event_waits() {
         assert_eq!(world.stands_at(1), 0, "{case}: not past it");
         let alerted = alerted(&world);
         assert!(alerted.len() > 100, "{case}: it is tried on and on");
-        assert!(alerted.iter().all(|alert| *alert), "{case}: {alerted:?}");
+        assert_eq!(alerted, alerts_of(alerted.len()), "{case}");
 
         world.desk.answers(&stock, []);
         left_alone(&live).await;
@@ -296,27 +324,6 @@ async fn while_the_targets_coordinator_turns_its_message_away_an_event_waits() {
     }
 }
 
-/// Why (ruling 690a): a target's logic that answers such a key ran, as where it passes
-/// on what another service told it. Taken at its word, its event would go round for
-/// ever, with nobody told what fails.
-// @spec BUS-AWAY-001 BUS-STUCK-002
-#[tokio::test(start_paused = true)]
-async fn a_target_whose_logic_says_that_somebody_is_away_has_failed() {
-    for key in TURNED_AWAY {
-        for message in [does as Message, notes] {
-            let to_stock = move |value, _: &crate::v1::Cover| vec![message("stock", 7, value)];
-            let world = World::usual([Rule::new((POLICY, "order"), to_stock)]);
-            let stock = cover("stock", 7);
-            (world.desk).answers(&stock, [Does::Fails(Code::Unavailable, key); 100]);
-            let live = world.started().await;
-            world.records("order", 1, 10).await;
-            left_alone(&live).await;
-            assert_eq!(world.letter(), (0, UNHANDLED.to_string()), "{key}");
-            assert_eq!(world.desk.reached(&stock).len(), 3, "{key}");
-        }
-    }
-}
-
 /// Why: a handler works on a few streams at a time. Were each that waits for a target
 /// tried quickly again in each round, it would keep a place while nothing happens, and
 /// many of them would hold up for minutes those whose targets are well. The clock
@@ -372,20 +379,17 @@ async fn a_target_that_is_away_holds_up_only_the_streams_that_need_it() {
 }
 
 /// Why (C-2455): a command that brings its target down meets, sent again, a target
-/// that is away, and then takes it down once more. Were the tries begun anew each
+/// that is away, and then takes it down once more. Were the crashes counted anew each
 /// time, that would go on for ever, and nobody would be told which event it is.
-/// Those of one message are not another's: the second command here fails twice
-/// alone, and is then taken.
 // @spec BUS-STUCK-002
 #[tokio::test(start_paused = true)]
 async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries() {
     let round = [vec![Does::Ends], vec![Does::Away; 4]].concat();
-    for ends in [Does::Ends, Does::Panics, Does::Late] {
+    for ends in [Does::Ends, Does::Panics] {
         let world = World::usual([three()]);
-        let (eighth, ninth) = (cover("stock", 8), cover("stock", 9));
+        let eighth = cover("stock", 8);
         let rounds = [round.clone(), round.clone(), vec![ends]].concat();
         world.desk.answers(&eighth, rounds.clone());
-        world.desk.answers(&ninth, [Does::Panics; 2]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         left_alone(&live).await;
@@ -395,9 +399,10 @@ async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries(
         assert_eq!(at, 0, "{ends:?}");
         assert_eq!(world.recorded("stock", 9), [10], "{ends:?}");
 
-        // What was counted went with the letter: an operator's try begins anew.
-        world.desk.answers(&eighth, [Does::Ends; 2]);
-        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        // Given again by an operator, it may crash as often as before.
+        world.desk.answers(&eighth, [ends; 2]);
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Away);
+        left_alone(&live).await;
         assert_eq!(world.recorded("stock", 8), [10], "{ends:?}");
         assert_eq!(world.letters(), [], "{ends:?}");
     }
@@ -412,7 +417,7 @@ async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries(
 async fn an_event_put_back_waits_for_what_is_away_and_a_backfill_says_so() {
     for targets in [true, false] {
         let gone = Fails::Unanswered(unreachable::NOT_RUNNING);
-        let own = [vec![AWAY; 3], vec![gone; 9]].concat();
+        let own = [vec![Fails::Panics; 3], vec![gone; 9]].concat();
         let rule = if targets {
             three()
         } else {
@@ -637,13 +642,13 @@ async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
 }
 
 /// Why (C-2456): what cannot mend by itself would wait unseen for as long as another
-/// target is away. So it is where a message's tries are over: with the other away for
-/// long, it would be sent three times more in each round, for ever.
+/// target is away. So would a message that crashes its target: with the other away for
+/// long, it would do so in each round, for ever.
 // @spec BUS-STUCK-002
 #[tokio::test(start_paused = true)]
 async fn a_message_that_failed_ends_its_event_though_another_target_is_away() {
     let wrong = Does::Fails(Code::Internal, "test-wrong");
-    for (fails, reason) in [(wrong, "test-wrong"), (Does::Ends, UNAVAILABLE)] {
+    for (fails, reason, tries) in [(wrong, "test-wrong", 1), (Does::Ends, UNAVAILABLE, 3)] {
         for (failing, away) in [(7, 9), (9, 7)] {
             let world = World::usual([three()]);
             world
@@ -656,7 +661,7 @@ async fn a_message_that_failed_ends_its_event_though_another_target_is_away() {
             world.records("order", 1, 10).await;
             left_alone(&live).await;
             assert_eq!(world.letter(), (0, reason.to_string()));
-            assert_eq!(world.asked(POLICY), [10], "at once");
+            assert_eq!(world.asked(POLICY).len(), tries, "and no more");
             assert_eq!(world.alerts(), 1);
             assert_eq!(world.recorded("stock", 8), [10]);
         }
@@ -890,9 +895,13 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
     let bare = || Some(crate::Any::default());
     let panics = || panic!("the callback panics");
     type Callback = fn() -> Option<crate::Any>;
-    let callbacks: [(Callback, bool); 4] =
-        [(bare, false), (panics, false), (bare, true), (panics, true)];
-    for (callback, reactor) in callbacks {
+    let callbacks: [(Callback, bool, usize); 4] = [
+        (bare, false, 1),
+        (panics, false, 3),
+        (bare, true, 1),
+        (panics, true, 3),
+    ];
+    for (callback, reactor, tries) in callbacks {
         let to = |value, _: &crate::v1::Cover| {
             vec![
                 notes("stock", 7, value),
@@ -908,7 +917,7 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
         let live = world.started().await;
         world.records("order", 1, 10).await;
         left_alone(&live).await;
-        assert_eq!(world.asked(POLICY), [10], "asked for the event once");
+        assert_eq!(world.asked(POLICY), vec![10; tries], "asked anew for each");
         let (sequence, _) = world.letter();
         assert_eq!(sequence, 0);
         assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
@@ -916,7 +925,11 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
             assert_eq!(world.recorded("stock", n), values, "stock {n}");
         }
         let refused = world.desk.reached(&cover("stock", 8));
-        assert_eq!(refused.len(), 1, "a refusal is an answer: not sent again");
+        assert_eq!(
+            refused.len(),
+            tries,
+            "a refusal is an answer: sent once a try"
+        );
     }
 }
 
@@ -976,7 +989,7 @@ async fn a_key_of_the_targets_own_is_the_reason_of_its_senders_letter() {
 
 /// Why (C-2288, C-1190): while the store does not answer, or takes no write,
 /// no event has failed: a letter for each would bury the ones that did. A
-/// person is told once the few quick tries are spent, and it goes on by itself.
+/// person is told from the third failed try on, and it goes on by itself.
 #[tokio::test(start_paused = true)]
 async fn while_the_store_is_away_no_event_has_failed() {
     let world = World::usual([noting()]);
@@ -989,9 +1002,12 @@ async fn while_the_store_is_away_no_event_has_failed() {
     assert_eq!(world.letters(), []);
     assert_eq!(world.stands_at(1), 0);
     let alerted = alerted(&world);
-    let tried = world.reports.tried().len();
-    assert_eq!(tried, 3 + alerted.len() - 1, "once each time from then on");
-    assert!(alerted.iter().all(|alert| *alert), "{alerted:?}");
+    assert_eq!(
+        world.reports.tried().len(),
+        alerted.len(),
+        "one try a round"
+    );
+    assert_eq!(alerted, alerts_of(alerted.len()));
 
     world.store.fail([]);
     left_alone(&live).await;
@@ -999,9 +1015,8 @@ async fn while_the_store_is_away_no_event_has_failed() {
     assert_eq!(world.stands_at(1), 1);
 }
 
-/// Why (C-2288): a stream that cannot be read is not tried again where it
-/// failed, so its first holds are its quick tries. An alert at each would have
-/// a person called for one read that failed.
+/// Why (C-2288): an alert at each try would have a person called for one read that
+/// failed.
 #[tokio::test(start_paused = true)]
 async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
     let world = World::usual([noting()]);
@@ -1032,7 +1047,6 @@ async fn while_its_logic_is_away_an_events_tries_are_neither_counted_nor_forgott
             unreachable::TRANSPORT,
         ] {
             let broken = std::iter::once(Unanswered(unreachable::BROKEN_OFF));
-            // A few tries of the runtime's own, more than once.
             let away = std::iter::repeat_n(Unanswered(gone), 7);
             let handler = noting().failing(broken.chain(away));
             let handler = if reactor { handler.reactor() } else { handler };
@@ -1083,18 +1097,9 @@ async fn an_event_that_ends_its_logic_each_time_is_given_up_after_three_tries() 
     assert_eq!(world.letters(), []);
 }
 
-/// Why (C-2306): logic that was reached and did not answer in its time is tried
-/// again as a crash is, a few times: it is not away, and to wait for it without
-/// end would hide an event that it never gets through.
-#[tokio::test(start_paused = true)]
-async fn logic_that_does_not_answer_in_its_time_was_tried() {
-    let late = Fails::Unanswered(unreachable::TIMEOUT);
-    let world = World::usual([noting().failing([late; 3])]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    left_alone(&live).await;
-    assert_eq!(world.asked(POLICY).len(), 3);
-    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string()));
+/// [`alerted`] of so many tries that failed: a person is told from the third on.
+fn alerts_of(tries: usize) -> Vec<bool> {
+    (1..=tries).map(|n| n >= 3).collect()
 }
 
 /// Whether a person was told, at each time that the stream was held.

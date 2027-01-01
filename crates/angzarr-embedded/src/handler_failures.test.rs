@@ -613,11 +613,10 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
     assert!(pages(&store, &ledger_cover()).is_empty(), "nothing written");
 }
 
-/// As a policy's step, the same: retried up to the cap, then its event waits, with no
-/// dead letter. A destination unreachable to the cap has not answered, so the event
-/// is not handled.
+/// In a policy's step, a destination that cannot be reached has not answered, so the event
+/// is not handled: it waits, however few tries a client's command has, with no dead letter.
 #[test]
-fn a_policy_step_whose_target_is_away_holds_its_event_up_after_the_cap() {
+fn a_policy_step_whose_target_is_away_holds_its_event_up() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
     let waits = Arc::new(Waits::default());
@@ -634,8 +633,8 @@ fn a_policy_step_whose_target_is_away_holds_its_event_up_after_the_cap() {
         Some(angzarr_proto::google::rpc::Code::Unavailable),
         "the policy's step is unreachable: {held:?}"
     );
-    assert_eq!(calls.load(SeqCst), 4);
-    assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
+    assert_eq!(calls.load(SeqCst), 3);
+    assert_eq!(waits.micros(), [1_000_000, 1_600_000]);
     assert_eq!(crate::toys::letters(&store), []);
     let account = cover("account", 1);
     let position = crate::toys::position(&store, "account-ledger", &account);
@@ -837,12 +836,16 @@ fn an_aggregate_that_crashes_is_asked_again() {
     let kernel =
         crate::testing::Attended::new(Kernel::new(settings(&registry))).told(reports.told());
     open_then_deposit(&kernel, &MemoryStore::new(), &reports);
-    assert_eq!(calls.load(SeqCst), 4, "a policy's");
+    assert_eq!(
+        calls.load(SeqCst),
+        3,
+        "a policy's, by the time that it is told of"
+    );
 }
 
-/// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS) is handed back at
-/// once, never retried, and alerted; any other status that is no refusal and
-/// not ABORTED (UNAVAILABLE, UNIMPLEMENTED and the rest) is a retryable bug:
+/// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS, and UNIMPLEMENTED, C-2610) is
+/// handed back at once, never retried, and alerted; any other status that is no refusal and
+/// not ABORTED (UNAVAILABLE and the rest) is a retryable bug:
 /// retried, then handed back to its waiting caller, no bug to alert.
 #[test]
 fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
@@ -851,7 +854,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
         (Code::Unknown, 1, 1),
         (Code::DataLoss, 1, 1),
         (Code::Unavailable, 4, 0),
-        (Code::Unimplemented, 4, 0),
+        (Code::Unimplemented, 1, 1),
     ] {
         let (registry, calls) = counted("TOY_LEDGER_BROKE", grpc);
         let store = MemoryStore::new();
@@ -1157,11 +1160,10 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_fails_the_event() {
     assert_eq!(position, 0, "still at it");
 }
 
-/// A refusal fact its source fails on with a retryable bug is retried to
-/// the cap, then the event is dead-lettered for the source's failure as last
-/// answered; put back and failed again, it is a new dead letter, and the only one (C-1158).
+/// A refusal fact its source fails on with a retryable bug is sent again with its event,
+/// which waits for it, and what a person is told is what the source answered.
 #[test]
-fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
+fn a_refusal_fact_its_source_cannot_take_yet_is_waited_for() {
     let (registry, store) = refused_into(CodedError {
         errors: Vec::new(),
         key: "TOY_ACCOUNT_BUSY".to_string(),
@@ -1178,21 +1180,13 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
     .told(reports.told());
     let opened = kernel.handle_any(&store, open(), at(9)).ready();
     assert!(opened.is_ok(), "the opening's own answer: {opened:?}");
-    assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
+    assert_eq!(waits.micros(), [1_000_000, 1_600_000]);
     let failed = reports.of("account-ledger");
     let failed = failed.last().expect("the source still cannot take it");
     assert_eq!(code_of(failed), "TOY_ACCOUNT_BUSY", "as last answered");
-    let letter = crate::toys::one_letter(&store);
-    let handled = || crate::toys::position(&store, "account-ledger", &cover("account", 1));
-    assert_eq!(handled(), 0, "the refusal is not answered");
-
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .told(reports.told());
-    crate::toys::put_back(&kernel, &store, "account-ledger");
-    assert_eq!(handled(), 0, "nor is it still");
-    let again = crate::toys::one_letter(&store);
-    assert_ne!(again.id, letter.id);
+    assert_eq!(crate::toys::letters(&store), []);
+    let position = crate::toys::position(&store, "account-ledger", &cover("account", 1));
+    assert_eq!(position, 0, "the refusal is not answered");
 }
 
 // ---------------------------------------------------------------- the account's own handlers

@@ -31,7 +31,6 @@ use crate::tests::apps::records_each;
 use crate::tests::away_targets::SOON;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Business};
-use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::failed_messages::away;
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::policies::quoted;
@@ -93,7 +92,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2438
     given(
-        r#"^"(\w+)", fed over <event bus>, a broker, got no answer from its last try to book for the order's "(\w+)", and the event left a dead letter at once$"#,
+        r#"^"(\w+)", fed over <event bus>, a broker, had the call for the order's "(\w+)" break off while it booked, as often by now as its platform sets, and the event left a dead letter at once$"#,
         |w, c| Box::pin(async move { unanswered(w, c.text(0), c.text(1)).await }),
     ),
     when(
@@ -121,21 +120,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             until_passing(&clock, "it is asked", || locked(&outside).asked.len() > 1);
             let asked = locked(&outside).asked[1].clone();
             assert_eq!(asked, (0, key(w, c.text(0)), Answered::Deliver));
-            done()
-        },
-    ),
-    then(
-        r"^once the event is handled, its dead letter is gone$",
-        |w, _| {
-            let clock = Arc::clone(&w.hosted().clock);
-            let (order, name) = (w.cover("order", ORDER), the_one(w).name.clone());
-            let head = w.pages(&order).len() as u64;
-            until_passing(&clock, "the order's events are handled", || {
-                w.apart().world.position(&name, &order) == head
-            });
-            assert_eq!(w.apart().world.letters(), []);
-            let seen = locked(&the_one(w).outside);
-            assert_eq!(seen.records.len(), 1, "booked once");
             done()
         },
     ),
@@ -429,10 +413,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r"^the trigger is dead-lettered and alerted$", |w, _| {
-        lettered(w, None);
-        done()
-    }),
     then(
         r"^no carrier booking is made, and nothing is sent$",
         |w, _| {
@@ -459,7 +439,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     let [status, reason] = invalid.map(str::to_string);
                     lettered(w, Some((status, reason)));
                 }
-                "the trigger is dead-lettered after a few tries, and alerted, and once the carrier can be reached and the dead letter is put back the booking is made once" => {
+                "an alert is raised and nothing is dead-lettered, and once the carrier can be reached the booking is made once" => {
                     booked_once_reached(w).await;
                 }
                 other => panic!("nothing follows so: {other}"),
@@ -1090,14 +1070,14 @@ async fn waited(w: &mut Coordinator) {
     assert_eq!(locked(&the_one(w).outside).records.len(), 1, "booked once");
 }
 
-/// The carrier was asked for a few times; once it can be reached, the letter put
-/// back has the booking made.
+/// The trigger waits for the carrier; once it can be reached, the booking is made.
 async fn booked_once_reached(w: &mut Coordinator) {
-    lettered(w, None);
-    assert_eq!(locked(&the_one(w).outside).asked.len(), 3, "a few tries");
+    assert!(!w.alerts().is_empty());
+    assert_eq!(w.letters(), []);
     let name = the_one(w).name.clone();
     the_reactor(w, &name).verdict = Verdict::Knows;
-    puts_back(w, Some(Which::Handler(name.clone()))).await;
+    let stream = trigger(w).0;
+    w.hears_of(&[stream]).await;
     made(w, "one".to_string());
     assert_eq!(w.letters(), []);
     past(w, name, trigger(w).1);
@@ -1216,7 +1196,7 @@ async fn crashed_at_work(w: &mut Coordinator, name: &str, event: &str) {
 /// that it has.
 async fn unanswered(w: &mut Coordinator, name: &str, event: &str) {
     locked(&reactor(w, name).outside).breaks_off = true;
-    w.retry.max_retries = 0;
+    w.crashes = Some(1);
     let commands = [event, LATER].map(|event| format!("Record{event}"));
     let order = w.business("order");
     commands.iter().for_each(|command| order.sent(command));

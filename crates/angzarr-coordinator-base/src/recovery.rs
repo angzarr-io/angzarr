@@ -33,11 +33,12 @@ pub enum Class {
     /// ABORTED: re-read and re-decide. Returned at once to an outside
     /// caller; a policy step, whose caller is the kernel, is run again.
     BusinessImmediate,
-    /// INTERNAL, UNKNOWN, DATA_LOSS: dead-lettered and alerted at once.
+    /// INTERNAL, UNKNOWN, DATA_LOSS, and UNIMPLEMENTED, which no wait writes: dead-lettered
+    /// and alerted at once.
     BugFatal,
     /// Every other status (UNAVAILABLE, DEADLINE_EXCEEDED,
-    /// RESOURCE_EXHAUSTED, UNIMPLEMENTED, CANCELLED, ...): retried under the
-    /// capped backoff, then dead-lettered.
+    /// RESOURCE_EXHAUSTED, UNAUTHENTICATED, CANCELLED, ...): retried under the
+    /// capped backoff, a waiting caller's a few times, an event's until it is handled.
     BugRetryable,
 }
 
@@ -46,7 +47,7 @@ pub fn class(code: i32) -> Class {
     match code {
         3 | 5 | 6 | 7 | 9 | 11 => Class::BusinessFatal,
         10 => Class::BusinessImmediate,
-        2 | 13 | 15 => Class::BugFatal,
+        2 | 12 | 13 | 15 => Class::BugFatal,
         _ => Class::BugRetryable,
     }
 }
