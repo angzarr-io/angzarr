@@ -476,15 +476,13 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        header.contains("each run rewrites build.rs alone"),
-        "{header}"
-    );
-    assert!(
-        header.contains("src/lib.rs and src/main.rs are written once and are yours"),
+        header.contains("Each run of `angzarr scaffold app` rewrites build.rs alone"),
         "{header}"
     );
     assert!(!header.contains("regenerates"), "{header}");
-    assert_eq!(file(&files, "src/main.rs").owner, Owner::User);
+    let main = file(&files, "src/main.rs");
+    assert_eq!(main.owner, Owner::User);
+    assert!(main.source.starts_with("// Written once by angzarr; yours"));
     assert_eq!(file(&files, "build.rs").owner, Owner::Generated);
     let lib = &file(&files, "src/lib.rs").source;
     let header: Vec<&str> = lib

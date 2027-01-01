@@ -22,6 +22,7 @@ from {package}._gen.order.domain import (
     PlaceOrder,
     RecordAlarm,
 )
+from {package}.order import DefaultOrder, State
 
 LIST = "projector-order-list"
 
@@ -50,6 +51,25 @@ def test_an_order_that_is_paid_is_listed_and_has_a_receipt(
     assert status(application, order) == "paid"
     receipts = (application.folder / "receipts.txt").read_text()
     assert f"{order}: 2 x tea\n" in receipts
+
+
+def test_what_a_command_did_is_read_back(orders: OrderClient) -> None:
+    """Why: a program without a list of its own shows an order by its events, and by the
+    state that the next command meets."""
+    order = uuid4()
+    assert orders.read_stream(order) == ()
+    placed = orders.place_order(
+        order, PlaceOrder(item="tea", quantity=2), command_id=uuid4()
+    )
+    assert isinstance(placed, Accepted)
+    orders.pay_order(order, PayOrder(), command_id=uuid4())
+    events = orders.read_stream(order)
+    [first] = placed.events
+    assert [one.event for one in events] == [first, OrderPaid(item="tea", quantity=2)]
+    assert [one.sequence for one in events] == [0, 1]
+    assert DefaultOrder().fold(events) == State(
+        status=OrderStatus.PAID, item="tea", quantity=2, pay_by=first.pay_by
+    )
 
 
 def test_an_order_whose_time_is_over_is_not_paid(

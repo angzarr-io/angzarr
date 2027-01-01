@@ -868,9 +868,8 @@ fn impl_source(
     let written = |m: &Method| m.body.filter(|_| held);
     let mut out = format!(
         "//! {name}: the first implementation of `{interface}`, the generated domain layer's\n\
-         //! interface, written once by `angzarr scaffold components` and yours from then on:\n\
-         //! `--missing` adds the functions it lacks. One that is not written yet warns when\n\
-         //! it is built, and fails when it is run.\n\n"
+         //! interface. `angzarr scaffold components --missing` adds the functions it lacks.\n\
+         //! One that is not written yet warns when it is built, and fails when it is run.\n\n"
     );
     out.push_str(&format!("use {}::*;\n\n", home.path(domain)));
     out.push_str(&match state {

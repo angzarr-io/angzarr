@@ -42,7 +42,6 @@ mod complete;
 mod convert;
 mod dispatch;
 mod domain;
-mod example;
 mod imports;
 mod layout;
 mod logic;
@@ -52,7 +51,7 @@ mod project;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
+use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
 
 use crate::common::{Arm, compensations, returnable, sent, snake};
 use crate::error::{CodegenError, UseError};
@@ -66,7 +65,6 @@ use project::{Start, buf_gen, descriptor_py, main_py, proto_paths, pyproject, st
 
 pub use app::{python_app, python_app_modules, python_app_protos};
 pub(crate) use complete::complete;
-pub use example::{PYTHON_EXAMPLE_PROTOS, python_example};
 pub use project::{python_reroots, reroot_python};
 
 /// The angzarr Python package (angzarr-client-python) the scaffold depends
@@ -152,6 +150,8 @@ struct Types {
     inputs: Vec<Input>,
     /// The classes' names that more than one type has.
     shared: BTreeSet<String>,
+    /// The full names of the states that the aggregates declare.
+    states: BTreeSet<String>,
 }
 
 impl Types {
@@ -160,7 +160,18 @@ impl Types {
         Rc::new(Types {
             inputs: component.inputs.clone(),
             shared: BTreeSet::new(),
+            states: states([component]),
         })
+    }
+
+    /// Whether `field` holds one time, or one span, that its message always has: its proto
+    /// does not say that it may be left out. A state is the exception, as it begins with
+    /// nothing in it.
+    fn always_there(&self, field: &FieldDescriptor) -> bool {
+        matches!(field.kind(), Kind::Message(m) if is_time(&m))
+            && !field.is_list()
+            && field.containing_oneof().is_none()
+            && !self.states.contains(field.parent_message().full_name())
     }
 
     /// `class` of the proto package `package`, whose name leads it where another type has
@@ -174,6 +185,12 @@ impl Types {
             false => class,
         }
     }
+}
+
+/// The full names of the states that `components` declare.
+fn states<'a>(components: impl IntoIterator<Item = &'a Component>) -> BTreeSet<String> {
+    let states = components.into_iter().filter_map(|c| c.state.as_ref());
+    states.map(|state| state.full_name().to_string()).collect()
 }
 
 /// Where the modules of a component are in its project.

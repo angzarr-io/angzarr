@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use angzarr_app::TokioTime;
 use angzarr_build::{
-    AppSeed, Existing, Includes, ProtoInput, Protoc, PythonApp, RetrySeed, lock_python,
-    proto_gen_python, python_example_into, scaffold_python_into,
+    Existing, Includes, ProtoInput, Protoc, PythonApp, lock_python, proto_gen_python,
+    scaffold_python_into,
 };
 use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
-use angzarr_proto::v1::{CommandBook, Cover, Uuid};
+use angzarr_proto::v1::{CommandBook, Cover, FactOrigin, FactPage, ReferenceBook, Uuid, fact_page};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::command_result::Answer;
 use test_dir::TestDir;
@@ -135,6 +135,40 @@ async fn sent(port: u16, by: prost_types::Timestamp) {
     assert!(accepted, "{answered:?}");
 }
 
+/// Why: a client in another language, or of an older proto, may leave a time out. Its alarm
+/// would be taken for one of no matter which time: the author's function finds it is none
+/// of the parcel's and records nothing, and the sender is told that it was. Rust refuses
+/// to read it, and so does Python.
+async fn an_alarm_without_its_time_is_refused(port: u16) {
+    let cover = Cover {
+        aggregate: "parcel".to_string(),
+        root: Some(Uuid::from([9; 16])),
+        edition: None,
+    };
+    let payload = angzarr_embedded::Any {
+        type_url: "/io.angzarr.scheduler.v1.RecordAlarm".to_string(),
+        value: Vec::new().into(),
+    };
+    let origin = FactOrigin {
+        external_id: "test".to_string(),
+        ..FactOrigin::default()
+    };
+    let page = FactPage {
+        payload: Some(payload),
+        provenance: Some(fact_page::Provenance::External(origin)),
+        ..FactPage::default()
+    };
+    let fact = ReferenceBook {
+        cover: Some(cover),
+        page: Some(page),
+    };
+    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{port}")).expect("a uri");
+    let channel = endpoint.connect().await.expect("it connects");
+    let mut client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let refused = client.record(fact).await.expect_err("it is refused");
+    assert_eq!(refused.message(), "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+}
+
 /// The line that the projector has of the event at `sequence`, once it is there.
 async fn shown(board: &Path, sequence: u64) -> String {
     let line = async {
@@ -191,6 +225,7 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     written(&file);
     let mut running = Program::run(&mut program(folder.path(), &[port]));
     let by = TokioTime::new().now() + COLLECTED_WITHIN;
+    an_alarm_without_its_time_is_refused(running.port()).await;
     sent(running.port(), prost_types::Timestamp::of(by)).await;
 
     let root = "07070707-0707-0707-0707-070707070707";
@@ -205,51 +240,4 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     running.hears(libc::SIGTERM);
     running.sent(libc::SIGTERM);
     assert_eq!(running.ended(), Some(0), "stopped in order");
-}
-
-/// The program that an application's own tests start: this one, before any on the `PATH`.
-fn with_this_program(command: &mut std::process::Command) -> &mut std::process::Command {
-    let program = Path::new(env!("CARGO_BIN_EXE_angzarr-app"));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let here = std::iter::once(program.parent().expect("a folder").to_path_buf());
-    let all = std::env::join_paths(here.chain(std::env::split_paths(&path)));
-    command
-        .env("PATH", all.expect("a PATH"))
-        .env_remove("VIRTUAL_ENV")
-}
-
-/// Why: the first thing that an author in Python does is `angzarr scaffold app shop --lang
-/// python` and then the tests that it wrote. They start the application whole, send it
-/// commands by the generated client, and read what its projector and its reactor made of
-/// them, and what the clock did: each part of it is tested alone elsewhere.
-#[test]
-#[ignore = "needs uv, buf and the network: the angzarr package from GitHub, the rest from PyPI"]
-fn the_application_that_the_scaffold_writes_passes_its_own_tests() {
-    let folder = TestDir::new("angzarr-app-program-example");
-    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let root = folder.join("shop");
-    let spec = angzarr_project::proto_dir().display().to_string();
-    let protoc = Protoc {
-        includes: Includes::vendored(&[], &spec),
-        scratch: &folder.join("protoc"),
-        program: Path::new("protoc"),
-    };
-    let seed = AppSeed {
-        name: "shop".to_string(),
-        includes: Vec::new(),
-        languages: Vec::new(),
-        expose: Vec::new(),
-        retry: RetrySeed::default(),
-        in_memory: false,
-        angzarr_build: None,
-        domain: None,
-    };
-    python_example_into(&fs, &root, &protoc, &seed, "0.1.0").unwrap();
-    lock_python(&fs, &root).unwrap();
-    installed(&root);
-    let mut tests = std::process::Command::new("uv");
-    let tests = tests.args(["run", "--locked", "pytest"]).current_dir(&root);
-    let told = with_this_program(tests).output().expect("uv on PATH");
-    let told = String::from_utf8_lossy(&told.stdout);
-    assert!(told.contains("11 passed"), "{told}");
 }

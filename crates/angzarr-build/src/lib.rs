@@ -41,11 +41,12 @@ mod generation;
 mod python_app;
 
 pub use generation::{Crate, Generation};
-pub use python_app::{proto_names, python_app_into, python_example_into};
+pub use python_app::{proto_names, python_app_into};
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
-    Existing, Exposure, Linted, Notes, PROTO_DIR, PinDrift, ProtoInput, PythonApp, RetrySeed,
+    Existing, Exposure, Linted, Notes, Owner, PROTO_DIR, PinDrift, ProtoInput, PythonApp,
+    RetrySeed, ScaffoldFile,
 };
 
 /// This crate's en-US messages: its package name, and its catalog, each id

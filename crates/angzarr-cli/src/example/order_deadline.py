@@ -1,6 +1,4 @@
-"""Has an order told when its time to be paid is over.
-
-Written once by ``angzarr scaffold app`` and yours from then on."""
+"""Has an order told when its time to be paid is over."""
 
 from __future__ import annotations
 
@@ -22,8 +20,6 @@ class DefaultOrderDeadline(OrderDeadline):
     def order_placed(
         self, event: OrderPlaced, ctx: PolicyContext
     ) -> list[Alarm | CancelledAlarm]:
-        if event.pay_by is None:
-            return []
         return [alarm(ctx.source_root, PAYMENT, event.pay_by)]
 
     def order_paid(

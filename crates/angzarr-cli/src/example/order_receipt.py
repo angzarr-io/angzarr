@@ -1,6 +1,4 @@
-"""Writes a receipt for an order that was paid, one line of a file.
-
-Written once by ``angzarr scaffold app`` and yours from then on."""
+"""Writes a receipt for an order that was paid, one line of a file."""
 
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ import importlib.abc
 import importlib.machinery
 import sys
 import types
+import uuid
 
 
 class Message:
@@ -34,6 +35,10 @@ class Message:
     def HasField(self, name):
         return vars(self).get(name) is not None
 
+    @classmethod
+    def FromString(cls, value):
+        return cls(**vars(value))
+
     def ParseFromString(self, value):
         vars(self).update(vars(value))
 
@@ -50,8 +55,9 @@ class Payload:
 
 
 class CodedError(Exception):
-    def __init__(self, code, extras=None):
-        super().__init__(code, extras or {})
+    def __init__(self, code, grpc=None, extras=None):
+        self.code, self.grpc, self.extras = code, grpc, extras or {}
+        super().__init__(code, self.extras)
 
 
 class Bug(Exception):
@@ -81,6 +87,23 @@ class Deliver:
 @dataclasses.dataclass(frozen=True)
 class Skip:
     owed: object = None
+
+
+@dataclasses.dataclass(frozen=True)
+class PageContext:
+    """As much of the library's as the client reads."""
+
+    cover: object = None
+    sequence: object = None
+    meta: object = None
+
+    @classmethod
+    def of(cls, cover, page):
+        return cls(cover, page.sequence, page.meta)
+
+    @property
+    def recorded_at(self):
+        return self.meta.recorded_at.at
 
 
 class Rebuilder:
@@ -128,7 +151,7 @@ def _router(module):
     of |= {
         "command": lambda root, message: ("command", root, message),
         "fact": lambda root, message: ("fact", root, message),
-        "any_decode_error": lambda url, why: CodedError("undecodable", {url: str(why)}),
+        "any_decode_error": lambda url, why: CodedError("undecodable", None, {url: str(why)}),
         "end_stream": lambda: _class(TYPES, "StreamEnded")(),
         "alarm": lambda target, name, at: Alarm(name),
         "cancel_alarm": lambda target, name: CancelledAlarm(name),
@@ -136,6 +159,7 @@ def _router(module):
         "from_timestamp": lambda held: held.at,
         "to_duration": lambda span: Message(span=span),
         "from_duration": lambda held: held.span,
+        "PageContext": PageContext,
     }
     vars(module).update(of)
 
@@ -156,14 +180,19 @@ class _StandIns(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def create_module(self, spec):
         module = types.ModuleType(spec.name)
 
+        of = types.SimpleNamespace
+
         def made(name):
             if name.startswith("__") or name.endswith("_pb2"):
                 raise AttributeError(name)
-            return vars(module).setdefault(name, type(name, (Message,), {}))
+            return vars(module).setdefault(name, type(name, (Message,), {"DESCRIPTOR": of(full_name=name)}))
 
         module.__getattr__ = made
         if spec.name == "angzarr.router":
             _router(module)
+        if spec.name == "angzarr":
+            module.uuid_to_proto = lambda uuid: uuid
+            module.proto_to_uuid = lambda held: uuid.UUID(bytes=held.value)
         return module
 
     def exec_module(self, module): ...

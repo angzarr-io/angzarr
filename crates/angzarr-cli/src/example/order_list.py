@@ -1,6 +1,4 @@
-"""A list of the orders, a table in an SQLite file, to look at.
-
-Written once by ``angzarr scaffold app`` and yours from then on."""
+"""A list of the orders, a table in an SQLite file, to look at."""
 
 from __future__ import annotations
 

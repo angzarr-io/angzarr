@@ -6,7 +6,7 @@ use prost_reflect::{FieldDescriptor, Kind, MessageDescriptor};
 use crate::model;
 
 use super::names::{attribute, class, enum_class, fields, keyword};
-use super::{Unit, alias, element_kind};
+use super::{Types, Unit, alias, element_kind};
 
 /// The converter names of a message, by its class, as no two have one: `_to_Card`,
 /// `_from_Card`.
@@ -45,6 +45,19 @@ pub(super) const NUMBER: &str = "\n\ndef _number(kind, value, field) -> _Any:\n 
     given = type(value).__name__\n        \
     raise _az.Bug(\"enum-member-of-another\", field=field, given=given)\n    \
     return int(value)\n";
+
+/// What reads and what writes a time that a message always has: one without it was made by a mistake, and
+/// a time made up for it would be taken for what the sender said.
+pub(super) const THERE: &str = "\n\ndef _there(pb, name):\n    \
+    \"\"\"The time ``name`` of ``pb``, which cannot be read without it.\"\"\"\n    \
+    if not pb.HasField(name):\n        \
+    raise _az.any_decode_error(f\"/{pb.DESCRIPTOR.full_name}\", ValueError(f\"{name}: not set\"))\n    \
+    return getattr(pb, name)\n\n\n\
+    def _said(time, field):\n    \
+    \"\"\"``time``, which the message always has in ``field``.\"\"\"\n    \
+    if time is None:\n        \
+    raise _az.Bug(\"field-empty\", field=field)\n    \
+    return time\n";
 
 /// What converts one value of `field`, wire to plain and plain to wire, each what a call
 /// has before the value and after it; none for one that is the same on both sides.
@@ -90,7 +103,12 @@ impl Conversion {
 
 /// `field`'s two conversions, wire to plain and plain to wire, of the whole of it: `wire`
 /// and `value` read it on either side.
-fn conversions(field: &FieldDescriptor, wire: &str, value: &str) -> (String, String) {
+fn conversions(
+    types: &Types,
+    field: &FieldDescriptor,
+    wire: &str,
+    value: &str,
+) -> (String, String) {
     // A message's absence is None, and so is an `optional` field's: None back to the pb2
     // constructor leaves the field unset.
     let there = format!("if pb.HasField({:?}) else None", field.name());
@@ -108,6 +126,10 @@ fn conversions(field: &FieldDescriptor, wire: &str, value: &str) -> (String, Str
             format!("tuple({} for v in {wire})", each.to("v")),
             format!("[{} for v in {value}]", each.from("v")),
         ),
+        (Some(each), ..) if types.always_there(field) => (
+            each.to(&format!("_there(pb, {:?})", field.name())),
+            each.from(&format!("_said({value}, {:?})", field.full_name())),
+        ),
         (Some(each), ..) if field.supports_presence() => (
             format!("{} {there}", each.to(wire)),
             format!("None if {value} is None else {}", each.from(value)),
@@ -123,7 +145,12 @@ pub(super) fn converter_pair(unit: &Unit, m: &MessageDescriptor) -> String {
     let mut to_args = String::new();
     let mut from_args = String::new();
     for (f, name) in fields(&unit.types, m) {
-        let (into, out) = conversions(&f, &attribute("pb", f.name()), &format!("value.{name}"));
+        let (into, out) = conversions(
+            &unit.types,
+            &f,
+            &attribute("pb", f.name()),
+            &format!("value.{name}"),
+        );
         to_args.push_str(&format!("        {name}={into},\n"));
         from_args.push_str(&format!("        {},\n", keyword(f.name(), &out)));
     }

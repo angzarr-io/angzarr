@@ -111,7 +111,9 @@ def round_trips(domain, dispatch):
     for name, plain in vars(domain).items():
         if not dataclasses.is_dataclass(plain):
             continue
-        value = plain()
+        hints = typing.get_type_hints(plain, vars(sys.modules[plain.__module__]), {})
+        needed = [f.name for f in dataclasses.fields(plain) if f.default is f.default_factory]
+        value = plain(**{name: sample(hints[name]) for name in needed})
         if to[name](out[name](value)) != value:
             yield f"{name} of nothing does not come back from the wire"
         value = sample(plain)
@@ -169,7 +171,7 @@ def calls(client, base):
         for way in "_command", "_fact":
             setattr(calling, way, lambda *args: sent.append(args))
         for name, method in vars(kind).items():
-            if name.startswith("__"):
+            if name.startswith("__") or name == "read_stream":
                 continue
             hints = typing.get_type_hints(method, vars(client) | {"_client": base})
             given = [sample(hints[a]) for a in ("command", "fact") if a in hints]

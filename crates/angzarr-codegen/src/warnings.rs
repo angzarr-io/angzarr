@@ -31,7 +31,7 @@ pub enum Warning {
     NeverRefused { command: String },
     /// A cycle in the graph of sends and subscriptions, named event,
     /// handler, sent input, event, back to the first (C-1045; a warning,
-    /// since a game loop is a legitimate cycle).
+    /// since a cycle may be meant).
     Cycle { cycle: String },
     /// A policy or a reactor that sends to an aggregate, or follows one (`aggregate`), that
     /// no component of this generation owns, and that is not the scheduler: it is left out of the generated

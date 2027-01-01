@@ -303,7 +303,7 @@ angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
 A proto to begin with is that of the
-[example](crates/angzarr-codegen/src/python/example/order.proto).
+[example](crates/angzarr-cli/src/example/order.proto).
 
 An application in Python is started by the program [`angzarr-app`](crates/angzarr-app-program),
 in the folder of its `angzarr.yaml`: `uv run angzarr-app`.

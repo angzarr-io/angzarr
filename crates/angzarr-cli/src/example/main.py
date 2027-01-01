@@ -1,8 +1,7 @@
 """What each component of the application is made with.
 
-Written once by ``angzarr scaffold app`` and yours from then on. ``angzarr.yaml``
-starts a component as ``python -m {package} COMPONENT``: the logic of that one is made
-here, and of no other.
+``angzarr.yaml`` starts a component as ``python -m {package} COMPONENT``: the logic of
+that one is made here, and of no other.
 """
 
 from __future__ import annotations

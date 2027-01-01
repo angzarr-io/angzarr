@@ -51,27 +51,6 @@ pub fn python_app(
     program_version: &str,
     config: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let said = [
-        "{about}",
-        "{try}",
-        "{own}",
-        "{data_said}",
-        "{data_env}",
-        "{written}",
-    ];
-    let nothing = said.map(|what| (what, ""));
-    let of = (descriptor_set, files);
-    project(of, seed, (program_version, config), &nothing)
-}
-
-/// What [`python_app`] answers, its author's files saying `said` of it, each by its place
-/// in them.
-pub(super) fn project(
-    (descriptor_set, files): (&[u8], &[&str]),
-    seed: &AppSeed,
-    (program_version, config): (&str, Option<&str>),
-    said: &[(&str, &str)],
-) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let app = App::of(descriptor_set, files, (&seed.name, &again(seed, files)))?;
     let components: Vec<&Component> = app.units.iter().map(|unit| &unit.component).collect();
     let all = model::components(descriptor_set, files)?;
@@ -83,7 +62,7 @@ pub(super) fn project(
         fresh,
         Owner::User,
     )];
-    out.extend(app.files(seed, sets_alarms(&components), said));
+    out.extend(app.files(seed, sets_alarms(&components)));
     for unit in &app.units {
         out.extend(app.part(unit));
         let descriptor = descriptor_py(program_version, descriptor_set, files, unit)?;
@@ -137,7 +116,7 @@ pub fn python_app_modules(name: &str) -> String {
 /// The package of the application `name`: its letters and digits in lower case, every other
 /// run of characters one `_`. What a module of Python's or of a library that the project
 /// has is called already, and what no module can be, has `app` beside it: `calendar_app`.
-pub(super) fn package(name: &str) -> String {
+fn package(name: &str) -> String {
     let mut package = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -432,6 +411,7 @@ impl App {
         let mut types = Types {
             inputs,
             shared: BTreeSet::new(),
+            states: super::states(&all),
         };
         let (messages, enums) = declared(&written(&Rc::new(Types::default()))?);
         types.shared = shared(&messages, &enums);
@@ -463,16 +443,16 @@ impl App {
     }
 
     /// The files of no one component of the application `seed`, its policies setting alarms
-    /// or not, with what is `said` of it.
-    fn files(&self, seed: &AppSeed, alarms: bool, said: &[(&str, &str)]) -> Vec<ScaffoldFile> {
+    /// or not.
+    fn files(&self, seed: &AppSeed, alarms: bool) -> Vec<ScaffoldFile> {
         let package = &self.package;
         let source = |name: &str| format!("src/{package}/{name}.py");
         let marker = || GENERATED.to_string();
         let mut out = vec![
             self.users("pyproject.toml", self.pyproject()),
-            self.users("README.md", self.about(&self.readme(seed, alarms), said)),
-            self.users(".gitignore", self.about(GITIGNORE, said)),
-            self.users("tests/conftest.py", self.about(CONFTEST, said)),
+            self.users("README.md", self.readme(seed, alarms)),
+            self.users(".gitignore", GITIGNORE.to_string()),
+            self.users("tests/conftest.py", self.filled(CONFTEST)),
             self.users("tests/test_app.py", self.filled(TEST_APP)),
             self.users(&source("__init__"), String::new()),
             self.users(&source("__main__"), self.main()),
@@ -525,12 +505,6 @@ impl App {
     /// `{PACKAGE}` in capitals.
     fn filled(&self, text: &str) -> String {
         fill(text, &self.package)
-    }
-
-    /// `text` with what is `said` of this application.
-    fn about(&self, text: &str, said: &[(&str, &str)]) -> String {
-        let with = |text: String, (place, what): &(&str, &str)| text.replace(place, what);
-        self.filled(&said.iter().fold(text.to_string(), with))
     }
 
     fn pyproject(&self) -> String {
@@ -629,7 +603,7 @@ fn word(kind: ComponentKind) -> &'static str {
 }
 
 /// `text` for the application of `package`.
-pub(super) fn fill(text: &str, package: &str) -> String {
+fn fill(text: &str, package: &str) -> String {
     text.replace("{package}", package)
         .replace("{name}", &package.replace('_', "-"))
         .replace("{PACKAGE}", &package.to_uppercase())

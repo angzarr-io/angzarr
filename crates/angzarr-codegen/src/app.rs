@@ -184,7 +184,7 @@ pub fn app(
     let components = model::components(descriptor_set, files)?;
     are_there(&components, seed)?;
     in_python(descriptor_set, files, seed)?;
-    let seeded = || crate::headed(FILE_NAME, seeded_config(&components, seed));
+    let seeded = || crate::headed_once(FILE_NAME, seeded_config(&components, seed));
     let config_text = match config {
         Some(text) => Some(text.to_string()),
         None => seed.needs_config().then(seeded),
@@ -200,7 +200,7 @@ pub fn app(
         profiles: !in_workspace,
     };
     let manifest_text = self::manifest(seed, &uses);
-    let manifest_text = crate::headed("Cargo.toml", manifest_text);
+    let manifest_text = crate::headed_once("Cargo.toml", manifest_text);
     let domain = match manifest {
         Some(text) => manifest_domain(text)?,
         None => seed.domain.clone(),
@@ -234,18 +234,18 @@ pub fn app(
         ),
         user(
             "src/lib.rs",
-            crate::headed(".rs", lib_rs(&seed.name, &served)),
+            crate::headed_once(".rs", lib_rs(&seed.name, &served)),
         ),
         user(
             "src/main.rs",
-            crate::headed(".rs", main_rs(seed, &library, &served, host.is_some())),
+            crate::headed_once(".rs", main_rs(seed, &library, &served, host.is_some())),
         ),
     ];
     if let Some(config) = config_text {
         files.push(user(FILE_NAME, config));
         files.push(user(
             "src/driver.rs",
-            crate::headed(".rs", driver(&seed.name, &components, host.as_ref())),
+            crate::headed_once(".rs", driver(&seed.name, &components, host.as_ref())),
         ));
     }
     Ok(files)
@@ -762,12 +762,11 @@ fn exposed(component: &Component, seed: &AppSeed) -> Option<(String, Value)> {
 fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     let header = format!(
         "# The host config of {}: every component by its name and, for one\n\
-         # served by a child process, the line that launches it. Written once by\n\
-         # `angzarr scaffold app` and yours from then\n\
-         # on: each run rewrites build.rs alone. `main` gives each component\n\
-         # that no child process serves, a reactor too, which needs no entry here;\n\
-         # src/lib.rs and src/main.rs are written once and are yours. `angzarr lint app`\n\
-         # checks it against the protos. Its shape is versioned by `{KEY}`.\n",
+         # served by a child process, the line that launches it. Each run of\n\
+         # `angzarr scaffold app` rewrites build.rs alone. `main` gives each component\n\
+         # that no child process serves, a reactor too, which needs no entry here.\n\
+         # `angzarr lint app` checks it against the protos. Its shape is versioned by\n\
+         # `{KEY}`.\n",
         seed.name
     );
     let entries = listed_ones(components).into_iter();
@@ -781,8 +780,7 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
 pub(crate) fn python_config(components: &[&Component], seed: &AppSeed, package: &str) -> String {
     let header = "\
         # The application: each component by its name, and the line that starts it.\n\
-        # Written once by `angzarr scaffold app` and yours from then on. `angzarr-app`\n\
-        # reads it, `angzarr lint app` checks it against the protos.\n";
+        # `angzarr-app` reads it, `angzarr lint app` checks it against the protos.\n";
     let launched = |component: &&Component| {
         let name = component.component_name.as_str();
         let launch = Value::Seq(launch(package, name).map(Value::scalar).to_vec());
@@ -920,8 +918,8 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
         false => "",
     };
     format!(
-        "# The manifest of {name} on angzarr-embedded. Written once by `angzarr\n\
-         # scaffold app` and yours from then on: add your logic's dependencies.\n\
+        "# The manifest of {name} on angzarr-embedded: add your logic's\n\
+         # dependencies.\n\
          [package]\n\
          name = \"{package}\"\n\
          version = \"0.1.0\"\n\
@@ -1059,7 +1057,7 @@ fn driver(name: &str, components: &[Component], config: Option<&HostConfig>) -> 
     let commands = commands(&served, "//!");
     format!(
         "//! What {name} does once it is up: its parts do their work until Ctrl-C or SIGTERM\n\
-         //! ends it. Written once by `angzarr scaffold app` and yours.{commands}\n\
+         //! ends it.{commands}\n\
          //! A stream is read by `app.read_stream(&root).await`.\n\
          \n\
          use angzarr_app::{{App, AppError}};\n\
@@ -1089,9 +1087,8 @@ fn lib_rs(name: &str, served: &[&Component]) -> String {
     };
     format!(
         "//! {name} on angzarr-embedded: its parts, which its program (main.rs) starts. A\n\
-         //! second program of yours and a test in `tests` use them from here too. Written\n\
-         //! once by `angzarr scaffold app` and yours from then on: add your modules here, and\n\
-         //! give a new component to `Components` in main.rs too.\n\
+         //! second program of yours and a test in `tests` use them from here too. Add\n\
+         //! your modules here, and give a new component to `Components` in main.rs too.\n\
          //! The generated layer (the wire types, the domain layer, the adapters and\n\
          //! `Components`, a value for each component) is one file that build.rs writes every\n\
          //! build.\n\
@@ -1184,8 +1181,8 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
         false => "nothing refuses.",
     };
     format!(
-        "//! {name} on angzarr-embedded, {what}. Written once by `angzarr\n\
-         //! scaffold app` and yours from then on. Its parts are the library's (lib.rs).\n\
+        "//! {name} on angzarr-embedded, {what}. Its parts are the\n\
+         //! library's (lib.rs).\n\
          \n\
          {taken}\
          \n\

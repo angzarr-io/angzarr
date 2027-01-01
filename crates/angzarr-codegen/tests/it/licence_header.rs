@@ -1,6 +1,7 @@
 //! Every file the generator writes into a user's project, or into a build's
 //! `OUT_DIR`, opens with one comment line saying the user may license it
-//! as they choose, in the file's own comment syntax.
+//! as they choose, in the file's own comment syntax; one that is written once has before it
+//! the line that says so.
 
 use crate::common;
 
@@ -16,8 +17,14 @@ fn first_line(source: &str) -> &str {
     source.lines().next().unwrap_or("")
 }
 
+const ONCE: &str = "Written once by angzarr; yours from then on.";
+
 /// Every file of `files` the generator writes (not one it only reports,
 /// nor one another tool writes) is headed.
+///
+/// Why: an author who opens a file wants to know first whether he may change it. What is
+/// his says so in its first line, and what the next run writes over says that it is
+/// generated and not to be edited.
 fn assert_headed(files: &[ScaffoldFile]) {
     assert!(!files.is_empty());
     for f in files
@@ -25,12 +32,14 @@ fn assert_headed(files: &[ScaffoldFile]) {
         .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
     {
         let marker = if f.path.ends_with(".rs") { "//" } else { "#" };
-        assert_eq!(
-            first_line(&f.source),
-            format!("{marker} {HEADER}"),
-            "{}",
-            f.path
-        );
+        let licence = format!("{marker} {HEADER}\n");
+        let begin = match f.owner {
+            Owner::User => format!("{marker} {ONCE}\n{licence}"),
+            _ => licence,
+        };
+        assert!(f.source.starts_with(&begin), "{}", f.path);
+        let told = f.source.to_lowercase().contains("do not edit");
+        assert_eq!(told, f.owner == Owner::Generated, "{}", f.path);
     }
 }
 

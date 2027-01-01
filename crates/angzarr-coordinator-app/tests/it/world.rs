@@ -245,6 +245,36 @@ impl World {
         component: &'static str,
         told: Vec<(&'static str, String)>,
     ) {
+        self.placed(pod, component, told).await;
+        self.start(pod);
+        match component {
+            PAYMENTS => self.stands(pod).await,
+            _ => self.works(pod).await,
+        }
+    }
+
+    /// The first pod of `component`, open, with what `register` registers in its program's
+    /// place from the start: what the component missed is brought to it as soon as its
+    /// coordinator is fed, and the program would end with that in its hands.
+    pub async fn adds_standing_in(&mut self, component: &'static str, register: impl Register) {
+        self.placed(component, component, Vec::new()).await;
+        let coordinator = Program::started(&mut self.coordinator(component), &Lines::default());
+        let pair = Pair {
+            process: None,
+            coordinator,
+        };
+        self.pairs.insert(component, pair);
+        self.stand_in(component, register);
+        self.works(component).await;
+    }
+
+    /// The place of a new pod, `pod`, of `component`, its database there.
+    async fn placed(
+        &mut self,
+        pod: &'static str,
+        component: &'static str,
+        told: Vec<(&'static str, String)>,
+    ) {
         let mut copies = self.places.values();
         let copy = copies.find(|place| place.component == component);
         let program = copy.map_or(component, |copy| copy.program);
@@ -270,11 +300,6 @@ impl World {
         self.places.insert(pod, place);
         if is_first {
             self.migrated(pod).await;
-        }
-        self.start(pod);
-        match component {
-            PAYMENTS => self.stands(pod).await,
-            _ => self.works(pod).await,
         }
     }
 

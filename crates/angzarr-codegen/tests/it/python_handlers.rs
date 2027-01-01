@@ -138,6 +138,67 @@ assert fails(table.on[ALARM], alarm, state, 'wrong') == ('event-not-declared', {
     );
 }
 
+/// Why: an author was made to ask of every time whether it is there, though its proto does
+/// not say that it may be missing, and his Rust neighbour was not. It is the message's own
+/// to have; one without it is not read, and is made by nobody. What may be missing stays
+/// so: what the proto says `optional` of, and a state's, which begins empty.
+#[test]
+fn a_time_is_there_unless_its_proto_says_that_it_may_be_missing() {
+    run(
+        OFFER,
+        "offer",
+        "\
+table = dispatch.new_offer_dispatch(type('O', (logic.Offer,), {
+    name: lambda self, *args: None for name in vars(logic.Offer) if name[0] != '_'
+})())
+told = fails(table.on['offer.v1.MakeOffer'], Payload('offer.v1.MakeOffer'), table.args[2].factory(), 'ctx')
+assert told == ('undecodable', {'/MakeOffer': 'open_until: not set'}), told
+try:
+    d.OfferMade()
+except TypeError as missing:
+    assert 'open_until' in str(missing)
+else:
+    raise AssertionError('an offer without its time')
+told = fails(dispatch._from_OfferMade, d.OfferMade(open_until=None))
+assert told == ('field-empty', {'field': 'offer.v1.OfferMade.open_until'}), told
+",
+    );
+    let source = "syntax = \"proto3\"; package box.v1;\n\
+        import \"google/protobuf/timestamp.proto\"; import \"io/angzarr/v1/options.proto\";\n\
+        message Box { option (io.angzarr.v1.component) = {\n\
+          component_name: \"box\" aggregate: {aggregate: \"box\"} };\n\
+          message Takes { Fill fill = 1; } message Keeps { Held held = 1; } }\n\
+        message Held { google.protobuf.Timestamp since = 1; }\n\
+        message Fill { option (io.angzarr.v1.command) = {};\n\
+          message Emits { Filled filled = 1; }\n\
+          optional google.protobuf.Timestamp at = 1;\n\
+          oneof when { google.protobuf.Timestamp first = 2; google.protobuf.Timestamp last = 3; } }\n\
+        message Filled { google.protobuf.Timestamp at = 1; }\n";
+    let app = PythonApp {
+        aggregate: "box".to_string(),
+        protos: ProtoInput::Includes,
+        program_version: "0.1.0".to_string(),
+    };
+    let files = ["box.proto"];
+    let bytes = common::descriptors_of(&[("box.proto", source)], &files);
+    let project = scaffold_python(&bytes, &files, &app).unwrap();
+    let domain = (project.iter()).find(|f| f.path.ends_with("_gen/domain.py"));
+    let domain = &domain.unwrap().source;
+    for (field, times) in [
+        ("    since: _datetime | None = None\n", 1),
+        ("    at: _datetime | None = None\n", 1),
+        ("    first: _datetime | None = None\n", 1),
+        ("    at: _datetime\n", 1),
+        // Whoever looks why he is asked for it finds the word that lets it be left out.
+        (
+            "    # Always there, as its proto does not say `optional`.",
+            1,
+        ),
+    ] {
+        assert_eq!(domain.matches(field).count(), times, "{field} in {domain}");
+    }
+}
+
 /// Why: a decision whose author left the `return` out would accept its command and record
 /// nothing, and a fold would lose the state. A function that ends without an answer has
 /// failed, wherever one is asked of it; a command whose proto names no event has none.
@@ -148,6 +209,8 @@ def silent(kind):
     return type('Silent', (kind,), {
         name: lambda self, *args: None for name in vars(kind) if name[0] != '_'
     })()
+at = library.Message(at=1)
+timed = lambda name: Payload(name, open_until=at, at=at)
 ";
     let aggregate = "\
 table = dispatch.new_offer_dispatch(silent(logic.Offer))
@@ -155,13 +218,13 @@ state = table.args[2].factory()
 fold = table.args[2].folds['offer.v1.OfferLapsed']
 assert fails(fold, state, Payload('offer.v1.OfferLapsed'), 'page') == ('no-answer', {})
 for name in ('offer.v1.MakeOffer', 'offer.v1.AcceptOffer', 'io.angzarr.scheduler.v1.RecordAlarm'):
-    assert fails(table.on[name], Payload(name), state, 'ctx') == ('no-answer', {}), name
+    assert fails(table.on[name], timed(name), state, 'ctx') == ('no-answer', {}), name
 ";
     run(OFFER, "offer", &format!("{silent}{aggregate}"));
     let policy = "\
 table = dispatch.new_offer_deadline_dispatch(silent(logic.OfferDeadline))
 for name, react in table.on.items():
-    assert fails(react, Payload(name), 'ctx') == ('no-answer', {}), name
+    assert fails(react, timed(name), 'ctx') == ('no-answer', {}), name
 ";
     run(OFFER, "policy-offer-deadline", &format!("{silent}{policy}"));
     let none_named = "\

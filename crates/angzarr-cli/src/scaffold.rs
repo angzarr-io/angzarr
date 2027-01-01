@@ -18,8 +18,9 @@ use serde::Serialize;
 
 use crate::args::{App, Components, PROGRAM_VERSION, Protos, Python};
 use crate::error::CliError;
+use crate::example;
 use crate::output::{Answer, Shown, table};
-use crate::run::{Imports, World};
+use crate::run::{Carried, Imports, World};
 
 /// What a scaffold did, one entry for each file.
 #[derive(Serialize)]
@@ -204,20 +205,35 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
         parts: Vec::new(),
     };
     let seed = seed(args, world, (&dir, &includes), &python)?;
+    // The example's protos are protoc's to read before they are the application's: one that
+    // came to nothing leaves none that the next run would take for the author's.
+    let example = match is_new {
+        true => Some(Carried::below(world.fs, &world.scratch, example::PROTOS)?),
+        false => None,
+    };
+    if let Some(example) = &example {
+        includes.push(example.include());
+        protos.extend(example::PROTOS.iter().map(|(name, _)| name.to_string()));
+    }
     let imports = Imports::of(world.fs, &world.scratch, &includes)?;
     let own = imports.own();
-    let protoc = world.protoc(imports.includes(&own));
-    let done = match is_new {
-        true => angzarr_build::python_example_into(world.fs, &dir, &protoc, &seed, PROGRAM_VERSION),
-        false => angzarr_build::python_app_into(
-            world.fs,
-            &dir,
-            (&strs(&protos), &protoc),
-            &seed,
-            (PROGRAM_VERSION, existing(args.missing)),
-        ),
-    };
-    let done = done.map_err(CliError::Build)?;
+    let done = angzarr_build::python_app_into(
+        world.fs,
+        &dir,
+        (&strs(&protos), &world.protoc(imports.includes(&own))),
+        &seed,
+        (PROGRAM_VERSION, existing(args.missing)),
+        match is_new {
+            true => example::begun,
+            false => |files| files,
+        },
+    );
+    let mut done = done.map_err(CliError::Build)?;
+    // By name as ever, the deleted last, whichever was written first.
+    done.sort_by_key(|done| {
+        let gone = matches!(done, Scaffolded::Deleted(_));
+        (gone, File::of(done.clone()).path)
+    });
     angzarr_build::lock_python(world.fs, &dir).map_err(CliError::Build)?;
     Ok(Answer {
         notes: without_effect(args, &done),

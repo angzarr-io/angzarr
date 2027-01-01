@@ -161,7 +161,7 @@ pub(super) fn part_module(component: &Component) -> String {
 
 /// The method of an aggregate's client that sends `message`.
 pub(super) fn client_method(message: &MessageDescriptor) -> String {
-    free(&snake(message.name()), &["close", "connect"])
+    free(&snake(message.name()), &["close", "connect", "read_stream"])
 }
 
 /// Whether `name` is a word of Python's own.
