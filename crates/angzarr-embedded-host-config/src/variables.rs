@@ -43,12 +43,12 @@ pub enum Unread {
 
 /// Every setting of the host config, and the name of its variable.
 ///
-/// # Panics
+/// # Errors
 ///
 /// Where the schema has a setting that no variable can name, or two that would share one:
 /// a slip in this crate, which its tests find.
-pub fn settings() -> Settings {
-    Settings::of::<HostConfig>(PREFIX).expect("each setting has a variable of its own")
+pub fn settings() -> Result<Settings, VariableError> {
+    Settings::of::<HostConfig>(PREFIX)
 }
 
 impl HostConfig {
@@ -78,7 +78,7 @@ impl HostConfig {
         }
         let aggregates = here.aggregates.as_deref().unwrap_or_default();
         let taken = settings()
-            .over(&mut document, variables, (SNAPSHOTS, aggregates))
+            .and_then(|all| all.over(&mut document, variables, (SNAPSHOTS, aggregates)))
             .map_err(Unread::Variable)?;
         match angzarr_yaml::from_value(&document) {
             Ok(config) => Ok((config, taken)),
@@ -109,6 +109,9 @@ const SNAPSHOTS: &str = "store.snapshots.aggregate";
 /// The key of one aggregate's setting, `<name>` in place of its name.
 const OF_AGGREGATE: &str = "store.snapshots.aggregate.<name>.every";
 
+/// Its variable, `<NAME>` in place of the aggregate's.
+const OF_AGGREGATE_VARIABLE: &str = "ANGZARR_STORE_SNAPSHOTS_AGGREGATE_<NAME>_EVERY";
+
 /// The variables that do nothing for the application whose program and aggregates are
 /// `here`: those that name no setting ([`Taken::unknown`]) and are none of angzarr's others
 /// either, a slip or a platform's own; and those of an aggregate that is not there.
@@ -135,13 +138,11 @@ pub fn strange(taken: &Taken, here: &InProgram) -> Vec<String> {
 /// The variables that are an aggregate's setting or nobody's, for a program that is `here`
 /// and whose aggregates are not known yet: none, once they are.
 pub fn undecided(taken: &Taken, here: &InProgram) -> Vec<String> {
-    let listed = settings().listed().into_iter();
-    let mut named = listed.filter(|setting| setting.key == OF_AGGREGATE);
-    let (Some(setting), None) = (named.next(), &here.aggregates) else {
+    if here.aggregates.is_some() {
         return Vec::new();
-    };
+    }
     let of_one = |variable: &&String| {
-        let name = between(&setting.variable, "<NAME>", variable);
+        let name = between(OF_AGGREGATE_VARIABLE, "<NAME>", variable);
         name.is_some_and(|name| !name.is_empty())
     };
     taken.unknown().iter().filter(of_one).cloned().collect()

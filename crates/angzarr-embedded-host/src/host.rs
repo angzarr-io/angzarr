@@ -1240,30 +1240,31 @@ async fn ready(
     let mut made: Option<Made> = None;
     let mut told = false;
     loop {
-        if made.is_none() {
-            made = tokio::select! {
+        let connected = match made.take() {
+            Some(made) => Some(made),
+            None => tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
                 connected = connect(socket, deadline, (clock, spawn)) => connected,
-            };
-        }
-        if let Some((channel, _)) = &made {
+            },
+        };
+        if let Some(connected) = connected {
+            let channel = &connected.0;
             let answered = tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
                 answered = asked(channel, READINESS_SERVICE, deadline, clock) => answered,
             };
             match answered {
                 Answer::Status(status) if status == ServingStatus::Serving || ready_at_any => {
-                    let made = made.take().expect("a connection was made");
-                    return Ok((made, status));
+                    return Ok((connected, status));
                 }
                 Answer::Status(status) => {
-                    seen = Some(status);
+                    (seen, made) = (Some(status), Some(connected));
                     let starting = SupervisorEvent::Starting(status.as_str_name());
                     observer(component, &starting).await;
                 }
                 Answer::Unserved(code) => return Err(not_serving(Some(code), None)),
                 // A failed check: connected again at the next turn.
-                Answer::Unanswered => made = None,
+                Answer::Unanswered => {}
             }
         }
         let waited = clock.now().saturating_sub(started);

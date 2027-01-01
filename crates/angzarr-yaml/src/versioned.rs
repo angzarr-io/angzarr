@@ -535,6 +535,20 @@ fn is_mapping_or_empty(doc: &Value) -> bool {
 }
 
 impl Loader {
+    /// The loader of documents of `kind` (named in every error) that reads version
+    /// `current` alone, stamped under [`DEFAULT_KEY`]: one with no step, whose chain
+    /// ([`Migrations::build`]) there is nothing to check in.
+    pub fn of_one_version(kind: &str, current: u32) -> Loader {
+        Loader {
+            kind: kind.to_string(),
+            current,
+            key: DEFAULT_KEY.to_string(),
+            legacy: None,
+            oldest: current,
+            steps: Vec::new(),
+        }
+    }
+
     /// The document kind errors name.
     pub fn kind(&self) -> &str {
         &self.kind

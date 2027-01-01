@@ -126,7 +126,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use angzarr_yaml::decode::{Expected, Range};
-use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
+use angzarr_yaml::versioned::{LoadError, Loader};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -150,9 +150,7 @@ pub const CURRENT: u32 = 7;
 /// version [`CURRENT`] alone. It has no step from an older one: the file is
 /// edited to the current keys, so no old key is read under a new meaning.
 pub fn loader() -> Loader {
-    Migrations::new(KIND, CURRENT)
-        .build()
-        .expect("a loader with no steps is whole")
+    Loader::of_one_version(KIND, CURRENT)
 }
 
 /// The host's whole config. Every mapping refuses a key it does not know.
@@ -378,12 +376,12 @@ impl Default for RetryConfig {
     fn default() -> Self {
         RetryConfig {
             max_retries: 2,
-            max_race_runs: NonZeroU32::new(10).expect("10 is not 0"),
+            max_race_runs: const { NonZeroU32::new(10).unwrap() },
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,
             jitter: Fraction::default(),
-            suspend_after: NonZeroU32::new(128).expect("128 is not 0"),
+            suspend_after: const { NonZeroU32::new(128).unwrap() },
             dead_letter_after_crashes: 16,
         }
     }
@@ -664,22 +662,22 @@ pub struct Supervision {
 impl Default for Supervision {
     fn default() -> Self {
         Supervision {
-            handshake_timeout_ms: ms(30_000),
-            initial_backoff_ms: ms(1_000),
-            max_backoff_ms: ms(120_000),
+            handshake_timeout_ms: ms::<30_000>(),
+            initial_backoff_ms: ms::<1_000>(),
+            max_backoff_ms: ms::<120_000>(),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
-            call_timeout_ms: ms(30_000),
-            health_check_interval_ms: ms(5_000),
-            health_check_deadline_ms: ms(2_000),
+            call_timeout_ms: ms::<30_000>(),
+            health_check_interval_ms: ms::<5_000>(),
+            health_check_deadline_ms: ms::<2_000>(),
             unhealthy_grace_ms: 15_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
-            start_poll_ms: ms(20),
+            start_poll_ms: ms::<20>(),
             restart_backoff_multiplier: Multiplier::default(),
             restart_backoff_jitter: Fraction::default(),
-            liveness_failure_threshold: NonZeroU32::new(3).expect("3 is not 0"),
+            liveness_failure_threshold: const { NonZeroU32::new(3).unwrap() },
         }
     }
 }
@@ -783,9 +781,9 @@ fn instant<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Timestamp
     })
 }
 
-/// A default of `millis`, never 0.
-fn ms(millis: u64) -> NonZeroU64 {
-    NonZeroU64::new(millis).expect("a default is not 0")
+/// A default of `MILLIS`; one of 0 does not compile.
+fn ms<const MILLIS: u64>() -> NonZeroU64 {
+    const { NonZeroU64::new(MILLIS).unwrap() }
 }
 
 #[cfg(test)]

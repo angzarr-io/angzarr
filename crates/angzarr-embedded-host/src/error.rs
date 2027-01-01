@@ -12,6 +12,7 @@ use std::fmt;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::StreamCatchUp;
 use angzarr_embedded::{CatchUpError, Failure};
+use angzarr_embedded_host_config::angzarr_yaml::versioned::{LoadError, LoadProblem};
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 // A child's failures are the local-process transport's keys (decision
@@ -708,6 +709,20 @@ fn component_samples() -> Vec<HostError> {
     ]
 }
 
+/// A config that a newer build wrote.
+fn newer_config() -> LoadError {
+    use angzarr_embedded_host_config::{CURRENT, KIND};
+    let found = CURRENT + 1;
+    LoadError {
+        kind: KIND.to_string(),
+        source: Some("angzarr.yaml".to_string()),
+        problem: LoadProblem::TooNew {
+            found,
+            current: CURRENT,
+        },
+    }
+}
+
 /// Each [`HostError`] variant of a probe's end and of the host as a whole: its
 /// config, its socket directory, its registry, its store and its runtime.
 fn host_samples() -> Vec<HostError> {
@@ -739,10 +754,7 @@ fn host_samples() -> Vec<HostError> {
         },
         HostError::ConfigInvalid {
             path: "angzarr.yaml".to_string(),
-            cause: Report::of(
-                &crate::config::HostConfig::from_yaml("schema_version: 99\n", "angzarr.yaml")
-                    .expect_err("a newer config is refused"),
-            ),
+            cause: Report::of(&newer_config()),
         },
         HostError::Register {
             cause: Report::of(&angzarr_embedded::Misconfigured::DuplicateComponent {

@@ -176,20 +176,17 @@ impl<IO: Connected> Connected for Severable<IO> {
     }
 }
 
-/// A request's future, leased: once it answers, the lease moves to the
-/// response's body, so it is held until the body is gone too.
+/// A request's future, leased, and with it the body of the response that it
+/// answers: what is leased is held until both are gone.
 pub(crate) struct Leased<F> {
     future: F,
     // Last, so it is dropped after the future.
-    lease: Option<Lease>,
+    lease: Lease,
 }
 
 impl<F> Leased<F> {
     pub(crate) fn new(future: F, lease: Lease) -> Leased<F> {
-        Leased {
-            future,
-            lease: Some(lease),
-        }
+        Leased { future, lease }
     }
 }
 
@@ -204,15 +201,11 @@ where
             Poll::Pending => return Poll::Pending,
             Poll::Ready(response) => response,
         };
-        let lease = self
-            .lease
-            .take()
-            .expect("a future is not polled once it is ready");
         Poll::Ready(response.map(|response| {
             response.map(|body| {
                 tonic::body::Body::new(LeasedBody {
                     body,
-                    _lease: lease,
+                    _lease: self.lease.clone(),
                 })
             })
         }))

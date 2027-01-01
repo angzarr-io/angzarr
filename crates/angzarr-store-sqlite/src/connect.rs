@@ -24,7 +24,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoo
 use sqlx::{ConnectOptions, Connection, Database, Sqlite};
 use sqlx_core::transaction::TransactionManager;
 
-use crate::connections::{Backups, SqliteConnections};
+use crate::connections::{Backups, Probing, SqliteConnections};
 use crate::error::unavailable;
 use crate::sqlite::{opening, BUSY_TIMEOUT, MIGRATOR};
 use crate::Integrity;
@@ -429,7 +429,8 @@ pub(crate) async fn file(
     let calls = make(settings.connections, options.clone()).await?;
     let reads = make(settings.readers, options.clone().read_only(true)).await?;
     let watch = make(1, options.clone()).await?;
-    let connections = SqliteConnections::on_file(calls, reads, watch, backups).probed(options);
+    let probing = Some(Probing::by(options));
+    let connections = SqliteConnections::of(calls, reads, watch, false, backups, probing);
     #[cfg(test)]
     let connections = connections.counted(opened);
     Ok(connections)

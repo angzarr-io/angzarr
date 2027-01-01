@@ -107,6 +107,15 @@ pub(crate) struct Probing {
 }
 
 impl Probing {
+    /// The test write's connection opened as `options` do, the file never
+    /// created.
+    pub(crate) fn by(options: SqliteConnectOptions) -> Probing {
+        Probing {
+            options: options.create_if_missing(false),
+            turn: AsyncSemaphore::new(true, 1),
+        }
+    }
+
     /// A new connection to the file, for one test write.
     pub(crate) async fn connect(&self) -> Result<SqliteConnection, sqlx::Error> {
         self.options.connect().await
@@ -146,23 +155,25 @@ impl SqliteConnections {
         watch: SqlitePool,
         backups: Backups,
     ) -> SqliteConnections {
-        SqliteConnections::of(calls, reads, watch, false, backups)
+        SqliteConnections::of(calls, reads, watch, false, backups, None)
     }
 
     /// The one connection to a database in memory, the pool of it: a pool
     /// of exactly one connection, never replaced.
     pub fn in_memory(only: SqlitePool) -> SqliteConnections {
-        SqliteConnections::of(only.clone(), only.clone(), only, true, Backups::Skip)
+        SqliteConnections::of(only.clone(), only.clone(), only, true, Backups::Skip, None)
     }
 
     /// The pools, as [`on_file`](SqliteConnections::on_file) and
-    /// [`in_memory`](SqliteConnections::in_memory) give them.
+    /// [`in_memory`](SqliteConnections::in_memory) give them, with the way to
+    /// open a connection for a store's test write, where there is one.
     pub(crate) fn of(
         calls: SqlitePool,
         reads: SqlitePool,
         watch: SqlitePool,
         in_memory: bool,
         backups: Backups,
+        probing: Option<Probing>,
     ) -> SqliteConnections {
         SqliteConnections {
             held: Arc::new(Held {
@@ -173,23 +184,11 @@ impl SqliteConnections {
                 signal: CommitSignal::new(),
                 returns: Arc::default(),
                 backups,
-                probing: None,
+                probing,
                 #[cfg(test)]
                 opened: Arc::default(),
             }),
         }
-    }
-
-    /// These, a store over them given the way to open a connection for its
-    /// test write: as `options` do, the file never created.
-    pub(crate) fn probed(mut self, options: SqliteConnectOptions) -> Self {
-        Arc::get_mut(&mut self.held)
-            .expect("given as they are made")
-            .probing = Some(Probing {
-            options: options.create_if_missing(false),
-            turn: AsyncSemaphore::new(true, 1),
-        });
-        self
     }
 
     /// These, counting the connections opened for them on `opened`.

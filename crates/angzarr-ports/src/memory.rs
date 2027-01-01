@@ -600,12 +600,12 @@ impl Data {
         }
         // The stream is kept: its events after the last tombstone are
         // deleted and a tombstone follows them, at the next sequence.
-        let Some(log) = self.streams.get(k).filter(|log| !log.is_empty()) else {
+        let held = Arc::make_mut(&mut self.streams).get_mut(k);
+        let Some(log) = held.filter(|log| !log.is_empty()) else {
             return 0;
         };
+        let log = Arc::make_mut(log);
         let head = log.len() as u64;
-        let streams = Arc::make_mut(&mut self.streams);
-        let log = Arc::make_mut(streams.get_mut(k).expect("held above"));
         let from = log.last_tombstone().map_or(0, |at| at as u64 + 1);
         let removed = log.empty_after_tombstone();
         let tombstone = tombstone::page(head, meta.clone());
