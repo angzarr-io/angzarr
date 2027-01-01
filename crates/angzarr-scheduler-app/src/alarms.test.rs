@@ -289,7 +289,8 @@ async fn a_target_out_of_reach_holds_up_no_other() {
     shop.due(&order, PAYMENT, 0).await;
     assert_eq!(shop.events(&payment).await, Vec::<String>::new());
     assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderCancelled"]);
-    assert_eq!(shop.letters().await, [DELIVERY], "the payment's, kept");
+    assert_eq!(shop.letters().await, Vec::<String>::new());
+    assert_eq!(shop.position(&payment).await, 1, "the payment's waits");
 }
 
 /// Why (C-1931): the author of an aggregate that forgot to take alarms, or that
