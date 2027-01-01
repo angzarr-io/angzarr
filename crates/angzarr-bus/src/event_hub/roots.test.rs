@@ -2,10 +2,11 @@
 //! with no store and no executor.
 
 use angzarr_proto::time::TimeLimit;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::Touched;
+use angzarr_ports::{Timestamp, Touched, WireTime};
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
@@ -399,6 +400,56 @@ fn a_turn_ends_the_hold_unless_it_did_nothing() {
         ends(&mut roots, 1, &ended, NOW);
         assert_eq!(roots.pauses.len(), usize::from(waits), "{ended:?}");
     }
+}
+
+/// The events of a stream at `sequences`, each recorded at the second of its number.
+fn dated(sequences: Range<u64>) -> Touched {
+    let pages: Vec<_> = sequences.map(dated_event).collect();
+    Touched::wrote(ledger(1), &pages)
+}
+
+fn dated_event(second: u64) -> EventPage {
+    let recorded = Timestamp::UNIX_EPOCH + Duration::from_secs(second);
+    let meta = angzarr_proto::v1::EventMeta {
+        recorded_at: Some(WireTime::of(recorded)),
+        ..Default::default()
+    };
+    EventPage {
+        meta: Some(meta),
+        ..event(second)
+    }
+}
+
+/// Why (ruling 870): an operator is told how long the oldest event has waited, wherever it
+/// waits: for its turn, with the handler at it, and with its stream held, though nothing of
+/// it is kept then. One that is given up is a dead letter, and told of as that; and where no
+/// broker brings the events, the store says what waits.
+#[test]
+fn the_oldest_event_is_known_wherever_it_waits() {
+    let second = |second| Some(Timestamp::UNIX_EPOCH + Duration::from_secs(second));
+    let mut roots: Roots<char> = Roots::new();
+    roots.told(&key(1), &dated(3..5));
+    assert_eq!(roots.oldest(), None, "the store knows");
+    roots.is_a_brokers();
+    assert_eq!(roots.oldest(), second(3), "it waits for its turn");
+
+    // One that was missing before those.
+    roots.begin(&key(1), 0);
+    roots.has_in_hand(&key(1), Some(&dated_event(2)));
+    assert_eq!(roots.oldest(), second(2), "the handler is at it");
+    roots.end(&key(1), &away(LATER), NOW, LATER);
+    assert_eq!(roots.oldest(), second(2), "its stream is held");
+    roots.begin(&key(1), 0);
+    roots.end(&key(1), &away(LATER), NOW, LATER);
+    assert_eq!(roots.oldest(), second(2), "the position could not be read");
+
+    ends(&mut roots, 1, &at(4), NOW);
+    assert_eq!(roots.oldest(), second(4), "it goes on");
+    roots.begin(&key(1), 0);
+    roots.has_in_hand(&key(1), Some(&dated_event(4)));
+    roots.let_go(&key(1));
+    roots.end(&key(1), &stopped(), NOW, LATER);
+    assert_eq!(roots.oldest(), None, "it has its dead letter");
 }
 
 /// Why: another copy may handle an event that this one was handed, and this one hears

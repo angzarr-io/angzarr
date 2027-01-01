@@ -632,6 +632,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-yaml",
  "coded-diagnostic",
+ "jiff",
  "serde",
 ]
 
@@ -693,7 +694,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=5e8a31764e43abfa3b08ed91fe99ff3ca2153ace#5e8a31764e43abfa3b08ed91fe99ff3ca2153ace"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=3c1a42863380478a9e734398888b1d629673146f#3c1a42863380478a9e734398888b1d629673146f"
 
 [[package]]
 name = "angzarr-proto"

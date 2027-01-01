@@ -22,7 +22,7 @@ use crate::event_handler::tests::{
 };
 use crate::toys::prelude::*;
 use crate::toys::Named;
-use crate::toys::{at, cover, ledger_root, nth, registry, Account};
+use crate::toys::{at, cover, ledger_root, looked, nth, registry, Account};
 use crate::v1::handler_result;
 use crate::v1::Cover;
 use crate::{KernelError, Observed, Settings, DEFAULT_STREAMS_AT_ONCE};
@@ -54,6 +54,20 @@ impl World {
             + crate::CommitNotify
             + 'static,
     {
+        looked(self.starting_over(store), &*self.store).await
+    }
+
+    /// [`World::running_over`], whose look at what a stop left may be yet to come: for a test
+    /// of what it finds.
+    fn starting_over<S>(&self, store: &Arc<S>) -> EventHandlers
+    where
+        S: crate::Store
+            + angzarr_ports::DeadLetterStore
+            + angzarr_ports::buffer::Buffer
+            + angzarr_ports::Delete
+            + crate::CommitNotify
+            + 'static,
+    {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
@@ -73,7 +87,11 @@ impl World {
             conditions: &self.unwritable,
             told,
         };
-        EventHandlers::start(&self.kernel, &self.store, &on)
+        looked(
+            EventHandlers::start(&self.kernel, &self.store, &on),
+            &*self.store,
+        )
+        .await
     }
 
     /// The account's `n`th command, answered once `PROJECTOR` has seen it.
@@ -402,7 +420,7 @@ async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call
     let view = Scripted::default();
     let world = World::projecting(&view);
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
-    let _handlers = world.running_over(&store).await;
+    let _handlers = world.starting_over(&store);
     let under = Arc::clone(&world.store);
     store.answer_late(async move {
         while position(&under, PROJECTOR, &account()).await == 0 {

@@ -368,6 +368,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
     let not_its = Some(Misconfigured::DescriptorNotItsComponent {
         component: named("mailer"),
         kind: reactor_kind.clone(),
+        described: named("mailer"),
     });
     assert_eq!(
         refused, not_its,

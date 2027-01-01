@@ -73,6 +73,9 @@ pub struct AppBuilder<R: Stores> {
     /// How many calls each aggregate has room for
     /// ([`AppBuilder::calls_at_once`]).
     pub(crate) room: NonZeroUsize,
+    /// The components that the config says are in the program
+    /// ([`Configured::stores`](crate::Configured::stores)).
+    pub(crate) in_program: Vec<String>,
 }
 
 impl<R: Stores> AppBuilder<R> {
@@ -247,7 +250,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Settings::component_handles_from`]): a fixed instant, the same at every start
     /// of the application, never the time of the start. Until given, it is handed the
     /// whole history. A stream that it has begun goes on from its position. Any other
-    /// name is refused at start ([`Misconfigured::UnknownComponent`]), a projector's
+    /// name is refused at start ([`Misconfigured::NoStartTime`]), a projector's
     /// too, which needs the whole history.
     ///
     /// **Warning:** give it before the component first runs. Given later, a stream whose
@@ -387,6 +390,12 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// That the config says its program has the components `names`.
+    pub(crate) fn in_program(mut self, names: Vec<String>) -> AppBuilder<R> {
+        self.in_program = names;
+        self
+    }
+
     /// The application, started. Refused ([`HostError::Register`], its
     /// cause [`Misconfigured::NoSpawner`]) when it was given no spawner ([`AppBuilder::spawn_on`]), before
     /// anything of it runs: its host's children stopped and its stores
@@ -417,7 +426,8 @@ impl<R: Stores> AppBuilder<R> {
     /// fails the start with why, a handler's a [`Misconfigured`]
     /// ([`HostError::Register`]): no application runs with half its
     /// components, the host's children stopped and its stores closed again
-    /// first ([`App::shutdown`]).
+    /// first ([`App::shutdown`]). So does an entry of its config that names nothing which it
+    /// has ([`HostError::NotRegistered`]).
     ///
     /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
     /// STARTING until all of that is done, and are cleared of it only
@@ -425,7 +435,10 @@ impl<R: Stores> AppBuilder<R> {
     pub async fn start(self) -> Result<App<R>, HostError> {
         (self.settings.measured_by()).conditions(&self.conditions);
         (self.settings.registry().catalog()).report_upcasters(&self.conditions);
-        let wrong = self.wrong_setting();
+        let wrong = self.not_registered().or_else(|| {
+            let cause = Report::of(&self.wrong_setting()?);
+            Some(HostError::Register { cause })
+        });
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, "", None);
             self.host.shutdown().await;
@@ -483,9 +496,9 @@ impl<R: Stores> AppBuilder<R> {
             stopping: Default::default(),
             closed: Default::default(),
         };
-        if let Err(cause) = app.admitted(wrong) {
+        if let Err(refused) = app.admitted(wrong) {
             app.shutdown(Duration::ZERO).await;
-            return Err(HostError::Register { cause });
+            return Err(refused);
         }
         if let Err(refused) = app.opened_at_start().await {
             app.shutdown(Duration::ZERO).await;
@@ -495,13 +508,30 @@ impl<R: Stores> AppBuilder<R> {
         Ok(app)
     }
 
+    /// The first component that the config says is in the program, and is not.
+    fn not_registered(&self) -> Option<HostError> {
+        let registry = self.settings.registry();
+        let mut names = self.in_program.iter();
+        let aggregate = names.find(|name| registry.kind_of(name).is_none())?.clone();
+        Some(HostError::NotRegistered { aggregate })
+    }
+
     /// The first setting that was not meant: of a component that is not there or does no
     /// such thing, or a limit of zero.
     fn wrong_setting(&self) -> Option<Misconfigured> {
         let unknown = self.unknown_component();
         let unknown = unknown.map(|component| Misconfigured::UnknownComponent { component });
-        let no_handler = || self.no_handler();
+        let no_handler = || self.no_start_time().or_else(|| self.no_handler());
         (unknown.or_else(no_handler)).or_else(|| self.zero_limit())
+    }
+
+    /// The first component given a start time, and no policy or reactor.
+    fn no_start_time(&self) -> Option<Misconfigured> {
+        use ComponentKind::{Policy, Reactor};
+        let registry = self.settings.registry();
+        let begins = |name: &str| matches!(registry.kind_of(name), Some(Policy | Reactor));
+        let component = self.start_times.keys().find(|name| !begins(name))?.clone();
+        Some(Misconfigured::NoStartTime { component })
     }
 
     /// The first component given a number of streams at once, and no event handler.
@@ -551,20 +581,15 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// The first component given a limit that the application does not run, or
-    /// whose calls have none; or given a start time, and no policy or reactor.
+    /// whose calls have none.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
         let limits = |name: &&String| {
             let kind = registry.kind_of(name);
             kind.is_some_and(|kind| kind != ComponentKind::Ingester)
         };
-        let begins = |name: &&String| {
-            use ComponentKind::{Policy, Reactor};
-            matches!(registry.kind_of(name), Some(Policy | Reactor))
-        };
-        let limited = self.components_within.keys().filter(|name| !limits(name));
-        let started = self.start_times.keys().filter(|name| !begins(name));
-        limited.chain(started).next().cloned()
+        let mut limited = self.components_within.keys();
+        limited.find(|name| !limits(name)).cloned()
     }
 }
 
@@ -602,12 +627,14 @@ impl<R: Stores> AppBuilder<R> {
 }
 
 impl<R: Stores> App<R> {
-    /// Whether it can run as it was built, `wrong` why a limit that it was given
+    /// Whether it can run as it was built, `wrong` why what it was given
     /// cannot be; else why not.
-    fn admitted(&self, wrong: Option<Misconfigured>) -> Result<(), Report> {
+    fn admitted(&self, wrong: Option<HostError>) -> Result<(), HostError> {
         if let Some(refused) = wrong {
-            return Err(Report::of(&refused));
+            return Err(refused);
         }
-        EventHandlers::admitted(&self.opening.settings).map_err(|refused| Report::of(&refused))
+        EventHandlers::admitted(&self.opening.settings).map_err(|refused| HostError::Register {
+            cause: Report::of(&refused),
+        })
     }
 }

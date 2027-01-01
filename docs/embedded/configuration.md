@@ -19,13 +19,68 @@ Each setting is taken from the first of these that has it:
 3. **the default**.
 
 **You need no file.** Write one for what is the same wherever the application runs, and
-for components in other languages, which only the file can list. Use variables for what
+for [components that are programs of their own](#components), which only the file can list. Use variables for what
 differs: the database's place, a limit, a password for a child. That is what
 [the twelve-factor app](https://12factor.net/config) asks for.
 
 **angzarr never reads the environment itself.** The `.env(..)` line in your `main` hands it
 over. Without that line no variable counts. A test hands over what it likes:
 `.env([("ANGZARR_STORE_PATH", "test.db")])`.
+
+## Components
+
+`components` has an entry for each component, under the component's own name
+(`component_name` in its proto). An aggregate `game` written in Python, with its upcaster,
+beside a policy in Rust and angzarr's scheduler:
+
+```yaml
+components:
+  agg-game:
+    launch: [uv, run, --locked, python, -m, tictactoe, agg-game]
+    upcaster:
+      launch: [uv, run, --locked, python, -m, tictactoe, agg-game-upcaster]
+  policy-game-clock: {}
+  agg-scheduler: {}
+```
+
+- **`launch`** is the whole command of a component that is a program of its own. Nothing is
+  added to it. Without `launch` the component is one that your program contains.
+- **`dir`**, **`env`** and **`inherit_env`** go with a `launch`: the folder that the program
+  is started in, and [its environment](#children).
+- **`upcaster`** is the program that brings the component's old events to their present form,
+  with a `launch` of its own, wherever the component itself runs. The log and `angzarr probe`
+  call it `agg-game-upcaster`. An upcaster that is compiled in is registered beside its
+  aggregate and stands nowhere here. **Warning:** one that stands under the wrong component
+  does not stop the start. That component's old events wait then, and a caller who needs one
+  is answered `UNAVAILABLE`, until the file is put right and the application started again;
+  and the component that it was written for has no upcaster. The log has an ERROR line that
+  names the program and the component that it stands under (C-1114).
+- **`expose`** says who reaches an aggregate from outside ([Ports](#ports)).
+- What kind of component it is, and in which language, stands nowhere: a launched component
+  says what it is when it is asked.
+
+The application does not start
+
+- with a launched component that says another name than its entry has. The error names both;
+- with an entry that has no `launch` and names nothing that the program contains. That is
+  known before a child is started or the database made. With a package, such as the
+  scheduler's, it is known only once the database is open, for the package may bring it;
+- with an upcaster that has an entry of its own. The error names the component that it
+  belongs under;
+- with a component, or an upcaster, that the program contains and the file launches too. The
+  error says which of the two to take out;
+- with an ingester that is launched, since angzarr calls nothing of one: run it yourself;
+- with `dir`, `env` or `inherit_env` and no `launch`, or with a key that has nothing after it;
+- if the file lists components, but not one that the program contains. A reactor may be left
+  out, and so may what a package brings, such as the scheduler;
+- with an `expose` on what is no aggregate. Of a launched component that is known once it has
+  said what it is; `angzarr lint app` tells it before, from your protos. What a package
+  brings has no `expose` either, for nobody reaches it from outside.
+
+`angzarr lint app` tells most of this before the build, and warns of an entry that none of
+your protos declares: a slip, or a component written by hand.
+
+Where the file lists none, the components are those of your program.
 
 ## A variable's name
 
@@ -35,17 +90,17 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 |---|---|
 | `retry.max_retries` | `ANGZARR_RETRY_MAX_RETRIES` |
 | `store.snapshots.every` | `ANGZARR_STORE_SNAPSHOTS_EVERY` |
-| `dir` of the component `gift-card` | `ANGZARR_COMPONENT_GIFT_CARD_DIR` |
-| `TOKEN` in the `env` of the component `player` | `ANGZARR_COMPONENT_PLAYER_ENV_TOKEN` |
+| `dir` of the component `agg-card` | `ANGZARR_COMPONENTS_AGG_CARD_DIR` |
+| `TOKEN` in the `env` of the component `agg-player` | `ANGZARR_COMPONENTS_AGG_PLAYER_ENV_TOKEN` |
 
 - In a component's or an aggregate's name, `-` becomes `_`. Two components whose variables
   are all the same, `gift-card` and `gift_card`, do not start together. Of `player` and
-  `player-env` only some are: `ANGZARR_COMPONENT_PLAYER_ENV_DIR` could be `DIR` in the
+  `player-env` only some are: `ANGZARR_COMPONENTS_PLAYER_ENV_DIR` could be `DIR` in the
   `env` of the one, or the `dir` of the other. They do not start if it is set, and the
   error names both readings `[proposed]`.
 - How often an aggregate is snapshotted is set by the **aggregate's** name, which need not
   be its component's: `ANGZARR_STORE_SNAPSHOTS_AGGREGATE_WALLET_EVERY` for `wallet`, also
-  where `agg-wallet` is what the file lists. By the other name it does nothing, and you
+  where `agg-wallet` is what `components` has. By the other name it does nothing, and you
   are warned.
 - A variable adds no component, removes none and renames none.
 - What follows `_ENV_` is the child's own variable, in upper or lower case as you write it.
@@ -54,8 +109,7 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 
 - **Text, a number, `true` or `false`**: as in the file, but without quotes. Whatever you
   write is the value, with every space and `#` in it.
-- **A list** (`launch`, `entry`): as in the file, in one line: `[-m, player.serve]`
-  `[proposed]`.
+- **A list** (`launch`): as in the file, in one line: `[uv, run, player]` `[proposed]`.
 - **Nothing**: an empty variable is not set. To give a setting its default
   although the file says something else, write the default.
 - **A relative path** counts from the folder of `angzarr.yaml`, as in the file, and also
@@ -102,7 +156,7 @@ not due yet. Whoever reaches `management_listen` does all that an operator can. 
 is reached from this machine alone; `0.0.0.0` from every network that the machine is in.
 The application says so in its log each time it starts with a port.
 
-- **Which aggregates.** All of yours, once `listen` is said `[proposed]`. To keep one back,
+- **Which aggregates.** All of yours, once `listen` is said. To keep one back,
   set its `expose` to `none`, or to `loopback` for this machine's callers only; `angzarr
   scaffold app --expose` keeps back every aggregate that it does not name. Without a port,
   `expose` opens nothing.
@@ -176,7 +230,7 @@ angzarr's own programs have. A line of yours by `tracing` is shown with them.
 
 ## Children
 
-A component in another language runs in a child process, which inherits your
+A component with a `launch` runs in a child process, which inherits your
 application's environment, unless its `inherit_env` is `false`. It does not inherit the
 variables that a setting was taken from `[proposed]`: a child that is an angzarr
 application itself would open your database. Give a child what it needs in its `env`.
@@ -194,18 +248,68 @@ An aggregate and an upcaster handle no events, and the application does not star
 - **With 1, a handler must not wait for itself:** one whose own code sends a command and
   waits until the handler has seen what came of it on another stream stands still.
 
-## When a handler fails
+## Handle from
+
+A policy and a reactor handle the whole history: a reactor that mails receipts, added to an
+application that has run, mails every old one. `handle_from` in its entry is the date and time,
+with its zone, from which on it handles what is recorded: `handle_from: 2027-01-01T00:00:00Z`.
+An aggregate, a projector and an upcaster take none, and the application does not start where
+one is given.
+
+**Warning:** give it before the component first runs, and never change it after that. Given
+later, an event that failed as the very first of its stream is passed over, and never handled.
+
+## When your code fails or crashes
+
+angzarr stays up when your code goes down, and one failure costs one event or one command.
+
+**An event** that its handler did not handle:
 
 - **A failure that can pass**, such as a database that is away, holds up its stream alone:
   the event is tried again after 1 second, then ever more slowly, up to every 10 minutes,
   until it is handled. A new event of the stream has it tried at once.
 - **A crash** is tried again in the same way, but counted. At the 16th over one event that is
   a dead letter: `retry.dead_letter_after_crashes` is the number, and 0 means never. They are
-  counted in memory, so a start of the application counts anew.
+  counted in memory, so a start of the coordinator counts anew.
 - **Any other failure** makes the event a dead letter at once.
 
-`retry.max_retries` and the waits beside it are for a command or a fact that a client sends,
-and for no event.
+**A client's command or fact** that meets a failure which can pass, or a crash, is tried
+three times in all, unless `retry.max_retries` and the waits beside it say otherwise. After a
+crash at each of them the sender is told `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`.
+
+**By default the program lives on** when your code panics: angzarr catches it, and everything
+else goes on. Each crash is in the log and in the measures (OpenTelemetry), its cause
+`ANGZARR_REASON_HANDLER_PANICKED`, so you can tell it from a network that failed.
+
+**To have the program end instead**, say so in your application's own Cargo.toml:
+
+```toml
+[profile.release]
+panic = "abort"
+```
+
+It acts in builds of that profile alone, here `cargo build --release`. Cargo ignores it for
+tests: `cargo test` still catches. With it, the first panic ends the program that the code
+runs in:
+
+- **The call that crashed** has no answer, and **every other call under way there** breaks off
+  too. Nothing is half recorded: an event is written whole or not at all.
+- **Who starts it again** is whoever runs it: Kubernetes in a cluster, and angzarr for a
+  component in a child process. For a single program it is what you run it under, such as
+  systemd; without anything, it stays down.
+- **Who reports it** is Kubernetes, and not angzarr: it counts the container's restarts, so
+  alert on those. A child's end is in angzarr's measures, as `angzarr.component.lost`. The
+  panic itself is in the program's own log.
+- **An event that always crashes:** where the coordinator is another process, as in a pod, that
+  one lives on and counts. The event is a dead letter after its 16 crashes, and until then no
+  other event is handled while the program is away, for longer each time: Kubernetes waits up to
+  5 minutes before a restart.
+  **Warning:** in one program the count is lost with it. The event is given again at
+  every start and crashes it again, without end and without a dead letter, until you release a
+  mended build. Nothing else in that program gets done.
+
+So use it for a component with a program of its own, or where a program that goes on after a
+panic would be worse than one that is down.
 
 ## Every setting
 
@@ -218,16 +322,17 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 |---|---|---|
 | `listen` | `ANGZARR_LISTEN` | text |
 | `management_listen` | `ANGZARR_MANAGEMENT_LISTEN` | text |
-| `component.<name>.language` | `ANGZARR_COMPONENT_<NAME>_LANGUAGE` | text |
-| `component.<name>.kind` | `ANGZARR_COMPONENT_<NAME>_KIND` | `aggregate`, `policy`, `projector`, `reactor`, `upcaster` |
-| `component.<name>.upcasts` | `ANGZARR_COMPONENT_<NAME>_UPCASTS` | text |
-| `component.<name>.streams_at_once` | `ANGZARR_COMPONENT_<NAME>_STREAMS_AT_ONCE` | a whole number |
-| `component.<name>.launch` | `ANGZARR_COMPONENT_<NAME>_LAUNCH` | a list |
-| `component.<name>.entry` | `ANGZARR_COMPONENT_<NAME>_ENTRY` | a list |
-| `component.<name>.dir` | `ANGZARR_COMPONENT_<NAME>_DIR` | text |
-| `component.<name>.env` | `ANGZARR_COMPONENT_<NAME>_ENV_<KEY>` | text, for the variable `<KEY>` |
-| `component.<name>.inherit_env` | `ANGZARR_COMPONENT_<NAME>_INHERIT_ENV` | `true`, `false` |
-| `component.<name>.expose` | `ANGZARR_COMPONENT_<NAME>_EXPOSE` | `none`, `loopback`, `ip` |
+| `components.<name>.launch` | `ANGZARR_COMPONENTS_<NAME>_LAUNCH` | a list |
+| `components.<name>.dir` | `ANGZARR_COMPONENTS_<NAME>_DIR` | text |
+| `components.<name>.env` | `ANGZARR_COMPONENTS_<NAME>_ENV_<KEY>` | text, for the variable `<KEY>` |
+| `components.<name>.inherit_env` | `ANGZARR_COMPONENTS_<NAME>_INHERIT_ENV` | `true`, `false` |
+| `components.<name>.streams_at_once` | `ANGZARR_COMPONENTS_<NAME>_STREAMS_AT_ONCE` | a whole number |
+| `components.<name>.handle_from` | `ANGZARR_COMPONENTS_<NAME>_HANDLE_FROM` | a date and time with its zone, as `2027-01-01T00:00:00Z` |
+| `components.<name>.upcaster.launch` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_LAUNCH` | a list |
+| `components.<name>.upcaster.dir` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_DIR` | text |
+| `components.<name>.upcaster.env` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_ENV_<KEY>` | text, for the variable `<KEY>` |
+| `components.<name>.upcaster.inherit_env` | `ANGZARR_COMPONENTS_<NAME>_UPCASTER_INHERIT_ENV` | `true`, `false` |
+| `components.<name>.expose` | `ANGZARR_COMPONENTS_<NAME>_EXPOSE` | `none`, `loopback`, `ip` |
 | `supervision.handshake_timeout_ms` | `ANGZARR_SUPERVISION_HANDSHAKE_TIMEOUT_MS` | a whole number |
 | `supervision.initial_backoff_ms` | `ANGZARR_SUPERVISION_INITIAL_BACKOFF_MS` | a whole number |
 | `supervision.max_backoff_ms` | `ANGZARR_SUPERVISION_MAX_BACKOFF_MS` | a whole number |

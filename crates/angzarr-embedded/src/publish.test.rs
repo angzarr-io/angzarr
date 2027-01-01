@@ -206,7 +206,8 @@ async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
 }
 
 /// Why (C-2288): an outage of a moment is nobody's to look at, also on a stream that waited
-/// for long before. The tries of the outage before, counted on, would alert at once.
+/// for long before. The tries of the outage before, counted on, would alert at once. And the
+/// next long one is alerted to as the first was: nobody would look for it otherwise.
 #[tokio::test(start_paused = true)]
 async fn an_outage_of_a_moment_raises_no_alert_though_one_before_it_did() {
     let quick = OnRetryable::default().max_retries as usize;
@@ -234,6 +235,16 @@ async fn an_outage_of_a_moment_raises_no_alert_though_one_before_it_did() {
     handlers.quiet().await;
     assert_eq!(broker.sequences_of(&account()), [0, 1]);
     assert_eq!(alerts.lock().unwrap().len(), 2, "no alert more");
+
+    broker.0.lock().unwrap().refuses = quick + 2;
+    world.commit(3).await;
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&account()), [0, 1, 2]);
+    assert_eq!(
+        alerts.lock().unwrap()[2..],
+        [Some(2); 2],
+        "a long one again"
+    );
 }
 
 /// Why: other programs miss what waits for the broker, and nothing in this one shows it. The

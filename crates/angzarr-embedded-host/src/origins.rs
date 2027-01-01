@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use angzarr_embedded::Misconfigured;
 use angzarr_embedded_host_config::angzarr_yaml::variables::{Given, Taken};
 use angzarr_embedded_host_config::variables::{undecided, InProgram};
-use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use angzarr_proto_transport_embedded::v1::reason_args;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 use file_system::Fs;
@@ -32,8 +31,6 @@ pub struct Origins {
     pub(crate) given: Vec<Given>,
     /// The aggregate's variables of which nobody knows yet whether they are one's.
     pub(crate) undecided: Vec<String>,
-    /// The components of the config that upcast, and whose payloads.
-    pub(crate) upcasts: BTreeMap<String, String>,
     /// Whether the store has no file.
     pub(crate) in_memory: bool,
     /// The settings that are paths, by key, each as it was resolved, and so absolute.
@@ -41,10 +38,7 @@ pub struct Origins {
 }
 
 /// Where a child runs, and how: what may be why it does not come up.
-const RUNS: [&str; 6] = ["launch", "entry", "language", "dir", "inherit_env", "env."];
-
-/// What decides what a component is, and whether it is in this program.
-const IS: [&str; 4] = ["kind", "language", "launch", "upcasts"];
+const RUNS: [&str; 4] = ["launch", "dir", "inherit_env", "env."];
 
 /// The setting that a path of a store's failure is made of: the file, one beside it, or
 /// its folder.
@@ -53,16 +47,6 @@ const STORES: [(&str, &str); 3] = [
     ("path", "store.path"),
     ("backup", "store.path"),
 ];
-
-/// What an upcaster's refusal tells it by: the aggregate, or the name that nobody has.
-const UPCASTS_FOR: [(&str, &str); 2] = [
-    (core_args::AGGREGATE, "upcasts"),
-    (core_args::COMPONENT, "upcasts"),
-];
-
-/// What an error's kind, and its language, are made of.
-const KIND: [(&str, &str); 1] = [(core_args::COMPONENT_KIND, "kind")];
-const LANGUAGE: [(&str, &str); 1] = [(reason_args::LANGUAGE, "language")];
 
 /// The settings that an error may be about: those of one component, and those of the
 /// whole config.
@@ -81,7 +65,6 @@ impl Origins {
     /// aggregates may not be known yet (`undecided`). The paths of `config` are placed, and
     /// `fs` says where that is.
     pub(crate) fn of(taken: &Taken, config: &HostConfig, here: &InProgram, fs: &dyn Fs) -> Origins {
-        let components = config.components.iter();
         let resolved = |given: &Given| {
             let path = placed(config, &given.key)?;
             let real = fs.real_path(&path).ok();
@@ -99,9 +82,6 @@ impl Origins {
             given: taken.set().cloned().collect(),
             paths: taken.set().filter_map(resolved).collect(),
             undecided: undecided(taken, here),
-            upcasts: components
-                .filter_map(|one| Some((one.name.clone(), one.upcasts.clone()?)))
-                .collect(),
             in_memory: config.store.in_memory,
         }
     }
@@ -138,10 +118,7 @@ impl Origins {
     /// What `error` may be about.
     fn about<'a>(&'a self, error: &'a HostError) -> About<'a> {
         match error {
-            HostError::Register { cause } => {
-                let no_handler = self.no_handler(cause);
-                no_handler.unwrap_or_else(|| self.upcaster(cause))
-            }
+            HostError::Register { cause } => self.no_handler(cause),
             HostError::Store { .. } if self.in_memory => About {
                 whole: &["store.in_memory"],
                 ..About::default()
@@ -150,48 +127,30 @@ impl Origins {
         }
     }
 
-    /// The component that a variable gave a number of streams at once, and that `cause`
-    /// says handles no events.
-    fn no_handler(&self, cause: &Report) -> Option<About<'_>> {
+    /// The component that a variable gave a setting that event handlers have, and that
+    /// `cause` says is none that has it.
+    fn no_handler(&self, cause: &Report) -> About<'_> {
         let given = self.given.iter().filter_map(|given| {
-            let of_one = given.key.strip_prefix("component.")?;
-            of_one.strip_suffix(".streams_at_once")
+            let of_one = given.key.strip_prefix("components.")?;
+            of_one.rsplit_once('.')
         });
-        let refused = |component: &str| Misconfigured::HandlesNoEvents {
-            component: component.to_string(),
-        };
-        let mut given = given.filter(|component| Report::of(&refused(component)) == *cause);
-        Some(About {
-            component: given.next()?,
-            of_it: &["streams_at_once"],
-            ..About::default()
-        })
-    }
-
-    /// The upcaster that the registry refused by `cause`, which tells it by the name
-    /// that it upcasts for and not by its entry.
-    fn upcaster(&self, cause: &Report) -> About<'_> {
-        let about_one = [
-            AngzarrReason::UpcasterUnknownAggregate,
-            AngzarrReason::UpcasterOtherAggregate,
-        ];
-        let is_one = about_one
-            .iter()
-            .any(|one| one.as_str_name() == cause.code());
-        let args = cause.args();
-        let names = |name: &str| UPCASTS_FOR.iter().any(|(arg, _)| *arg == name);
-        let its = args.iter().find(|(name, _)| names(name));
-        let of = |aggregate: &String| matches!(its, Some((_, Arg::Str(its))) if its == aggregate);
-        let mut entries = self.upcasts.iter().filter(|(_, of_it)| of(of_it));
-        match entries.next() {
-            Some((component, _)) if is_one => About {
-                component,
-                of_it: &["upcasts"],
-                made_of: &UPCASTS_FOR,
+        let mut refused = given.filter_map(|(name, setting)| {
+            let component = name.to_string();
+            let (refusal, of_it): (_, &[&str]) = match setting {
+                "streams_at_once" => (
+                    Misconfigured::HandlesNoEvents { component },
+                    &["streams_at_once"],
+                ),
+                "handle_from" => (Misconfigured::NoStartTime { component }, &["handle_from"]),
+                _ => return None,
+            };
+            (Report::of(&refusal) == *cause).then(|| About {
+                component: name,
+                of_it,
                 ..About::default()
-            },
-            _ => About::default(),
-        }
+            })
+        });
+        refused.next().unwrap_or_default()
     }
 }
 
@@ -202,16 +161,19 @@ fn placed(config: &HostConfig, key: &str) -> Option<PathBuf> {
         "supervision.socket_dir" => return config.supervision.socket_dir.clone(),
         _ => {}
     }
-    config.components.iter().find_map(|component| {
-        let setting = key.strip_prefix("component.")?;
-        let setting = setting.strip_prefix(&component.name)?;
+    // A program that is looked for by its name is no path.
+    let program = |launch: &[String]| {
+        let program = launch.first().map(PathBuf::from);
+        program.filter(|program| program.is_absolute())
+    };
+    config.components.iter().find_map(|(name, entry)| {
+        let setting = key.strip_prefix("components.")?.strip_prefix(name)?;
+        let upcaster = entry.upcaster.as_ref();
         match setting {
-            ".dir" => component.dir.clone(),
-            // One that is looked for by its name is no path.
-            ".launch" => {
-                let program = component.launch.as_ref()?.first().map(PathBuf::from);
-                program.filter(|program| program.is_absolute())
-            }
+            ".dir" => entry.dir.clone(),
+            ".launch" => program(entry.launch.as_ref()?),
+            ".upcaster.dir" => upcaster?.dir.clone(),
+            ".upcaster.launch" => program(&upcaster?.command),
             _ => None,
         }
     })
@@ -231,12 +193,18 @@ fn about(error: &HostError) -> About<'_> {
     let with = |made_of, about| About { made_of, ..about };
     use HostError as E;
     match error {
-        E::NotExposable { aggregate, .. } => with(&KIND, of(aggregate, &["expose", "kind"])),
-        E::UpcasterNoAggregate { aggregate } => with(&KIND, of(aggregate, &["kind", "upcasts"])),
-        E::NoLaunch { aggregate, .. } | E::EmptyLaunch { aggregate } => {
-            with(&LANGUAGE, of(aggregate, &["language", "launch"]))
+        E::NotExposable { aggregate, .. } | E::ExposedByPackage { aggregate } => {
+            of(aggregate, &["expose"])
         }
-        E::UnknownLanguage { component, .. } => with(&LANGUAGE, of(component, &["language"])),
+        // An upcaster has an entry as soon as one variable of it is set.
+        E::EmptyLaunch { aggregate }
+        | E::NoLaunch { aggregate, .. }
+        | E::LaunchedToo {
+            aggregate,
+            upcaster: false,
+        }
+        | E::UpcasterApart { aggregate, .. } => runs(aggregate, &[]),
+        E::LaunchedToo { aggregate, .. } => of(aggregate, &["upcaster.launch"]),
         E::Spawn { aggregate, .. } => with(
             &[("program", "launch")],
             runs(aggregate, &["supervision.socket_dir"]),
@@ -255,19 +223,12 @@ fn about(error: &HostError) -> About<'_> {
         | E::Descriptor {
             aggregate: component,
             ..
-        } => runs(component, &[]),
-        E::NotRegistered { aggregate, .. } => with(&KIND, of(aggregate, &IS)),
-        // Its kind is the registered component's, and no setting.
-        E::NotListed { aggregate, .. }
-        | E::KindMismatch { aggregate, .. }
-        | E::DescriptorChanged { aggregate, .. }
-        | E::Rerouted {
-            component: aggregate,
-            ..
-        } => of(aggregate, &IS),
-        E::UpcastsUnregistered { component, .. } => {
-            with(&[(core_args::COMPONENT, "upcasts")], of(component, &IS))
         }
+        | E::DescriptorChanged {
+            aggregate: component,
+            ..
+        }
+        | E::Rerouted { component, .. } => runs(component, &[]),
         E::SocketDirTooLong { .. } => About {
             whole: &["supervision.socket_dir"],
             made_of: &[(reason_args::SOCKET_DIR, "supervision.socket_dir")],
@@ -290,9 +251,9 @@ fn about(error: &HostError) -> About<'_> {
             made_of: &STORES,
             ..About::default()
         },
-        // The host's own, which no setting of the config decides; or told already; or
-        // `Origins::about`'s.
-        E::DuplicateAggregate { .. }
+        // The host's own, which no setting that a variable gives decides; or told already.
+        E::NotRegistered { .. }
+        | E::NotListed { .. }
         | E::ProbeStopped { .. }
         | E::ExitStatus { .. }
         | E::NotExited { .. }
@@ -321,10 +282,16 @@ impl About<'_> {
                 .is_some_and(|setting| self.of_it.iter().any(|one| is(setting, one)))
     }
 
-    /// Which setting of its component `key` is, if it is one.
+    /// Which setting of its component `key` is, if it is one: of its upcaster's own for
+    /// an error that names that.
     fn its<'k>(&self, key: &'k str) -> Option<&'k str> {
-        let rest = key.strip_prefix("component.")?;
-        rest.strip_prefix(self.component)?.strip_prefix('.')
+        let rest = key.strip_prefix("components.")?;
+        let own = rest.strip_prefix(self.component);
+        let own = own.and_then(|rest| rest.strip_prefix('.'));
+        own.or_else(|| {
+            let component = self.component.strip_suffix("-upcaster")?;
+            rest.strip_prefix(component)?.strip_prefix(".upcaster.")
+        })
     }
 }
 

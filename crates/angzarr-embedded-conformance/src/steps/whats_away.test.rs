@@ -9,8 +9,8 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::metrics::Measure;
 use angzarr_embedded::angzarr_router::error::AngzarrReason;
+use angzarr_embedded::v1::ComponentKind;
 use angzarr_embedded::SignedDuration;
-use angzarr_embedded_host::angzarr_embedded_host_config::ComponentKindConfig;
 use angzarr_embedded_host::remote::causes;
 use cucumber::codegen::LocalBoxFuture;
 
@@ -228,7 +228,7 @@ fn fails_as_it_is_given<'a>(
     happens: &str,
 ) -> LocalBoxFuture<'a, ()> {
     if happens == "its business logic in a child process cannot be reached" {
-        let projector = [(ComponentKindConfig::Projector, &*name)];
+        let projector = [(ComponentKind::Projector, &*name)];
         let children = Children::measured(&projector, RETRIED, &w.metrics, |_| {});
         w.children = Some(Box::new(children));
         loses_its_handler(w, "order-1");

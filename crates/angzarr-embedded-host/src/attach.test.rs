@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use angzarr_embedded::angzarr_ports::runtime_readiness::LIVENESS_SERVICE;
 use angzarr_embedded::testing::{Logged, MemoryStore};
 use angzarr_embedded::Registry;
+use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto_component::v1::component_service_server::{
     ComponentService, ComponentServiceServer,
 };
@@ -92,6 +93,11 @@ impl Started {
     /// version is its process's id. While there is a file at `renamed`, it is
     /// the component that the file names.
     fn on(socket: &Path, renamed: &Path) -> Started {
+        Started::with(socket, &[(fake_child::RENAMED_ENV, renamed)])
+    }
+
+    /// The same on `socket`, with the variables `more`.
+    fn with(socket: &Path, more: &[(&str, &Path)]) -> Started {
         let launch = fake_child::launch();
         let child = Command::new(&launch[0])
             .args(&launch[1..])
@@ -99,7 +105,7 @@ impl Started {
             .env(fake_child::MODE_ENV, mode::SERVE)
             .env(fake_child::NAME_ENV, "orders")
             .env(fake_child::AGGREGATE_ENV, "order")
-            .env(fake_child::RENAMED_ENV, renamed)
+            .envs(more.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
@@ -424,6 +430,33 @@ async fn a_process_that_comes_back_is_registered_at_its_new_version() {
     assert_eq!(registered(app.registry()), second.version());
     assert!(conditions.statuses().overall);
     commanded(app.host()).await.expect("handled");
+}
+
+/// The connection to a process closes, and the process lives on, as HTTP/2 has it after many
+/// calls whose time ran out: it is connected to again, and goes on.
+///
+/// Why: a launched child was once out of work for good then; whoever runs this process sees
+/// nothing wrong with it, and would restart nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_living_process_whose_connection_closed_is_connected_to_again() {
+    let (socket, _) = files();
+    let at = TestFile::new("angzarr-attach", "ctl.sock");
+    let control = tokio::net::UnixListener::bind(&*at).expect("binds");
+    let mut process = Started::with(&socket, &[(fake_child::CONTROL_ENV, &at)]);
+    let (mut fake, _) = control.accept().await.expect("it runs");
+    let (attach, mut told) = orders_on(&socket);
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next_but_tries().await, "published");
+    for _ in 0..2 {
+        let close = [fake_child::CLOSE];
+        let closed = tokio::io::AsyncWriteExt::write_all(&mut fake, &close).await;
+        closed.expect("told");
+        assert_eq!(told.next().await, "withdrawn");
+        assert_eq!(told.next_but_tries().await, "published");
+        let answered = commanded(&host).await.expect("it goes on");
+        assert_eq!(answered.program_version, process.version());
+    }
+    assert!(process.runs());
 }
 
 /// C-0563, the order of it: a process that is back, and has not said what it is, is

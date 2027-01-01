@@ -6,10 +6,10 @@
 //! too: an aggregate a [`CommandHandlerService`], a policy a
 //! [`PolicyService`], a projector a [`ProjectorService`].
 //!
-//! For each remote `component` entry of a [`HostConfig`], [`Host::start`]:
+//! For each program that a [`HostConfig`] launches ([`HostConfig::programs`]), a
+//! component or its upcaster, [`Host::start`]:
 //!
-//! 1. launches the child with its launch command (the config's, or its
-//!    language's default: [`Language::launched_by`]), `ANGZARR_SOCKET` set
+//! 1. launches the child with the command that the config says, `ANGZARR_SOCKET` set
 //!    to the socket path the host chose (at most 103 bytes), its stdout
 //!    and stderr routed where the application says ([`ChildOutput`]: by
 //!    default its stdout copied to the host's stderr, its stderr the
@@ -22,12 +22,11 @@
 //!    14.80), else `EMBEDDED_REASON_CHILD_NOT_SERVING`, a child exiting
 //!    first included;
 //! 3. watches its health where it serves `Watch`, and calls
-//!    `ComponentService.Describe`, refusing a child of another
-//!    kind than its `kind` says, and one whose descriptor fails the
+//!    `ComponentService.Describe`, refusing a child whose descriptor fails the
 //!    kernel's one validation (`angzarr_embedded::validate_descriptor`,
 //!    the rules a Rust registration meets too); an upcaster sidecar is not
 //!    described, and may come up not serving;
-//! 4. hands back, by its kind, a [`RemoteCommandHandler`] over
+//! 4. hands back, by the kind that it says it is, a [`RemoteCommandHandler`] over
 //!    `CommandHandlerService`, a [`RemotePolicyHandler`] over
 //!    `PolicyService`, a [`RemoteProjectorHandler`] over
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`
@@ -129,11 +128,8 @@ pub use answer::coded;
 pub use app::{App, AppBuilder, Shutdown};
 pub use attach::{Attach, Hangs, Place};
 pub use children::Children;
-pub use config::{
-    ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
-    Placement, StoreConfig, Supervision,
-};
-pub use configured::{in_program, Configured};
+pub use config::{ComponentConfig, Expose, HostConfig, Launch, Program, StoreConfig, Supervision};
+pub use configured::{contained, in_program, Configured};
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};

@@ -140,6 +140,9 @@ pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
 /// Set: its health answers `Check` and refuses `Watch` (UNIMPLEMENTED), as
 /// a health server that serves only what child-protocol.md §2 requires.
 pub(crate) const NO_WATCH_ENV: &str = "ANGZARR_FAKE_NO_WATCH";
+/// Milliseconds: how old a connection to it gets, as with a server that sets a maximum
+/// connection age. It then lets what is open finish and takes nothing new. None when unset.
+pub(crate) const AGE_ENV: &str = "ANGZARR_FAKE_AGE_MS";
 /// A reason: its `Describe` fails FAILED_PRECONDITION under that key, its
 /// metadata `seats=6`.
 pub(crate) const DESCRIBE_FAILS_ENV: &str = "ANGZARR_FAKE_DESCRIBE_FAILS";
@@ -157,6 +160,14 @@ pub(crate) const STOPPING: u8 = b'e';
 
 /// Read from the control socket, it makes the fake exit with code 0.
 pub(crate) const EXIT: u8 = b'x';
+
+/// Read from the control socket, it makes the fake close every connection to it, the
+/// calls on them included, and live on, taking new ones.
+pub(crate) const CLOSE: u8 = b'c';
+
+/// The connections made to the fake's socket: a second hold on each, to close it by.
+static CONNECTIONS: std::sync::Mutex<Vec<std::os::unix::net::UnixStream>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The control socket's writing half, once the fake has connected: where
 /// a `...Hang` command says it arrived.
@@ -180,6 +191,7 @@ pub(crate) mod kind {
     pub(crate) const POLICY: &str = "policy";
     pub(crate) const PROJECTOR: &str = "projector";
     pub(crate) const UPCASTER: &str = "upcaster";
+    pub(crate) const INGESTER: &str = "ingester";
 }
 
 /// The command a policy answers `...Seated` with.
@@ -291,27 +303,33 @@ pub(crate) fn launch() -> Vec<String> {
     ]
 }
 
+/// An entry of a config's `components`.
+pub(crate) type Entry = (String, ComponentConfig);
+
 /// The entry of component `name`, which owns the aggregate `owns`, its child
-/// the fake in `mode`. Its language is Python, whose default launch (uv) the
-/// config's `launch` overrides: the fake is what runs.
-pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> ComponentConfig {
-    ComponentConfig {
-        name: name.to_string(),
-        language: "python".to_string(),
-        kind: crate::config::ComponentKindConfig::Aggregate,
-        upcasts: None,
+/// the fake in `mode`.
+pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> Entry {
+    let env = [(MODE_ENV, mode), (NAME_ENV, name), (AGGREGATE_ENV, owns)];
+    let entry = ComponentConfig {
         launch: Some(launch()),
-        entry: vec!["-m".to_string(), "never.used".to_string()],
-        dir: None,
-        env: BTreeMap::from([
-            (MODE_ENV.to_string(), mode.to_string()),
-            (NAME_ENV.to_string(), name.to_string()),
-            (AGGREGATE_ENV.to_string(), owns.to_string()),
-        ]),
-        inherit_env: false,
-        expose: Default::default(),
-        streams_at_once: None,
-    }
+        inherit_env: Some(false),
+        ..ComponentConfig::default()
+    };
+    with((name.to_string(), entry), &env)
+}
+
+/// The entry of the component `name`, which is in the program.
+pub(crate) fn in_program(name: &str) -> Entry {
+    (name.to_string(), ComponentConfig::default())
+}
+
+/// `component`, its child given `env` besides.
+pub(crate) fn with((name, mut entry): Entry, env: &[(&str, &str)]) -> Entry {
+    let env = env
+        .iter()
+        .map(|(name, held)| (name.to_string(), held.to_string()));
+    entry.env.extend(env);
+    (name, entry)
 }
 
 /// The tokio runtime the tests' hosts run on, as an application's own
@@ -446,7 +464,7 @@ pub(crate) fn eventually(limit: std::time::Duration, holds: impl Fn() -> bool) -
 /// store in memory: the default path is relative to the working directory,
 /// the crate's own for a test, so a test that wants a file names one under
 /// its `TestDir`.
-pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
+pub(crate) fn config(aggregates: Vec<Entry>) -> HostConfig {
     HostConfig {
         store: angzarr_embedded_host_config::StoreConfig {
             in_memory: true,
@@ -630,6 +648,10 @@ async fn health_status(started: &str) -> tokio::sync::watch::Receiver<Held> {
             if byte[0] == EXIT {
                 std::process::exit(0);
             }
+            if byte[0] == CLOSE {
+                close_connections();
+                continue;
+            }
             let now = set.borrow().told(byte[0]);
             let _ = set.send(now);
         }
@@ -648,6 +670,25 @@ async fn stopped_by_stdin(set: std::sync::Arc<tokio::sync::watch::Sender<Held>>)
         use tokio::io::AsyncWriteExt;
         let _ = control.lock().await.write_all(&[STOPPING]).await;
     }
+}
+
+/// Every connection made so far closed, as a connection's own end closes it.
+fn close_connections() {
+    for connection in CONNECTIONS.lock().unwrap().drain(..) {
+        let _ = connection.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// `connection`, held to be closed too ([`close_connections`]) where a test can say so:
+/// held, it would outlive its own server's closing of it.
+fn closable(connection: tokio::net::UnixStream) -> std::io::Result<tokio::net::UnixStream> {
+    use std::os::fd::AsFd;
+    if std::env::var_os(CONTROL_ENV).is_none() {
+        return Ok(connection);
+    }
+    let held = connection.as_fd().try_clone_to_owned()?;
+    CONNECTIONS.lock().unwrap().push(held.into());
+    Ok(connection)
 }
 
 fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
@@ -676,7 +717,12 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
                 status: health_status(&started).await,
             })),
         };
-        let server = tonic::transport::Server::builder().add_optional_service(health);
+        let mut server = tonic::transport::Server::builder();
+        if let Ok(age) = std::env::var(AGE_ENV) {
+            let age = std::time::Duration::from_millis(age.parse().unwrap());
+            server = server.max_connection_age(age);
+        }
+        let server = server.add_optional_service(health);
         let server = match kind.as_str() {
             kind::UPCASTER => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
@@ -692,7 +738,7 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
                 .add_service(CommandHandlerServiceServer::new(fake)),
         };
         server
-            .serve_with_incoming(UnixListenerStream::new(listener))
+            .serve_with_incoming(UnixListenerStream::new(listener).map(|one| closable(one?)))
             .await
             .unwrap();
     });
@@ -885,6 +931,7 @@ impl ComponentService for Fake {
                     })
                     .to_vec(),
             }),
+            kind::INGESTER => Kind::Ingester(pb::IngesterDescriptor::default()),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {
                 input_aggregates: [env(INPUT_ENV)]
                     .into_iter()

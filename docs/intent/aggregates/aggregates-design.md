@@ -159,7 +159,7 @@ behalf.
   safe.
 - **Cut short**, a call records nothing if its write had not begun; a write that has begun is finished, unless the time
   of a stop is up first.
-- **Logic that crashes or hangs** is a transient. While a hanging call still runs in the application's own process, no
+- **Logic that crashes or hangs** is a transient; why a crash is caught is Bus' (*When business code crashes*). While a hanging call still runs in the application's own process, no
   new call is started for its stream, and the sender is told to try again. Calls that were under way by then may hang as well.
 - **A shredded subject** *(planned)*. A command whose events need a new value encrypted for one, or a fact that does, gets
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal.

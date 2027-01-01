@@ -12,7 +12,7 @@ use super::{text, texts};
 pub enum AppError {
     /// A host config, at `path`, that does not load: `cause` is the
     /// reader's error, naming for a decode the key path where it goes wrong
-    /// (`component[1].kind`). `ANGZARR_REASON_CONFIG_INVALID`.
+    /// (`components.agg-table.lunch`). `ANGZARR_REASON_CONFIG_INVALID`.
     Config {
         path: String,
         cause: coded_diagnostic::Report,
@@ -28,8 +28,8 @@ pub enum AppError {
     /// A manifest that does not read as one, or whose
     /// `[package.metadata.angzarr.domain]` is malformed.
     Manifest { ext_err_txt: String },
-    /// The seed gives a language to `name`, which no component of the protos is called;
-    /// `known` are those that there are, comma-separated.
+    /// The seed gives a language to `name`, or exposes it, and no component of the protos
+    /// is called so; `known` are those that there are, comma-separated.
     NoSuchComponent { name: String, known: String },
     /// A domain crate's path, or its wire types', that is no Rust path.
     DomainPath { path: String },
@@ -90,8 +90,9 @@ pub(super) fn samples() -> Vec<AppError> {
             other => other,
         },
         AppError::Refused {
-            first: crate::AppLint::DuplicateComponent {
-                name: text("registered"),
+            first: crate::AppLint::PolicySourceAbsent {
+                policy: text("component"),
+                aggregate: text("aggregate"),
             },
             more: vec![crate::AppLint::EmptyLaunch { name: text("name") }],
         },

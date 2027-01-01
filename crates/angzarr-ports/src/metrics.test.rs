@@ -73,7 +73,12 @@ fn a_recorder_keeps_durations_and_suspensions() {
     let recorder = Recorder::new();
     let took = Duration::from_millis(3);
     recorder.message_took("order", "orders.v1.CancelOrder", ("accepted", None), took);
-    recorder.event_took("stock-levels", ("failed", Some("x-down")), took);
+    recorder.event_took(
+        "stock-levels",
+        Some("stock"),
+        ("failed", Some("x-down")),
+        took,
+    );
     recorder.suspended("stock-levels", true);
     let (handler, outcome) = ("stock-levels".to_string(), "failed".to_string());
     let expected = [
@@ -86,6 +91,7 @@ fn a_recorder_keeps_durations_and_suspensions() {
         },
         Measure::EventTook {
             handler: handler.clone(),
+            target: Some("stock".to_string()),
             outcome,
             why: Some("x-down".to_string()),
             took,
@@ -562,8 +568,13 @@ mod opentelemetry_api {
         let measured = |metrics: &dyn Metrics| {
             metrics.message_took("order", "orders.v1.CancelOrder", ("refused", None), took);
             metrics.message_took("order", "a.v1.B", ("failed", Some("x-down")), took);
-            metrics.event_took("stock-levels", ("handled", None), took);
-            metrics.event_took("stock-levels", (AWAY, Some("not-running")), took);
+            metrics.event_took("stock-levels", None, ("handled", None), took);
+            metrics.event_took(
+                "stock-levels",
+                Some("stock"),
+                (AWAY, Some("not-running")),
+                took,
+            );
             metrics.suspended("stock-levels", true);
             metrics.suspended("stock-levels", false);
             metrics.duplicates("stock-levels", SKIPPED, 2);
@@ -601,7 +612,12 @@ mod opentelemetry_api {
             named(
                 "angzarr.event.duration",
                 1500,
-                &[handler, ("outcome", "away"), ("error.type", "not-running")],
+                &[
+                    handler,
+                    ("outcome", "away"),
+                    ("error.type", "not-running"),
+                    ("target", "stock"),
+                ],
             ),
             named("angzarr.handler.suspended", 1, &[handler]),
             named("angzarr.handler.suspended", 0, &[handler]),

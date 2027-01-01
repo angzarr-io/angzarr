@@ -186,7 +186,7 @@ async fn logic_that_gave_no_answer_is_named_as_an_aggregate_or_as_a_handler() {
         let asked = policy.react(&event_of("tasks"), Deadline::NONE).await;
         assert_eq!(named(asked.err()), [None, Some(component())]);
         // A sidecar is named by whom it upcasts for: its own name is in no message.
-        let served = "tasks".to_string();
+        let served = component();
         let sidecar = RemoteUpcaster::new("old".to_string(), served, link(), timed(LONG));
         let mut owns = Registry::new();
         owns.command_handler("tasks", tasks, descriptor.clone())
@@ -194,8 +194,10 @@ async fn logic_that_gave_no_answer_is_named_as_an_aggregate_or_as_a_handler() {
         let call = cpb::UpcastCall {
             payloads: vec![Default::default()],
         };
-        let name = || Some("tasks".to_string());
-        for (registry, want) in [(owns, [name(), None]), (Registry::new(), [None, name()])] {
+        for (registry, want) in [
+            (owns, [Some("tasks".to_string()), None]),
+            (Registry::new(), [None, Some(component())]),
+        ] {
             let asked = sidecar
                 .within(&registry)
                 .upcast(&call, Deadline::NONE)

@@ -1,0 +1,37 @@
+# Alerts for angzarr's applications, as rules of the Prometheus Operator (`PrometheusRule`).
+# Install it once for each Prometheus, whatever the number of applications:
+#   helm install angzarr-alerts deploy/alerts-prometheus --namespace monitoring
+#
+# It needs applications that send their measures to a collector which hands them to that
+# Prometheus: in the chart `angzarr`, `coordinator.env`, OTEL_EXPORTER_OTLP_ENDPOINT.
+#
+# An alert names the application by the part of its `job` before the `/`, OpenTelemetry's
+# `service.namespace`, which the chart `angzarr` sets. Applications that send none are taken
+# for one where their components have the same names.
+#
+# WARNING: they fall silent with whoever measures. Of an application or a collector that has
+# ended they say nothing: that is for Kubernetes' own alerts, of pods that are not ready.
+#
+# A Prometheus without history, a new one for example, reports old crashes for 15 minutes.
+#
+# A crash that ends the program, on a command that then gets through on a later try, raises no
+# alert here. It is in the program's log, and Kubernetes counts the container's restart: have
+# your cluster's monitoring alert on that, by `k8s.container.restarts` of the OpenTelemetry
+# collector's Kubernetes cluster receiver, or kube-state-metrics'
+# `kube_pod_container_status_restarts_total`. A panic that angzarr's library catches ends no
+# program, so Kubernetes knows nothing of it, and `AngzarrLogicCrashes` tells of each.
+
+# Set on the PrometheusRule. An Operator may look only at rules with a certain label, its
+# Prometheus' `ruleSelector`: with the chart kube-prometheus-stack that is
+# {release: <its release's name>}.
+labels: {}
+
+# An event has waited for its handler for longer than this.
+behindSeconds: 300
+# For this long nothing that a handler sends to one target gets through, though it tries;
+# or none of its events gets through its own logic.
+failingMinutes: 5
+# A handler has more dead letters than this.
+deadLetters: 0
+# For this long an application has had no connection to its broker.
+disconnectedMinutes: 2

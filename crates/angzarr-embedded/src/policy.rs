@@ -1023,6 +1023,7 @@ pub(crate) fn described<P: Policy>(
         return Err(Misconfigured::DescriptorNotItsComponent {
             component: descriptor.name.clone(),
             kind: ComponentKind::Policy.as_str_name().to_string(),
+            described: descriptor.name.clone(),
         });
     }
     Ok(dispatch(policy))

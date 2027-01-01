@@ -110,7 +110,7 @@ fn a_scaffolded_application_is_as_its_line_describes_it() {
     let config = disk::read(&dir.path().join("shop/angzarr.yaml"));
     for line in [
         "expose: loopback",
-        "language: python",
+        "launch: [uv, run, --locked, angzarr-buyin]",
         "max_retries: 7",
         "max_race_runs: 9",
         "in_memory: true",
@@ -130,12 +130,12 @@ fn a_config_that_no_longer_fits_its_protos_is_a_finding() {
     let dir = workspace();
     scaffolded(dir.path(), CONFIGURED);
     let config = dir.path().join("shop/angzarr.yaml");
-    let text = disk::read(&config).replace("name: wallet", "name: purse");
+    let text = disk::read(&config).replace("  wallet:", "  purse:");
     disk::write(&config, &text);
     let lint = "--format text lint app -I protos --config shop/angzarr.yaml";
     let (exit, _, err) = ended(&mut over_protos(dir.path(), lint));
     assert_eq!(exit, Some(49), "{err}");
-    assert!(err.contains("\"purse\""), "{err}");
+    assert!(err.contains("\"wallet\""), "{err}");
 }
 
 /// What is wrong with a config that does not load is said in words, of the file

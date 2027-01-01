@@ -49,10 +49,15 @@ pub enum Misconfigured {
     DescriptorNoAggregate { component: String, kind: String },
     /// A component (`component`, as it is registered; `kind`, its kind)
     /// given the descriptor of another component of its kind: one naming
-    /// another aggregate, other sources or other outputs than its code reads
+    /// another component (`described`, the name in it), another aggregate, other
+    /// sources or other outputs than its code reads
     /// or sends to (decision 14.157):
     /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
-    DescriptorNotItsComponent { component: String, kind: String },
+    DescriptorNotItsComponent {
+        component: String,
+        kind: String,
+        described: String,
+    },
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
@@ -130,6 +135,9 @@ pub enum Misconfigured {
     /// for `component`, which handles no events here: an aggregate, an upcaster or an
     /// ingester, or no component at all. The spec has no key for it.
     HandlesNoEvents { component: String },
+    /// A start time ([`Settings::component_handles_from`](super::Settings::component_handles_from))
+    /// for `component`, which is no policy and no reactor here. The spec has no key for it.
+    NoStartTime { component: String },
     /// `component` has a NUL character in its name, or in that of an aggregate it
     /// names: not every store can hold it. The spec has no key for it.
     NameWithNul { component: String },
@@ -149,6 +157,7 @@ impl Diagnostic for Misconfigured {
         let key = match self {
             M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
             M::HandlesNoEvents { .. } => return coded_diagnostic::code!("handles-no-events"),
+            M::NoStartTime { .. } => return coded_diagnostic::code!("no-start-time"),
             M::NameWithNul { .. } => return coded_diagnostic::code!("name-with-nul"),
             M::Unnamed => return coded_diagnostic::code!("unnamed"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
@@ -200,10 +209,18 @@ impl Diagnostic for Misconfigured {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorNoAggregate { component, kind }
-            | M::DescriptorNotItsComponent { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
+            ],
+            M::DescriptorNotItsComponent {
+                component,
+                kind,
+                described,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::COMPONENT_KIND, kind),
+                text(args::DESCRIBED_COMPONENT, described),
             ],
             M::InputAggregateAbsent {
                 component,
@@ -252,7 +269,9 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
-            M::NameWithNul { component } | M::HandlesNoEvents { component } => {
+            M::NameWithNul { component }
+            | M::HandlesNoEvents { component }
+            | M::NoStartTime { component } => {
                 vec![text("component", component)]
             }
             M::ZeroLimit { limit } => vec![text("limit", limit)],

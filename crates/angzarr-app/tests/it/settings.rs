@@ -68,7 +68,7 @@ async fn a_variable_goes_before_the_file_and_the_file_before_the_default() {
 #[tokio::test]
 async fn a_components_setting_reaches_it_without_a_file() {
     let app = in_memory().env([
-        ("ANGZARR_COMPONENT_WALLET_EXPOSE", "ip"),
+        ("ANGZARR_COMPONENTS_WALLET_EXPOSE", "ip"),
         ("ANGZARR_STORE_SNAPSHOTS_EVERY", "1"),
     ]);
     let app: App = started(app).await;
@@ -104,7 +104,7 @@ async fn a_variable_that_its_setting_does_not_take_is_named_and_nothing_is_made(
 #[tokio::test]
 async fn a_component_that_the_files_list_lacks_is_missed_and_without_a_list_none_is() {
     let folder = folder();
-    let list = "component:\n  - {name: wallet, kind: aggregate, language: rust}\n";
+    let list = "components:\n  wallet: {}\n";
     let refused = with_file(&folder, Some(list)).with(components()).start();
     assert!(matches!(
         refused.await.err(),
@@ -140,7 +140,7 @@ async fn the_programs_own_environment_can_be_handed_over() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_child_is_launched_and_does_not_inherit_the_settings() {
-    let variable = "ANGZARR_COMPONENT_PLAYER_ENV_TOKEN";
+    let variable = "ANGZARR_COMPONENTS_PLAYER_ENV_TOKEN";
     if std::env::var_os(variable).is_none() {
         // A child inherits this program's own environment: once more, with one more in it.
         let me = std::process::Command::new(std::env::current_exe().unwrap())
@@ -156,8 +156,7 @@ async fn a_child_is_launched_and_does_not_inherit_the_settings() {
         return;
     }
     let folder = folder();
-    let text = "component:\n  - name: player\n    kind: aggregate\n    language: python\n    \
-                launch: [sh, -c, 'env > seen']\n    dir: .\n";
+    let text = "components:\n  player:\n    launch: [sh, -c, 'env > seen']\n    dir: .\n";
     let app = with_file(&folder, Some(text)).env(std::env::vars_os());
     let refused = app.start().await.err();
     let told = format!("{:?}", refused.expect("it ends before it serves"));
@@ -169,9 +168,15 @@ async fn a_child_is_launched_and_does_not_inherit_the_settings() {
     assert_eq!(databases(&folder), [""; 0]);
 }
 
-/// What a file lists: a component of the program's, and a child that ends at once.
-const LISTED: &str = "component:\n  - {name: wallet, kind: aggregate, language: rust}\n  \
-     - {name: player, kind: aggregate, language: python, launch: [sh, -c, 'exit 3']}\n";
+/// What a file lists: the components of the program's.
+const OWN: &str = "components:\n  wallet: {}\n  table: {}\n  buyin: {}\n  \
+     policy-table-buyin: {}\n  policy-wallet-buyin: {}\n  policy-buyin-wallet: {}\n  \
+     policy-wallet-table: {}\n";
+
+/// Those, and a child that ends at once.
+fn listed() -> String {
+    format!("{OWN}  player: {{launch: [sh, -c, 'exit 3']}}\n")
+}
 
 /// Why the application of `text`, with `given` before it, does not start: as `main` prints
 /// it, and as a log has it.
@@ -207,53 +212,56 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
         ),
         ("ANGZARR_SUPERVISION_SOCKET_DIR", long.as_str(), "too long"),
         (
-            "ANGZARR_COMPONENT_PLAYER_LAUNCH",
+            "ANGZARR_COMPONENTS_PLAYER_LAUNCH",
             "[no-secret]",
             "could not start",
         ),
         (
-            "ANGZARR_COMPONENT_PLAYER_LAUNCH",
+            "ANGZARR_COMPONENTS_PLAYER_LAUNCH",
             "[./secret/run]",
             "could not start",
         ),
-        ("ANGZARR_COMPONENT_PLAYER_LAUNCH", "[]", "no program"),
+        ("ANGZARR_COMPONENTS_PLAYER_LAUNCH", "[]", "no program"),
         (
-            "ANGZARR_COMPONENT_PLAYER_DIR",
+            "ANGZARR_COMPONENTS_PLAYER_DIR",
             "secret/dir",
             "could not start",
         ),
         (
-            "ANGZARR_COMPONENT_PLAYER_KIND",
-            "upcaster",
-            "names no aggregate",
-        ),
-        (
-            "ANGZARR_COMPONENT_WALLET_KIND",
-            "projector",
-            "is not registered",
-        ),
-        (
-            "ANGZARR_COMPONENT_WALLET_LAUNCH",
-            "[secret]",
+            "ANGZARR_COMPONENTS_WALLET_UPCASTER_LAUNCH",
+            "[./secret/up]",
             "could not start",
         ),
         (
-            "ANGZARR_COMPONENT_WALLET_STREAMS_AT_ONCE",
+            "ANGZARR_COMPONENTS_WALLET_LAUNCH",
+            "[secret]",
+            "do not register it",
+        ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_STREAMS_AT_ONCE",
             "20",
             "handles no events",
         ),
         (
-            "ANGZARR_COMPONENT_WALLET_STREAMS_AT_ONCE",
+            "ANGZARR_COMPONENTS_WALLET_STREAMS_AT_ONCE",
             "0",
             "integer-from-1",
         ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_HANDLE_FROM",
+            "2027-01-01T00:00:00Z",
+            "no policy and no reactor",
+        ),
+        (
+            "ANGZARR_COMPONENTS_WALLET_HANDLE_FROM",
+            "secret",
+            "date-and-time",
+        ),
     ] {
-        let list = "component:\n  - {name: wallet, kind: aggregate, language: rust}\n";
+        let with_child = listed();
         let text = match variable.contains("PLAYER") || variable.contains("SUPERVISION") {
-            true => Some(LISTED),
-            // Looked at once the list is found whole.
-            false if variable.ends_with("STREAMS_AT_ONCE") => None,
-            false if variable.contains("WALLET") => Some(list),
+            true => Some(&*with_child),
+            false if variable.contains("WALLET") => Some(OWN),
             false => None,
         };
         let told = refused(text, &[(variable, held)]).await.expect(variable);
@@ -272,14 +280,18 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
 #[cfg(unix)]
 #[tokio::test]
 async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown() {
-    let without = refused(Some(LISTED), &[]).await;
-    assert!(without.is_some(), "the child ends at once");
+    let listed = listed();
+    let listed = Some(&*listed);
+    let without = refused(listed, &[]).await;
+    let ends = without.as_ref().expect("the child ends at once");
+    assert!(ends.contains("player"), "{ends}");
     let long = format!("[/{}]", "xyzzy/".repeat(400));
     let mut named = 0;
     for setting in settings().listed() {
         let values = match setting.takes.as_str() {
             "text" => vec!["xyzzy", "no/xyzzy/such", &long[1..long.len() - 1]],
             "list" => vec!["[]", "[xyzzy]", "[no/xyzzy, a]", &long],
+            "date-and-time" => vec!["2027-01-01T00:00:00Z", "2027-01-01", "xyzzy"],
             "number" => vec!["-73519", "0", "73519.5", ".nan", ".inf", "xyzzy"],
             words if words.contains(',') => words.split(',').chain(["xyzzy"]).collect(),
             _ => vec![
@@ -298,7 +310,7 @@ async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown
         for name in ["WALLET", "PLAYER"] {
             let variable = setting.variable.replace("<NAME>", name) + more;
             for held in &values {
-                let told = refused(Some(LISTED), &[(&variable, held)]).await;
+                let told = refused(listed, &[(&variable, held)]).await;
                 if told == without {
                     continue;
                 }
@@ -363,7 +375,7 @@ impl CommandHandlerService for NotCalled {
 /// nothing, so whoever set it must be told.
 #[tokio::test]
 async fn an_aggregates_setting_goes_by_the_aggregates_name_not_its_components() {
-    let list = "component:\n  - {name: agg-wallet, kind: aggregate, language: rust}\n";
+    let list = "components:\n  agg-wallet: {}\n";
     let own = "store: {snapshots: {aggregate: {agg-wallet: {every: 9}}}}\n";
     for (text, variable, told) in [
         (list.to_string(), "WALLET", false),
@@ -435,10 +447,8 @@ async fn a_variable_of_no_aggregate_is_only_warned_of_with_a_list_and_without() 
 #[tokio::test]
 async fn two_components_that_meet_in_one_variable_start_until_it_is_set() {
     let two = |one: &str, other: &str| {
-        let entry = |name: &str| {
-            format!("  - {{name: {name}, kind: aggregate, language: python, launch: [no-such]}}\n")
-        };
-        format!("component:\n{}{}", entry(one), entry(other))
+        let entry = |name: &str| format!("  {name}: {{launch: [no-such]}}\n");
+        format!("components:\n{}{}", entry(one), entry(other))
     };
     let refused = async |text: String, given: &[(&str, &str)]| {
         refused(Some(&text), given).await.expect("no such program")
@@ -446,11 +456,11 @@ async fn two_components_that_meet_in_one_variable_start_until_it_is_set() {
     let alike = "would be that of two settings";
     let told = refused(two("player", "player-inherit"), &[]).await;
     assert!(!told.contains(alike), "{told}");
-    let meets = ("ANGZARR_COMPONENT_PLAYER_ENV_DIR", "x");
+    let meets = ("ANGZARR_COMPONENTS_PLAYER_ENV_DIR", "x");
     let told = refused(two("player", "player-env"), &[]).await;
     assert!(!told.contains(alike), "{told}");
     let told = refused(two("player", "player-env"), &[meets]).await;
-    let both = ["component.player.env.DIR", "component.player-env.dir"];
+    let both = ["components.player.env.DIR", "components.player-env.dir"];
     for part in [alike, meets.0, both[0], both[1]] {
         assert!(told.contains(part), "{part}: {told}");
     }

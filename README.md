@@ -4,7 +4,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 
 ## What It Is
 
-You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
+You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs. When a part of your code goes down, angzarr stays up: the other parts go on, whoever sends that part a command is told to try again, and events for it wait until it is back ([where this ends](docs/intent/platform/platform-design.md#one-process-or-many)).
 
 - **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
@@ -134,11 +134,13 @@ machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
 
 `deploy/` holds what distributed mode runs as: the Containerfile, a target for each
 program; the Helm chart `angzarr` (`deploy/chart`), a pod for each component, its program
-beside angzarr's coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
+beside angzarr's coordinator; the chart `angzarr-alerts-prometheus` (`deploy/alerts-prometheus`),
+the alert rules, which whoever runs Prometheus installs once; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
 docker, by `CONTAINER_ENGINE=docker`), kind, kubectl and Helm 3.19 or 4 on the machine:
 
 ```bash
 just deploy::check   # what this machine lacks for the cluster, in sentences
+just deploy::alerts-test  # the alert rules, by Prometheus' own rule tester
 just deploy::test    # images, cluster, servers and chart, each tried; then all taken down
 just --list deploy   # the steps, one by one
 ```
@@ -232,6 +234,14 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.
 
+An application's chart installs no alerts. With the Prometheus Operator, and applications that
+send their measures (`OTEL_EXPORTER_OTLP_ENDPOINT` in `coordinator.env`), whoever runs Prometheus
+installs them, with thresholds of their own: `helm install angzarr-alerts deploy/alerts-prometheus`.
+They fall silent with an application or a collector that has ended: Kubernetes' own alerts tell of that.
+What each tells is in `docs/intent/management/management-design.md`. How an operator then lists the
+dead letters, puts one back, sees how a component stands and resumes it:
+[deploy/README.md](deploy/README.md#what-an-operator-calls).
+
 ## The `angzarr` command
 
 It starts a project from its protos, checks it, and tests a component that a
@@ -254,16 +264,16 @@ angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package sh
 
 # With a component in Python: a child process, in a project of its own beside the host
 # config (angzarr.yaml), which buf and uv are run for.
-angzarr scaffold app --lang rust --lang cart=python -I protos --dir till shop/v1/cart.proto
+angzarr scaffold app --lang rust --lang agg-cart=python -I protos --dir till shop/v1/cart.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto
 # The part in Python again, once its protos have changed.
-angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
+angzarr scaffold python -I protos --dir till/cart --component agg-cart shop/v1/cart.proto
 # That child, launched as the application launches it and taken through the child
 # protocol. For a Python child this ends in a failed `serving` step, exit code 32: the
 # angzarr-client that the project is pinned to does not serve the health name
 # `angzarr-readiness`, which the protocol asks for.
-angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
+angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
 An application's parts are a library (`lib.rs`), so that a second program and a test in

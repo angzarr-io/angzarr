@@ -1,5 +1,5 @@
-//! The channels a remote component's gRPC stubs run on, to a child's Unix
-//! socket, or over one connection to a process that something else runs, the
+//! The channels a remote component's gRPC stubs run on, each over one connection, to a
+//! child's Unix socket or to a process that something else runs, the
 //! tasks they keep handed to the host's spawner (`OnSpawn`). The stubs
 //! themselves (`CommandHandlerService`, `ComponentService`,
 //! `PolicyService`, `ProjectorService`, `UpcasterService`) are
@@ -9,9 +9,9 @@
 use std::convert::Infallible;
 use std::io;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_ports::BoxFuture;
@@ -35,7 +35,7 @@ use crate::without_unix::dial_unix;
 /// and one per call) are handed to the host, never spawned on the runtime
 /// the channel is made on.
 #[derive(Clone)]
-pub(crate) struct OnSpawn(pub(crate) Arc<dyn Spawn>);
+struct OnSpawn(Arc<dyn Spawn>);
 
 impl hyper::rt::Executor<BoxFuture<'static, ()>> for OnSpawn {
     fn execute(&self, task: BoxFuture<'static, ()>) {
@@ -43,34 +43,21 @@ impl hyper::rt::Executor<BoxFuture<'static, ()>> for OnSpawn {
     }
 }
 
-/// A channel to the server listening on the Unix socket at `socket`, its
-/// tasks handed to `spawn`, the host's spawner. The endpoint's URI is a
-/// placeholder tonic requires; every connection is the socket.
-#[cfg(unix)]
-pub(crate) async fn connect_unix(
-    socket: PathBuf,
-    spawn: Arc<dyn Spawn>,
-) -> Result<Channel, tonic::transport::Error> {
-    Endpoint::from_static("http://[::]:0")
-        .executor(OnSpawn(spawn))
-        .connect_with_connector(tower::service_fn(move |_: Uri| {
-            let socket = socket.clone();
-            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(socket).await?)) }
-        }))
-        .await
-}
-
-/// Ends, with nothing sent, once the connection it was handed out with has.
+/// Ends, with nothing sent, once the connection it was handed out with takes no more calls:
+/// it was closed, or its server lets only what is open on it finish.
 pub(crate) type Ended = oneshot::Receiver<Infallible>;
+
+/// A channel of one connection, and that connection's end ([`connect_once`]).
+pub(crate) type Made = (Channel, Ended);
 
 /// A channel over one connection to the process at `place`, dialled here and
 /// never again, and that connection's end: once it has ended, every call on the
-/// channel fails as one that did not arrive. Its tasks are handed to `spawn`, the
-/// host's spawner. Refused with the system's text, or the transport's.
-pub(crate) async fn connect_once(
-    place: &Place,
-    spawn: Arc<dyn Spawn>,
-) -> Result<(Channel, Ended), String> {
+/// channel fails as one that did not arrive. The end is heard of as the connection is
+/// closed, or as a call finds that it needs another, whichever is first: what is still
+/// open on it, as a health watch is for good, may keep it from closing. Its tasks are
+/// handed to `spawn`, the host's spawner. Refused with the system's text, or the
+/// transport's.
+pub(crate) async fn connect_once(place: &Place, spawn: Arc<dyn Spawn>) -> Result<Made, String> {
     let (endpoint, io) = match &place.0 {
         At::Socket(path) => (
             Endpoint::from_static("http://[::]:0"),
@@ -83,9 +70,16 @@ pub(crate) async fn connect_once(
     };
     let (alive, ended) = oneshot::channel();
     let io = io.map_err(|error| error.to_string())?;
-    let mut connection = Some(TokioIo::new(Connection { io, _alive: alive }));
+    let alive = Alive(Arc::new(Mutex::new(Some(alive))));
+    let mut connection = Some(TokioIo::new(Connection {
+        io,
+        alive: alive.clone(),
+    }));
     let only = tower::service_fn(move |_: Uri| {
         let connection = connection.take();
+        if connection.is_none() {
+            alive.ends();
+        }
         async move { connection.ok_or(io::Error::from(io::ErrorKind::NotConnected)) }
     });
     let endpoint = endpoint.executor(OnSpawn(spawn));
@@ -131,11 +125,28 @@ fn boxed(io: impl Io + 'static) -> Box<dyn Io> {
     Box::new(io)
 }
 
-/// A connection whose end is heard of ([`Ended`]): whoever drives it drops it
-/// then, and what it holds with it.
+/// Holds [`Ended`] back until the first to see the end says so.
+#[derive(Clone)]
+struct Alive(Arc<Mutex<Option<oneshot::Sender<Infallible>>>>);
+
+impl Alive {
+    fn ends(&self) {
+        let mut alive = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(alive.take());
+    }
+}
+
+/// A connection whose closing is heard of ([`Ended`]): whoever drives it drops it
+/// then.
 struct Connection {
     io: Box<dyn Io>,
-    _alive: oneshot::Sender<Infallible>,
+    alive: Alive,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.alive.ends();
+    }
 }
 
 impl AsyncRead for Connection {

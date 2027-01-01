@@ -60,7 +60,7 @@ the fact's name:
 
 ```proto
 message Order {
-  option (io.angzarr.v1.component) = { component_name: "order" aggregate: {aggregate: "order"} };
+  option (io.angzarr.v1.component) = { component_name: "agg-order" aggregate: {aggregate: "order"} };
   message Takes {
     PlaceOrder place_order = 1;
     io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;
@@ -74,7 +74,8 @@ message Order {
 These are the only events that the fact is answered with. One for which nothing is recorded has an empty `Emits`; one of which
 nothing is said is refused, and the build shows the line to add. So are two facts of one name in one aggregate.
 
-An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter.
+An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter. Its component has a name of its own, which is that of its
+streams with `agg-` before it: `agg-order` keeps the streams `order`. The names may be chosen otherwise, but then the chart and `angzarr.yaml` call one part by two names. The scheduler follows this too: its component is `agg-scheduler`, its streams are `scheduler`.
 
 A message nested more than about 100 deep, which only one of a type that contains itself can be, is written but cannot be
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
@@ -121,7 +122,7 @@ In one program its coordinator is the application's own: the host registers the 
 its own the program makes the same client over `angzarr_component_serve::coordinator`, the socket of the coordinator beside it, and says
 what it is by `Component::ingester` `[proposed]`; nothing else in it differs. `Components` has no field for an ingester, and the scaffold writes no file.
 
-In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
+In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream`, or `read_stream` in a client's own program, answers
 them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
@@ -187,6 +188,8 @@ message with an instant that does not exist, or that this type cannot hold, is r
 Rust the last day or so of the year 9999, which Protobuf allows, cannot be used to say "never". Wherever the Rust library takes a
 duration, it takes either jiff's or Rust's own; a negative one counts as zero. In JSON, too, both are read and written by jiff: where it reads
 more or less than Protobuf's JSON allows, that is accepted, and what it writes, other languages can read.
+In Python *(planned)* it is not a library but the standard library's own `datetime` and `timedelta`, since every Python program has them. `[proposed]`: always with the zone, UTC; one without a zone is refused as the author's mistake; and
+digits beyond the microsecond are lost, also those of a time that Rust wrote.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
 stream is marked. A fact sent without an id is then known by those fields (Aggregates). A command's fields
@@ -339,8 +342,10 @@ hands over the description that the generator made.
 by kind and then language, as in `src/client/python`. Each such directory is an ordinary project of its language. **One
 version** covers it all, so one number means one contract in every language.
 
-`[open]`: how the generator reaches an author without Rust, and under which name Python imports angzarr's own messages,
-whose first folder, `io`, is Python's own.
+**Without Rust** *(planned)*. The generator is a finished program, which an author installs with his own language's tools: for Python the package `angzarr-cli` on PyPI, for Linux and macOS, Intel and Arm. It is also to come as a container image that
+holds `buf` and every other tool that writing a project needs, so that its user installs nothing but a container runtime. The image comes after the generator writes whole Python projects, which settles what the tools are.
+
+**In Python** the library is `angzarr`, installed and imported under that name. angzarr's own messages are at `angzarr.proto` in it, since their first folder, `io`, is a module of Python's own.
 
 ## A new project
 One command makes a project that builds: message definitions compiled, functions waiting to be filled in, and, in Rust,
@@ -353,6 +358,8 @@ refuses if one is there already. The platform's file is a starter file too, so t
 `[proposed]`. A build never writes, changes or deletes one. A message added later shows up as a function that the build,
 or the start, says is missing.
 
+**A drawing of an application** *(planned)*: `angzarr graph` draws the components of a project and what passes between them from its message definitions, as a [Mermaid](https://mermaid.js.org/) chart.
+
 ## Decisions
 | Decision | Refused | Why, and the cost |
 |---|---|---|
@@ -360,6 +367,8 @@ or the start, says is missing.
 | A declaration refers to a type by a field | By its name, as text | `protoc` finds a wrong one. The cost: fixed words, and a small unused type for each list. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
 | A library's types for time are shown to authors | Protobuf's own; a type of angzarr's | Protobuf's have no order and no arithmetic, and one of our own would be a small copy of the library. The cost: a new major version of the library is one of ours |
+| Python's times are its standard library's *(planned)* | A better library for time, as in Rust | Every Python author knows them, and no package is added. The cost: microseconds, where Rust has nanoseconds |
+| The generator is installed as a finished program *(planned)* | Built from source by each author | He needs no Rust. The cost: angzarr builds it for each operating system and processor |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
@@ -383,4 +392,4 @@ or the start, says is missing.
 | Bus | How it works, BUS-ORDER-001, -002, BUS-CALL-001 | One event in each call; order; waiting |
 | Sealing | Marking; What the logic is given, SEAL-VALUE-001, SEAL-ERASED-001; The shred, SEAL-SHRED-001 | What may be marked; `Sealed` |
 | Scheduler | How it works | A fact that any aggregate may take |
-| Platform and transports | What the platform hands in, PLATFORM-GIVEN-001; One process, or many, PLATFORM-OBJECT-001, PLATFORM-PROGRAM-001; Business logic, wherever it is, PLATFORM-DESC-001, -CALL-001, -UPCAST-001, -CHILD-001; Start and stop, PLATFORM-START-001; Reading events | The supplied program; the description; what a call says |
+| Platform and transports | What the platform hands in, PLATFORM-GIVEN-001; One process, or many, PLATFORM-OBJECT-001; Business logic, wherever it is, PLATFORM-CALL-001, -UPCAST-001; Start and stop, PLATFORM-START-001; Reading events | The supplied program; the description; what a call says |

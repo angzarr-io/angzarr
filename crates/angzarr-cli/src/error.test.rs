@@ -35,7 +35,6 @@ fn samples() -> Vec<CliError> {
         },
         CliError::ProbeNoInput {
             component: text("component"),
-            kind: text("kind"),
         },
         CliError::PayloadUnreadable {
             path: text("path"),

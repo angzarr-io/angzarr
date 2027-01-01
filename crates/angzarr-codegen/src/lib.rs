@@ -30,8 +30,8 @@ pub use angzarr_embedded_host_config::FILE_NAME as HOST_CONFIG;
 pub use app::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppLint,
     AppSeed, DomainCrate, Exposure, Linted, PROTO_DIR, RetrySeed, app, app_lint_samples,
-    child_components, dependencies_lacked, in_process_components, lint_app, manifest_domain_crate,
-    remote_aggregates, workspace_member,
+    dependencies_lacked, in_process_components, launched_components, lint_app,
+    manifest_domain_crate, workspace_member,
 };
 pub use common::refusal_key;
 pub use descriptor::{Descriptor, descriptors, descriptors_rs};

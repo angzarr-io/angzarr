@@ -81,8 +81,7 @@ fn probed(fs: &Arc<dyn Fs>, launching: Launching<'_>) -> Result<Probed, CliError
     let sockets = runtime_socket_dir(sockets).unwrap_or_else(|| "/tmp".into());
     let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
     Ok(runtime.block_on(angzarr_embedded_host::probe(
-        launching.component,
-        &launching.languages,
+        launching.program,
         launching.supervision,
         &sockets,
         Arc::new(ToStderr),

@@ -228,6 +228,22 @@ impl Registry {
         }
     }
 
+    /// The registry of a program whose other components, children of its host, come once it
+    /// has registered its own: [`Registry::upcast_with`] may be about one of theirs, and
+    /// waits for it. [`Registry::complete`] says that all are there.
+    pub fn with_more_to_come() -> Self {
+        let mut registry = Registry::default();
+        registry.catalog.more_to_come();
+        registry
+    }
+
+    /// Says that every component is registered that an upcaster waited for
+    /// ([`Registry::with_more_to_come`]). Refused as [`Registry::upcast_with`] is, where one
+    /// did not come among them.
+    pub fn complete(&mut self) -> Result<(), Misconfigured> {
+        self.catalog.all_came()
+    }
+
     /// Registers `components`: a crate's generated `Components`, one component
     /// alone (`adapters::Wallet(value)`), or a function that registers what is
     /// written by hand. Refused at the first that cannot be registered.
@@ -363,6 +379,7 @@ impl Registry {
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
+                described: descriptor.name,
             });
         }
         let program_version = descriptor.program_version.clone();
@@ -430,6 +447,7 @@ impl Registry {
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
+                described: descriptor.name,
             });
         }
         self.catalog.no_ingester_sends(&descriptor)?;
@@ -498,7 +516,9 @@ impl Registry {
     /// description.
     ///
     /// Refused for a name not registered here
-    /// ([`Misconfigured::UpcasterUnknownAggregate`]).
+    /// ([`Misconfigured::UpcasterUnknownAggregate`]): for a launched aggregate, give it where
+    /// that is registered, in a package (angzarr-app's `Starting::with_package`), or by
+    /// angzarr-embedded-host's `Configured::registry` in a host of your own.
     pub fn upcast_sidecar<P: UpcasterService + 'static>(
         &mut self,
         aggregate: &str,

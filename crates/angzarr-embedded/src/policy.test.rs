@@ -598,6 +598,7 @@ fn a_policy_by_another_policys_descriptor_is_refused() {
     let another = Some(crate::Misconfigured::DescriptorNotItsComponent {
         component: "both".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
+        described: "both".to_string(),
     });
     assert_eq!(refused(both(&["shelf"])), another);
 }

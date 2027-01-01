@@ -183,10 +183,10 @@ fn python_parts(
     let root = root.unwrap_or_else(|_| args.dir.clone());
     let of = |name: &str| {
         // By the component's name, or by its aggregate's, which the project has.
-        let project = config.components.iter().find_map(|listed| {
-            let dir = listed.dir.as_ref()?;
+        let project = config.components.iter().find_map(|(listed, entry)| {
+            let dir = entry.dir.as_ref()?;
             let project = dir.file_name()?.to_str()?;
-            let its = listed.language == PYTHON && (listed.name == name || project == name);
+            let its = entry.launch.is_some() && (listed == name || project == name);
             its.then(|| (dir, project.to_string()))
         });
         let (dir, project) = project?;

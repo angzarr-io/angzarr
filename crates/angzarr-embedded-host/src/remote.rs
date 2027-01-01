@@ -331,7 +331,7 @@ impl RemotePolicyHandler {
         }
     }
 
-    /// The `component` entry name it is configured as.
+    /// Its name in the config's `components`.
     pub fn configured(&self) -> &str {
         &self.inner.name
     }
@@ -418,23 +418,28 @@ impl RemoteUpcaster {
         }
     }
 
-    /// This one, for what `registry` has under the name that it upcasts for: an
-    /// aggregate or an event handler, which an error names each in its own way.
+    /// This one, for what `registry` has of the component that it upcasts for: the
+    /// aggregate that the component owns, or an event handler, which an error names each
+    /// in its own way.
     pub(crate) fn within(&self, registry: &Registry) -> Self {
-        let mut aggregates = registry.catalog().aggregates();
+        let catalog = registry.catalog();
+        let its_own = |of: &&str| catalog.component_name(of).as_ref() == Some(&self.upcasts);
+        let aggregate = catalog.aggregates().find(its_own);
         RemoteUpcaster {
-            is_aggregates: aggregates.any(|aggregate| aggregate == self.upcasts),
+            is_aggregates: aggregate.is_some(),
+            upcasts: aggregate.unwrap_or(&self.upcasts).to_string(),
             ..self.clone()
         }
     }
 
-    /// The `component` entry name it is configured as.
+    /// The name it is known by, its component's with `-upcaster` after it.
     pub fn configured(&self) -> &str {
         &self.inner.name
     }
 
-    /// The aggregate whose payloads it upcasts.
-    pub fn upcasts(&self) -> &str {
+    /// Whose payloads it upcasts: its component, and of one that is
+    /// [`RemoteUpcaster::within`] a registry the aggregate, or the event handler.
+    pub(crate) fn upcasts(&self) -> &str {
         &self.upcasts
     }
 
@@ -518,7 +523,7 @@ impl RemoteProjectorHandler {
         }
     }
 
-    /// The `component` entry name it is configured as.
+    /// Its name in the config's `components`.
     pub fn configured(&self) -> &str {
         &self.inner.name
     }
@@ -596,7 +601,7 @@ impl RemoteReactorHandler {
         }
     }
 
-    /// The `component` entry name it is configured as.
+    /// Its name in the config's `components`.
     pub fn configured(&self) -> &str {
         &self.inner.name
     }

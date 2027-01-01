@@ -73,13 +73,12 @@
 //! #     within: Duration,
 //! # ) -> Result<(), HostError> {
 //! let config = config::read(&*fs, &path)?;
-//! let languages = config::Languages::builtin();
 //! let time = TokioTime::new();
 //! let launcher = Host::launcher(config.clone(), socket_dir, fs, time.clone());
 //! let host = launcher.spawn_on(spawn.clone()).start().await?;
 //! // `register`: the generated in-process components; the App registers
 //! // every remote one with them, by its kind.
-//! let app = Configured::of(&config, &languages, host, register).await?;
+//! let app = Configured::of(&config, host, register).await?;
 //! let app = app.stores(store, time).spawn_on(spawn).start().await?;
 //! // ... app.handle(book) for any aggregate;
 //! app.shutdown(within).await; // or drop it: the children are told to stop
@@ -100,7 +99,6 @@
 //! the stops left to the supervisors on the host's executor (a runtime
 //! shut down first kills the children: they are killed on drop).
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -120,11 +118,9 @@ use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
+use crate::attach::Place;
 use crate::children::{Children, Running};
-use crate::config::{
-    languages_known, placement, ComponentKindConfig, Expose, HostConfig, Languages, Launch,
-    Placement, Supervision,
-};
+use crate::config::{HostConfig, Launch, Program, Supervision};
 use crate::error::HostError;
 use crate::origins::Origins;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
@@ -132,15 +128,14 @@ use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
     RemoteReactorHandler, RemoteUpcaster, Timed,
 };
-#[cfg(unix)]
-use crate::rpc::connect_unix;
+use crate::rpc::{self, connect_once, Made};
 use crate::spawn::TokioSpawn;
 pub use crate::vitals::Verdict;
 use crate::vitals::{asked, checked, not_alive, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 pub(crate) use crate::without_unix::kill_group;
 #[cfg(not(unix))]
-use crate::without_unix::{connect_unix, spawn, terminate};
+use crate::without_unix::{spawn, terminate};
 use angzarr_proto_component::v1::component_service_calls;
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
 use angzarr_proto_transport_embedded::child_protocol::{LIVENESS_SERVICE, READINESS_SERVICE};
@@ -201,14 +196,13 @@ pub struct Host {
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
 /// directory its host gave for the children's sockets, the filesystem it
-/// gave for their files and its time; and the languages it knows, the
+/// gave for their files and its time; and the
 /// spawner its tasks are handed to, and what its supervisors measure
 /// through, each the default until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
     fs: Arc<dyn Fs>,
-    languages: Languages,
     spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
     time: Arc<dyn Time>,
@@ -225,15 +219,6 @@ impl Launcher {
     /// What a component's `env` names it is given all the same.
     pub fn read_from(mut self, origins: Origins) -> Launcher {
         self.origins = origins;
-        self
-    }
-
-    /// The languages its components may be written in: the built-in ones
-    /// ([`Languages::builtin`]) until given. A component in a language not
-    /// among them is refused before any child starts
-    /// ([`HostError::UnknownLanguage`]).
-    pub fn languages(mut self, languages: Languages) -> Launcher {
-        self.languages = languages;
         self
     }
 
@@ -297,59 +282,9 @@ impl Launcher {
             metrics: self.metrics,
             origins: Arc::clone(&origins),
         };
-        let started = Host::started(self.config, &self.socket_dir, &self.languages, launched);
+        let started = Host::started(self.config, &self.socket_dir, launched);
         started.await.map_err(|error| origins.told(error))
     }
-}
-
-/// A component the host launches: its `component` entry's name and kind,
-/// its launch command, and the aggregate it upcasts (an upcaster's; empty
-/// for any other kind).
-struct Remote {
-    aggregate: String,
-    kind: ComponentKindConfig,
-    launch: Launch,
-    upcasts: String,
-}
-
-/// The components of `config` the host launches, in its order, each
-/// held to the config's rules first: its languages known
-/// ([`languages_known`]), names unique, only an aggregate exposed, an upcaster
-/// naming its aggregate, and each placed by its language.
-fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<Remote>, HostError> {
-    languages_known(languages, config)?;
-    let mut names = BTreeSet::new();
-    let mut remote = Vec::new();
-    for component in &config.components {
-        if !names.insert(component.name.as_str()) {
-            return Err(HostError::DuplicateAggregate {
-                aggregate: component.name.clone(),
-            });
-        }
-        if component.expose.unwrap_or_default() != Expose::None
-            && component.kind != ComponentKindConfig::Aggregate
-        {
-            return Err(HostError::NotExposable {
-                aggregate: component.name.clone(),
-                kind: crate::error::component_kind(component.kind).to_string(),
-            });
-        }
-        let upcasts = component.upcasts.clone().unwrap_or_default();
-        if component.kind == ComponentKindConfig::Upcaster && upcasts.is_empty() {
-            return Err(HostError::UpcasterNoAggregate {
-                aggregate: component.name.clone(),
-            });
-        }
-        if let Placement::Remote(launch) = placement(languages, component)? {
-            remote.push(Remote {
-                aggregate: component.name.clone(),
-                kind: component.kind,
-                launch,
-                upcasts,
-            });
-        }
-    }
-    Ok(remote)
 }
 
 /// What a [`Launcher`] starts its host with, beside the config.
@@ -377,7 +312,7 @@ pub(crate) enum Hosted {
 
 /// One remote component under supervision.
 pub(crate) struct Supervised {
-    /// Its `component` entry name.
+    /// Its name in the config: an entry's in `components`, or its upcaster's.
     pub(crate) name: String,
     pub(crate) hosted: Hosted,
     /// Tells the supervisor to stop the child; taken when sent.
@@ -404,29 +339,31 @@ impl End {
 }
 
 impl Host {
-    /// Starts every remote component of `config` and waits for each to come
+    /// Starts every program that `config` has launched and waits for each to come
     /// up: launched, its gRPC health watch reporting SERVING on the socket
     /// the host chose within the start limit ([`HostError::NotServing`],
     /// whose `status` is the last it reported, or `none`, a child serving
-    /// no health or exiting first included), and described, its descriptor of the kind
-    /// its `kind` says ([`HostError::KindMismatch`]; one of another component
-    /// than its entry names, [`HostError::Descriptor`]; one that fails
+    /// no health or exiting first included), and described, by the name of its entry (one
+    /// that says another is [`HostError::Descriptor`]; so is one that fails
     /// validation, a policy, projector or reactor naming no input aggregate among
-    /// them, [`HostError::Descriptor`]; one that does not answer within
-    /// the call timeout, [`HostError::Describe`]). An upcaster sidecar may
+    /// them, and an ingester, which its host calls nothing of; an upcaster, which belongs in
+    /// its component's entry, is [`HostError::UpcasterApart`]; one that does not answer within
+    /// the call timeout, [`HostError::Describe`]). What kind of component it is, it says
+    /// there. An upcaster sidecar may
     /// come up not SERVING: it is handed back down, its upcasts retryable,
-    /// until it reports SERVING and is described (decision 14.155). One naming no aggregate to upcast is refused before
-    /// any child starts ([`HostError::UpcasterNoAggregate`]), as is a
-    /// component other than an aggregate given an `expose`
-    /// ([`HostError::NotExposable`]). In-process aggregates are left to the
+    /// until it reports SERVING and is described (decision 14.155). A `launch` with no
+    /// program in it is refused before
+    /// any child starts ([`HostError::EmptyLaunch`]), and so is what goes with a `launch`
+    /// where there is none ([`HostError::NoLaunch`]). The components in the program are
+    /// left to the
     /// caller. Refused, with every child already started stopped again,
-    /// when any aggregate's config is refused or any child fails to come up
+    /// when any child fails to come up
     /// the first time. Its children's sockets go in `config`'s
     /// `supervision.socket_dir` when it names one, else in `socket_dir`,
     /// the directory its host gives, on `fs`, the host's filesystem, and its
     /// supervisors run on `time`, the host's ([`Host::launcher`]). Its supervisors
-    /// run on a [`TokioSpawn`] of the runtime it is awaited on, its
-    /// languages the built-in ones: [`Host::launcher`] sets either.
+    /// run on a [`TokioSpawn`] of the runtime it is awaited on:
+    /// [`Host::launcher`] sets another.
     pub async fn start(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
@@ -436,7 +373,7 @@ impl Host {
         Host::launcher(config, socket_dir, fs, time).start().await
     }
 
-    /// A host of `config` to start ([`Launcher::start`]), its languages,
+    /// A host of `config` to start ([`Launcher::start`]), its
     /// spawner and children's output set first if they are not the
     /// defaults. Its children's sockets go in the directory `config`
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
@@ -462,7 +399,6 @@ impl Host {
             config,
             socket_dir: socket_dir.into(),
             fs,
-            languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
             time: Arc::new(time),
@@ -520,7 +456,6 @@ impl Host {
     async fn started(
         config: HostConfig,
         given: &Path,
-        languages: &Languages,
         launched: Launched,
     ) -> Result<Host, HostError> {
         let Launched {
@@ -532,26 +467,34 @@ impl Host {
             metrics,
             origins,
         } = launched;
-        let remote = remote_components(&config, languages)?;
+        let programs = config.programs();
+        if let Some(empty) = (programs.iter()).find(|one| one.launch.command.is_empty()) {
+            return Err(empty_launch(&empty.name));
+        }
+        if let Some((name, setting)) = config.without_launch().next() {
+            return Err(HostError::NoLaunch {
+                aggregate: name.to_string(),
+                setting,
+            });
+        }
         let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
         // Dropped part-way (its caller gone), the host tells every
         // supervisor it has to stop, and one it has not taken yet sees its
         // stop dropped: either way every child started is stopped.
         let mut host = Host::none();
-        for Remote {
-            aggregate,
-            kind,
-            launch,
+        for Program {
+            name,
             upcasts,
-        } in remote
+            launch,
+        } in programs
         {
             let link = Arc::new(Link::default());
             let (stop, stopped) = oneshot::channel();
             let (up, came_up) = oneshot::channel();
             let (end, ended) = oneshot::channel();
             let supervisor = Supervisor {
-                aggregate: aggregate.clone(),
-                kind,
+                aggregate: name.clone(),
+                sidecar: upcasts.is_some(),
                 launch,
                 supervision: config.supervision.clone(),
                 socket_dir: socket_dir.clone(),
@@ -572,18 +515,18 @@ impl Host {
                 Ok(Ok(descriptor)) => {
                     let call_timeout =
                         Duration::from_millis(config.supervision.call_timeout_ms.get());
-                    let hosted = hosted(
-                        kind,
-                        (
-                            aggregate.clone(),
-                            descriptor,
+                    let timed = (call_timeout, time.clone());
+                    let hosted = match upcasts {
+                        Some(component) => Hosted::Upcaster(RemoteUpcaster::new(
+                            name.clone(),
+                            component,
                             link,
-                            (call_timeout, time.clone()),
-                        ),
-                        upcasts,
-                    );
+                            timed,
+                        )),
+                        None => hosted(name.clone(), descriptor, link, timed),
+                    };
                     host.aggregates.push(Supervised {
-                        name: aggregate,
+                        name,
                         hosted,
                         stop: Mutex::new(Some(stop)),
                         ended: tokio::sync::Mutex::new(End::Awaited(ended)),
@@ -622,8 +565,7 @@ impl Host {
         handlers.find(|handler| handler.aggregate() == aggregate)
     }
 
-    /// The handler of the remote policy configured as `name` (a
-    /// `component` entry of `kind: policy`).
+    /// The handler of the remote policy listed as `name`.
     pub fn policy(&self, name: &str) -> Option<RemotePolicyHandler> {
         self.hosted(name).and_then(|hosted| match hosted {
             Hosted::Policy(handler) => Some(handler.clone()),
@@ -631,8 +573,7 @@ impl Host {
         })
     }
 
-    /// The handler of the remote projector configured as `name` (a
-    /// `component` entry of `kind: projector`).
+    /// The handler of the remote projector listed as `name`.
     pub fn projector(&self, name: &str) -> Option<RemoteProjectorHandler> {
         self.hosted(name).and_then(|hosted| match hosted {
             Hosted::Projector(handler) => Some(handler.clone()),
@@ -640,8 +581,7 @@ impl Host {
         })
     }
 
-    /// The handler of the remote reactor configured as `name` (a
-    /// `component` entry of `kind: reactor`).
+    /// The handler of the remote reactor listed as `name`.
     pub fn reactor(&self, name: &str) -> Option<RemoteReactorHandler> {
         self.hosted(name).and_then(|hosted| match hosted {
             Hosted::Reactor(handler) => Some(handler.clone()),
@@ -649,8 +589,7 @@ impl Host {
         })
     }
 
-    /// The remote upcaster sidecar configured as `name` (a `component` entry
-    /// of `kind = "upcaster"`).
+    /// The remote upcaster sidecar of `name`, its component's with `-upcaster` after it.
     pub fn upcaster(&self, name: &str) -> Option<RemoteUpcaster> {
         self.hosted(name).and_then(|hosted| match hosted {
             Hosted::Upcaster(upcaster) => Some(upcaster.clone()),
@@ -680,6 +619,12 @@ impl Host {
     /// policy, projector or reactor of a name registered already, an upcaster of
     /// what is not registered.
     pub fn register(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
+        self.register_components(registry)?;
+        self.register_upcasters(registry)
+    }
+
+    /// [`Host::register`] of all but the upcasters.
+    pub(crate) fn register_components(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
         for component in &self.aggregates {
             match &component.hosted {
                 Hosted::Aggregate(handler) => {
@@ -707,8 +652,12 @@ impl Host {
                 Hosted::Upcaster(_) => {}
             }
         }
-        // Each sidecar upcasts what is registered by now, an aggregate or a handler: a
-        // remote one, above, or an in-process one, by the caller before.
+        Ok(())
+    }
+
+    /// [`Host::register`] of the upcasters: each one's component, a remote one or one in the
+    /// program, is registered by now.
+    pub(crate) fn register_upcasters(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
         for component in &self.aggregates {
             if let Hosted::Upcaster(upcaster) = &component.hosted {
                 register_sidecar(registry, upcaster)?;
@@ -778,7 +727,8 @@ fn register_sidecar(
 ) -> Result<(), Misconfigured> {
     let mut registered = upcaster.link().registered();
     let port = upcaster.within(registry);
-    let description = registry.upcast_sidecar(upcaster.upcasts(), upcaster.configured(), port)?;
+    let of = port.upcasts().to_string();
+    let description = registry.upcast_sidecar(&of, upcaster.configured(), port)?;
     if registered.descriptor != pb::ComponentDescriptor::default() {
         // A refusal leaves the sidecar unreachable, and is logged.
         let _ = description.replace(registered.descriptor.clone());
@@ -787,31 +737,37 @@ fn register_sidecar(
     Ok(())
 }
 
-/// What a remote component of `kind` is handed back as, from its `parts`
-/// (its name, descriptor, link, call timeout and time) and, for an
-/// upcaster, the aggregate or the handler it `upcasts` for.
+/// What the remote component `name` is handed back as, by the kind that its
+/// `descriptor` says.
 pub(crate) fn hosted(
-    kind: ComponentKindConfig,
-    parts: (String, pb::ComponentDescriptor, Arc<Link>, Timed),
-    upcasts: String,
+    name: String,
+    descriptor: pb::ComponentDescriptor,
+    link: Arc<Link>,
+    timed: Timed,
 ) -> Hosted {
-    let (name, descriptor, link, timed) = parts;
-    match kind {
-        ComponentKindConfig::Policy => {
-            Hosted::Policy(RemotePolicyHandler::new(name, descriptor, link, timed))
-        }
-        ComponentKindConfig::Projector => {
-            Hosted::Projector(RemoteProjectorHandler::new(name, descriptor, link, timed))
-        }
-        ComponentKindConfig::Reactor => {
-            Hosted::Reactor(RemoteReactorHandler::new(name, descriptor, link, timed))
-        }
-        ComponentKindConfig::Upcaster => {
-            Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, timed))
-        }
-        ComponentKindConfig::Aggregate => {
+    use pb::component_descriptor::Kind;
+    match &descriptor.kind {
+        Some(Kind::Aggregate(_)) => {
             Hosted::Aggregate(RemoteCommandHandler::new(name, descriptor, link, timed))
         }
+        Some(Kind::Policy(_)) => {
+            Hosted::Policy(RemotePolicyHandler::new(name, descriptor, link, timed))
+        }
+        Some(Kind::Projector(_)) => {
+            Hosted::Projector(RemoteProjectorHandler::new(name, descriptor, link, timed))
+        }
+        Some(Kind::Reactor(_)) => {
+            Hosted::Reactor(RemoteReactorHandler::new(name, descriptor, link, timed))
+        }
+        // One of no kind that is a component's was refused ([`described_well`]).
+        _ => Hosted::Ingester(Box::new(descriptor)),
+    }
+}
+
+/// `component`'s `launch` with no program in it.
+fn empty_launch(component: &str) -> HostError {
+    HostError::EmptyLaunch {
+        aggregate: component.to_string(),
     }
 }
 
@@ -821,35 +777,6 @@ impl Drop for Host {
     /// its child as [`Host::shutdown`] does, on the host's executor.
     fn drop(&mut self) {
         self.signal_all();
-    }
-}
-
-/// Refuses a child whose descriptor is of another kind than its `kind` says
-/// ([`HostError::KindMismatch`]). A policy, projector or reactor naming no
-/// input aggregate is the kernel's validation's ([`HostError::Descriptor`]).
-pub(crate) fn check_kind(
-    aggregate: &str,
-    kind: ComponentKindConfig,
-    descriptor: &pb::ComponentDescriptor,
-) -> Result<(), HostError> {
-    let described = angzarr_embedded::kind_of(descriptor);
-    let agrees = match kind {
-        ComponentKindConfig::Aggregate => described == pb::ComponentKind::Aggregate,
-        ComponentKindConfig::Policy => described == pb::ComponentKind::Policy,
-        ComponentKindConfig::Projector => described == pb::ComponentKind::Projector,
-        ComponentKindConfig::Reactor => described == pb::ComponentKind::Reactor,
-        ComponentKindConfig::Upcaster => described == pb::ComponentKind::Upcaster,
-    };
-    match agrees {
-        true => Ok(()),
-        false => Err(HostError::KindMismatch {
-            aggregate: aggregate.to_string(),
-            configured: kind.as_str().to_string(),
-            described: described
-                .as_str_name()
-                .trim_start_matches("COMPONENT_KIND_")
-                .to_string(),
-        }),
     }
 }
 
@@ -866,7 +793,33 @@ fn its_component(
     Err(Misconfigured::DescriptorNotItsComponent {
         component: configured.to_string(),
         kind: kind.as_str_name().to_string(),
+        described: descriptor.name.clone(),
     })
+}
+
+/// Refuses an ingester's `descriptor`: it takes no call, so nothing would become of it here.
+fn is_called(descriptor: &pb::ComponentDescriptor) -> Result<(), HostError> {
+    match descriptor.kind {
+        Some(pb::component_descriptor::Kind::Ingester(_)) => Err(HostError::Descriptor {
+            aggregate: descriptor.name.clone(),
+            cause: Misconfigured::DescriptorNoKind {
+                component: descriptor.name.clone(),
+            },
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an upcaster's `descriptor`, answered by the child of `entry`: it is the program
+/// of another entry's `upcaster`.
+fn no_upcaster(entry: &str, descriptor: &pb::ComponentDescriptor) -> Result<(), HostError> {
+    match &descriptor.kind {
+        Some(pb::component_descriptor::Kind::Upcaster(of)) => Err(HostError::UpcasterApart {
+            aggregate: entry.to_string(),
+            component: of.component.clone(),
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Refuses a `descriptor` that fails the coordinator's validation, or is of
@@ -889,8 +842,8 @@ pub(crate) fn described_well(
 /// ([`Description::replace`](angzarr_embedded::Description::replace)), under
 /// the lock that [`Host::register`] registers under. Refused, the old
 /// registration kept, when the registry refuses it ([`HostError::Register`]) or
-/// it describes another component than the first did
-/// ([`HostError::DescriptorChanged`]: another name or kind), or a policy,
+/// it describes another kind than the first did
+/// ([`HostError::DescriptorChanged`]), or a policy,
 /// projector, reactor or ingester declared otherwise ([`HostError::Rerouted`]), which
 /// the kernel runs it by for good.
 pub(crate) fn registered_by(
@@ -914,8 +867,9 @@ pub(crate) fn registered_by(
 }
 
 /// Refuses `described`, a restarted process's descriptor, unless it is of the same
-/// component as `registered`, the one that `component` was registered by: the same
-/// name and kind, and for any but an aggregate, whose whole declaration (its inputs, its
+/// component as `registered`, the one that `component` was registered by, whose name it has
+/// ([`described_well`]): the same
+/// kind, and for any but an aggregate, whose whole declaration (its inputs, its
 /// outputs, whether it is idempotent) is what it is run by, the same declaration.
 fn same_component(
     component: &str,
@@ -923,7 +877,7 @@ fn same_component(
     described: &pb::ComponentDescriptor,
 ) -> Result<(), HostError> {
     let named = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
-    if registered.name != described.name || named(registered) != named(described) {
+    if named(registered) != named(described) {
         return Err(HostError::DescriptorChanged {
             aggregate: component.to_string(),
             registered: named(registered),
@@ -974,7 +928,7 @@ pub(crate) fn kill_group(first: u32) {
 }
 
 /// Starts the child `command` runs. A child is reached on a Unix socket
-/// (the child protocol's transport, [`connect_unix`]), so a platform with
+/// (the child protocol's transport, [`connect_once`]), so a platform with
 /// none starts no child (`crate::without_unix`'s `spawn`). It is in a process group of its
 /// own: a terminal's Ctrl-C goes to the whole group of the program, and a child is ended
 /// by its host alone, once the calls under way are over.
@@ -1080,38 +1034,93 @@ pub(crate) struct Up {
     /// It as one of its host's, for as long as it runs.
     _running: Running,
     stdin: Option<ChildStdin>,
-    pub(crate) channel: tonic::transport::Channel,
+    connected: Connected,
     pub(crate) descriptor: pb::ComponentDescriptor,
-    /// The socket it was told to serve on, held for its removal when this
-    /// drops.
-    _socket: SocketFile,
-    /// Whether it is ready, as its readiness watch first reported it, else
+    /// The socket it was told to serve on, removed when this drops.
+    socket: SocketFile,
+}
+
+impl Up {
+    /// The channel of the connection to it.
+    pub(crate) fn channel(&self) -> &tonic::transport::Channel {
+        &self.connected.channel
+    }
+
+    /// Whether its calls are sent to it: ready and live.
+    fn serving(&self) -> bool {
+        self.connected.ready && self.connected.live
+    }
+}
+
+/// The one connection to a child ([`connect_once`]), its health asked on it and watched.
+struct Connected {
+    channel: tonic::transport::Channel,
+    /// Its end; `None` once it was seen.
+    ended: Option<rpc::Ended>,
+    /// Whether the child is ready, as its readiness watch first reported it, else
     /// as its readiness check answered.
     ready: bool,
     /// Whether it is live, as its liveness watch first reported it, else
     /// SERVING (the protocol has it SERVING from its start).
     live: bool,
-    /// Its liveness, each status it changes to; `None` once the watch has
-    /// ended, or when the child serves none (its checks alone tell).
+    /// Its liveness, each status it changes to; `None` when the child serves no
+    /// watch (its checks alone tell).
     liveness: Option<tonic::Streaming<HealthCheckResponse>>,
-    /// Its readiness, each status it changes to; `None` once the watch has
-    /// ended, or when the child serves none.
+    /// Its readiness, each status it changes to; `None` when the child serves no
+    /// watch.
     readiness: Option<tonic::Streaming<HealthCheckResponse>>,
 }
 
-impl Up {
-    /// Whether its calls are sent to it: ready and live.
-    fn serving(&self) -> bool {
-        self.ready && self.live
+impl Connected {
+    /// The connection `made`, on which a check of the child's readiness was answered
+    /// `checked`: both of its statuses watched, each given `deadline` on `clock`.
+    async fn watching(
+        made: Made,
+        checked: ServingStatus,
+        deadline: Duration,
+        clock: &Clock,
+    ) -> Connected {
+        let (channel, ended) = made;
+        let (readiness, ready) =
+            watched(&channel, (READINESS_SERVICE, checked), deadline, clock).await;
+        let live = (LIVENESS_SERVICE, ServingStatus::Serving);
+        let (liveness, live) = watched(&channel, live, deadline, clock).await;
+        Connected {
+            channel,
+            ended: Some(ended),
+            ready,
+            live,
+            liveness,
+            readiness,
+        }
+    }
+
+    /// What comes next on it. A watch ends with its connection; one that ends alone tells
+    /// nothing of the child any more, which is the same.
+    async fn next(&mut self) -> Seen {
+        tokio::select! {
+            _ = or_never(&mut self.ended) => Seen::Closed,
+            live = next_health(&mut self.liveness) => live.map_or(Seen::Closed, Seen::Liveness),
+            ready = next_health(&mut self.readiness) => ready.map_or(Seen::Closed, Seen::Readiness),
+        }
+    }
+
+    /// It has ended: nothing more comes on it, and the child is not ready until it is
+    /// connected to again.
+    fn closed(&mut self) {
+        self.ended = None;
+        self.liveness = None;
+        self.readiness = None;
+        self.ready = false;
     }
 }
 
-/// A ready child's two watches, and what each first reported.
-struct Watched {
-    ready: bool,
-    live: bool,
-    liveness: Option<tonic::Streaming<HealthCheckResponse>>,
-    readiness: Option<tonic::Streaming<HealthCheckResponse>>,
+/// What `one` comes to; never, when there is none.
+async fn or_never<F: Future + Unpin>(one: &mut Option<F>) -> F::Output {
+    match one {
+        Some(one) => one.await,
+        None => std::future::pending().await,
+    }
 }
 
 /// What a supervisor saw of its running child's health.
@@ -1123,34 +1132,33 @@ enum Seen {
     /// Its health answered a name NOT_FOUND or UNIMPLEMENTED (by that
     /// code's name): it breaks the protocol.
     Unserved(&'static str),
+    /// The end of its connection.
+    Closed,
+    /// The child, connected to again.
+    Again(Box<Connected>),
 }
 
-/// The next status `health` reports, `true` for SERVING; never, when it is
-/// `None`. A watch that ends (or fails) is not serving, and is not watched
-/// again: the child stays down until it is restarted.
-async fn next_health(health: &mut Option<tonic::Streaming<HealthCheckResponse>>) -> bool {
+/// The next status `health` reports, `true` for SERVING, or `None` once the watch has
+/// ended (or failed); never, when there is none.
+async fn next_health(health: &mut Option<tonic::Streaming<HealthCheckResponse>>) -> Option<bool> {
     let Some(watch) = health else {
         return std::future::pending().await;
     };
-    match watch.message().await {
-        Ok(Some(response)) => response.status == ServingStatus::Serving as i32,
-        _ => {
-            *health = None;
-            false
-        }
-    }
+    let reported = watch.message().await.ok()??;
+    Some(reported.status == ServingStatus::Serving as i32)
 }
 
-/// A channel to the child's `socket`, given `deadline` on `clock`, its
-/// tasks handed to `spawn`, the host's spawner: `None` while nothing
-/// listens there.
+/// A channel of one connection to the child's `socket`, and that connection's end, given
+/// `deadline` on `clock`, its tasks handed to `spawn`, the host's spawner: `None` while
+/// nothing listens there.
 async fn connect(
     socket: &Path,
     deadline: Duration,
     (clock, spawn): (&Clock, &Arc<dyn Spawn>),
-) -> Option<tonic::transport::Channel> {
+) -> Option<Made> {
+    let place = Place::socket(socket);
     tokio::select! {
-        connected = connect_unix(socket.to_path_buf(), Arc::clone(spawn)) => connected.ok(),
+        connected = connect_once(&place, Arc::clone(spawn)) => connected.ok(),
         _ = clock.sleep(deadline) => None,
     }
 }
@@ -1198,8 +1206,8 @@ async fn watched(
 /// `child` exits first: `status` the last status a check answered, `none` for
 /// none, with how it ended ([`HostError::ExitedEarly`]); and at once when its health answers the name NOT_FOUND or
 /// UNIMPLEMENTED, `status` that code's name: a child that breaks the protocol,
-/// not one still starting. Its channel, which runs its tasks on `spawn`, the
-/// host's spawner, and the status its check answered.
+/// not one still starting. Its connection ([`connect`]), and the status its check
+/// answered.
 async fn ready(
     component: &str,
     child: &mut Child,
@@ -1207,7 +1215,7 @@ async fn ready(
     supervision: &Supervision,
     (clock, observer, spawn): (&Clock, &Observer, &Arc<dyn Spawn>),
     ready_at_any: bool,
-) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
+) -> Result<(Made, ServingStatus), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms.get());
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
@@ -1223,23 +1231,23 @@ async fn ready(
         let how = how.ok().map(|how| exited_early(component, how));
         not_serving(seen.map(|s| s.as_str_name()), how)
     };
-    let mut channel: Option<tonic::transport::Channel> = None;
+    let mut made: Option<Made> = None;
     loop {
-        if channel.is_none() {
-            channel = tokio::select! {
+        if made.is_none() {
+            made = tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
                 connected = connect(socket, deadline, (clock, spawn)) => connected,
             };
         }
-        if let Some(connected) = &channel {
+        if let Some((channel, _)) = &made {
             let answered = tokio::select! {
                 how = child.wait() => return Err(exited(seen, how)),
-                answered = asked(connected, READINESS_SERVICE, deadline, clock) => answered,
+                answered = asked(channel, READINESS_SERVICE, deadline, clock) => answered,
             };
             match answered {
                 Answer::Status(status) if status == ServingStatus::Serving || ready_at_any => {
-                    let channel = channel.take().expect("a channel is open");
-                    return Ok((channel, status));
+                    let made = made.take().expect("a connection was made");
+                    return Ok((made, status));
                 }
                 Answer::Status(status) => {
                     seen = Some(status);
@@ -1248,7 +1256,7 @@ async fn ready(
                 }
                 Answer::Unserved(code) => return Err(not_serving(Some(code), None)),
                 // A failed check: connected again at the next turn.
-                Answer::Unanswered => channel = None,
+                Answer::Unanswered => made = None,
             }
         }
         let waited = clock.now().saturating_sub(started);
@@ -1386,7 +1394,8 @@ impl Ended {
 /// exits or is unhealthy past its grace, and stops it when told.
 pub(crate) struct Supervisor {
     pub(crate) aggregate: String,
-    pub(crate) kind: ComponentKindConfig,
+    /// Whether it is a component's upcaster, and no component.
+    pub(crate) sidecar: bool,
     pub(crate) launch: Launch,
     pub(crate) supervision: Supervision,
     pub(crate) socket_dir: PathBuf,
@@ -1452,7 +1461,7 @@ impl Supervisor {
                     failed = Relaunches::default();
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
-                    self.serve(child.serving(), &child.channel).await;
+                    self.serve(child.serving(), child.channel()).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
                         self.told(SupervisorEvent::ReportedUp).await;
@@ -1526,7 +1535,7 @@ impl Supervisor {
             error,
             HostError::DescriptorChanged { .. }
                 | HostError::Descriptor { .. }
-                | HostError::KindMismatch { .. }
+                | HostError::UpcasterApart { .. }
         );
         if another && !std::mem::replace(&mut failed.refused, true) {
             metrics.component_lost(&self.aggregate, metrics::REFUSED);
@@ -1590,7 +1599,9 @@ impl Supervisor {
     /// its health answers a name NOT_FOUND or UNIMPLEMENTED (the child is
     /// stopped and given up). Meanwhile it is published while it is ready
     /// and live and withdrawn while it is not, each time that changes; its
-    /// readiness never counts towards its grace.
+    /// readiness never counts towards its grace. A connection that ends is no
+    /// word on its health: it is withdrawn, and connected to again
+    /// ([`Supervisor::again`]), its checks failing meanwhile.
     async fn watch(
         &self,
         child: &mut Up,
@@ -1599,7 +1610,8 @@ impl Supervisor {
         clock: &Clock,
     ) -> Ended {
         let mut published = child.serving();
-        let mut checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
+        let mut checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+        let mut again = None;
         loop {
             let seen = tokio::select! {
                 _ = child.child.wait() => {
@@ -1607,17 +1619,30 @@ impl Supervisor {
                     return Ended::Exited;
                 }
                 _ = &mut *stop => return Ended::Stopped(self.stopped(child).await),
-                live = next_health(&mut child.liveness) => Seen::Liveness(live),
-                ready = next_health(&mut child.readiness) => Seen::Readiness(ready),
+                seen = child.connected.next() => seen,
+                connected = or_never(&mut again) => Seen::Again(Box::new(connected)),
                 seen = &mut checking => {
                     self.still_away(child);
-                    checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
+                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
                     seen
                 }
             };
             let verdict = match seen {
+                Seen::Closed => {
+                    child.connected.closed();
+                    published = self.published(child, published).await;
+                    again = Some(Box::pin(self.again(child.socket.to_path_buf(), clock)));
+                    continue;
+                }
+                Seen::Again(connected) => {
+                    child.connected = *connected;
+                    again = None;
+                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+                    published = self.published(child, published).await;
+                    continue;
+                }
                 Seen::Readiness(ready) => {
-                    child.ready = ready;
+                    child.connected.ready = ready;
                     published = self.published(child, published).await;
                     continue;
                 }
@@ -1626,7 +1651,7 @@ impl Supervisor {
                     let verdict = vitals.seen(live, clock.now());
                     // Live as judged: a failure below the threshold
                     // changes nothing (C-1202).
-                    child.live = verdict == Verdict::Up;
+                    child.connected.live = verdict == Verdict::Up;
                     verdict
                 }
             };
@@ -1654,11 +1679,31 @@ impl Supervisor {
     async fn published(&self, child: &Up, published: bool) -> bool {
         let serving = child.serving();
         if serving != published {
-            self.serve(serving, &child.channel).await;
+            self.serve(serving, child.channel()).await;
         } else if serving && self.undescribed() {
-            self.describe_sidecar(&child.channel).await;
+            self.describe_sidecar(child.channel()).await;
         }
         serving
+    }
+
+    /// The child on `socket`, whose connection ended, connected to again: a check of its
+    /// health answered on a new connection, whatever the status, and its health watched
+    /// there. Tried every `start_poll_ms`, as one that starts is, for as long as it takes:
+    /// who awaits it ends it with the child. One that ends takes connections for a moment
+    /// more, and answers nothing on them.
+    async fn again(&self, socket: PathBuf, clock: &Clock) -> Connected {
+        let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
+        let pause = Duration::from_millis(self.supervision.start_poll_ms.get());
+        loop {
+            clock.sleep(pause).await;
+            let Some(made) = connect(&socket, deadline, (clock, &self.spawn)).await else {
+                continue;
+            };
+            let answered = asked(&made.0, READINESS_SERVICE, deadline, clock).await;
+            if let Answer::Status(status) = answered {
+                return Connected::watching(made, status, deadline, clock).await;
+            }
+        }
     }
 
     /// An upcaster sidecar's `child` that still cannot be asked as its next check comes:
@@ -1716,7 +1761,7 @@ impl Supervisor {
         descriptor: &pb::ComponentDescriptor,
         first: bool,
     ) -> Result<(), HostError> {
-        if self.kind == ComponentKindConfig::Upcaster {
+        if self.sidecar {
             return Ok(());
         }
         registered_by(&self.aggregate, &self.link, descriptor, first)
@@ -1740,17 +1785,16 @@ impl Supervisor {
     /// description goes with it, to be described again before it is asked
     /// anything (decision 14.155, C-1113).
     fn withdraw(&self, cause: &'static str) {
-        match self.kind {
-            ComponentKindConfig::Upcaster => self.link.withdraw_upcaster(cause),
-            _ => self.link.withdraw(cause),
+        match self.sidecar {
+            true => self.link.withdraw_upcaster(cause),
+            false => self.link.withdraw(cause),
         }
     }
 
     /// Whether this is an upcaster sidecar not described since its
     /// connection was last published.
     fn undescribed(&self) -> bool {
-        self.kind == ComponentKindConfig::Upcaster
-            && self.link.registered().descriptor.kind.is_none()
+        self.sidecar && self.link.registered().descriptor.kind.is_none()
     }
 
     /// An upcaster sidecar on `channel` described (decision 14.155): its
@@ -1760,7 +1804,7 @@ impl Supervisor {
     /// unreachable, and is asked again at its next health. Anything other
     /// than a sidecar is left as it is.
     async fn describe_sidecar(&self, channel: &tonic::transport::Channel) {
-        if self.kind != ComponentKindConfig::Upcaster {
+        if !self.sidecar {
             return;
         }
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
@@ -1776,8 +1820,8 @@ impl Supervisor {
     /// there is none, starts its kill) and gives it the terminate grace;
     /// then kills it.
     pub(crate) async fn stop_child(&self, up: &mut Up) -> ChildExit {
-        drop(up.liveness.take());
-        drop(up.readiness.take());
+        drop(up.connected.liveness.take());
+        drop(up.connected.readiness.take());
         self.stop_process(&mut up.child, up.stdin.take()).await
     }
 
@@ -1830,12 +1874,15 @@ impl Supervisor {
         &self,
         stopped: impl Future<Output = ()>,
     ) -> Result<Up, (HostError, ChildExit)> {
-        let unstarted = |e| (self.unstarted(&e), ChildExit::NotRunning);
+        let Some((program, args)) = self.launch.command.split_first() else {
+            return Err((empty_launch(&self.aggregate), ChildExit::NotRunning));
+        };
+        let unstarted = |e| (self.unstarted(program, &e), ChildExit::NotRunning);
         let socket =
             SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
-        let mut command = Command::new(&self.launch.program);
+        let mut command = Command::new(program);
         if !self.launch.inherit_env {
             command.env_clear();
         }
@@ -1843,7 +1890,7 @@ impl Supervisor {
             command.env_remove(variable);
         }
         command
-            .args(&self.launch.args)
+            .args(args)
             .envs(&self.launch.env)
             .env(SOCKET_ENV, &*socket)
             .stdin(Stdio::piped())
@@ -1864,57 +1911,44 @@ impl Supervisor {
         copied(&*self.spawn, stderr_of, child.stderr.take(), stderr_into);
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
         let clock = Clock::of(self.time.clone());
-        let sidecar = self.kind == ComponentKindConfig::Upcaster;
         let served = OnceLock::new();
         let reached = async {
-            let (channel, checked) = ready(
+            let (made, checked) = ready(
                 &self.aggregate,
                 &mut child,
                 &socket,
                 &self.supervision,
                 (&clock, &self.observer, &self.spawn),
-                sidecar,
+                self.sidecar,
             )
             .await?;
             let _ = served.set(());
             let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
-            let (readiness, ready) =
-                watched(&channel, (READINESS_SERVICE, checked), deadline, &clock).await;
-            let live = (LIVENESS_SERVICE, ServingStatus::Serving);
-            let (liveness, live) = watched(&channel, live, deadline, &clock).await;
-            let watch = Watched {
-                ready,
-                live,
-                liveness,
-                readiness,
-            };
+            let connected = Connected::watching(made, checked, deadline, &clock).await;
             // An upcaster sidecar is up while its health reports SERVING,
             // and described by its supervisor once it is published
             // (decision 14.155).
-            if sidecar {
+            if self.sidecar {
                 let descriptor = pb::ComponentDescriptor::default();
-                return Ok((channel, descriptor, watch));
+                return Ok((connected, descriptor));
             }
-            let descriptor = describe(&channel, call_timeout, &*self.time)
+            let descriptor = describe(&connected.channel, call_timeout, &*self.time)
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
-            check_kind(&self.aggregate, self.kind, &descriptor)?;
+            no_upcaster(&self.aggregate, &descriptor)?;
             described_well(&self.aggregate, &descriptor)?;
-            Ok((channel, descriptor, watch))
+            is_called(&descriptor)?;
+            Ok((connected, descriptor))
         };
         let reached = unless_stopped((stopped, &served), &self.aggregate, reached).await;
         match reached {
-            Ok((channel, descriptor, watch)) => Ok(Up {
+            Ok((connected, descriptor)) => Ok(Up {
                 child,
                 _running: running,
                 stdin,
-                channel,
+                connected,
                 descriptor,
-                _socket: socket,
-                ready: watch.ready,
-                live: watch.live,
-                liveness: watch.liveness,
-                readiness: watch.readiness,
+                socket,
             }),
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.
@@ -1923,10 +1957,10 @@ impl Supervisor {
     }
 
     /// No child started, `e` the reason ([`HostError::Spawn`]).
-    fn unstarted(&self, e: &std::io::Error) -> HostError {
+    fn unstarted(&self, program: &str, e: &std::io::Error) -> HostError {
         HostError::Spawn {
             aggregate: self.aggregate.clone(),
-            program: self.launch.program.clone(),
+            program: program.to_string(),
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
         }

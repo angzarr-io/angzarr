@@ -33,10 +33,10 @@ pub(crate) enum CliError {
     Build(BuildError),
     /// The host config does not read: said as the host's error.
     Host(HostError),
-    /// The probe names a component that `config` does not list.
+    /// The probe names a component that `config` does not launch.
     ProbeNotListed { component: String, config: String },
-    /// The probe gives no input to a component of a `kind` that is handed one.
-    ProbeNoInput { component: String, kind: String },
+    /// The probe gives no input to a component that is handed one: any but an upcaster.
+    ProbeNoInput { component: String },
     /// The probe's `--payload` could not be read.
     PayloadUnreadable { path: String, ext_err_txt: String },
     /// A step of the probe failed: the first, `step`.
@@ -108,10 +108,7 @@ impl Diagnostic for CliError {
                 ("component", component.as_str().into()),
                 ("config", config.as_str().into()),
             ],
-            CliError::ProbeNoInput { component, kind } => vec![
-                ("component", component.as_str().into()),
-                ("kind", kind.as_str().into()),
-            ],
+            CliError::ProbeNoInput { component } => vec![("component", component.as_str().into())],
             CliError::PayloadUnreadable { path, ext_err_txt }
             | CliError::Scratch { path, ext_err_txt } => vec![
                 ("path", path.as_str().into()),

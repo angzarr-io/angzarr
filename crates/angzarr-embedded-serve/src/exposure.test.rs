@@ -504,18 +504,13 @@ async fn every_edge_answers_the_table() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_configured_component_opens_the_aggregate_it_owns() {
     let text = config::stamped(&format!(
-        "component:\n\
-         - {{name: {HIDDEN}, kind: aggregate, language: rust, expose: ip}}\n\
-         - {{name: {PUBLIC}, kind: aggregate, language: rust, expose: loopback}}\n\
-         - {{name: {INSIDE}, kind: aggregate, language: rust, expose: none}}\n\
-         - {{name: {SUMMARY}, kind: projector, language: rust}}\n"
+        "components:\n  {HIDDEN}: {{expose: ip}}\n  {PUBLIC}: {{expose: loopback}}\n  \
+         {INSIDE}: {{expose: none}}\n  {SUMMARY}: {{}}\n"
     ));
     let config = config::parse(&text, "angzarr.yaml").expect("a config");
     let owners = [(HIDDEN, PUBLIC), (PUBLIC, INSIDE), (INSIDE, HIDDEN)];
-    let languages = config::Languages::builtin();
     let app = Configured::of(
         &config,
-        &languages,
         Host::none(),
         |registry: &mut angzarr_embedded::Registry| register(registry, &owners),
     );

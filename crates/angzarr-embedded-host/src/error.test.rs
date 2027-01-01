@@ -24,6 +24,17 @@ fn a_main_that_returns_the_error_prints_its_english() {
     assert_eq!(told, "the store shop.db could not be opened: why");
 }
 
+/// Why: `launch: uv run player` is how a command is typed. "Expected a sequence, found a
+/// scalar" tells its author nothing; how a list is written does.
+#[test]
+fn a_launch_that_is_no_list_is_told_how_one_is_written() {
+    let text = crate::config::stamped("components:\n  agg-player: {launch: uv run player}\n");
+    let refused = crate::config::parse(&text, "angzarr.yaml").unwrap_err();
+    let told = format!("{refused:?}");
+    let how = "a list, such as [uv, run, player], found a scalar";
+    assert!(told.contains(how), "{told}");
+}
+
 /// Why: whoever looks after an application reads who gave no answer, and goes to it.
 /// The sentence has the name whichever of the two it is of.
 #[test]
@@ -72,10 +83,8 @@ fn declared(key: &str) -> &'static [&'static str] {
 /// declares under its spec key, never a code of this crate's: an operator,
 /// `angzarr lint app` and a test read why a host did not start by the key
 /// every runtime answers. Each variant once, held to its key and to the
-/// key's declared args, in order: a name listed twice, a language with no
-/// launch or not loaded, an empty launch, a socket directory too long, a
-/// child of another kind, an upcaster naming no aggregate or an aggregate
-/// not here, an exposed non-aggregate, a config that does not load, a
+/// key's declared args, in order: an empty launch, a socket directory too long, a
+/// child back as another kind, an exposed non-aggregate, a config that does not load, a
 /// listed component not registered or a registered one not listed, and a
 /// host with no executor.
 #[test]
@@ -96,35 +105,11 @@ fn misconfigurations() -> Vec<(HostError, &'static str, Vec<&'static str>)> {
     let s = |text: &str| text.to_string();
     vec![
         (
-            HostError::DuplicateAggregate {
-                aggregate: s("player"),
-            },
-            "ANGZARR_REASON_DUPLICATE_COMPONENT",
-            vec!["player", "player"],
-        ),
-        (
-            HostError::NoLaunch {
-                aggregate: s("player"),
-                language: s("go"),
-            },
-            "EMBEDDED_REASON_NO_LAUNCH",
-            vec!["player", "go"],
-        ),
-        (
             HostError::EmptyLaunch {
                 aggregate: s("player"),
             },
             "EMBEDDED_REASON_LAUNCH_EMPTY",
             vec!["player"],
-        ),
-        (
-            HostError::UnknownLanguage {
-                component: s("player"),
-                language: s("go"),
-                loaded: s("python,rust"),
-            },
-            "EMBEDDED_REASON_LANGUAGE_NOT_LOADED",
-            vec!["player", "go", "python,rust"],
         ),
         (
             HostError::SocketDirTooLong {
@@ -135,28 +120,13 @@ fn misconfigurations() -> Vec<(HostError, &'static str, Vec<&'static str>)> {
             vec!["/very/deep", "65"],
         ),
         (
-            HostError::KindMismatch {
+            HostError::DescriptorChanged {
                 aggregate: s("player"),
-                configured: s("aggregate"),
-                described: s("POLICY"),
+                registered: s("COMPONENT_KIND_AGGREGATE"),
+                described: s("COMPONENT_KIND_POLICY"),
             },
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
             vec!["player"],
-        ),
-        (
-            HostError::UpcasterNoAggregate {
-                aggregate: s("player-upcaster"),
-            },
-            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
-            vec!["player-upcaster", "COMPONENT_KIND_UPCASTER"],
-        ),
-        (
-            HostError::UpcastsUnregistered {
-                component: s("player-upcaster"),
-                aggregate: s("nowhere"),
-            },
-            "ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE",
-            vec!["nowhere"],
         ),
         (
             HostError::NotExposable {
@@ -177,10 +147,9 @@ fn misconfigurations() -> Vec<(HostError, &'static str, Vec<&'static str>)> {
         (
             HostError::NotRegistered {
                 aggregate: s("player"),
-                kind: s("COMPONENT_KIND_AGGREGATE"),
             },
             "ANGZARR_REASON_CONFIGURED_NOT_REGISTERED",
-            vec!["player", "COMPONENT_KIND_AGGREGATE"],
+            vec!["player"],
         ),
         (
             HostError::NotListed {
@@ -194,26 +163,10 @@ fn misconfigurations() -> Vec<(HostError, &'static str, Vec<&'static str>)> {
     ]
 }
 
-/// Why: a restarted child is held to its first child's description
-/// (decision 14.157, C-1128): one described as another kind is refused as a
-/// descriptor of no kind the host takes, naming the component; one of its
-/// kind describing another component, naming the component and its kind.
+/// Why: another release that follows or sends otherwise is nobody's mistake, so it has a
+/// code of this crate's, which names the component and its kind.
 #[test]
-fn a_changed_description_is_keyed_by_whether_its_kind_changed() {
-    let changed = |described: &str| HostError::DescriptorChanged {
-        aggregate: "order".to_string(),
-        registered: "COMPONENT_KIND_AGGREGATE".to_string(),
-        described: described.to_string(),
-    };
-    let other = changed("COMPONENT_KIND_AGGREGATE");
-    assert_eq!(other.code(), "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT");
-    assert_eq!(
-        texts(&other),
-        [
-            ("component", "order".to_string()),
-            ("component_kind", "COMPONENT_KIND_AGGREGATE".to_string())
-        ]
-    );
+fn a_release_that_is_declared_otherwise_is_no_misconfiguration() {
     let rerouted = HostError::Rerouted {
         component: "order".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
@@ -226,9 +179,6 @@ fn a_changed_description_is_keyed_by_whether_its_kind_changed() {
             ("component_kind", "COMPONENT_KIND_POLICY".to_string())
         ]
     );
-    let kind = changed("COMPONENT_KIND_POLICY");
-    assert_eq!(kind.code(), "ANGZARR_REASON_DESCRIPTOR_NO_KIND");
-    assert_eq!(texts(&kind), [("component", "order".to_string())]);
 }
 
 /// Why: a refusal that wraps the kernel's is answered under the key it

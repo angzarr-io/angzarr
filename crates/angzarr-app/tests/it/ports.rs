@@ -174,7 +174,7 @@ async fn an_aggregate_that_is_kept_back_is_not_reached_by_the_port() {
     let folder = TestDir::new("angzarr-app-ports");
     let given = [
         ("ANGZARR_LISTEN", FREE),
-        ("ANGZARR_COMPONENT_WALLET_EXPOSE", "none"),
+        ("ANGZARR_COMPONENTS_WALLET_EXPOSE", "none"),
     ];
     let app = over(&folder, &given).await.expect("it starts");
     let wallets = from_outside(&app).await;

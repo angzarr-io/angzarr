@@ -260,6 +260,7 @@ fn a_descriptor_of_another_aggregate_is_refused() {
         Some(Misconfigured::DescriptorNotItsComponent {
             component: "ledger".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "account".to_string(),
         })
     );
     assert!(registry.catalog().aggregates().next().is_none());

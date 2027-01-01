@@ -12,9 +12,9 @@ use angzarr_embedded::{
 };
 
 use super::*;
-use crate::config::{HostConfig, Languages};
+use crate::config::HostConfig;
 use crate::error::HostError;
-use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
+use crate::fake_child::{aggregate, config, in_program, mode, noted, SOCKETS};
 use crate::Configured;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use coded_diagnostic::Report;
@@ -40,7 +40,7 @@ pub(crate) async fn run_config(
     let (time, spawn) = (crate::TokioTime::new(), crate::counted::current());
     let host = Host::launcher(config.clone(), SOCKETS, crate::disk::given(), time.clone());
     let host = host.spawn_on(spawn.clone()).start().await?;
-    let configured = Configured::of(config, &Languages::builtin(), host, register).await?;
+    let configured = Configured::of(config, host, register).await?;
     let settings = Default::default();
     let opened = match config.store.in_memory {
         true => connect::in_memory(&settings).await,
@@ -307,7 +307,7 @@ async fn upcast_through(
 /// answers here: a stored older shape as the current one, its sequence and
 /// meta kept; a failing rule the upcaster's bug, INTERNAL under its own
 /// code, so the reader stops rather than skip the event; and an upcaster
-/// that cannot be reached (here a sidecar never described) UNAVAILABLE under
+/// that cannot be reached (here one of another component, whose description is refused) UNAVAILABLE under
 /// the spec's key, to retry, never the stored shape in its place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
@@ -362,14 +362,22 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     assert_eq!(refused.args["sequence"], "5");
     app.shutdown(std::time::Duration::ZERO).await;
 
-    let app = upcast_through(|registry: &mut Registry| {
-        let sidecar = Upcaster::new("player-upcaster", "player");
-        registry.upcast_sidecar("player", "player-upcaster", sidecar)?;
-        Ok(())
-    })
-    .await;
+    use crate::fake_child::{kind, with, KIND_ENV};
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let (_, others) = with(
+        aggregate("order", "order", mode::SERVE),
+        &[(KIND_ENV, kind::UPCASTER)],
+    );
+    config.components[0].1.upcaster = Some(crate::config::Launch {
+        command: others.launch.expect("its launch"),
+        dir: None,
+        env: others.env,
+        inherit_env: false,
+    });
+    let app = run_config(&config, nothing).await.expect("the app runs");
     let refused = app.upcast_pages("player", pages).await;
-    let refused = refused.expect_err("never described");
+    let refused = refused.expect_err("it is another component's");
     assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
     assert_eq!(refused.args["aggregate"], "player");
     app.shutdown(std::time::Duration::ZERO).await;
@@ -678,11 +686,9 @@ mod concurrency {
     /// A config listing the in-process aggregates `aggregates`, and an
     /// in-memory store.
     fn in_memory(aggregates: &[&str]) -> HostConfig {
-        let mut text = String::from("component:\n");
+        let mut text = String::from("components:\n");
         for aggregate in aggregates {
-            text.push_str(&format!(
-                "  - name: {aggregate}\n    kind: aggregate\n    language: rust\n"
-            ));
+            text.push_str(&format!("  {aggregate}: {{}}\n"));
         }
         text.push_str("store:\n  in_memory: true\n");
         crate::config::parse(&crate::config::stamped(&text), "angzarr.yaml").unwrap()
@@ -798,23 +804,6 @@ mod owed_at_a_crash {
 
     use super::fixtures::*;
     use super::*;
-    use crate::config::{ComponentConfig, ComponentKindConfig};
-
-    fn listed(name: &str, kind: ComponentKindConfig) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose: None,
-            streams_at_once: None,
-        }
-    }
 
     /// `left` as an aggregate whose every command decides [`MET`].
     fn left(registry: &mut Registry) {
@@ -876,9 +865,9 @@ mod owed_at_a_crash {
 
         let mut config = HostConfig {
             components: vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-                listed("left-right", ComponentKindConfig::Policy),
+                in_program("left"),
+                in_program("right"),
+                in_program("left-right"),
             ],
             ..HostConfig::default()
         };
@@ -1611,7 +1600,7 @@ mod hosted {
         .unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
-        let app = Configured::of(&config, &Languages::builtin(), host, nothing)
+        let app = Configured::of(&config, host, nothing)
             .await
             .unwrap()
             .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
@@ -1670,7 +1659,7 @@ mod hosted {
             .start()
             .await
             .unwrap();
-            Configured::of(&config, &Languages::builtin(), host, nothing)
+            Configured::of(&config, host, nothing)
                 .await
                 .unwrap()
                 .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
@@ -1709,7 +1698,7 @@ mod hosted {
     async fn shutdown_stops_the_children_then_closes_the_store() {
         let mark = TestFile::new("angzarr-app-shutdown", "eof");
         let mut player = aggregate("player", "PlayerAggregate", mode::SERVE);
-        player.env.insert(
+        player.1.env.insert(
             fake_child::EOF_MARK_ENV.to_string(),
             mark.display().to_string(),
         );
@@ -1727,7 +1716,7 @@ mod hosted {
         let stores = crate::stores::tests::Opening::on_close(move || {
             gone.store(crate::disk::exists(&eof), Ordering::SeqCst);
         });
-        let app = Configured::of(&config, &Languages::builtin(), host, nothing)
+        let app = Configured::of(&config, host, nothing)
             .await
             .unwrap()
             .stores(stores.clone(), crate::TokioTime::new())

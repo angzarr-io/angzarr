@@ -64,6 +64,7 @@ use super::settings::Settings;
 use super::sources::Sources;
 use super::taken_by_none;
 use super::trace_steps;
+use crate::Timestamp;
 
 /// What a hub answers of a stream it was asked for; none, it was not asked.
 pub(crate) type Asked = Option<Answering>;
@@ -90,6 +91,11 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
+
+    /// [`Hub::oldest`]; none of one that no broker brings anything.
+    fn oldest(&self) -> Option<Timestamp> {
+        None
+    }
 
     /// [`Hub::attach`]; at its end at once, where it is stopped.
     fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>>;
@@ -214,6 +220,10 @@ impl<S: Store + Delete + DeadLetterStore + 'static> Runs for Running<S> {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|on| Box::pin(on.hub.quiet()), now(0))
+    }
+
+    fn oldest(&self) -> Option<Timestamp> {
+        self.hub(|on| on.hub.oldest(), None)
     }
 
     fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>> {
@@ -515,6 +525,10 @@ impl EventHandlers {
         let names = running.iter().map(|(name, _)| name.clone());
         let ingesters = kernel.registry().catalog().ingesters();
         let names = names.partition(|name| ingesters.contains(name));
+        let holds = running
+            .iter()
+            .map(|(name, runs)| (name.clone(), Arc::downgrade(runs)));
+        let holds = holds.collect();
         let settings = kernel.settings();
         let measures = (
             Arc::clone(settings.measured_by()),
@@ -522,7 +536,7 @@ impl EventHandlers {
         );
         let time = starting.time;
         EventHandlers {
-            measured: Measured::start(Arc::clone(store), names, measures, on.spawn),
+            measured: Measured::start(Arc::clone(store), names, (measures, holds), on.spawn),
             running,
             disconnect,
             disconnected,

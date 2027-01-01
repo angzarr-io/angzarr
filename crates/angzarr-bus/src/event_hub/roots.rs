@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::trace::Causes;
-use angzarr_ports::{tombstone, Touched};
+use angzarr_ports::{tombstone, StoredInstant as _, Timestamp, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
@@ -62,6 +62,8 @@ struct Pause {
     /// Where the last try crashed, or another copy is at work on it, a new event waits as
     /// well.
     why: Why,
+    /// When the event at which it waits was recorded, if that is known.
+    since: Option<Timestamp>,
     /// The furthest head that a broker's message told of while the stream waits. None is
     /// answered done before the handler is past it, so the broker has it, or another copy.
     brought: u64,
@@ -118,6 +120,8 @@ struct Root<T> {
     deleted: Arc<AtomicU64>,
     /// An instance has it.
     running: bool,
+    /// When the first event that the instance has in hand was recorded.
+    in_hand: Option<Timestamp>,
 }
 
 impl<T> Root<T> {
@@ -133,6 +137,12 @@ impl<T> Root<T> {
         let kept = self.tickets.is_empty() && self.pages.is_empty() && self.causes.is_empty();
         kept && !self.running
     }
+}
+
+/// When the event in `page` was recorded.
+fn recorded(page: &EventPage) -> Option<Timestamp> {
+    let recorded = page.meta.as_ref()?.recorded_at.as_ref()?;
+    Some(recorded.nearest())
 }
 
 /// See the module.
@@ -510,6 +520,9 @@ impl<T> Roots<T> {
     /// handled nothing, a caller's whose event was handled before, changes nothing.
     fn rests(&mut self, stream: &StreamKey, how: &Ended, now: Duration) {
         let before = self.pauses.remove(stream);
+        // Nothing was handed where even the position could not be read.
+        let since = (self.roots.get(stream).and_then(|root| root.in_hand))
+            .or_else(|| before.as_ref().and_then(|pause| pause.since));
         let pause = match how {
             Ended::Away { at, after, why, .. } => {
                 let back = self
@@ -524,6 +537,7 @@ impl<T> Roots<T> {
                     at: *at,
                     due: now.saturating_add(TimeLimit::from(*after).into()),
                     why: *why,
+                    since,
                     brought,
                 })
             }
@@ -597,11 +611,30 @@ impl<T> Roots<T> {
         Settled { answered, skipped }
     }
 
+    /// The handler is handed `page` of `stream`, and what follows it.
+    pub(super) fn has_in_hand(&mut self, stream: &StreamKey, page: Option<&EventPage>) {
+        self.root(stream).in_hand = page.and_then(recorded);
+    }
+
+    /// Of the events that a broker brought and that are not handled, those of the streams
+    /// that are held among them, when the oldest was recorded. None, where no broker brings
+    /// them: what waits then is in the store. Of an event that was dropped for want of room
+    /// nothing is known until its turn comes.
+    pub(super) fn oldest(&self) -> Option<Timestamp> {
+        let first = |root: &Root<T>| root.pages.values().next().and_then(|page| recorded(page));
+        let here = self.roots.values();
+        let here = here.flat_map(|root| [root.in_hand, first(root)]);
+        let held = self.pauses.values().map(|pause| pause.since);
+        let all = here.chain(held).flatten();
+        all.min().filter(|_| self.brokered)
+    }
+
     /// The turn on `stream` did not end: nobody knows what it did, and every
     /// message waits for the next.
     pub(super) fn dropped(&mut self, stream: &StreamKey) {
         let root = self.root(stream);
         root.running = false;
+        root.in_hand = None;
         root.writing = Cancellation::default();
         self.settle(stream);
     }
@@ -638,6 +671,7 @@ impl<T> Roots<T> {
             writing: Cancellation::default(),
             deleted: Arc::default(),
             running: false,
+            in_hand: None,
         })
     }
 }

@@ -93,6 +93,8 @@ async fn the_first_event_handed_can_leave_a_dead_letter() {
     let policy = Scripted::failing([bug()]);
     let world = beginning(&policy, 3);
     let hub = world.hub(POLICY);
+    // Its look at what a stop left is over, as `toys::looked` says.
+    hub.quiet().await;
     world.records(3).await;
     hub.quiet().await;
     let letters = world.letters();
@@ -117,6 +119,8 @@ async fn given_later_it_passes_over_a_first_event_that_is_on_the_dlq() {
     let failed = Scripted::failing([bug()]);
     let before = World::reacting(&failed);
     let hub = before.hub(POLICY);
+    // Its look at what a stop left is over, as `toys::looked` says.
+    hub.quiet().await;
     before.commit(1).await;
     hub.quiet().await;
     assert_eq!((failed.handed(), before.letters().len()), (vec![0], 1));

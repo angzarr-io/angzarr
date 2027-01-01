@@ -175,7 +175,8 @@ pub(crate) struct LintApp {
 
 #[derive(Args, Debug)]
 pub(crate) struct Probe {
-    /// The component, by its name in the host config.
+    /// The component, by its name in the host config; its upcaster, by that and
+    /// `-upcaster`.
     pub(crate) component: String,
     /// The host config.
     #[arg(long, value_name = "FILE", default_value = "angzarr.yaml")]
@@ -186,8 +187,8 @@ pub(crate) struct Probe {
     /// The event a policy or a projector is handed, by its type URL.
     #[arg(long, value_name = "TYPE_URL")]
     pub(crate) event: Option<String>,
-    /// The aggregate that the command or event is of [default: the
-    /// component's name].
+    /// The aggregate that the command or event is of [default: the one that the
+    /// component says it owns, or the first that it takes events of].
     #[arg(long, value_name = "NAME")]
     pub(crate) aggregate: Option<String>,
     /// A file with the message, encoded [default: every field unset].

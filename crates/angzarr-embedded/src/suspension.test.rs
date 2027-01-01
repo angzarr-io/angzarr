@@ -31,8 +31,8 @@ use crate::testing::{to_end, Logged};
 use crate::toys::account::cmd;
 use crate::toys::prelude::*;
 use crate::toys::{
-    accepted, at, command, cover, failing_ledger, ledger, letters, registry, Account, Edit as _,
-    Ledger, Named, Scope, RECORD,
+    accepted, at, command, cover, failing_ledger, ledger, letters, looked, registry, Account,
+    Edit as _, Ledger, Named, Scope, RECORD,
 };
 use crate::v1::{
     diagnostic_arg, handler_result, ComponentKind, Cover, DeliveryOutcome, EventPage,
@@ -193,13 +193,13 @@ struct Shop {
 impl Shop {
     /// `registry`'s handlers, each suspended at `limit` streams; the default,
     /// with none.
-    fn open(registry: Registry, limit: Option<u32>) -> Shop {
+    async fn open(registry: Registry, limit: Option<u32>) -> Shop {
         let world = World::new(registry, |settings| match limit {
             Some(limit) => settings.suspend_after(NonZeroU32::new(limit).unwrap()),
             None => settings,
         });
         let alerts = Alerts::default();
-        let handlers = started(&world, &alerts);
+        let handlers = started(&world, &alerts).await;
         Shop {
             world,
             alerts,
@@ -208,14 +208,14 @@ impl Shop {
     }
 
     /// `summary` alone, suspended at `limit` accounts.
-    fn of(summary: &Summary, limit: u32) -> Shop {
-        Shop::open(with(registry(), summary), Some(limit))
+    async fn of(summary: &Summary, limit: u32) -> Shop {
+        Shop::open(with(registry(), summary), Some(limit)).await
     }
 
     /// Accounts 1 to `last` opened, one after the other, `summary` having
     /// stopped at each and been suspended by the last, then repaired.
     async fn suspended(summary: &Summary, last: u32) -> Shop {
-        let shop = Shop::of(summary, last);
+        let shop = Shop::of(summary, last).await;
         shop.world.pay(1).await;
         shop.quiet().await;
         for n in 1..=last {
@@ -242,7 +242,7 @@ impl Shop {
             unwritable: Default::default(),
         };
         let alerts = Alerts::default();
-        let handlers = started(&world, &alerts);
+        let handlers = started(&world, &alerts).await;
         Shop {
             world,
             alerts,
@@ -279,7 +279,7 @@ fn with(mut registry: Registry, summary: &Summary) -> Registry {
     registry
 }
 
-fn started(world: &World, alerts: &Alerts) -> EventHandlers {
+async fn started(world: &World, alerts: &Alerts) -> EventHandlers {
     let on = OnTasks {
         spawn: &Tasks,
         retry: RETRY,
@@ -287,7 +287,11 @@ fn started(world: &World, alerts: &Alerts) -> EventHandlers {
         conditions: &world.unwritable,
         told: alerts.telling(),
     };
-    EventHandlers::start(&world.kernel, &world.store, &on)
+    looked(
+        EventHandlers::start(&world.kernel, &world.store, &on),
+        &*world.store,
+    )
+    .await
 }
 
 impl World {
@@ -370,7 +374,7 @@ async fn a_handler_stopped_on_too_many_streams_is_suspended_whole_and_others_go_
         let books = Scripted::default();
         let mut registry = with(registry(), &summary);
         registry.component_policy(Books(books.clone())).unwrap();
-        let shop = Shop::open(registry, limit);
+        let shop = Shop::open(registry, limit).await;
         for n in 1..last {
             shop.world.open(n).await;
         }
@@ -408,7 +412,7 @@ async fn a_target_that_fails_for_good_suspends_the_policy_that_sends_to_it() {
     let failing = failing_ledger(|| angzarr_router::error::HandlerError::from(bug()));
     let mut registry = failing;
     registry.component_policy(Books(books.clone())).unwrap();
-    let shop = Shop::open(registry, Some(3));
+    let shop = Shop::open(registry, Some(3)).await;
     for n in 1..=3 {
         assert!(!shop.is_suspended(POLICY).await, "{n} of 3");
         shop.world.open(n).await;
@@ -460,7 +464,7 @@ async fn one_target_that_fails_for_good_is_enough_beside_one_that_is_away() {
             },
         );
         registry.dispatch_policy(policy).unwrap();
-        let shop = Shop::open(registry, Some(1));
+        let shop = Shop::open(registry, Some(1)).await;
         shop.world.open(1).await;
         shop.quiet().await;
         let letters = shop.letters();
@@ -496,7 +500,7 @@ async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
             told: alerts.telling(),
         };
         let handlers = EventHandlers::start(&kernel, &store, &on);
-        // Its look at what a stop left is over: a late one would give a failed event again.
+        // The second start finds what the first left: [`looked`] would not wait for its look.
         handlers.quiet().await;
         for n in accounts {
             let book = command(cover("account", n), crate::pack(&cmd::Open {})).id(1);
@@ -520,7 +524,7 @@ async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
 
 /// Two accounts at which a projector suspended at three stopped for good.
 async fn one_before_the_limit(summary: &Summary) -> Shop {
-    let shop = Shop::of(summary, 3);
+    let shop = Shop::of(summary, 3).await;
     for n in [1, 2] {
         shop.world.open(n).await;
     }
@@ -610,7 +614,7 @@ async fn a_caller_is_told_at_once_of_a_suspended_projector_beside_the_others_res
     let (summary, audit) = (Summary::broken(), Summary::taking(|_, _| Ok(())));
     let mut registry = registry();
     (registry.handler_projector(&["account"], Audit(audit.clone()))).unwrap();
-    let shop = Shop::open(with(registry, &summary), Some(1));
+    let shop = Shop::open(with(registry, &summary), Some(1)).await;
     shop.world.open(1).await;
     shop.quiet().await;
     assert!(shop.is_suspended(PROJECTOR).await);
@@ -843,7 +847,7 @@ async fn nothing_but_a_resume_lets_a_suspended_handler_go_on() {
 #[tokio::test(start_paused = true)]
 async fn an_event_in_flight_as_the_handler_is_suspended_is_finished_with_no_second_alert() {
     let summary = Summary::broken();
-    let shop = Shop::of(&summary, 2);
+    let shop = Shop::of(&summary, 2).await;
     let gate = summary.gated(4);
     for n in 1..=3 {
         shop.world.open(n).await;
@@ -864,7 +868,7 @@ async fn an_event_in_flight_as_the_handler_is_suspended_is_finished_with_no_seco
 async fn two_copies_at_the_last_stream_suspend_the_handler_once() {
     let summary = Summary::broken();
     let shop = one_before_the_limit(&summary).await;
-    let copy = started(&shop.world, &shop.alerts);
+    let copy = started(&shop.world, &shop.alerts).await;
     let gate = summary.gated(3);
     summary.handed();
     // The copy that saved it is woken; the other finds it, as at its start.

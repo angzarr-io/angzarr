@@ -104,11 +104,14 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
     let pinned: &[(AngzarrReason, &[&str])] = &[
         (R::ComponentNotDeclared, &[COMPONENT]),
         (R::DescriptorUndecodable, &[COMPONENT, EXT_ERR_TXT]),
-        (R::DescriptorNotItsComponent, &[COMPONENT, COMPONENT_KIND]),
+        (
+            R::DescriptorNotItsComponent,
+            &[COMPONENT, COMPONENT_KIND, DESCRIBED_COMPONENT],
+        ),
         (R::AggregateNotRegistered, &[AGGREGATE]),
         (R::NoExecutor, &[]),
         (R::ConfigInvalid, &[PATH, CAUSE]),
-        (R::ConfiguredNotRegistered, &[COMPONENT, COMPONENT_KIND]),
+        (R::ConfiguredNotRegistered, &[COMPONENT]),
         (R::RegisteredNotConfigured, &[COMPONENT, COMPONENT_KIND]),
         (R::ExposedNotAggregate, &[COMPONENT, COMPONENT_KIND]),
         (R::ListenerNotLoopback, &[ADDRESS]),

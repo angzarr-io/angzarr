@@ -29,11 +29,14 @@ impl Kernel {
         let mut port = self.port(store);
         let mut run = Run::new(self, self.time().now());
         let sent = run.fact_sent(&mut port, &fact);
-        match sent.instrument(attempt.at.step()).await {
+        let sent = match sent.instrument(attempt.at.step()).await {
             Ok(Sent::Over(error)) => Err(attempt.over(error)),
             Ok(_) => Ok(()),
             Err(error) => Err(attempt.failed_at_target(error)),
-        }
+        };
+        let met = sent.as_ref().err().map_or(Some(Met::Taken), Met::of);
+        attempt.at.met(fact.aggregate(), met);
+        sent
     }
 }
 

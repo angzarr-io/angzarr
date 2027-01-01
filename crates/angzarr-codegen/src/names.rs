@@ -1,5 +1,5 @@
 //! A component's name in an application (decisions 14.50 and 14.87): what
-//! the host config's `component` entry, the generated registration and
+//! the host config's `components`, the generated registration and
 //! hand-written code call it, all through [`component_names`]. It is
 //! `ComponentOptions.component_name`, the one name a declaration must give:
 //! lower-case ASCII letters, digits and `-`, starting with a letter; an

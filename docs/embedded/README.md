@@ -2,7 +2,9 @@
 
 angzarr inside your application's own process: one program, its events in memory
 or in SQLite, and no server to deploy. "Embedded" means embedded in your
-application, not firmware. What it promises is in the
+application, not firmware. When a part of your code panics, or a part in a child process
+ends, the rest goes on; only logic that ends the whole program, as every panic does
+under `panic = "abort"`, stops it all. What it promises is in the
 [high-level design](../high-level-design.md) and
 [Platform](../intent/platform/platform-design.md); this page is a map of the
 crates.
@@ -13,6 +15,8 @@ neither: [Settings of an application](configuration.md). It runs on a SQLite fil
 that hands in its own spawner or files starts it by `angzarr_app::run(..)`; one that
 hands in its own store, as angzarr-coordinator-app does one of Postgres, by
 angzarr-embedded-host (`App::builder`), which opens nothing and names no database.
+What a panic in your code does, and how to have it end the program:
+[When your code fails or crashes](configuration.md#when-your-code-fails-or-crashes).
 Each is an `App` (angzarr-embedded-host). `App` runs the kernel
 (angzarr-embedded), which takes commands and facts, and one task group for each
 event handler, on a hub of angzarr-bus, handed each stream's events by the
@@ -34,7 +38,7 @@ Every error is a stable code with named arguments (rust-support's
 | Crate | What it is |
 |---|---|
 | [`angzarr-embedded`](../../crates/angzarr-embedded) | event-sourcing kernel on angzarr's proto types (`angzarr_embedded`): decide, emit, apply, replay; angzarr's local runtime |
-| [`angzarr-embedded-host`](../../crates/angzarr-embedded-host) | the application (`App`), and components as child processes (the go-plugin model): launched from the `component` entries of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), which list every component, in-process ones too (`kind`, required, = `aggregate`, `policy`, `projector` or `upcaster`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by kind (an aggregate as a `CommandHandlerService`, a policy as a `PolicyService`, a projector as a `ProjectorService`). Reactors run in the program only, are given in `main`, and have no entry |
+| [`angzarr-embedded-host`](../../crates/angzarr-embedded-host) | the application (`App`), and components as child processes (the go-plugin model): launched from the `components` of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), each under its own name with the line that launches it, beside those in the program (`{}`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by the kind that it describes itself as (an aggregate as a `CommandHandlerService`, a policy as a `PolicyService`, a projector as a `ProjectorService`). |
 | [`angzarr-app`](../../crates/angzarr-app) | starts an application whose `main` is in Rust: `angzarr_app::on_file("angzarr.yaml").env(std::env::vars_os()).with(Components { .. }).start()`. The one crate that makes an application's choices (the store in one file, tokio's tasks and timer, the system's clock), each replaced by one call, and opens its two ports where a setting names them; the others open nothing and leave them to their host |
 | [`angzarr-embedded-host-config`](../../crates/angzarr-embedded-host-config) | the host config's schema, `angzarr.yaml` stamped `schema_version` (version 7, the only one read; a file with no stamp is taken for it): its types and its versioned loader, with no runtime (serde, angzarr-yaml and coded-diagnostic only), and each key's environment variable, shared by angzarr-embedded-host and angzarr-codegen (`app`, `lint_app`) |
 | [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |

@@ -749,16 +749,17 @@ impl World {
 
     /// [`World::started`] over a store that is not the world's.
     ///
-    /// Over a store with real I/O the start may still look for what a stop left as the test
-    /// goes on. An event that has failed by then, others behind it, is among that, and is given
-    /// once more (C-2468). A test that counts the tries, or whose script fails once, waits for
-    /// [`Live::quiet`] before it records anything.
+    /// Where something is recorded already, the start may still look for what a stop left as the
+    /// test goes on. An event that has failed by then, others behind it, is among that, and is
+    /// given once more (C-2468). A test that counts the tries, or whose script fails once, waits
+    /// for [`Live::quiet`] then before it records anything.
     pub(super) async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
         S: crate::Store
             + angzarr_ports::DeadLetterStore
             + angzarr_ports::buffer::Buffer
             + angzarr_ports::Delete
+            + angzarr_ports::ListStreams
             + crate::CommitNotify
             + 'static,
     {
@@ -771,6 +772,7 @@ impl World {
             told: self.reports.told(),
         };
         let handlers = EventHandlers::start(&self.kernel, store, &on);
+        let handlers = crate::toys::looked(handlers, &**store).await;
         Live { handlers, process }
     }
 
