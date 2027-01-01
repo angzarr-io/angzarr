@@ -2021,6 +2021,28 @@ fn a_living_child_whose_connection_closed_is_connected_to_again() {
     assert_eq!(seen.losses(), [""; 0], "it was there throughout");
 }
 
+/// child-protocol.md section 8: a running child is checked every interval, whatever becomes
+/// of its connection meanwhile. Connected to again, it is asked when it would have been.
+///
+/// Why: a check that began a whole interval anew with each connection never came to a child
+/// whose connections end sooner than that, and what only a check finds was never found.
+#[test]
+fn a_child_connected_to_again_is_checked_when_it_was_due() {
+    use crate::vitals::Verdict;
+    use std::io::Write;
+    let (supervised, mut fake) = controlled(Hooks::default());
+    assert!(supervised.applied(), "published as it came up");
+    fake.write_all(&[fake_child::CLOSE]).unwrap();
+    assert!(!supervised.applied(), "withdrawn");
+    let poll = crate::config::Supervision::default().start_poll_ms;
+    let poll = Duration::from_millis(poll.get());
+    supervised.clock.advance_ending(poll);
+    assert!(supervised.applied(), "published");
+    supervised.clock.advance_ending(INTERVAL - poll);
+    assert_eq!(supervised.verdict(), Verdict::Up, "one interval in all");
+    supervised.host.shutdown_blocking();
+}
+
 /// child-protocol.md section 8: a server may let no connection grow older than so much, as
 /// [`Listener`](angzarr_coordinator_grpc::Listener) does by default. The child is
 /// connected to again each time, the same process.

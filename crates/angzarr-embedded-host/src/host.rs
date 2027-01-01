@@ -131,7 +131,7 @@ use crate::remote::{
 use crate::rpc::{self, connect_once, Made};
 use crate::spawn::TokioSpawn;
 pub use crate::vitals::Verdict;
-use crate::vitals::{asked, checked, not_alive, restart_delay, Answer, Clock, Vitals};
+use crate::vitals::{alive, asked, not_alive, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 pub(crate) use crate::without_unix::kill_group;
 #[cfg(not(unix))]
@@ -1627,7 +1627,7 @@ impl Supervisor {
     /// and live and withdrawn while it is not, each time that changes; its
     /// readiness never counts towards its grace. A connection that ends is no
     /// word on its health: it is withdrawn, and connected to again
-    /// ([`Supervisor::again`]), its checks failing meanwhile.
+    /// ([`Supervisor::again`]), its checks failing meanwhile, each due when it was.
     async fn watch(
         &self,
         child: &mut Up,
@@ -1636,7 +1636,9 @@ impl Supervisor {
         clock: &Clock,
     ) -> Ended {
         let mut published = child.serving();
-        let mut checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+        let interval = Duration::from_millis(self.supervision.health_check_interval_ms.get());
+        let mut due = clock.sleep(interval);
+        let mut checking = None;
         let mut again = None;
         loop {
             let seen = tokio::select! {
@@ -1647,9 +1649,14 @@ impl Supervisor {
                 _ = &mut *stop => return Ended::Stopped(self.stopped(child).await),
                 seen = child.connected.next() => seen,
                 connected = or_never(&mut again) => Seen::Again(Box::new(connected)),
-                seen = &mut checking => {
+                () = &mut due, if checking.is_none() => {
+                    checking = Some(Box::pin(self.checked(child.channel().clone(), clock)));
+                    continue;
+                }
+                seen = or_never(&mut checking) => {
                     self.still_away(child);
-                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+                    checking = None;
+                    due = clock.sleep(interval);
                     seen
                 }
             };
@@ -1663,7 +1670,10 @@ impl Supervisor {
                 Seen::Again(connected) => {
                     child.connected = *connected;
                     again = None;
-                    checking = Box::pin(self.checked(child.channel().clone(), clock.clone()));
+                    // A check under way is asked here; the next is due when it was.
+                    if checking.is_some() {
+                        checking = Some(Box::pin(self.checked(child.channel().clone(), clock)));
+                    }
                     published = self.published(child, published).await;
                     continue;
                 }
@@ -1765,9 +1775,9 @@ impl Supervisor {
         Ended::Refused
     }
 
-    /// The child's liveness at its next check ([`checked`]).
-    async fn checked(&self, channel: tonic::transport::Channel, clock: Clock) -> Seen {
-        let live = checked(&self.supervision, &channel, &clock).await;
+    /// The child's liveness, checked on `channel` ([`alive`]).
+    async fn checked(&self, channel: tonic::transport::Channel, clock: &Clock) -> Seen {
+        let live = alive(&self.supervision, &channel, clock).await;
         live.map_or_else(Seen::Unserved, Seen::Liveness)
     }
 
