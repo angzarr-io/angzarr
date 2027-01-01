@@ -29,16 +29,20 @@ use crate::ports::free;
 const SAFETY_NET: Duration = Duration::from_secs(60);
 
 /// A program that somebody else started, killed as it is dropped.
-struct Program {
+pub(crate) struct Program {
     child: Child,
 }
 
 impl Program {
     /// `program`, told to serve `at`.
     fn told(program: &str, at: &str) -> Program {
-        let child = Command::new(program)
+        Program::started(Command::new(program).stdin(Stdio::null()), at)
+    }
+
+    /// What `command` starts, told to serve `at`.
+    pub(crate) fn started(command: &mut Command, at: &str) -> Program {
+        let child = command
             .env("ANGZARR_SOCKET", at)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
@@ -48,7 +52,7 @@ impl Program {
     }
 
     /// Told to stop, as Kubernetes does: how it ended.
-    fn terminated(mut self) -> ExitStatus {
+    pub(crate) fn terminated(mut self) -> ExitStatus {
         let id = i32::try_from(self.child.id()).expect("a process's id");
         // SAFETY: a signal to a child of this process that is not waited for yet,
         // so its id is still its own.
@@ -66,7 +70,7 @@ impl Drop for Program {
 }
 
 /// Each component attached to: its name, and where its program serves.
-async fn attached<const MANY: usize>(components: [(&str, Place); MANY]) -> Vec<Host> {
+pub(crate) async fn attached<const MANY: usize>(components: [(&str, Place); MANY]) -> Vec<Host> {
     let mut hosts = Vec::new();
     for (name, place) in components {
         let attach = Host::attach(name, place, TokioTime::new());

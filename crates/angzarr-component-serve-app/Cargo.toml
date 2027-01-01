@@ -36,6 +36,12 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 angzarr-build.workspace = true
 
 [dev-dependencies]
+# A part in Python, launched beside one in Rust: its project's generator, the spec's protos,
+# which it reads, and the files, which it writes them on.
+angzarr-build.workspace = true
+angzarr-project.workspace = true
+file-system.workspace = true
+os.workspace = true
 # The ingester's coordinator, played in a test behind its socket.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 # The coordinator's side is angzarr-embedded-host's `Host::attach`, and an App over

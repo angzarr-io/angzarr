@@ -37,9 +37,9 @@
 //! `#[tokio::main]` is; one of a single thread (`flavor = "current_thread"`) answers
 //! nothing while a call blocks.
 //!
-//! It ends when it is told to, never when its input does: a container's is empty
-//! from the start. The host that launches a child ends one so too, by the signal
-//! that follows.
+//! It ends when it is told to, and with the host that launched it, should that be
+//! killed: whoever is launched belongs to that host ([`terminated`]). In a pod it stays,
+//! though its input there is empty from the start.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -68,6 +68,7 @@ use coded_diagnostic::Diagnostic;
 
 mod error;
 mod ingester;
+mod launched;
 mod upcaster;
 
 pub use error::ServeError;
@@ -213,8 +214,14 @@ impl cpb::ComponentService for Describes {
     }
 }
 
-/// Ends once the program is told to stop: by SIGTERM, as Kubernetes and an
-/// angzarr host do, or by Ctrl-C. Calling it is what has the program hear them.
+/// Ends once the program is told to stop: by SIGTERM, as Kubernetes does, or by Ctrl-C;
+/// or, where an angzarr host launched it, once that host closes its input or is gone.
+/// Calling it is what has the program hear them.
+///
+/// The host is known by the pipe that it holds open as the program's input, which this
+/// reads to its end. Any other input, closed, `/dev/null` or a terminal, is left alone,
+/// and its end ends nothing. **Warning:** so a program that is started by hand behind a
+/// pipe, as `docker run -i` does, ends with it.
 ///
 /// # Errors
 ///
@@ -224,10 +231,17 @@ impl cpb::ComponentService for Describes {
 ///
 /// Outside a tokio runtime.
 pub fn terminated() -> Result<impl Future<Output = ()>, ServeError> {
-    let mut signals = Signals::heard().map_err(|error| ServeError::Signal {
+    let unheard = |error: std::io::Error| ServeError::Signal {
         ext_err_txt: error.to_string(),
-    })?;
-    Ok(async move { signals.told().await })
+    };
+    let mut signals = Signals::heard().map_err(unheard)?;
+    let host_gone = launched::host_gone().map_err(unheard)?;
+    Ok(async move {
+        tokio::select! {
+            () = signals.told() => {}
+            () = host_gone => {}
+        }
+    })
 }
 
 /// This crate's en-US Fluent catalog, its name first: the text of
