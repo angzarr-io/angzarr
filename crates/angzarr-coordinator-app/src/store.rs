@@ -14,7 +14,7 @@ use angzarr_store_postgres::{
 use coded_diagnostic::Report;
 
 use crate::error::{AppError, Told};
-use crate::settings::Store;
+use crate::settings::{Store, has_schema, name};
 
 /// The pauses between two tries to reach what the program needs: 200 ms, twice as
 /// long each time, at most 10 s.
@@ -29,8 +29,16 @@ pub const RETRY: Backoff = Backoff {
 /// its caller is told to send again well before he gives up.
 const CONNECTED_WITHIN: Duration = Duration::from_secs(5);
 
-/// The pool of `store`, which connects when it is first used.
+/// The pool of `store`, which connects when it is first used. A schema that the address
+/// names is warned of: nothing tells from here whether a pooler stands between.
 pub fn pool(store: &Store) -> PgPool {
+    if has_schema(&store.at.0) {
+        let (address, schema) = (name::STORE_URL, name::STORE_SCHEMA);
+        tracing::warn!(
+            "{address} names the schema itself: behind a connection pooler this component \
+             can then read and write another's tables. Name it in {schema} instead"
+        );
+    }
     pool_of(store, store.connections)
 }
 

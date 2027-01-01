@@ -14,6 +14,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::*;
 use crate::log::tests::Kept;
+use crate::secret::Secret;
 
 /// How a hang fails here, never how a test passes.
 const SAFETY_NET: Duration = Duration::from_secs(60);
@@ -94,18 +95,48 @@ async fn waits<'a>(
     opening
 }
 
-/// `pool` closed, by itself or because the time `is_over`: what the log says of it.
-async fn closes(pool: &PgPool, is_over: bool) -> Vec<String> {
+/// The log of this thread, kept until the guard is dropped.
+fn logged() -> (tracing::subscriber::DefaultGuard, Kept) {
     let kept = Kept::default();
     let to = kept.clone();
     let log = crate::log::layer(tracing::Level::INFO, move || to.clone());
     let log = tracing::subscriber::set_default(tracing_subscriber::registry().with(log));
+    (log, kept)
+}
+
+/// `pool` closed, by itself or because the time `is_over`: what the log says of it.
+async fn closes(pool: &PgPool, is_over: bool) -> Vec<String> {
+    let (log, kept) = logged();
     let time = Gives { is_over };
     let closing = closed(pool, Duration::ZERO, &time);
     let closing = tokio::time::timeout(SAFETY_NET, closing).await;
     closing.expect("nothing holds it up");
     drop(log);
     kept.lines()
+}
+
+/// Why: behind a pooler a schema in the address can become another component's, which then
+/// has this one's events for its own, and nothing else says so. Whether one stands between
+/// is not seen from here, so each such start says which variable to set.
+#[tokio::test]
+async fn a_schema_in_the_address_is_warned_of_as_the_pool_is_made() {
+    let warned = |query: &str| {
+        let at = format!("postgres://me@db/shop{query}");
+        let store = Store {
+            at: Secret(at.parse().expect("an address")),
+            schema: None,
+            connections: 1,
+        };
+        let (log, kept) = logged();
+        drop(pool(&store));
+        drop(log);
+        kept.lines()
+    };
+    let said = warned("?options[search_path]=order");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("WARN "), "{said:?}");
+    assert!(said[0].contains(name::STORE_SCHEMA), "{said:?}");
+    assert!(warned("").is_empty());
 }
 
 /// That the database was given up, for whoever asks why a stop took all its time.
