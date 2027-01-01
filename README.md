@@ -167,9 +167,10 @@ address under the key `url`: `store` for the database and `event-bus` for the br
 database each component has a schema of its own, called as the component is, which is made with
 its tables. Every installation needs a database of its own: two in one take each other's
 events. A component whose entry has a `storeSecret` has the address in that Secret instead,
-a database or a login of its own. Put no connection pooler, such as PgBouncer, before
-Postgres: components would use the wrong tables. `deploy/chart/values.yaml` says what
-the login has to be allowed, and how many connections Postgres has to take.
+a database or a login of its own. PgBouncer may stand before Postgres, lending by session or
+by transaction: version 1.24 or newer, or 1.21 with `max_prepared_statements` above 0. Other
+poolers are not tested. `deploy/chart/values.yaml` says what the login has to be allowed, and
+how many connections Postgres, or the pooler, has to take.
 
 **Alarms are kept by one more component**, `agg-scheduler: {}` in the chart's list. It is
 angzarr's own, so it needs no program of yours and no image said. An application that runs
