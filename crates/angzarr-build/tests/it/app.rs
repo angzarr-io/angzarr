@@ -777,14 +777,13 @@ fn a_manifest_that_was_there_is_told_the_dependencies_that_it_lacks() {
         "angzarr-app",
         "angzarr-proto",
         "prost-types",
-        "tracing-subscriber",
         "[dev-dependencies]",
         "angzarr-embedded",
         "[build-dependencies]",
         "angzarr-build",
     ];
     assert_eq!(names, expected, "{told:?}");
-    assert!(told[6].contains("test-support"), "{told:?}");
+    assert!(told[5].contains("test-support"), "{told:?}");
     assert_eq!(read(&root, "Cargo.toml"), mine);
     assert_eq!(lacks(&root), Vec::<String>::new());
 }

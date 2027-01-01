@@ -1,8 +1,8 @@
 //! Sends a program's measures and traces by OpenTelemetry, to where the standard's
 //! variables say ([MANAGE-MEASURE-007]). A program that is a host itself starts this: it
 //! hands over its environment, its runtime, its time and its filesystem, puts the layer
-//! into its listener and hands what [`Sending`] gives to its application. No library of
-//! angzarr's takes it.
+//! into its listener and hands what [`Sending`] gives to its application. Of angzarr's
+//! libraries angzarr-app alone takes it, for an application that asks for it.
 //!
 //! **Without an address nothing is sent**: no thread, no connection, and no name is looked
 //! up. The standard would try `localhost`, where in most pods nobody is.

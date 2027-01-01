@@ -23,14 +23,10 @@ angzarr-embedded = { path = "../angzarr-embedded" }
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 # The alarms that a policy sets.
 angzarr-scheduler = { path = "../angzarr-scheduler" }
-# Measures and traces, sent where the standard's variables say.
-angzarr-otel = { path = "../angzarr-otel" }
 # Every error is a Diagnostic, told to a person by its message.
 coded-diagnostic.workspace = true
 # The runtime, which is the program's.
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-# The log, on stderr.
-tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [build-dependencies]
 # The crate's catalog, under its name.

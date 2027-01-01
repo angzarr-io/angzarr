@@ -29,9 +29,6 @@ pub enum Wrong {
     NoScheduler {
         component: String,
     },
-    LogLevel {
-        value: String,
-    },
     System {
         ext_err_txt: String,
     },
@@ -51,7 +48,6 @@ impl Diagnostic for Wrong {
             Wrong::NoComponents { .. } => code!("no-components"),
             Wrong::NoLaunch { .. } => code!("no-launch"),
             Wrong::NoScheduler { .. } => code!("no-scheduler"),
-            Wrong::LogLevel { .. } => code!("log-level"),
             Wrong::System { .. } => code!("system-refused"),
         }
     }
@@ -66,7 +62,6 @@ impl Diagnostic for Wrong {
                 ("component", component.as_str().into()),
                 ("entry", format!("{SCHEDULER}: {{}}").into()),
             ],
-            Wrong::LogLevel { value } => vec![("value", value.as_str().into())],
             Wrong::System { ext_err_txt } => vec![("ext_err_txt", ext_err_txt.as_str().into())],
         }
     }

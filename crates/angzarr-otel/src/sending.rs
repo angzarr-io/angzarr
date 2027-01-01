@@ -178,6 +178,9 @@ impl Sending {
     /// lost. The application has stopped: what it still does is not sent.
     // @spec MANAGE-MEASURE-007
     pub async fn stop(self, within: Duration) {
+        if self.measures.is_some() || self.traces.is_some() {
+            tracing::info!("OpenTelemetry: the last is sent, for {within:?} at most");
+        }
         let (ends, mut ended) = mpsc::unbounded_channel::<()>();
         // On threads of their own: each waits for one of the SDK's, which wait for the
         // runtime, and that may have no other thread than this one.

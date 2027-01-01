@@ -988,7 +988,7 @@ pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// drops: however the child's supervision ends, stopped, restarted, given
 /// up, or cancelled with the runtime it ran on, it leaves no socket file
 /// behind (only a host killed outright does).
-struct SocketFile {
+pub(crate) struct SocketFile {
     /// Its path on `fs`.
     path: PathBuf,
     /// Where `fs` places it on disk: what the child serves on, and the
@@ -1003,13 +1003,18 @@ impl SocketFile {
     /// short (at
     /// most [`MAX_SOCKET_NAME`] bytes after `dir`); a leftover file there
     /// is removed. Refused when `fs` cannot place it on disk.
-    fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
+    pub(crate) fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
         let real = fs.real_path(&path)?;
         let _ = fs.remove_file(&path);
         Ok(SocketFile { path, real, fs })
+    }
+
+    /// Removed from the disk, where a program ends and drops nothing.
+    pub(crate) fn remove(&self) {
+        let _ = self.fs.remove_file(&self.path);
     }
 }
 
@@ -1023,7 +1028,7 @@ impl Deref for SocketFile {
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        let _ = self.fs.remove_file(&self.path);
+        self.remove();
     }
 }
 
@@ -1038,7 +1043,7 @@ pub(crate) struct Up {
     pub(crate) descriptor: pb::ComponentDescriptor,
     /// The socket it was told to serve on, held for its removal when this
     /// drops.
-    _socket: SocketFile,
+    _socket: Arc<SocketFile>,
     /// Whether it is ready, as its readiness watch first reported it, else
     /// as its readiness check answered.
     ready: bool,
@@ -1178,6 +1183,7 @@ async fn ready(
         not_serving(seen.map(|s| s.as_str_name()), how)
     };
     let mut channel: Option<tonic::transport::Channel> = None;
+    let mut told = false;
     loop {
         if channel.is_none() {
             channel = tokio::select! {
@@ -1207,14 +1213,33 @@ async fn ready(
         }
         let waited = clock.now().saturating_sub(started);
         if waited >= limit {
-            return Err(not_serving(seen.map(|s| s.as_str_name()), None));
+            let status = seen.map_or("none", |seen| seen.as_str_name());
+            let runs = Report::of(&HostError::NeverReady {
+                component: component.to_string(),
+                status: status.to_string(),
+            });
+            return Err(not_serving(Some(status), Some(runs)));
         }
+        told = told || still_waited_for(component, waited, limit);
         let pause = start_poll.min(limit - waited);
         tokio::select! {
             how = child.wait() => return Err(exited(seen, how)),
             _ = clock.sleep(pause) => {}
         }
     }
+}
+
+/// How long a child's start may take before the log says that it is waited for.
+const WAITED_FOR: Duration = Duration::from_secs(5);
+
+/// Whether the log was told that `component`'s child, which is not ready after `waited`, is
+/// waited for, until `limit`: a silent start looks like one that hangs.
+fn still_waited_for(component: &str, waited: Duration, limit: Duration) -> bool {
+    let long = waited >= WAITED_FOR;
+    if long {
+        angzarr_embedded::log::child_waited_for(component, waited, limit);
+    }
+    long
 }
 
 /// `reached`, the start of `component`'s child, unless `stopped` ends first:
@@ -1790,6 +1815,7 @@ impl Supervisor {
         let unstarted = |e| (self.unstarted(program, &e), ChildExit::NotRunning);
         let socket =
             SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
+        let socket = Arc::new(socket);
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
         let mut command = Command::new(program);
@@ -1802,7 +1828,7 @@ impl Supervisor {
         command
             .args(args)
             .envs(&self.launch.env)
-            .env(SOCKET_ENV, &*socket)
+            .env(SOCKET_ENV, &**socket)
             .stdin(Stdio::piped())
             .stdout(stdout)
             .stderr(stderr)
@@ -1811,7 +1837,7 @@ impl Supervisor {
             command.current_dir(dir);
         }
         let mut child = spawn(&mut command).map_err(unstarted)?;
-        let running = self.children.one(&child);
+        let running = self.children.one(&child, &socket);
         angzarr_embedded::log::child_launched(&self.aggregate);
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
@@ -1879,8 +1905,16 @@ impl Supervisor {
         }
     }
 
-    /// No child started, `e` the reason ([`HostError::Spawn`]).
+    /// No child started, `e` the reason ([`HostError::Spawn`]), or that its `dir` is not
+    /// there, which the system tells as if the program were not.
     fn unstarted(&self, program: &str, e: &std::io::Error) -> HostError {
+        let dir = self.launch.dir.as_deref();
+        if let Some(dir) = dir.filter(|dir| matches!(self.fs.exists(dir), Ok(false))) {
+            return HostError::NoDir {
+                aggregate: self.aggregate.clone(),
+                dir: dir.display().to_string(),
+            };
+        }
         HostError::Spawn {
             aggregate: self.aggregate.clone(),
             program: program.to_string(),

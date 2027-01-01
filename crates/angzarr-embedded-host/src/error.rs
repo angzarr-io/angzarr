@@ -75,6 +75,8 @@ pub enum HostError {
         kind: String,
         ext_err_txt: String,
     },
+    /// The `dir` that `aggregate`'s entry gives its `launch` is not there.
+    NoDir { aggregate: String, dir: String },
     /// `ComponentService.Describe` failed; `grpc_code` is the status's wire
     /// code, and `cause` the child's status as the host reads any status of
     /// a child's (its `ErrorInfo`'s reason and metadata, else
@@ -97,9 +99,10 @@ pub enum HostError {
     /// (`timeout_ms`), or exited first (docs/design/child-protocol.md §2;
     /// decision 14.80): the spec's `EMBEDDED_REASON_CHILD_NOT_SERVING`.
     /// `status` is the last health status it answered, by its name
-    /// (`NOT_SERVING`), or `none` for a child that answered none. `exited` is
-    /// how it ended ([`HostError::ExitedEarly`]), its related diagnostic, for
-    /// a child that exited first: the spec's key says neither.
+    /// (`NOT_SERVING`), or `none` for a child that answered none. `exited`, its
+    /// related diagnostic, is how it ended ([`HostError::ExitedEarly`]) for
+    /// a child that exited first, and that it did not for one that the limit passed
+    /// for ([`HostError::NeverReady`]): the spec's key says neither.
     NotServing {
         component: String,
         status: String,
@@ -109,6 +112,9 @@ pub enum HostError {
     /// A child exited before it reported SERVING: `status` is its exit code,
     /// or, for one that a signal ended, the system's words for that.
     ExitedEarly { component: String, status: String },
+    /// A child that runs had not said in time that it is ready: `status` is
+    /// [`HostError::NotServing`]'s.
+    NeverReady { component: String, status: String },
     /// A probe was stopped by its caller before `step` ended.
     ProbeStopped {
         component: String,
@@ -226,8 +232,13 @@ impl fmt::Debug for HostError {
 
 /// `error` in English, from the catalog that has its code; one that none has, its code
 /// and args. Then whatever it has beside it that its own sentence does not tell: of a
-/// config that does not load, where and why.
+/// config that does not load, where and why. Of a child that did not serve that is all: how
+/// it ended, or that it runs, is the reason, and how long was waited is not.
 fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let not_serving = EmbeddedReason::ChildNotServing.as_str_name();
+    if let ([why], true) = (&error.related()[..], error.code() == not_serving) {
+        return english(*why, f);
+    }
     let line = format!("{} =", error.code());
     let catalogs = [
         crate::EN_US.1,
@@ -341,7 +352,9 @@ impl Diagnostic for HostError {
             HostError::Descriptor { cause, .. } => return cause.code(),
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
+            HostError::NoDir { .. } => return code!("no-dir"),
             HostError::ExitedEarly { .. } => return code!("exited-early"),
+            HostError::NeverReady { .. } => return code!("never-ready"),
             HostError::ProbeStopped { .. } => return code!("probe-stopped"),
             HostError::ProbeRefused { .. } => return code!("probe-refused"),
             HostError::Describe { .. } => return code!("describe"),
@@ -442,7 +455,9 @@ impl Diagnostic for HostError {
                 (core_args::TYPE_URL, type_url.as_str().into()),
             ],
             HostError::Spawn { .. }
+            | HostError::NoDir { .. }
             | HostError::ExitedEarly { .. }
+            | HostError::NeverReady { .. }
             | HostError::ProbeStopped { .. }
             | HostError::Describe { .. }
             | HostError::DescribeUnreached { .. }
@@ -474,7 +489,11 @@ impl HostError {
     fn environment_args(&self) -> Vec<(&'static str, Arg)> {
         let text = |value: &String| Arg::from(value.as_str());
         match self {
-            HostError::ExitedEarly { component, status } => {
+            HostError::NoDir { aggregate, dir } => {
+                vec![("component", text(aggregate)), ("dir", text(dir))]
+            }
+            HostError::ExitedEarly { component, status }
+            | HostError::NeverReady { component, status } => {
                 vec![("component", text(component)), ("status", text(status))]
             }
             HostError::ProbeStopped { component, step } => {
@@ -690,9 +709,17 @@ fn component_samples() -> Vec<HostError> {
 /// config, its socket directory, its registry, its store and its runtime.
 fn host_samples() -> Vec<HostError> {
     vec![
+        HostError::NoDir {
+            aggregate: "player".to_string(),
+            dir: "player/src".to_string(),
+        },
         HostError::ExitedEarly {
             component: "player".to_string(),
             status: "3".to_string(),
+        },
+        HostError::NeverReady {
+            component: "player".to_string(),
+            status: "none".to_string(),
         },
         HostError::ProbeStopped {
             component: "player".to_string(),

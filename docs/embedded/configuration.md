@@ -37,11 +37,9 @@ angzarr-app shop/angzarr.yaml     # or with another
 It takes the same file and the same variables, and here the file is needed, with a `launch`
 for each component. Only the scheduler is inside: `agg-scheduler: {}` switches it on, and a
 component that sets alarms does not start without it. Ctrl-C or SIGTERM stops the
-application in order, a second one at once. Its log goes to stderr, from the level on that
-`ANGZARR_LOG` names: `error`, `warn`, `info` (the default), `debug` or `trace`. Set
-`OTEL_EXPORTER_OTLP_ENDPOINT` to the address of an OpenTelemetry collector, and it sends
-measures and traces there, under the name of the file's folder unless `OTEL_SERVICE_NAME`
-says another. For a test, `ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
+application in order, a second one at once. Its [log](#the-log) and its
+[measures](#opentelemetry) are as a Rust application's, the latter under the name of the
+file's folder. For a test, `ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
 
 ## Components
 
@@ -234,15 +232,31 @@ async fn balance() -> Result<i64, AppError> {
 
 Angzarr's libraries write their log by `tracing`: an open port, an event that a handler
 failed to take, a handler that is stopped. Who shows it is your program: the `main` that
-`angzarr scaffold app` writes shows it on stderr, one line each, in the form that
-angzarr's own programs have. A line of yours by `tracing` is shown with them.
+`angzarr scaffold app` writes shows it on stderr, by `.observed("shop")`, one line each, in
+the form that angzarr's own programs have. A line of yours by `tracing` is shown with them.
 
 - **Once the application runs**, one line at `info` says so, with the ports that it
   answers on, or that none is open.
 - `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`,
   `trace`, or `off`. Any other value ends the start.
-- **To have it otherwise**, change those lines of `main`, or take them out: nothing else
-  writes a log.
+- **To have it otherwise**, take `.observed(..)` out of `main`, and put in a `tracing`
+  listener of your own: nothing else writes a log.
+
+## OpenTelemetry
+
+**It is on by default**, by the same `.observed("shop")`, and sends nothing until a variable
+says where to: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317` has your application send
+its measures and traces to the collector there, as those of `shop`. The start says so in the
+log. The other variables of the standard are in the documentation of the crate angzarr-otel.
+
+- **What is sent, and what never is:** the box at the top of
+  [angzarr-embedded](README.md).
+- **Off for one run:** `OTEL_SDK_DISABLED=true`. **Not even built in:**
+  `angzarr-app = { .., default-features = false }`.
+- **A stop** sends the last of it, and waits for the collector for two seconds at most.
+- **With a `tracing` listener of your own** in the program, that one stays. The measures are
+  sent, but no trace, and a warning says so. To have those too, take `.observed(..)` out and
+  use angzarr-otel yourself: its layer goes into your listener.
 
 ## Children
 

@@ -2617,10 +2617,15 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
                 component: "player".to_string(),
                 status: status.to_string(),
                 timeout_ms: START_LIMIT_MS,
-                exited: None,
+                exited: Some(Report::of(&HostError::NeverReady {
+                    component: "player".to_string(),
+                    status: status.to_string(),
+                })),
             }
         );
         assert_eq!(refused.code(), "EMBEDDED_REASON_CHILD_NOT_SERVING");
+        let told = format!("{refused:?}");
+        assert!(told.contains("ANGZARR_SOCKET"), "what to look at: {told}");
         assert_eq!(running_with_tag(&tag), 0, "the child is stopped: {status}");
         assert_eq!(
             files_in(&sockets),
@@ -2783,6 +2788,24 @@ fn a_restarted_child_describing_another_component_is_refused() {
     assert_eq!(seen.losses(), ["unhealthy", "refused"]);
     let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
+}
+
+/// Why: a start that says nothing for half a minute looks like one that hangs, and whoever
+/// waits does not know for whom.
+#[test]
+fn a_child_that_takes_long_is_named_while_it_is_waited_for() {
+    let limit = Duration::from_secs(30);
+    let logged = angzarr_embedded::testing::Logged::new();
+    let told = |waited| {
+        let waits = || still_waited_for("player", waited, limit);
+        tracing::dispatcher::with_default(&logged.dispatch(), waits)
+    };
+    assert!(!told(Duration::from_secs(4)));
+    assert!(logged.of(angzarr_embedded::log::CHILD).is_empty());
+    assert!(told(Duration::from_secs(5)));
+    let lines = logged.of(angzarr_embedded::log::CHILD);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("component"), Some("player"));
 }
 
 /// C-0870: a child that exits before it reports SERVING fails its start at

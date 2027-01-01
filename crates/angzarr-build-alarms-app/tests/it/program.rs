@@ -1,6 +1,6 @@
 //! The program itself, its generated `main` with it, as somebody starts it in a terminal.
 
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 
 use test_dir::TestDir;
@@ -54,6 +54,41 @@ fn a_level_that_is_none_ends_the_start() {
     let said = program.rest();
     assert!(said.contains("info"), "{said}");
     assert!(!program.child.wait().expect("waited for").success());
+}
+
+/// Why (ruling 736): one variable in the shell is all that an author sets to see his
+/// application at a collector. Nobody who set none may be troubled: nothing is sent, and the
+/// log does not complain that nobody is there. A collector that does not answer, as this one,
+/// holds the stop up for a moment, and that is said.
+#[test]
+fn measures_are_sent_once_the_standard_s_variable_says_where_and_not_before() {
+    let collector = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let at = format!("http://{}", collector.local_addr().expect("bound"));
+    const WHERE: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+
+    let quiet = folder();
+    let mut program = started(&quiet, (WHERE, ""));
+    program.port();
+    program.hears(libc::SIGTERM);
+    program.sent(libc::SIGTERM);
+    let said = program.rest();
+    assert!(!said.contains("OpenTelemetry"), "{said}");
+    assert!(!said.contains("ERROR"), "{said}");
+    assert!(said.contains("Ctrl-C again ends it now"), "{said}");
+    assert_eq!(program.ended(), Some(0));
+
+    let folder = folder();
+    let mut program = started(&folder, (WHERE, &at));
+    let said = program.says();
+    assert!(said.contains("OpenTelemetry is on"), "{said}");
+    assert!(said.contains(&at), "{said}");
+    program.port();
+    program.hears(libc::SIGTERM);
+    program.sent(libc::SIGTERM);
+    let said = program.rest();
+    assert!(said.contains("the last is sent, for 2s at most"), "{said}");
+    assert_eq!(program.ended(), Some(0));
+    collector.accept().expect("the last is sent at the stop");
 }
 
 /// Why: `kill`, systemd and a container send SIGTERM where a person presses Ctrl-C. An

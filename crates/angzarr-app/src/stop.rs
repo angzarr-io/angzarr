@@ -30,6 +30,7 @@ impl App {
         let children = self.host().children();
         Ok(async move {
             signals.told().await;
+            tracing::info!("stopping: Ctrl-C again ends it now");
             TokioSpawn::current().spawn(Box::pin(async move {
                 signals.told().await;
                 children.kill();

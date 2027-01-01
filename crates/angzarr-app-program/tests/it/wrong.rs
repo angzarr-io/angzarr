@@ -19,9 +19,18 @@ fn a_wrong_start_tells_what_to_mend() {
             vec![],
             "say there what starts it",
         ),
-        (launched("[]"), vec![], "agg-game"),
-        (launched("[no-such-program]"), vec![], "no-such-program"),
-        (launched("[sh, -c, 'exit 3']"), vec![], "status 3"),
+        (launched("[]"), vec![], "say there what starts it"),
+        (launched("[no-such-program]"), vec![], "on the PATH"),
+        (
+            launched("[ls]\n    dir: nowhere"),
+            vec![],
+            "nowhere, is not there",
+        ),
+        (
+            launched("[sh, -c, 'exit 3']"),
+            vec![],
+            "ended (status 3) before it was ready",
+        ),
         (Some(entry("lunch: [sh]")), vec![], "lunch"),
         (
             Some(ALARMS.replace("{}", "{expose: ip}")),
@@ -31,7 +40,7 @@ fn a_wrong_start_tells_what_to_mend() {
         (
             Some(ALARMS.to_string()),
             vec![("ANGZARR_LOG", "loud")],
-            "error, warn, info",
+            "error,warn,info",
         ),
         (
             Some(ALARMS.to_string()),
@@ -49,7 +58,9 @@ fn a_wrong_start_tells_what_to_mend() {
         let last = told.lines().last().unwrap_or_default();
         assert!(last.starts_with("angzarr-app: "), "{file:?}: {told}");
         assert!(last.contains(tells), "{file:?} {variables:?}: {told}");
-        assert!(!last.contains("angzarr-app-program-"), "no code: {told}");
+        assert!(!last.contains("30000"), "it was not waited for: {told}");
+        let told = last.replace(&folder.path().display().to_string(), "");
+        assert!(!told.contains("angzarr-app-program-"), "no code: {told}");
         assert!(!folder.join("angzarr.db").exists(), "{file:?}");
     }
 }

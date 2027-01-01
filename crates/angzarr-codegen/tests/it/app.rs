@@ -513,7 +513,8 @@ fn every_generated_main_hands_the_environment_over() {
     ] {
         let files = app(&descriptors(protos), protos, &seed, None, None, false).unwrap();
         let main = &file(&files, "src/main.rs").source;
-        let given = format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n");
+        let given =
+            format!("angzarr_app::{on}\n        .env(std::env::vars_os())\n        .observed(\"");
         assert!(main.contains(&given), "{main}");
     }
 }
@@ -545,7 +546,7 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
 }
 
 /// The generated main's own code, from its first function on, is the
-/// buy-in app's `src/main.rs` to the letter, but for the components listed: that app is a member of this
+/// buy-in app's `src/main.rs` to the letter, but for the components listed and its name: that app is a member of this
 /// workspace, compiled and run by its tests, so a change of the host's
 /// interface that the template does not follow breaks the build here, not
 /// an application's first one. (The generated application itself is built
@@ -557,7 +558,9 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
         let main = main[from..].lines();
         // `field: default_field::DefaultField,`, and `::default()` where it has a state.
         let component = |line: &&str| line.contains(": default_") && line.ends_with(',');
-        let kept: Vec<&str> = main.filter(|line| !component(line)).collect();
+        let named = |line: &&str| line.contains(".observed(\"");
+        let kept = main.filter(|line| !component(line) && !named(line));
+        let kept: Vec<&str> = kept.collect();
         kept.join("\n")
     };
     let files = app(

@@ -101,12 +101,15 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
+ "angzarr-otel",
  "angzarr-proto-transport-distributed",
  "angzarr-store-remote",
  "angzarr-store-sqlite",
  "test-dir",
  "tokio",
  "tonic",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -118,7 +121,6 @@ dependencies = [
  "angzarr-build-alarms-app",
  "angzarr-embedded",
  "angzarr-embedded-host",
- "angzarr-otel",
  "angzarr-project",
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
@@ -132,7 +134,6 @@ dependencies = [
  "test-dir",
  "tokio",
  "tonic",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -167,7 +168,6 @@ dependencies = [
  "test-dir",
  "tokio",
  "tonic",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -183,7 +183,6 @@ dependencies = [
  "prost",
  "test-dir",
  "tokio",
- "tracing-subscriber",
 ]
 
 [[package]]

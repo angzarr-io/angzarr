@@ -30,23 +30,17 @@
 
 mod error;
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_app::file_system::{Fs, Os};
-use angzarr_app::{App, HostConfig, SqliteTables, Starting, TokioTime, Work, os};
-use angzarr_embedded::{BoxFuture, Registry, Time as _, v1::component_descriptor::Kind};
+use angzarr_app::{App, HostConfig, SqliteTables, Work, os};
+use angzarr_embedded::{BoxFuture, Registry, v1::component_descriptor::Kind};
+use angzarr_embedded_host::ComponentConfig;
 use angzarr_embedded_host::config::{File, InProgram};
-use angzarr_otel::{Host, Sending, Service, Telemetry};
 use coded_diagnostic::Report;
-use tokio::runtime::{Handle, Runtime};
-use tracing_subscriber::Layer as _;
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::layer::SubscriberExt as _;
+use tokio::runtime::Runtime;
 
 use error::{Why, Wrong};
 
@@ -58,9 +52,6 @@ const SCHEDULER: &str = "agg-scheduler";
 
 /// How the types of the messages begin that the scheduler takes.
 const ALARMS: &str = "io.angzarr.scheduler.";
-
-/// How long a stop may take, with the last of what is measured sent.
-const STOP_WITHIN: Duration = Duration::from_secs(10);
 
 const HELP: &str = "\
 Starts an angzarr application whose components are programs of their own.
@@ -127,66 +118,23 @@ fn asked_for(arguments: &[OsString]) -> Result<Asked, Why> {
 /// The application of `file`, from its start to its stop.
 async fn run(file: &Path) -> Result<(), Why> {
     let fs = Os::new(os::host(), &std::env::current_dir()?)?;
-    let least = std::env::var_os("ANGZARR_LOG").unwrap_or_default();
-    let least = level(&least.to_string_lossy())?;
-    let time = Arc::new(TokioTime::new());
-    let telemetry = telemetry(&fs, &time);
-    let log = tracing_subscriber::fmt::layer()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(std::io::stderr)
-        .with_filter(least);
-    let listener = tracing_subscriber::registry().with(telemetry.layer());
-    // The first in the process, so it is taken.
-    let _ = tracing_subscriber::util::SubscriberInitExt::try_init(listener.with(log));
-    let config = config(&fs, file)?;
-    let sending = telemetry.begin(Service {
-        name: &folder(&fs, file),
-        version: None,
-    });
-    let began = started(file, &config, &sending).await;
-    let ended = match &began {
-        Ok(app) => ran(app).await,
-        Err(_) => Ok(()),
+    let app = angzarr_app::on_file(file)
+        .env(std::env::vars_os())
+        .observed(folder(&fs, file));
+    let app = match config(&fs, file)?.component(SCHEDULER) {
+        Some(_) => app.with_package(angzarr_scheduler::package),
+        None => app.with_package(no_alarms),
     };
-    let stops = time.steady();
-    let stopped = match &began {
-        Ok(app) => app.stop().await.map_err(|why| Why::App(why.into())),
-        Err(_) => Ok(()),
-    };
-    let left = STOP_WITHIN.saturating_sub(time.steady().saturating_sub(stops));
-    sending.stop(left).await;
-    began.map(drop).and(ended).and(stopped)
+    let app = app.start().await?;
+    let ended = ran(&app).await;
+    app.stop().await.map_err(|why| Why::App(why.into()))?;
+    ended
 }
 
 /// Until the program is told to stop.
 async fn ran(app: &App) -> Result<(), Why> {
     app.terminated()?.await;
     Ok(())
-}
-
-/// The least that is logged, as `said`.
-fn level(said: &str) -> Result<LevelFilter, Why> {
-    let least = if said.is_empty() { "info" } else { said };
-    let value = || said.to_string();
-    least
-        .parse()
-        .map_err(|_| Wrong::LogLevel { value: value() }.into())
-}
-
-/// Where measures and traces go, as the environment says.
-fn telemetry(fs: &dyn Fs, time: &Arc<TokioTime>) -> Telemetry {
-    let told: BTreeMap<String, String> = std::env::vars_os()
-        .filter_map(|(name, value)| {
-            let value = value.to_string_lossy().into_owned();
-            Some((name.into_string().ok()?, value))
-        })
-        .collect();
-    let host = Host {
-        runtime: Handle::current(),
-        time: Arc::clone(time) as _,
-    };
-    Telemetry::told(&told, fs, host)
 }
 
 /// The name of the folder of `file`: what tells this application's measures from another's.
@@ -196,6 +144,11 @@ fn folder(fs: &dyn Fs, file: &Path) -> String {
     folder.map_or("angzarr-app".to_string(), |name| {
         name.to_string_lossy().into_owned()
     })
+}
+
+/// Whether nothing starts the component of `entry`.
+fn launches_nothing(entry: &ComponentConfig) -> bool {
+    entry.launch.as_ref().is_none_or(Vec::is_empty)
 }
 
 /// What `file` says, with the variables before it. Refused here is what a program with no
@@ -210,7 +163,7 @@ fn config(fs: &dyn Fs, file: &Path) -> Result<HostConfig, Why> {
     let components = &read.config.components;
     let mut unlaunched = components
         .iter()
-        .filter(|(name, entry)| entry.launch.is_none() && name != SCHEDULER);
+        .filter(|(name, entry)| launches_nothing(entry) && *name != SCHEDULER);
     match unlaunched.next() {
         _ if components.is_empty() => Err(Wrong::NoComponents { path }.into()),
         Some((component, _)) => {
@@ -219,20 +172,6 @@ fn config(fs: &dyn Fs, file: &Path) -> Result<HostConfig, Why> {
         }
         None => Ok(read.config),
     }
-}
-
-/// The application of `file`, which says `config`, started.
-async fn started(file: &Path, config: &HostConfig, sending: &Sending) -> Result<App, Why> {
-    let (metrics, traces) = (sending.metrics(), sending.traces());
-    let app = angzarr_app::on_file(file)
-        .env(std::env::vars_os())
-        .stop_within(STOP_WITHIN)
-        .settings(|app| app.metrics(metrics).traces(traces));
-    let app: Starting = match config.component(SCHEDULER) {
-        Some(_) => app.with_package(angzarr_scheduler::package),
-        None => app.with_package(no_alarms),
-    };
-    Ok(app.start().await?)
 }
 
 /// In place of the scheduler: refuses a component that sets alarms, before the application

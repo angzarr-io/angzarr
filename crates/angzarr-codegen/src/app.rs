@@ -895,8 +895,6 @@ fn manifest(seed: &AppSeed, uses: &Uses) -> String {
          {googles}\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
-         # The log of the application and of angzarr, which its main writes to stderr.\n\
-         tracing-subscriber = {{ version = \"0.3\", default-features = false, features = [\"fmt\"] }}\n\
          \n\
          # For the tests of your logic: `angzarr_embedded::testing`.\n\
          [dev-dependencies]\n\
@@ -1158,17 +1156,16 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
          /// Its log goes to stderr: the warnings of angzarr, and a line of yours by `tracing`.\n\
          /// `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`\n\
          /// or `trace`.\n\
+         ///\n\
+         /// **OpenTelemetry is on by default:** if `OTEL_EXPORTER_OTLP_ENDPOINT` is set, in this\n\
+         /// shell for instance, measures and traces are sent there: times, names, ids and roots,\n\
+         /// never what a message says. Off: `OTEL_SDK_DISABLED=true`, or angzarr-app with\n\
+         /// `default-features = false`. To do it your way, leave out the line `.observed(..)`.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
-             // The log, on stderr, from the level that ANGZARR_LOG names on.\n    \
-             let least = std::env::var(\"ANGZARR_LOG\").unwrap_or_default();\n    \
-             let least = if least.is_empty() {{ \"info\" }} else {{ &least }};\n    \
-             let least: tracing_subscriber::filter::LevelFilter = least.parse()?;\n    \
-             let log = tracing_subscriber::fmt().with_max_level(least);\n    \
-             let log = log.without_time().with_ansi(false);\n    \
-             log.with_writer(std::io::stderr).init();\n    \
              let app = {on}\n        \
                  .env(std::env::vars_os())\n        \
+                 .observed(\"{called}\") // its log, and OpenTelemetry: left out, there is neither\n        \
                  .with(Components {{{given}}})\n\
          {package}        \
                  .start()\n        \
@@ -1178,7 +1175,8 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
              done\n\
          }}\n\
          {work}",
-        name = seed.name
+        name = seed.name,
+        called = package_name(&seed.name),
     )
 }
 

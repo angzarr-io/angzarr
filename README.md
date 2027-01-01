@@ -108,6 +108,14 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-bus-rabbitmq` | the RabbitMQ adapter: the publish side and the feed of an event hub, over quorum queues (native only) |
 <!-- END licences.sh -->
 
+### OpenTelemetry is on by default
+
+An application started as `angzarr scaffold app` writes it, or by the program `angzarr-app`,
+sends measures and traces once `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as does every such
+program started from that shell; until then nothing. It never sends what a message says, but
+it does send roots and ids. Off: `OTEL_SDK_DISABLED=true`, or build `angzarr-app` with
+`default-features = false`. More: [the ready-made start](docs/embedded/README.md).
+
 ## Building
 
 ```bash

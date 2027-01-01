@@ -160,7 +160,7 @@ async fn a_child_is_launched_and_does_not_inherit_the_settings() {
     let app = with_file(&folder, Some(text)).env(std::env::vars_os());
     let refused = app.start().await.err();
     let told = format!("{:?}", refused.expect("it ends before it serves"));
-    assert!(told.contains("did not report"), "{told}");
+    assert!(told.contains("ended (status 0)"), "{told}");
     assert!(told.contains(variable) && !told.contains("seven"), "{told}");
     let seen = std::fs::read_to_string(folder.join("seen")).expect("it was launched there");
     assert!(seen.lines().any(|line| line == "TOKEN=seven"), "{seen}");
@@ -225,7 +225,7 @@ async fn a_variable_that_is_found_wrong_when_it_is_used_is_named_and_not_shown()
         (
             "ANGZARR_COMPONENTS_PLAYER_DIR",
             "secret/dir",
-            "could not start",
+            "is not there",
         ),
         (
             "ANGZARR_COMPONENTS_WALLET_UPCASTER_LAUNCH",
