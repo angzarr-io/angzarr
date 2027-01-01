@@ -961,7 +961,7 @@ const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 /// The mode of the only directory that a component in Rust serves in.
 const OWNERS_ALONE: Mode = Mode::from_bits(0o700);
 
-/// The name of a socket in a folder of its own.
+/// The name of a socket in a folder of its own, which never changes ([`is_childs_socket`]).
 const ALONE: &str = "sock";
 
 /// Which of this process's sockets it is, so that no two have one name.
@@ -973,6 +973,10 @@ fn nth_socket() -> u64 {
 /// Whether a host gave its child `socket` to serve on, by the name alone: the host's pid and
 /// a counter, of the socket or of its folder. So a program that serves there knows that a
 /// host launched it. Whoever writes a pod, or starts a program by hand, names it otherwise.
+///
+/// **The name never changes**: `angzarr-<pid>-<n>.sock`, or `angzarr-<pid>-<n>/sock`. The
+/// program is built apart from its host and can have another release of angzarr; one that
+/// did not know the name would outlive a host that is killed.
 pub fn is_childs_socket(socket: &Path) -> bool {
     let name = match socket.ends_with(ALONE) {
         true => socket.parent().and_then(Path::file_name),
@@ -1055,8 +1059,8 @@ pub(crate) struct SocketFile {
 
 impl SocketFile {
     /// A fresh path in `dir` on `fs`, the host's pid and a counter, kept
-    /// short (at
-    /// most [`MAX_SOCKET_NAME`] bytes after `dir`); a leftover file there
+    /// short (at most [`MAX_SOCKET_NAME`] bytes after `dir`), a name that never changes
+    /// ([`is_childs_socket`]); a leftover file there
     /// is removed. Refused when `fs` cannot place it on disk.
     pub(crate) fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
         let path = dir.join(format!(
