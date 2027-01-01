@@ -73,6 +73,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/examples/v1/__init__.py",
         "io/angzarr/examples/v1/player_aggregate_angzarr.py",
         "_descriptor.py",
+        "_log.py",
         "_version.py",
         "domain.py",
         "logic.py",

@@ -497,20 +497,103 @@ fn a_python_project_that_was_moved_is_written_where_the_config_has_it() {
     assert!(!dir.path().join("shop/wallet").exists());
 }
 
+/// Why: a name alone is the first line that a Python author runs, in a folder of nothing:
+/// it has to answer a whole application, in a folder of that name. Run again in there, as
+/// its README says, after a change of a message, it finds the protos itself, writes what is
+/// generated, and leaves alone what is his; a component that he adds is told of where his
+/// own files lack it. A folder that was given another name since has the same application.
+#[test]
+fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_then_on() {
+    let dir = TestDir::new("angzarr-cli-python-app");
+    let ran = |at: &str, line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        let mut command = angzarr(&dir.path().join(at), &line);
+        let (exit, out, err) = ended(with_tools(dir.path(), &mut command));
+        assert_eq!(exit, Some(0), "{err}");
+        out
+    };
+    ran("", "scaffold app shop --lang python");
+    let read = |path: &str| disk::read(&dir.path().join(path));
+    assert!(read("shop/angzarr.yaml").contains("-m, shop, agg-order]"));
+    assert!(!read("shop/src/shop/order.py").contains("NotImplementedError"));
+    assert_eq!(read("shop/uv.ran"), "lock\n");
+    let handed = read("shop/buf.ran");
+    assert!(handed.ends_with("--path shop/v1/order.proto\n"), "{handed}");
+
+    let proto = dir.path().join("shop/proto/shop/v1/order.proto");
+    let gift = "message OrderGift {\n  option (io.angzarr.v1.component) = {\n    \
+                component_name: \"reactor-order-gift\"\n    reactor: {}\n  };\n  \
+                message Follows {\n    OrderPaid order_paid = 1;\n  }\n}\n";
+    let changed = disk::read(&proto).replace(
+        "    PayOrder pay_order = 2;\n",
+        "    PayOrder pay_order = 2;\n    DropOrder drop_order = 4;\n",
+    ) + "\nmessage DropOrder {\n  option (io.angzarr.v1.command) = {};\n}\n"
+        + gift;
+    disk::write(&proto, &changed);
+    let (shop, store) = (dir.path().join("shop"), dir.path().join("store"));
+    disk::real().rename(&shop, &store).unwrap();
+    let out = ran(
+        "store",
+        "scaffold app --lang python --missing --format text",
+    );
+    let logic = read("store/src/shop/order.py");
+    assert!(
+        logic.contains("def drop_order(") && logic.contains("A_DAY"),
+        "{logic}"
+    );
+    assert!(read("store/src/shop/order_gift.py").contains("class DefaultOrderGift"));
+    assert!(out.contains("lacks: reactor-order-gift"), "{out}");
+    assert!(out.contains("lacks: order_gift"), "{out}");
+    assert!(!dir.path().join("store/src/store").exists());
+}
+
+/// Why: a folder without a proto has no application to write anew, and a line that names
+/// none does not ask for the example: it would write one into the author's home.
+#[test]
+fn a_python_application_without_a_proto_or_a_name_is_refused() {
+    let dir = TestDir::new("angzarr-cli-python-nothing");
+    let line = ["scaffold", "app", "--lang", "python", "--format", "text"];
+    let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+    assert_eq!(exit, Some(48), "{err}");
+    assert!(
+        err.contains("angzarr scaffold app shop --lang python"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// Why (ruling 805): a line without a language is told what to say, in the words that it
 /// is to be said in; and a name that no part has, which there are.
 #[test]
 fn what_is_said_wrong_of_a_language_is_told_with_what_to_say() {
     let dir = workspace();
-    let list = "say --lang rust, and --lang <name>=python for each component in Python";
+    let list = "say --lang python or --lang rust, and with rust --lang <name>=python for each \
+                component in Python";
     let from = "--format text -I protos";
     for (line, told) in [
         (format!("scaffold app {from}"), list),
         (format!("scaffold components {from}"), list),
         (format!("scaffold app --lang go {from}"), list),
         (
-            format!("scaffold app --lang python {from}"),
-            "--lang <name>=python",
+            format!("scaffold app --lang python --lang wallet=rust {from}"),
+            "\"wallet\"",
+        ),
+        (
+            format!("scaffold app --lang python --domain-crate words {from}"),
+            "--domain-crate",
+        ),
+        (
+            format!("scaffold app --lang rust --missing {from}"),
+            "--missing",
+        ),
+        (
+            format!("scaffold components --lang python {from}"),
+            "`scaffold app --lang python`",
+        ),
+        ("scaffold app --lang rust --format text".to_string(), "-I"),
+        (
+            format!("scaffold app --lang python {from} shop store"),
+            "shop and store",
         ),
         (
             format!("scaffold app --lang rust --lang nobody=python {from}"),

@@ -110,6 +110,7 @@ impl ComponentKind {
 
 /// One input of an aggregate: a command (`(command)`), or a fact (`(fact)`,
 /// decision 14.91).
+#[derive(Clone)]
 pub(crate) struct Input {
     pub message: MessageDescriptor,
     /// The events it may record (its Emits; decision 14.146), empty meaning

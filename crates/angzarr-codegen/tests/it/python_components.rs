@@ -720,7 +720,8 @@ fn test_a_projectors_sources_are_its_events_aggregates() {
 /// same. Each import of `angzarr`, and each attribute of the
 /// router (`_az.`), is one of these.
 const PUBLIC_IMPORTS: &[&str] = &[
-    "from angzarr import ComponentHost, configure_logging",
+    "from angzarr import ComponentHost",
+    "from angzarr import configure_logging as _in_json",
     "from angzarr.child import resolve_socket_path, run_child",
     "from angzarr.proto.io.angzarr.scheduler.v1 import scheduler_pb2 as _s",
     "from angzarr.proto.io.angzarr.v1 import types_pb2 as _t",

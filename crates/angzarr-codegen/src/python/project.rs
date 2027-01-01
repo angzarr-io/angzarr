@@ -21,14 +21,13 @@ use super::{
 /// its name in an application, `app.program_version` its program version, as
 /// the bytes its child answers `Describe` with, unchanged.
 pub(super) fn descriptor_py(
-    app: &PythonApp,
-    served: &str,
+    program_version: &str,
     descriptor_set: &[u8],
     files: &[&str],
     unit: &Unit,
 ) -> Result<String, CodegenError> {
     let marker = unit.component.marker.full_name();
-    let encoded = crate::descriptor::descriptors(descriptor_set, files, &app.program_version)?
+    let encoded = crate::descriptor::descriptors(descriptor_set, files, program_version)?
         .into_iter()
         .find(|d| d.component == marker)
         .map(|d| d.encoded)
@@ -47,12 +46,12 @@ pub(super) fn descriptor_py(
          from __future__ import annotations\n\n\
          from angzarr.proto.io.angzarr.v1 import types_pb2 as _t\n\n\
          DESCRIPTOR = _t.ComponentDescriptor.FromString(\n    bytes.fromhex(\n{lines}    )\n)\n",
-        capital(served),
+        capital(&unit.served),
     ))
 }
 
 /// `ComponentHost`'s registration of a kind: `add_<kind>`.
-fn add(kind: ComponentKind) -> &'static str {
+pub(super) fn add(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Aggregate => "add_aggregate",
         ComponentKind::Projector => "add_projector",
@@ -120,6 +119,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     }
     let logics = logics(units);
     imports.push("from ._descriptor import DESCRIPTOR\n".to_string());
+    imports.push("from ._log import configure_logging\n".to_string());
     imports.push("from ._version import __version__\n".to_string());
     imports.push(format!("from .logic import {}\n", logics.join(", ")));
     // Each that is no statement of its own comes after those that are.
@@ -133,6 +133,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
         args.push("name".to_string());
     }
     let args: Vec<String> = args.iter().map(|arg| format!("{arg}={arg}")).collect();
+    let logged = if naming { "name" } else { "DESCRIPTOR.name" };
     let naming = if naming { NAMED } else { "" };
     let names: Vec<&str> = units.iter().map(|u| u.component.name.as_str()).collect();
     let args = args.join(", ");
@@ -144,16 +145,16 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
          beside it does, on the same socket. The logic is the user's, handed over\n\
          by ``__main__.py`` or ``pod.py``.\n\"\"\"\n\n\
          from __future__ import annotations\n\n\
-         {stdlib}from angzarr import ComponentHost, configure_logging\n\
+         {stdlib}from angzarr import ComponentHost\n\
          from angzarr.child import resolve_socket_path, run_child\n\n\
          {}{naming}\n\n\
          {}\n    \"\"\"The {} over the logic given, on a host that\n    \
          reports ``_version`` as its program_version.\"\"\"\n    return {chain}\n\n\n\
          {}\n    \"\"\"Serves the logic as the child of an application, until that is gone or\n    \
          ends it.\"\"\"\n    \
-         configure_logging()\n    run_child(host({args}))\n\n\n\
+         configure_logging({logged})\n    run_child(host({args}))\n\n\n\
          {}\n    \"\"\"Serves the logic in a pod, until the signal that ends it.\"\"\"\n    \
-         configure_logging()\n    host({args}).run(f\"unix:{{resolve_socket_path()}}\")\n",
+         configure_logging({logged})\n    host({args}).run(f\"unix:{{resolve_socket_path()}}\")\n",
         imports.concat(),
         head(0, "def host", &params, "ComponentHost", ""),
         names.join(", "),

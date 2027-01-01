@@ -11,10 +11,11 @@ by ``__main__.py`` or ``pod.py``.
 
 from __future__ import annotations
 
-from angzarr import ComponentHost, configure_logging
+from angzarr import ComponentHost
 from angzarr.child import resolve_socket_path, run_child
 
 from ._descriptor import DESCRIPTOR
+from ._log import configure_logging
 from ._version import __version__
 from .io.angzarr.examples.v1.player_aggregate_angzarr import (
     new_player_aggregate_dispatch,
@@ -33,11 +34,11 @@ def host(*, player_aggregate: PlayerAggregate) -> ComponentHost:
 def run(*, player_aggregate: PlayerAggregate) -> None:
     """Serves the logic as the child of an application, until that is gone or
     ends it."""
-    configure_logging()
+    configure_logging(DESCRIPTOR.name)
     run_child(host(player_aggregate=player_aggregate))
 
 
 def run_in_pod(*, player_aggregate: PlayerAggregate) -> None:
     """Serves the logic in a pod, until the signal that ends it."""
-    configure_logging()
+    configure_logging(DESCRIPTOR.name)
     host(player_aggregate=player_aggregate).run(f"unix:{resolve_socket_path()}")

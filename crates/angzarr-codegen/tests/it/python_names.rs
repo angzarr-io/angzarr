@@ -31,7 +31,7 @@ fn said(root: &Path) -> Vec<String> {
 }
 
 /// The words of `checker` on the modules below `root`.
-fn told(checker: &str, root: &Path) -> Vec<String> {
+pub(crate) fn told(checker: &str, root: &Path) -> Vec<String> {
     let out = checked(checker, root);
     assert!(
         out.stderr.is_empty(),
@@ -49,7 +49,7 @@ fn told(checker: &str, root: &Path) -> Vec<String> {
 }
 
 /// `files`, what the generator writes itself of them, below `root`.
-fn write(root: &Path, files: &[ScaffoldFile]) {
+pub(crate) fn write(root: &Path, files: &[ScaffoldFile]) {
     let written = |f: &&ScaffoldFile| matches!(f.owner, Owner::User | Owner::Generated);
     for file in files.iter().filter(written) {
         let path = root.join(&file.path);
@@ -58,25 +58,21 @@ fn write(root: &Path, files: &[ScaffoldFile]) {
     }
 }
 
-/// The message types of `files`' project `app`, `project`, below `root`, as protoc writes
-/// them and `angzarr scaffold python` reroots them: exactly those that the project says
-/// it has.
-fn write_message_types(
+/// The message types of `protos`, `sources` among them, of the project `project` below
+/// `root`, as protoc writes them into `gen_dir` and `angzarr scaffold` reroots them:
+/// exactly those that the project says it has.
+pub(crate) fn write_message_types(
     root: &Path,
-    set: &[u8],
-    files: &[&str],
-    app: &PythonApp,
+    gen_dir: &str,
+    (sources, protos): (&[(&str, &str)], Vec<String>),
     project: &[ScaffoldFile],
 ) {
-    let gen_dir = root.join(format!(
-        "src/angzarr_{}/_gen",
-        app.aggregate.replace('-', "_")
-    ));
+    let gen_dir = root.join(gen_dir);
+    common::create_dir_all(&gen_dir).unwrap();
     let out = gen_dir.display();
-    let protos = python_protos(set, files, app).unwrap();
     let protos: Vec<&str> = protos.iter().map(String::as_str).collect();
     let (py, pyi) = (format!("--python_out={out}"), format!("--pyi_out={out}"));
-    common::protoc(&[], &protos, &[&py, &pyi]);
+    common::protoc(sources, &protos, &[&py, &pyi]);
     let external = project.iter().filter(|f| f.owner == Owner::External);
     let external: BTreeSet<_> = external.map(|f| root.join(&f.path)).collect();
     let mut written = BTreeSet::new();
@@ -114,7 +110,7 @@ const APART: &[&str] = &["bad"];
 
 /// The fixtures' protos, each folder's as one set, but where they are no one
 /// application's, each file by itself.
-fn sets() -> Vec<Vec<String>> {
+pub(crate) fn sets() -> Vec<Vec<String>> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut sets = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut folders = vec![fixtures.clone()];
@@ -178,7 +174,9 @@ fn every_python_project_that_is_written_defines_each_name_that_it_uses() {
                     written += 1;
                     let root = dir.join(format!("{at}-{}", app.aggregate));
                     write(&root, &project);
-                    write_message_types(&root, &bytes, &files, &app, &project);
+                    let gen_dir = format!("src/angzarr_{}/_gen", app.aggregate.replace('-', "_"));
+                    let protos = python_protos(&bytes, &files, &app).unwrap();
+                    write_message_types(&root, &gen_dir, (&[], protos), &project);
                 }
                 Err(error) => refused.push(format!("{}: {}", component.component, error.code())),
             }
@@ -193,7 +191,7 @@ fn every_python_project_that_is_written_defines_each_name_that_it_uses() {
 
 /// The text of a proto `package`: an aggregate `box`, whose state is a `BoxState`, and
 /// `declared`.
-fn boxed(package: &str, declared: &str) -> String {
+pub(crate) fn boxed(package: &str, declared: &str) -> String {
     format!(
         "syntax = \"proto3\"; package {package}; import \"io/angzarr/v1/options.proto\";\n\
          message Box {{ option (io.angzarr.v1.component) = \

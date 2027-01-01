@@ -60,7 +60,12 @@ fn the_language_is_said_once_and_by_name_for_a_part_that_differs() {
     assert_eq!(said(""), Err(CliError::LanguageUnsaid));
     assert_eq!(said("counter=python"), Err(CliError::LanguageUnsaid));
     assert_eq!(said("rust rust"), Err(CliError::LanguageTwice));
-    assert_eq!(said("python"), Err(CliError::LanguageNotWhole));
+    assert_eq!(said("python"), Ok(Vec::new()));
+    // Nothing in an application in Python starts a component that is compiled.
+    let mixed = CliError::LanguageMixed {
+        name: "game".to_string(),
+    };
+    assert_eq!(said("python game=rust"), Err(mixed));
     // One of the two would be dropped, and nobody told which.
     let twice = CliError::LanguageOfPartTwice {
         name: "counter".to_string(),

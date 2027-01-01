@@ -14,7 +14,7 @@ use crate::model::{ComponentKind, ENDS, Input};
 
 use super::layout::{head, wrap};
 use super::names::{self, class, given, method, verdict};
-use super::{GENERATED, PythonApp, RefusalPath, Unit};
+use super::{GENERATED, RefusalPath, Unit};
 
 /// One method of the logic interface.
 pub(super) struct Method {
@@ -62,18 +62,30 @@ const OWN_STATE: &str = "_State";
 /// 14.75; None when it lists none: it records no events, decision
 /// 14.146), or one of its typed refusals.
 fn decided(unit: &Unit, input: &Input) -> String {
-    let choice = |types: &[MessageDescriptor], choice: String| match types {
+    let events =
+        emitted(unit, input).map_or("None".to_string(), |events| format!("list[{events}]"));
+    let all: Vec<String> = std::iter::once(events).chain(refused(input)).collect();
+    all.join(" | ")
+}
+
+/// The type of an event that a decision of `input` may answer: the one, or the choice of
+/// several.
+pub(super) fn emitted(unit: &Unit, input: &Input) -> Option<String> {
+    choice(&input.emits, names::emits(&unit.component, input))
+}
+
+/// The type of a refusal of `input`, as [`emitted`].
+pub(super) fn refused(input: &Input) -> Option<String> {
+    choice(&input.refuses, names::refuses(&input.message))
+}
+
+/// The type of one of `types`, which are `choice` where they are several.
+fn choice(types: &[MessageDescriptor], choice: String) -> Option<String> {
+    match types {
         [] => None,
         [one] => Some(class(one)),
         _ => Some(choice),
-    };
-    let events = choice(&input.emits, names::emits(&unit.component, input))
-        .map_or("None".to_string(), |events| format!("list[{events}]"));
-    let refusal = choice(&input.refuses, names::refuses(&input.message));
-    std::iter::once(events)
-        .chain(refusal)
-        .collect::<Vec<_>>()
-        .join(" | ")
+    }
 }
 
 /// The interface's methods, by kind. An aggregate's: a decision per command (or fact)
@@ -348,7 +360,7 @@ fn uuid(unit: &Unit, methods: &[Method]) -> &'static str {
 }
 
 /// `from <module> import (...)` of `names`, one a line; nothing for none.
-fn import(module: &str, names: &BTreeSet<String>) -> String {
+pub(super) fn import(module: &str, names: &BTreeSet<String>) -> String {
     if names.is_empty() {
         return String::new();
     }
@@ -498,26 +510,20 @@ fn judgement(unit: &Unit) -> String {
 
 /// `_gen/logic.py`: the ABC of the methods, each required one abstract, so an
 /// implementation lacking it fails to instantiate, naming it.
-pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
+pub(super) fn interface(unit: &Unit) -> String {
     let component = &unit.component;
     let (name, own) = (logic_name(unit), default_class(unit));
-    let owner = match unit.kind() {
-        ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
-        ComponentKind::Projector => format!("the {} projector's logic", unit.name),
-        ComponentKind::Policy => format!("the {} policy's logic", unit.name),
-        ComponentKind::Reactor => format!("the {} reactor's logic", unit.name),
-        ComponentKind::Ingester => unreachable!("no project has an ingester"),
-    };
     let mut all = methods(unit);
     let mut doc = vec![
         format!(
-            "\"\"\"{name}: {owner}, generated from ``{}``.",
+            "\"\"\"{name}: {}'s logic, generated from ``{}``.",
+            unit.served,
             component.marker.full_name()
         ),
         format!(
             "You write it as the class ``{own}`` in ``{}.py``. Its functions take and return \
              the plain types of ``domain.py``.",
-            component.default_module()
+            unit.place.logic
         ),
     ];
     doc.extend(duties(unit));
@@ -609,9 +615,15 @@ pub(super) fn implementation(unit: &Unit) -> String {
     let mut stubs = methods(unit);
     stubs.retain(|method| !matches!(method.body, Body::Answers(_)));
     let types = named_types(unit, &stubs);
+    let at = |module: &str| format!("._gen.{}", unit.place.module(module).join("."));
+    let command = if unit.place.home.is_some() {
+        "app"
+    } else {
+        "python"
+    };
     let mut out = format!(
         "\"\"\"{own}: the first implementation of ``{name}``, written once by\n\
-         ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\
+         ``angzarr scaffold {command}`` and yours from then on: ``--missing`` adds the\n\
          methods it lacks. One that is not written yet fails when it is run.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
     );
@@ -630,9 +642,10 @@ pub(super) fn implementation(unit: &Unit) -> String {
     if !stdlib.is_empty() {
         out.push('\n');
     }
-    out.push_str(&import("._gen.domain", &types));
+    out.push_str(&import(&at("domain"), &types));
     out.push_str(&format!(
-        "from ._gen.logic import {name}\n\n\n{declared}class {own}({base}):\n"
+        "from {} import {name}\n\n\n{declared}class {own}({base}):\n",
+        at("logic")
     ));
     let body: Vec<String> = stubs.iter().map(stub).collect();
     out.push_str(&body.join("\n"));

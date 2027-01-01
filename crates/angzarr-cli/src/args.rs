@@ -45,7 +45,8 @@ pub(crate) enum Command {
 pub(crate) enum Scaffold {
     /// An application that builds: its manifest, main, components, and host
     /// config where it needs one. Run again, it rewrites build.rs alone, and what
-    /// a part in Python has generated.
+    /// a part in Python has generated. With `--lang python` one in Python alone, which
+    /// angzarr-app starts: `angzarr scaffold app shop --lang python`.
     App(App),
     /// The first implementation of each component, into a project that is there:
     /// for a component that was added. Name every proto of the project: with more
@@ -76,18 +77,29 @@ pub(crate) struct Protos {
 
 #[derive(Args, Debug)]
 pub(crate) struct App {
-    #[command(flatten)]
-    pub(crate) protos: Protos,
-    /// The application's directory, its crate's root.
+    /// The `.proto` files that declare the components, as another would import them. In
+    /// Python also, or instead, the name of a new folder for the application: without a
+    /// `.proto` file it starts from an example, and one that is there already from all
+    /// that are below its `proto/`.
+    #[arg(value_name = "NAME|PROTO")]
+    pub(crate) of: Vec<String>,
+    /// A directory where the protos and their imports are found [default, in Python: the
+    /// application's `proto/`]. angzarr's own protos need none. Repeatable.
+    #[arg(short = 'I', long = "include", value_name = "DIR")]
+    pub(crate) includes: Vec<String>,
+    /// The application's directory, its root; with a NAME, where its folder goes.
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub(crate) dir: PathBuf,
     /// The application's name [default: its directory's].
     #[arg(long)]
     pub(crate) name: Option<String>,
-    /// The language of the application, required: `rust`. And, by its name, that of a
-    /// component in another, `rust` or `python`: `--lang rust --lang counter=python`. A
+    /// In Python: add the functions that an existing file lacks, and change nothing else.
+    #[arg(long)]
+    pub(crate) missing: bool,
+    /// The language of the application, required: `rust` or `python`. And, of one in Rust,
+    /// by its name that of a component in another: `--lang rust --lang counter=python`. A
     /// python one is served by a child process, whose project is written beside the
-    /// others, as `scaffold python` writes it.
+    /// others, as `scaffold python` writes it. In an application in Python all are.
     #[arg(long = "lang", value_name = "[NAME=]LANGUAGE")]
     pub(crate) languages: Vec<String>,
     /// An aggregate's component that may be reached from outside, from this

@@ -131,6 +131,9 @@ def run(project):
             parts = path.relative_to(project / "src").with_suffix("").parts
             parts = parts[:-1] if parts[-1] == "__init__" else parts
             modules[".".join(parts)] = importlib.import_module(".".join(parts))
+    if f"{package}._gen._main" in modules:
+        yield from run_application(package, modules)
+        return
     host = modules[f"{package}._gen.main"].host
     for start, run in ("__main__", "run"), ("pod", "run_in_pod"):
         module = modules[f"{package}.{start}"]
@@ -138,6 +141,43 @@ def run(project):
         module.main()
     dispatch = next(m for name, m in modules.items() if name.endswith("_angzarr"))
     yield from round_trips(modules[f"{package}._gen.domain"], dispatch)
+
+
+def run_application(package, modules):
+    """Puts each component of the application of ``modules`` together as its command line
+    does, and calls each method of each client."""
+    serving = modules[f"{package}._gen._main"]
+    for name, (home, add, *_) in serving._COMPONENTS.items():
+        # The stand-in has whatever is asked of it.
+        if add not in ("add_aggregate", "add_policy", "add_projector", "add_reactor"):
+            yield f"a host has no {add}"
+        serving._host(modules[f"{package}.__main__"].PARTS, *serving._asked([name]))
+        gen = f"{package}._gen.{home}"
+        yield from round_trips(modules[f"{gen}.domain"], modules[f"{gen}.dispatch"])
+        if f"{gen}.client" in modules:
+            yield from calls(modules[f"{gen}.client"], modules[f"{package}._gen._client"])
+
+
+def calls(client, base):
+    """What a method of ``client`` does not send as it was given it."""
+    sent = []
+    base.stream_of = lambda aggregate, named: (aggregate, named)
+    for kind in vars(client).values():
+        if not isinstance(kind, type) or base.Client not in kind.__bases__:
+            continue
+        calling = kind.__new__(kind)
+        for way in "_command", "_fact":
+            setattr(calling, way, lambda *args: sent.append(args))
+        for name, method in vars(kind).items():
+            if name.startswith("__"):
+                continue
+            hints = typing.get_type_hints(method, vars(client) | {"_client": base})
+            given = [sample(hints[a]) for a in ("command", "fact") if a in hints]
+            root = ["a root"] if "root" in hints else []
+            ids = {a: "an id" for a in ("command_id", "fact_id") if a in hints}
+            getattr(calling, name)(*root, *given, **ids)
+            if sent.pop()[2] != "an id":
+                yield f"{name} does not send its id"
 
 
 def main(root):
@@ -153,7 +193,7 @@ def main(root):
             lines.append(f"{project.name}: {type(error).__name__}: {error}")
         sys.path.remove(str(project / "src"))
         for name in set(sys.modules) - known:
-            if name.split(".")[0].startswith("angzarr_"):
+            if name.split(".")[0] in {p.name for p in (project / "src").iterdir()}:
                 del sys.modules[name]
         importlib.invalidate_caches()
     print("\n".join(lines))

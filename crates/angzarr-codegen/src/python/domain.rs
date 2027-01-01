@@ -1,24 +1,26 @@
 //! `domain.py`: the messages as frozen dataclasses and integer enums, a
 //! typed refusal's diagnostic, an event's `from_<command>`.
 
-use prost_reflect::{Kind, MessageDescriptor};
+use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
 use crate::common::{refusal_key, refusal_reason, wire_name};
 use crate::model::{self, ComponentKind};
 
 use super::names::{
-    self, beside, class, commands, enum_class, fields, given, is_refusal, member, renamed,
+    self, beside, class, commands, declared_class, declared_enum, enum_class, fields, given,
+    is_refusal, member, renamed,
 };
-use super::{GENERATED, Unit, capital, element_kind, reached};
+use super::{GENERATED, Types, Unit, capital, element_kind, reached};
 
-/// The plain type of one value of `kind`, and its zero where it has one.
-fn value_type(kind: &Kind) -> (String, Option<String>) {
+/// The plain type of one value of `kind`, as `types` declare it, and its zero where it has
+/// one.
+fn value_type(types: &Types, kind: &Kind) -> (String, Option<String>) {
     match kind {
         Kind::Message(m) if m.full_name() == model::TIMESTAMP => ("_datetime".to_string(), None),
         Kind::Message(m) if m.full_name() == model::DURATION => ("_timedelta".to_string(), None),
-        Kind::Message(m) => (class(m), None),
+        Kind::Message(m) => (declared_class(types, m), None),
         Kind::Enum(e) => {
-            let name = enum_class(e);
+            let name = declared_enum(types, e);
             let zero = e
                 .values()
                 .find(|v| v.number() == 0)
@@ -34,18 +36,18 @@ fn value_type(kind: &Kind) -> (String, Option<String>) {
 }
 
 /// A field's plain type and its default.
-fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
+fn field_type(types: &Types, field: &prost_reflect::FieldDescriptor) -> (String, String) {
     if let Kind::Message(entry) = field.kind()
         && entry.is_map_entry()
     {
-        let (key, _) = value_type(&entry.map_entry_key_field().kind());
-        let (value, _) = value_type(&entry.map_entry_value_field().kind());
+        let (key, _) = value_type(types, &entry.map_entry_key_field().kind());
+        let (value, _) = value_type(types, &entry.map_entry_value_field().kind());
         return (
             format!("dict[{key}, {value}]"),
             "_field(default_factory=dict)".to_string(),
         );
     }
-    let (ty, zero) = value_type(&field.kind());
+    let (ty, zero) = value_type(types, &field.kind());
     if field.is_list() {
         return (format!("tuple[{ty}, ...]"), "()".to_string());
     }
@@ -57,11 +59,11 @@ fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
 
 /// The name that the default of `field` reads, if it reads one that a field may have:
 /// its enum's class, or a map's `dict`.
-pub(super) fn read(field: &prost_reflect::FieldDescriptor) -> Option<String> {
+pub(super) fn read(types: &Types, field: &prost_reflect::FieldDescriptor) -> Option<String> {
     if field.is_map() {
         return Some("dict".to_string());
     }
-    let (ty, default) = field_type(field);
+    let (ty, default) = field_type(types, field);
     (matches!(field.kind(), Kind::Enum(_)) && default.contains('.')).then_some(ty)
 }
 
@@ -120,12 +122,6 @@ fn reexports(unit: &Unit) -> String {
         let here = if *name == END { "_end_stream" } else { here };
         out.push_str(&format!("from angzarr.router import {name} as {here}\n"));
     }
-    if holds_oneof(unit) {
-        out.push_str("from angzarr.router import Bug as _Bug\n");
-    }
-    if unit.kind() == ComponentKind::Aggregate {
-        out.push_str(&END_STREAM.replace("{END}", &given(unit, END)));
-    }
     out
 }
 
@@ -140,8 +136,8 @@ const END_STREAM: &str = "\n\ndef {END}() -> _Any:\n    \
 
 /// The members of each oneof of `message` that it was declared with, by their names in
 /// Python: those of which the wire holds one.
-fn oneofs(unit: &Unit, message: &MessageDescriptor) -> Vec<Vec<String>> {
-    let fields = fields(unit, message);
+fn oneofs(types: &Types, message: &MessageDescriptor) -> Vec<Vec<String>> {
+    let fields = fields(types, message);
     let named = |member: prost_reflect::FieldDescriptor| {
         let field = fields.iter().find(|(field, _)| *field == member);
         field.map(|(_, name)| name.clone())
@@ -151,10 +147,9 @@ fn oneofs(unit: &Unit, message: &MessageDescriptor) -> Vec<Vec<String>> {
     members.filter(|members| members.len() > 1).collect()
 }
 
-/// Whether a message of `unit` has a oneof.
-fn holds_oneof(unit: &Unit) -> bool {
-    let (messages, _) = reached(unit);
-    messages.iter().any(|m| !oneofs(unit, m).is_empty())
+/// Whether one of `messages` has a oneof.
+fn holds_oneof(types: &Types, messages: &[MessageDescriptor]) -> bool {
+    messages.iter().any(|m| !oneofs(types, m).is_empty())
 }
 
 /// What a class says of its `oneofs`, in its doc.
@@ -233,8 +228,9 @@ fn choice(choice: &Choice) -> String {
     )
 }
 
-/// The imports of `domain.py` from Python's own library, for `messages`.
-fn stdlib(unit: &Unit, messages: &[MessageDescriptor], refusing: bool) -> String {
+/// The imports from Python's own library of a module that declares `messages`, a
+/// `refusing` one among them or not.
+fn stdlib(messages: &[MessageDescriptor], refusing: bool, any: bool) -> String {
     let holds = |full: &str| {
         (messages.iter().flat_map(MessageDescriptor::fields))
             .any(|f| matches!(element_kind(&f), Kind::Message(m) if m.full_name() == full))
@@ -254,10 +250,7 @@ fn stdlib(unit: &Unit, messages: &[MessageDescriptor], refusing: bool) -> String
             holds(model::DURATION),
             "from datetime import timedelta as _timedelta\n",
         ),
-        (
-            unit.kind() == ComponentKind::Aggregate,
-            "from typing import Any as _Any\n",
-        ),
+        (any, "from typing import Any as _Any\n"),
     ] {
         if used {
             out.push_str(line);
@@ -282,66 +275,181 @@ const REFUSAL_HELPERS: &str = "\n\ndef _args(refusal, named) -> dict[str, object
     args[named.get(f.name, f.name)] = value\n    \
     return args\n";
 
-pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
+/// What a module of the plain types says of them.
+const PLAIN: &str = "messages as plain Python: frozen dataclasses, built with\n\
+     named arguments, and integer enums, with no protobuf in them. The dispatch\n\
+     converts the wire's messages to these and back. A time is a ``datetime`` in UTC:\n\
+     one without its zone is refused, and what is finer than a microsecond is cut off.\n";
+
+/// `domain.py` of a project of one component: its types, what its logic reads and answers
+/// beside them, and its choices.
+pub(super) fn domain_py(unit: &Unit) -> String {
     let (messages, enums) = reached(unit);
-    let refusals: Vec<&MessageDescriptor> =
-        messages.iter().filter(|m| is_refusal(unit, m)).collect();
+    let classes = Classes::of(&unit.types, &messages);
     let mut out = format!(
-        "{GENERATED}\"\"\"{}'s messages as plain Python: frozen dataclasses, built with\n\
-         named arguments, and integer enums, with no protobuf in them. The dispatch\n\
-         converts the wire's messages to these and back. A time is a ``datetime`` in UTC:\n\
-         one without its zone is refused, and what is finer than a microsecond is cut off.\n\
-         \"\"\"\n\n\
+        "{GENERATED}\"\"\"{}'s {PLAIN}\"\"\"\n\n\
          from __future__ import annotations\n\n\
-         {}\n{}",
-        capital(served),
-        stdlib(unit, &messages, !refusals.is_empty()),
+         {}\n{}{}",
+        capital(&unit.served),
+        stdlib(
+            &messages,
+            classes.refuse(),
+            unit.kind() == ComponentKind::Aggregate
+        ),
         reexports(unit),
+        classes.bug(),
     );
-    for e in &enums {
-        out.push_str(&format!("\n\nclass {}(enum.IntEnum):\n", enum_class(e)));
-        for v in e.values() {
-            out.push_str(&format!("    {} = {}\n", member(e, v.name()), v.number()));
+    if unit.kind() == ComponentKind::Aggregate {
+        out.push_str(&END_STREAM.replace("{END}", &given(unit, END)));
+    }
+    out.push_str(&classes.declared(&enums));
+    out.push_str(&named_choices(unit));
+    out.push_str(&classes.helpers());
+    out
+}
+
+/// `domain.py` of a component of an application: as [`domain_py`], its types those of the
+/// module `messages` that all the components have, a dot before it for each folder up.
+pub(super) fn imported_py(unit: &Unit, messages: &str) -> String {
+    let (reached, enums) = reached(unit);
+    let mut names: Vec<(String, String)> = (reached.iter())
+        .map(|m| (declared_class(&unit.types, m), class(m)))
+        .chain((enums.iter()).map(|e| (declared_enum(&unit.types, e), enum_class(e))))
+        .collect();
+    names.sort();
+    let names = names.into_iter();
+    let names: String = names
+        .map(|(theirs, here)| format!("    {theirs} as {here},\n"))
+        .collect();
+    let of = capital(&unit.served);
+    let mut out = format!(
+        "{GENERATED}\"\"\"What {served} reads and answers: its messages, which every part of the\n\
+         application has from one module, and what angzarr gives beside them.\n\
+         \"\"\"\n\nfrom __future__ import annotations\n\n",
+        served = of.replacen("The ", "the ", 1),
+    );
+    let ends = unit.kind() == ComponentKind::Aggregate;
+    if ends {
+        out.push_str("from typing import Any as _Any\n\n");
+    }
+    out.push_str(&reexports(unit));
+    if !names.is_empty() {
+        out.push_str(&format!("from {messages} import (\n{names})\n"));
+    }
+    if ends {
+        out.push_str(&END_STREAM.replace("{END}", &given(unit, END)));
+    }
+    out.push_str(&named_choices(unit));
+    out
+}
+
+/// The module that all the components of an application have their types from: `messages`
+/// and `enums`, as `types` declare them.
+pub(super) fn messages_py(
+    types: &Types,
+    messages: &[MessageDescriptor],
+    enums: &[EnumDescriptor],
+) -> String {
+    let classes = Classes::of(types, messages);
+    format!(
+        "{GENERATED}\"\"\"The application's {PLAIN}\"\"\"\n\n\
+         from __future__ import annotations\n\n{}\n{}{}{}",
+        stdlib(messages, classes.refuse(), false),
+        classes.bug(),
+        classes.declared(enums),
+        classes.helpers(),
+    )
+}
+
+/// The choices of `unit`'s decisions, each by its name.
+fn named_choices(unit: &Unit) -> String {
+    let choices = choices(unit);
+    if choices.is_empty() {
+        return String::new();
+    }
+    let of = "\n\n# What a decision may answer, where that is one of several.\n";
+    std::iter::once(of.to_string())
+        .chain(choices.iter().map(choice))
+        .collect()
+}
+
+/// The classes of the plain types of `messages`.
+struct Classes<'a> {
+    types: &'a Types,
+    messages: &'a [MessageDescriptor],
+}
+
+impl<'a> Classes<'a> {
+    fn of(types: &'a Types, messages: &'a [MessageDescriptor]) -> Classes<'a> {
+        Classes { types, messages }
+    }
+
+    /// Whether one of them is a typed refusal.
+    fn refuse(&self) -> bool {
+        (self.messages.iter()).any(|m| is_refusal(self.types, m))
+    }
+
+    /// The import of what a message with a oneof is refused by.
+    fn bug(&self) -> &'static str {
+        match holds_oneof(self.types, self.messages) {
+            true => "from angzarr.router import Bug as _Bug\n",
+            false => "",
         }
     }
-    for m in &messages {
-        out.push_str(&format!(
-            "\n\n@dataclass(frozen=True, kw_only=True)\nclass {}:\n",
-            class(m)
-        ));
-        let (fields, oneofs) = (fields(unit, m), oneofs(unit, m));
+
+    /// The class of each of `enums`, then of each message.
+    fn declared(&self, enums: &[EnumDescriptor]) -> String {
+        let mut out = String::new();
+        for e in enums {
+            let class = declared_enum(self.types, e);
+            out.push_str(&format!("\n\nclass {class}(enum.IntEnum):\n"));
+            for v in e.values() {
+                out.push_str(&format!("    {} = {}\n", member(e, v.name()), v.number()));
+            }
+        }
+        out.extend(self.messages.iter().map(|m| self.message(m)));
+        out
+    }
+
+    /// The class of `m`.
+    fn message(&self, m: &MessageDescriptor) -> String {
+        let (types, refuses) = (self.types, is_refusal(self.types, m));
+        let class = declared_class(types, m);
+        let mut out = format!("\n\n@dataclass(frozen=True, kw_only=True)\nclass {class}:\n");
+        let (fields, oneofs) = (fields(types, m), oneofs(types, m));
         if !oneofs.is_empty() {
             out.push_str(&only_one(&oneofs));
         }
-        if fields.is_empty() && !refusals.contains(&m) {
+        if fields.is_empty() && !refuses {
             out.push_str("    pass\n");
         }
         for (f, name) in fields {
-            let (ty, default) = field_type(&f);
+            let (ty, default) = field_type(types, &f);
             out.push_str(&format!("    {name}: {ty} = {default}\n"));
         }
         if !oneofs.is_empty() {
             out.push_str(&checks(&oneofs));
         }
-        for (command, name) in commands(unit, m) {
-            out.push_str(&from_command(unit, m, &command, &name));
+        for (command, name) in commands(types, m) {
+            out.push_str(&from_command(types, m, &command, &name));
         }
-        if refusals.contains(&m) {
-            out.push_str(&diagnostic(unit, m));
+        if refuses {
+            out.push_str(&diagnostic(types, m));
         }
+        out
     }
-    let choices = choices(unit);
-    if !choices.is_empty() {
-        out.push_str("\n\n# What a decision may answer, where that is one of several.\n");
-        out.extend(choices.iter().map(choice));
+
+    /// The functions that the classes call.
+    fn helpers(&self) -> String {
+        let mut out = String::new();
+        if holds_oneof(self.types, self.messages) {
+            out.push_str(ONLY_ONE);
+        }
+        if self.refuse() {
+            out.push_str(REFUSAL_HELPERS);
+        }
+        out
     }
-    if holds_oneof(unit) {
-        out.push_str(ONLY_ONE);
-    }
-    if !refusals.is_empty() {
-        out.push_str(REFUSAL_HELPERS);
-    }
-    out
 }
 
 /// A typed refusal's `key` and `args`: its diagnostic, the generator's.
@@ -349,11 +457,11 @@ pub(super) fn domain_py(served: &str, unit: &Unit) -> String {
 /// full name, then the reason's wire name when it declares a nested
 /// `Reason` enum as its `reason`; an unset reason keys as the refusal
 /// alone.
-fn diagnostic(unit: &Unit, refusal: &MessageDescriptor) -> String {
+fn diagnostic(types: &Types, refusal: &MessageDescriptor) -> String {
     let base = refusal_key(refusal.full_name(), None);
     let key = match refusal_reason(refusal) {
         Some(reason) => {
-            let enum_type = enum_class(&reason);
+            let enum_type = declared_enum(types, &reason);
             let entries: String = reason
                 .values()
                 .filter(|v| v.number() != 0)
@@ -369,7 +477,7 @@ fn diagnostic(unit: &Unit, refusal: &MessageDescriptor) -> String {
         }
         None => format!("{base:?}"),
     };
-    let named: String = (renamed(unit, refusal).iter())
+    let named: String = (renamed(types, refusal).iter())
         .map(|(name, proto)| format!("            {name:?}: {proto:?},\n"))
         .collect();
     let named = match named.as_str() {
@@ -391,20 +499,21 @@ fn diagnostic(unit: &Unit, refusal: &MessageDescriptor) -> String {
 /// a keyword-only parameter, so a missing keyword, or one naming a copied
 /// field, is Python's own TypeError.
 fn from_command(
-    unit: &Unit,
+    types: &Types,
     event: &MessageDescriptor,
     command: &MessageDescriptor,
     name: &str,
 ) -> String {
-    let own = fields(unit, event);
-    let theirs = fields(unit, command);
+    let own = fields(types, event);
+    let theirs = fields(types, command);
     let (cls, cmd) = (beside("cls", &own), beside("cmd", &own));
     let mut params = String::new();
     let mut args = String::new();
     let mut keywords = false;
     for (f, field) in &own {
-        let (ty, _) = field_type(f);
-        let shared = (theirs.iter()).find(|(c, _)| c.name() == f.name() && field_type(c).0 == ty);
+        let (ty, _) = field_type(types, f);
+        let shared =
+            (theirs.iter()).find(|(c, _)| c.name() == f.name() && field_type(types, c).0 == ty);
         if let Some((_, same)) = shared {
             args.push_str(&format!("            {field}={cmd}.{same},\n"));
             continue;
@@ -422,7 +531,7 @@ fn from_command(
          \"\"\"This event from ``{cmd}``: every field they share copied, the rest given.\n\n        \
          A missing keyword, or one naming a copied field, is a TypeError.\n        \
          \"\"\"\n        return {cls}(\n{args}        )\n",
-        command = class(command),
-        event = class(event),
+        command = declared_class(types, command),
+        event = declared_class(types, event),
     )
 }

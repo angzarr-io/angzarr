@@ -37,12 +37,14 @@ use file_system::{Fs, Kind, Perms};
 use os::Mode;
 
 mod generation;
+mod python_app;
 
 pub use generation::{Crate, Generation};
+pub use python_app::{python_app_into, python_app_sources, python_example_into};
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
-    Existing, Exposure, Linted, Notes, PinDrift, ProtoInput, PythonApp, RetrySeed,
+    Existing, Exposure, Linted, Notes, PROTO_DIR, PinDrift, ProtoInput, PythonApp, RetrySeed,
 };
 
 /// This crate's en-US messages: its package name, and its catalog, each id
@@ -697,21 +699,47 @@ pub fn proto_gen_python(
     protoc: &Protoc<'_>,
     app: &PythonApp,
 ) -> Result<(), BuildError> {
-    match app.protos {
-        ProtoInput::Git { .. } => buf_generate(fs, root, &[])?,
-        ProtoInput::Includes => {
-            let work = scratch_dir(fs, protoc.scratch)?;
-            let generated = buf_generate_read(fs, root, protos, protoc, app, &work);
-            let _ = fs.remove_dir_all(&work);
-            generated?;
-        }
-    }
     let gen_dir = root
         .join("src")
         .join(format!("angzarr_{}", app.aggregate.replace('-', "_")))
         .join("_gen");
+    match app.protos {
+        ProtoInput::Git { .. } => {
+            buf_generate(fs, root, &[])?;
+            reroot(fs, &gen_dir)
+        }
+        ProtoInput::Includes => {
+            let bytes = scaffold_descriptors(fs, protos, protoc)?;
+            let paths = angzarr_codegen::python_protos(&bytes, protos, app);
+            let paths = paths.map_err(BuildError::Codegen)?;
+            message_types(fs, root, &gen_dir, (&bytes, &paths), protoc)
+        }
+    }
+}
+
+/// The message types of the protos `paths` of the descriptor set `bytes`, written by buf,
+/// run in `root`, into `gen_dir`, as its `buf.gen.yaml` says.
+fn message_types(
+    fs: &dyn Fs,
+    root: &Path,
+    gen_dir: &Path,
+    (bytes, paths): (&[u8], &[String]),
+    protoc: &Protoc<'_>,
+) -> Result<(), BuildError> {
+    let work = scratch_dir(fs, protoc.scratch)?;
+    let generated = buf_generate_read(fs, root, (bytes, paths), &work);
+    let _ = fs.remove_dir_all(&work);
+    generated?;
+    reroot(fs, gen_dir)
+}
+
+/// Each module that buf wrote below `gen_dir`, headed with the generated marker and its
+/// imports rerooted.
+fn reroot(fs: &dyn Fs, gen_dir: &Path) -> Result<(), BuildError> {
     let mut modules = Vec::new();
-    collect_python(fs, &gen_dir, &mut modules)?;
+    if exists(fs, gen_dir)? {
+        collect_python(fs, gen_dir, &mut modules)?;
+    }
     // The packages buf generated: the directories holding a `_pb2` module.
     let mut packages: Vec<String> = modules
         .iter()
@@ -719,7 +747,7 @@ pub fn proto_gen_python(
             m.file_name()
                 .is_some_and(|n| n.to_string_lossy().ends_with("_pb2.py"))
         })
-        .filter_map(|m| m.parent()?.strip_prefix(&gen_dir).ok())
+        .filter_map(|m| m.parent()?.strip_prefix(gen_dir).ok())
         .map(|dir| dir.to_string_lossy().replace(['/', '\\'], "."))
         .collect();
     packages.sort();
@@ -730,7 +758,7 @@ pub fn proto_gen_python(
         let source = read_text(fs, &module)?;
         let package = module
             .parent()
-            .and_then(|dir| dir.strip_prefix(&gen_dir).ok())
+            .and_then(|dir| dir.strip_prefix(gen_dir).ok())
             .map(|dir| dir.to_string_lossy().replace(['/', '\\'], "."))
             .unwrap_or_default();
         let rerooted = angzarr_codegen::reroot_python(&source, &rules, &package);
@@ -741,25 +769,21 @@ pub fn proto_gen_python(
     Ok(())
 }
 
-/// `buf generate` in `root`, over the descriptor set, written in `work`, of
-/// `protos` and every file they import: buf resolves no import itself, so it
+/// `buf generate` in `root`, over the protos `paths` of the descriptor set `bytes`, which is
+/// written in `work` and has every file they import: buf resolves no import itself, so it
 /// needs no directory that holds them all.
 fn buf_generate_read(
     fs: &dyn Fs,
     root: &Path,
-    protos: &[&str],
-    protoc: &Protoc<'_>,
-    app: &PythonApp,
+    (bytes, paths): (&[u8], &[String]),
     work: &Path,
 ) -> Result<(), BuildError> {
-    let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let paths = angzarr_codegen::python_protos(&bytes, protos, app).map_err(BuildError::Codegen)?;
     // buf tells an image by its extension.
     let image = work.join("protos.binpb");
     write(fs, &image, bytes)?;
     let image = real(fs, &image)?.display().to_string();
     let mut args = vec![image.as_str()];
-    for path in &paths {
+    for path in paths {
         args.extend(["--path", path]);
     }
     buf_generate(fs, root, &args)

@@ -5,12 +5,16 @@
 
 expose-malformed = --expose { $value } is not <name>=loopback or <name>=ip
 expose-malformed-fix = name an aggregate's component and how far it may be reached, e.g. --expose player=loopback
-language-unsaid = say --lang rust, and --lang <name>=python for each component in Python
-language-unknown = --lang { $value } names no language that code is written in; say --lang rust, and --lang <name>=python for each component in Python
-language-twice = the project has one language: say --lang rust once, and --lang <name>=python for a component in another
+language-unsaid = say --lang python or --lang rust, and with rust --lang <name>=python for each component in Python
+language-unknown = --lang { $value } names no language that code is written in; say --lang python or --lang rust, and with rust --lang <name>=python for each component in Python
+language-twice = the project has one language: say --lang rust or --lang python once, and with rust --lang <name>=python for a component in Python
 language-of-part-twice = component "{ $name }" is given a language twice; say one
-language-not-whole = a whole project in Python is not written: only a component is
-language-not-whole-fix = say --lang rust, and --lang <name>=python for each component in Python
+language-mixed = component "{ $name }" is given a language of its own, which none has in an application in Python: for a component in Rust the application is in Rust, --lang rust, with --lang <name>=python for each in Python
+components-not-in-python = `scaffold components` writes Rust; in an application in Python, `scaffold app --lang python` writes the components that are new
+option-of-other = { $option } says nothing of an application in { $language }: leave it out
+protos-unsaid = say the .proto files of the application, and with -I the directory that they are in
+app-named-twice = { $first } and { $second } both read as the application's name: say one, and each .proto file with its ending
+app-without-protos = { $path } has no .proto file below its proto folder: name those of the application, with -I the directory that they are in, or start a new one from an example with its name, as in `angzarr scaffold app shop --lang python`
 language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes
 package-malformed = --package { $value } is not <package>=<crate>
 package-malformed-fix = name the proto package and the crate that has its types, as Rust names it, e.g. --package shop.v1=::shop

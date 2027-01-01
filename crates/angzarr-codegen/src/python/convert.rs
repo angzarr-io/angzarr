@@ -122,7 +122,7 @@ pub(super) fn converter_pair(unit: &Unit, m: &MessageDescriptor) -> String {
     let (to, from) = converters(m);
     let mut to_args = String::new();
     let mut from_args = String::new();
-    for (f, name) in fields(unit, m) {
+    for (f, name) in fields(&unit.types, m) {
         let (into, out) = conversions(&f, &attribute("pb", f.name()), &format!("value.{name}"));
         to_args.push_str(&format!("        {name}={into},\n"));
         from_args.push_str(&format!("        {},\n", keyword(f.name(), &out)));

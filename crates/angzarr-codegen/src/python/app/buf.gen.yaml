@@ -1,0 +1,10 @@
+#
+# The application's messages, as protoc writes them for Python, into
+# src/{package}/_gen/_pb. Run `angzarr scaffold app --lang python` again after a change
+# of a .proto file: it hands them to buf.
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/python:v35.1
+    out: src/{package}/_gen/_pb
+  - remote: buf.build/protocolbuffers/pyi:v35.1
+    out: src/{package}/_gen/_pb

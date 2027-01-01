@@ -86,12 +86,15 @@ def twice(tree):
 
 
 def imported_by_name(node, path):
-    """The module that ``importlib.import_module(".domain", __package__)`` imports."""
+    """The module that ``importlib.import_module(".domain", __package__)`` imports;
+    a path that is made as it runs is ``run.py``'s to find."""
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return None
     if node.func.attr != "import_module" or len(node.args) != 2:
         return None
-    dotted = ast.literal_eval(node.args[0])
+    if not isinstance(node.args[0], ast.Constant):
+        return None
+    dotted = node.args[0].value
     name = dotted.lstrip(".")
     folder = path.parents[len(dotted) - len(name) - 1]
     return folder.joinpath(*name.split(".")).with_suffix(".py")
@@ -145,7 +148,7 @@ def absolute(node):
     elif isinstance(node, ast.ImportFrom) and not node.level:
         names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
     elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "import_module":
-        names = [ast.literal_eval(node.args[0])]
+        names = [node.args[0].value] if isinstance(node.args[0], ast.Constant) else []
     for name in names:
         installed = name.startswith((".", "angzarr.", "google."))
         if name.endswith("_pb2") and not installed:

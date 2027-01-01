@@ -407,7 +407,7 @@ pub(crate) fn are_all(fs: &dyn Fs, root: &Path, protos: &[&str]) -> bool {
 /// Every `.proto` below `dir`, by the name that it is imported by, sorted, angzarr's
 /// and Google's left out. A linked directory is one as any other, but for a link back
 /// to where it was come from.
-fn below(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, BuildError> {
+pub(crate) fn below(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, BuildError> {
     let none = || BuildError::NoProtos {
         path: dir.display().to_string(),
     };
