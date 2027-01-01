@@ -1,6 +1,4 @@
-"""Has an order told when its time to be paid is over.
-
-Written once by ``angzarr scaffold app`` and yours from then on."""
+"""Has an order told when its time to be paid is over."""
 
 from __future__ import annotations
 

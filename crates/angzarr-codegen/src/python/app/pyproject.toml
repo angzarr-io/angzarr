@@ -1,5 +1,3 @@
-# Written once by `angzarr scaffold app` and yours from then on.
-
 [project]
 name = "{name}"
 version = "0.1.0"

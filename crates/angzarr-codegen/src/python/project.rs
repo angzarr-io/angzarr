@@ -200,8 +200,7 @@ pub(super) fn started(app: &PythonApp, served: &str, units: &[Unit], start: Star
         })
         .collect();
     let doc = wrap(&format!(
-        "\"\"\"{script}: {served} {how}. Written once by \
-         ``angzarr scaffold python`` and yours from then on: build the logic here, its \
+        "\"\"\"{script}: {served} {how}. Build the logic here, its \
          dependencies its constructor's arguments, and hand it to ``{run}``.",
     ));
     format!(
@@ -227,8 +226,7 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
         .collect();
     format!(
         "# {Served} ({markers}), a process\n\
-         # of its own that angzarr calls. Written once by `angzarr scaffold python` and\n\
-         # yours from then on.\n\n\
+         # of its own that angzarr calls.\n\n\
          [project]\n\
          name = \"{script}\"\n\
          version = \"0.1.0\"\n\

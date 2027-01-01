@@ -1,6 +1,4 @@
-"""An order: what it takes, and what it records.
-
-Written once by ``angzarr scaffold app`` and yours from then on."""
+"""An order: what it takes, and what it records."""
 
 from __future__ import annotations
 

@@ -1,7 +1,4 @@
-"""Starts the application for the tests, once for all of them, its events in memory.
-
-Written once by ``angzarr scaffold app`` and yours from then on.
-"""
+"""Starts the application for the tests, once for all of them, its events in memory."""
 
 from __future__ import annotations
 

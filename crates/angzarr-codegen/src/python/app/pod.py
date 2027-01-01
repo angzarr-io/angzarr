@@ -1,7 +1,6 @@
 """Serves a component in a pod: ``python -m {package}.pod COMPONENT``.
 
-Written once by ``angzarr scaffold app`` and yours from then on. What a component is
-made with is in ``__main__.py``; in a pod it ends at the signal alone.
+What a component is made with is in ``__main__.py``; in a pod it ends at the signal alone.
 """
 
 from __future__ import annotations

@@ -721,9 +721,9 @@ pub(super) fn implementation(unit: &Unit) -> String {
         "python"
     };
     let mut out = format!(
-        "\"\"\"{own}: the first implementation of ``{name}``, written once by\n\
-         ``angzarr scaffold {command}`` and yours from then on: ``--missing`` adds the\n\
-         methods it lacks. One that is not written yet fails when it is run.\n\"\"\"\n\n\
+        "\"\"\"{own}: the first implementation of ``{name}``.\n\n\
+         ``angzarr scaffold {command} --missing`` adds the methods it lacks. One that is not\n\
+         written yet fails when it is run.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
     );
     let (mut stdlib, mut declared, mut base) = (uuid(unit, &stubs), String::new(), name.clone());
