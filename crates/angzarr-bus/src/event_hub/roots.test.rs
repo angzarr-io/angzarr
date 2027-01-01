@@ -33,6 +33,7 @@ fn away(after: Duration) -> Ended {
     Ended::Away {
         at: Some(0),
         after: TimeLimit::from(after).into(),
+        later: TimeLimit::from(after * 2).into(),
         why: Why::Away,
         error,
     }
@@ -324,10 +325,14 @@ fn ends(roots: &mut Roots<char>, root: u8, ended: &Ended, now: Duration) {
 #[test]
 fn a_held_stream_gives_back_what_had_come_until_its_next_try() {
     let mut roots = Roots::new();
-    assert!(!roots.waits(&key(1), (1, true), NOW), "no try is known");
+    assert_eq!(
+        roots.waits(&key(1), (1, true), NOW),
+        None,
+        "no try is known"
+    );
     ends(&mut roots, 1, &away(LATER), NOW);
     let soon = NOW + LATER - Duration::from_millis(1);
-    let waits = |root, of, now| roots.waits(&key(root), of, now);
+    let waits = |root, of, now| roots.waits(&key(root), of, now).is_some();
     assert!(waits(1, (1, false), soon));
     assert!(!waits(1, (2, false), NOW), "it is new");
     assert!(waits(1, (2, true), NOW), "another copy had it");
@@ -379,7 +384,11 @@ fn a_new_event_waits_for_another_copy_and_after_a_crash() {
             *why = now;
         }
         ends(&mut roots, 1, &held, NOW);
-        assert_eq!(roots.waits(&key(1), (99, false), NOW), !wakes, "{now:?}");
+        assert_eq!(
+            roots.waits(&key(1), (99, false), NOW).is_some(),
+            !wakes,
+            "{now:?}"
+        );
         assert_eq!(roots.wakes(&key(1), 99), wakes, "{now:?}");
     }
 }

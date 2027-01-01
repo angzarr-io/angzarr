@@ -12,7 +12,7 @@ fn the_defaults_are_the_prefetch_of_every_broker_and_the_servers_message_limit()
     assert_eq!(settings.max_message, 16_777_216);
     assert_eq!(settings.answer_within, SignedDuration::from_secs(30));
     // The hub's longest: a minute, and a fifth of it at random.
-    assert_eq!(settings.again_after, SignedDuration::from_mins(10));
+    assert_eq!(settings.again_after, SignedDuration::from_mins(1));
 }
 
 /// Why: the server counts it in milliseconds, and it is to be longer than any event

@@ -456,11 +456,14 @@ suspended handler, one of an aggregate that only a newer copy of the handler rea
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that waits is tried once a
 pause, by each copy that is brought something of it: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once, but for the two exceptions under *When it fails*.
 New is what the broker brought to no copy before, as it says itself. So an event whose copy died before it looked at it waits with its stream, for one pause at most.
-On RabbitMQ that is about two pauses at most: given back shortly before the next try, it comes one whole delay later.
-On RabbitMQ, 4.3 or later, an event that is asked for again waits in its queue for one delay, the same for all of them: the longest that the bus asks for `[proposed]`. The
-broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away.
-A handler that was repaired or resumed may wait for up to that delay for what already waited; a new event is brought at once and has its stream go on, and a replay does not wait either.
-That is 10 minutes *(planned)*. Events that waited come before new ones, so with more of them than the copies can take in one delay, some three million `[inferred]`, the good streams wait too.
+On RabbitMQ that is one of its delays more at most.
+
+**How long a broker is asked to wait** `[proposed]`. The copy that holds a stream tries it by itself; the broker is there for the case that this copy is gone. So it is asked to bring the event again soon after the next
+try: after the pause that would follow that one, 1.6 seconds at first and 10 minutes at last. If the copy still holds the stream by then, it says "again later" once more. So when a release ends the
+policy's copy while its target is away, the orders go on after about as long again as the target was away, and after 10 minutes at most. What waits behind a dead letter, or for a suspended handler, comes again
+after 10 minutes, so what already waited may go on that long after a repair or a resume; a new event has its stream go on at once, and a replay does not wait either.
+On RabbitMQ, 4.3 or later, the delay is one for the whole queue, whatever the bus asks for, since the broker has none for one message alone: 1 minute. So no event waits longer than that for another copy.
+Events that waited come before new ones there, so with more of them than the copies can take in one delay, some 300,000 `[inferred]`, the good streams wait too.
 
 **The broker moves nothing away by itself** `[proposed]`. Some count how often they brought an event, and past a limit move it to a DLQ of their own, with everything that the copy held. So on RabbitMQ angzarr makes its queues without that limit (`x-delivery-limit` -1) and without
 a dead letter queue, and on NATS it sets no limit. RabbitMQ advises against that, since an event given back without end can threaten a queue; here such an event is a dead letter of angzarr's after its crashes, unless it ends the coordinator itself.

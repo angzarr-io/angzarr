@@ -91,8 +91,8 @@ struct Turn<'a, H: Handler> {
     mail: &'a Mail,
     time: &'a dyn Time,
     stream: &'a StreamKey,
-    /// How long the messages wait that it leaves unhandled.
-    later: SignedDuration,
+    /// How long a message that it leaves unhandled waits at most.
+    longest: SignedDuration,
     /// How it ended; none until it has.
     ended: Option<Ended>,
 }
@@ -103,9 +103,9 @@ impl<H: Handler> Drop for Turn<'_, H> {
             let mut mail = locked(self.mail);
             let settled = match &self.ended {
                 Some(ended) => {
-                    let later = TimeLimit::from(self.later).into();
-                    let settled = mail.end(self.stream, ended, self.time.steady(), later);
-                    Some((settled, ended.answer(self.later)))
+                    let longest = TimeLimit::from(self.longest).into();
+                    let settled = mail.end(self.stream, ended, self.time.steady(), longest);
+                    Some((settled, ended.answer(self.longest)))
                 }
                 None => {
                     mail.dropped(self.stream);
@@ -181,11 +181,12 @@ pub(super) enum Ended {
     },
     /// The handler is paused, its position `at`.
     Paused { at: u64 },
-    /// Nothing of it is in the store. It is tried again after this. The
-    /// position is `at`, where it could be read.
+    /// Nothing of it is in the store. It is tried again after this, and its messages are to
+    /// come again `later` than that. The position is `at`, where it could be read.
     Away {
         at: Option<u64>,
         after: SignedDuration,
+        later: SignedDuration,
         why: Why,
         error: CodedError,
     },
@@ -237,14 +238,14 @@ impl Ended {
     }
 
     /// What the messages it settles are answered: done for a handled event alone. The
-    /// broker is asked for any other again `later`: a stream that is held this copy tries
-    /// by itself, and the broker brings it to another only if this one is gone.
-    fn answer(&self, later: SignedDuration) -> Answer {
+    /// broker is asked for those of a stream that is held soon after its next try, which this
+    /// copy makes by itself: another is brought them if this one is gone. And for any other
+    /// after the `longest` delay.
+    fn answer(&self, longest: SignedDuration) -> Answer {
         match self {
             Ended::At { .. } => Answer::Done,
-            Ended::Away { .. } | Ended::Stopped { .. } | Ended::Paused { .. } => {
-                Answer::Again(later)
-            }
+            Ended::Away { later, .. } => Answer::Again(*later),
+            Ended::Stopped { .. } | Ended::Paused { .. } => Answer::Again(longest),
         }
     }
 }
@@ -422,6 +423,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 let away = Ended::Away {
                     at: Some(position),
                     after,
+                    later: self.retry.past(task.failures),
                     why: Why::Elsewhere,
                     error,
                 };
@@ -450,6 +452,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         Ended::Away {
             at,
             after,
+            later: self.retry.past(task.failures),
             why,
             error,
         }
@@ -560,7 +563,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             mail: &self.mail,
             time: &*self.time,
             stream,
-            later: self.retry.longest(),
+            longest: self.retry.longest(),
             ended: None,
         }
     }

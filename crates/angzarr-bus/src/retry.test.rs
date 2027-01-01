@@ -25,8 +25,8 @@ fn a_delay_grows_by_the_multiplier_up_to_the_max() {
 }
 
 /// C-1205, C-2613: chance only shortens a pause, so that none is longer than the longest
-/// that is promised, and a broker that is asked for that brings nothing sooner than the
-/// stream's own next try.
+/// that is promised, and a broker that is asked to wait past the next try brings nothing
+/// before it.
 #[test]
 fn chance_takes_up_to_its_part_off_a_delay() {
     let policy = policy();
@@ -36,6 +36,8 @@ fn chance_takes_up_to_its_part_off_a_delay() {
     assert_eq!(policy.after(9, 0.0), SignedDuration::from_millis(150));
     assert_eq!(policy.after(9, 1.0), policy.longest());
     assert_eq!(policy.longest(), SignedDuration::from_millis(300));
+    assert_eq!(policy.past(0), policy.after(1, 1.0));
+    assert_eq!(policy.past(9), policy.longest());
 }
 
 #[test]

@@ -201,7 +201,7 @@ impl<T: MaybeSend> Reply for Due<T> {
 }
 
 impl<H: Handler> Taker<H> {
-    /// How long a message waits that no turn is made for.
+    /// How long a message waits at most.
     fn later(&self) -> SignedDuration {
         self.retry.longest()
     }
@@ -241,8 +241,8 @@ impl<H: Handler> Taker<H> {
         Answer::Done
     }
 
-    /// Until when a message is remembered that is given back to come again [`Taker::later`]:
-    /// a broker may take its time.
+    /// Until when a message is remembered that is given back to come again, [`Taker::later`]
+    /// at most: a broker may take its time.
     fn until(&self) -> Duration {
         let later = Duration::from(TimeLimit::from(self.later()));
         (self.time.steady()).saturating_add(later.saturating_mul(2))
@@ -280,12 +280,13 @@ impl<H: Handler> Taker<H> {
                 due.give(Answer::Left);
                 return;
             }
-            if mail.waits(&stream, (head, redelivered), self.time.steady()) {
+            let waits = mail.waits(&stream, (head, redelivered), self.time.steady());
+            if let Some(later) = waits {
                 // One that was given back before is still the one message.
                 mail.is_back(&stream, head);
                 mail.gives_back(&stream, head, self.until());
                 drop(mail);
-                due.give(Answer::Again(self.later()));
+                due.give(Answer::Again(later));
             } else {
                 let one_too_many = mail.came(&stream, (head, redelivered), due);
                 drop(mail);

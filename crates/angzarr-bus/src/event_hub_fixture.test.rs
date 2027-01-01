@@ -1219,6 +1219,11 @@ pub(crate) struct World {
 /// for again after: the curve's longest.
 pub(crate) const LATER: Answer = Answer::Again(RETRY.max);
 
+/// What one is asked for again after whose stream is held, its next try due before.
+pub(crate) fn again(seconds: i64) -> Answer {
+    Answer::Again(SignedDuration::from_secs(seconds))
+}
+
 /// The curve the hub is given: a second, then twice as long each time.
 pub(crate) const RETRY: Backoff = Backoff {
     initial: SignedDuration::from_secs(1),

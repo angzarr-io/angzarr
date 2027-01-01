@@ -55,13 +55,13 @@
 //!
 //! - **A delay for each message that is given back.** Over AMQP 0.9.1, which the client
 //!   speaks, it is [one for the whole
-//!   queue](https://www.rabbitmq.com/docs/quorum-queues#delayed-retry), and this is set to
-//!   the longest that the hub asks for ([`Settings::again_after`]). While it waits a message
-//!   is with no copy. So the hub's tries keep their pauses: a stream that stopped is tried
-//!   when its first message is back, once a pause by each copy that has one, and one that is
-//!   held for something that is away the hub tries again itself, after its own shorter and rising pauses. What is
-//!   lost: an operator who resumes a stream or mends a handler waits for up to the whole
-//!   delay, and what the hub has handled meanwhile stands in the queue for as long. Servers
+//!   queue](https://www.rabbitmq.com/docs/quorum-queues#delayed-retry)
+//!   ([`Settings::again_after`]). While it waits a message is with no copy, and one that is
+//!   back before its stream's next try is due is given back again, which is no try: so the
+//!   hub's tries keep their own, rising pauses. What is
+//!   lost: where a copy ends while its streams wait, and where an operator resumes a stream
+//!   or mends a handler, what waited goes on up to the whole
+//!   delay later, and what the hub has handled meanwhile stands in the queue for as long. Servers
 //!   before 4.3 have no such delay; [`RabbitTransport::ensure_queue`] finds out before it makes
 //!   anything, and refuses them.
 //! - **Word that a message is still worked on.** A consumer that holds one for 30 minutes
@@ -87,7 +87,7 @@
 //!   the queue's length, not among those given out. **Once due they come before those that
 //!   are new.** So a queue has a limit: with more waiting than its copies can take and give
 //!   back within one delay, nothing else is reached. One copy took 5,600 a second in a test
-//!   build beside its server, which makes about three million at the default delay. With 20,000
+//!   build beside its server, which makes about 300,000 at the default delay. With 20,000
 //!   waiting an event of another stream was handled within 4 seconds; at a delay of one
 //!   second it was not in 90.
 //!
@@ -240,15 +240,13 @@ pub struct Settings {
     pub max_message: usize,
     /// How long the server may take to confirm a message. 30 seconds by default.
     pub answer_within: SignedDuration,
-    /// How long a message waits that is asked for again, whatever the hub asked for: the
-    /// longest that it asks, which is [`Parts::retry`]'s longest. 10
-    /// minutes by default, as an application's has it. The queue is made with it, and one that is
-    /// there with another is refused.
+    /// How long a message waits that is asked for again, whatever the hub asked for. 1
+    /// minute by default. The queue is made with it, and one that is there with another is
+    /// refused.
     ///
-    /// Shorter, a message comes before its stream is due and is given back once more;
-    /// longer, a stream that stopped is tried later.
-    ///
-    /// [`Parts::retry`]: angzarr_bus::event_hub::Parts::retry
+    /// It is how long a stream may wait whose copy ended while it was held, as in a release
+    /// that restarts what the handler needs as well. Shorter, fewer messages can wait before
+    /// nothing new is reached.
     pub again_after: SignedDuration,
 }
 
@@ -259,7 +257,7 @@ impl Default for Settings {
             prefetch: Prefetch::default(),
             max_message: 16 * 1024 * 1024,
             answer_within: SignedDuration::from_secs(30),
-            again_after: SignedDuration::from_mins(10),
+            again_after: SignedDuration::from_mins(1),
         }
     }
 }

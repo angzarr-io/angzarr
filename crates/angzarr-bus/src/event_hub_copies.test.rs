@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use angzarr_ports::Touched;
 
-use super::fixture::{event, failure, key, ledger, Attached, Broker, Does, Ledger, World, LATER};
+use super::fixture::{
+    again, event, failure, key, ledger, Attached, Broker, Does, Ledger, World, LATER,
+};
 use super::{Answer, Handled, Hub, Turned};
 use crate::component::Deadline;
 
@@ -246,7 +248,7 @@ fn what_comes_back_during_a_try_causes_no_second_one() {
         first.world.run();
         fail.send(()).expect("it is at it");
         assert_eq!(first.tries(), 2, "whole: {whole}");
-        assert_eq!(broker.answers()[2..], [(1, LATER)]);
+        assert_eq!(broker.answers()[2..], [(1, again(4))]);
     }
 }
 

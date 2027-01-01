@@ -84,8 +84,10 @@
 //! [`Answer::Done`] is given once the position past the event is saved, and never
 //! sooner; one that comes again after that is done at once. While an instance has a
 //! stream its messages wait. A turn that ends with nothing handled asks for all of
-//! them again ([`Answer::Again`]), after the longest delay of the curve: this copy tries by
-//! itself a stream that it holds, and the broker brings it to another once this one is gone.
+//! them again ([`Answer::Again`]). This copy tries by itself a stream that it holds, so the
+//! broker is asked for those only after the next try, by the delay that would follow it: the
+//! stream goes on soon with another copy if this one is gone. Any others are to come after
+//! the longest delay of the curve.
 //!
 //! A stream that is held is tried once a delay, however many of its messages come: the hub
 //! remembers, in memory alone, when the next try is due, and a message that comes sooner and

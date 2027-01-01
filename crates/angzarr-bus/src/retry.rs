@@ -42,8 +42,15 @@ impl RetryPolicy {
         self.backoff.delay(attempt, draw / 2.0).max(Self::MIN_DELAY)
     }
 
-    /// The curve's longest delay: what a broker is asked for, so that it brings nothing
-    /// before the stream's next try is due.
+    /// The delay that would follow the attempt after `attempt`, with nothing taken off: what
+    /// a broker is asked for. So it brings nothing before the stream's next try is due, and
+    /// what it brings another copy, this one being gone, comes soon after that.
+    pub(crate) fn past(&self, attempt: u32) -> SignedDuration {
+        let delay = self.backoff.base(attempt.saturating_add(1));
+        delay.max(Self::MIN_DELAY)
+    }
+
+    /// The curve's longest delay: what a broker is asked for where no try is due.
     pub(crate) fn longest(&self) -> SignedDuration {
         self.backoff.base(u32::MAX).max(Self::MIN_DELAY)
     }

@@ -12,7 +12,9 @@ use std::time::Duration;
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{elsewhere, failure, key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
+use super::fixture::{
+    again, elsewhere, failure, key, ledger, Broker, Disk, Does, World, LATER, UNREAD,
+};
 use super::{Answer, Brought, Feed, Handled, Notice};
 use crate::component::local_pool::locked;
 use crate::component::Deadline;
@@ -154,8 +156,7 @@ fn a_burst_on_one_stream_leaves_no_message_unanswered() {
 
 /// Why: nothing says of a stream that is held that its events are owed, so
 /// none of its messages may be answered done: a crash would lose the event.
-/// Each is asked for again after the longest delay, for this copy tries by itself, and is
-/// done once it comes and its event is handled.
+/// Each is asked for again, and is done once it comes and its event is handled.
 #[test]
 fn a_held_streams_messages_are_asked_for_again() {
     let mut world = World::new();
@@ -165,17 +166,47 @@ fn a_held_streams_messages_are_asked_for_again() {
     world.ledger.next_on(1, Does::Away("target-away"));
     published(&world, &broker, 1, 2);
     world.run();
-    assert_eq!(broker.answers(), [(0, LATER), (1, LATER)]);
+    assert_eq!(broker.answers(), [(0, again(2)), (1, again(2))]);
 
     broker.send_again();
     world.run();
-    let all = [(0, LATER), (1, LATER), (0, LATER), (1, LATER)];
+    let all = [(0, again(2)), (1, again(2)), (0, again(2)), (1, again(2))];
     assert_eq!(broker.answers(), all);
     world.pass(SECOND);
     broker.send_again();
     world.run();
     assert_eq!(broker.unanswered(), []);
     assert_eq!(world.disk.position(1), 2);
+}
+
+/// Why (BUS-AWAY-001): this copy tries by itself, and the broker is for the case that it is
+/// gone, as in a release that restarts the target with it. So each try has the event come
+/// again as late as the next one and no later than the one after that: sooner, it would only
+/// be given back, and after the longest pause each time a release would hold up orders for
+/// that long. Nothing that comes so is a try.
+#[test]
+fn a_held_streams_message_comes_again_soon_after_the_next_try() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    for _ in 0..8 {
+        world.ledger.next_on(1, Does::Away("target-away"));
+    }
+    published(&world, &broker, 1, 1);
+    world.run();
+    let pauses = [1, 2, 4, 8, 16, 32, 60, 60];
+    for (tries, pause) in (1..).zip(pauses.windows(2)) {
+        broker.bring_again(0);
+        world.run();
+        let later = (0, again(pause[1]));
+        assert_eq!(broker.answers().last(), Some(&later), "{tries} tries");
+        let next = Duration::from_secs(pause[0].unsigned_abs());
+        world.pass(next - Duration::from_millis(1));
+        assert_eq!(world.ledger.books_of(1).len(), tries, "not before");
+        world.pass(Duration::from_millis(1));
+    }
+    assert_eq!(world.ledger.books_of(1).len(), 8);
 }
 
 /// Why (BUS-FEED-003, C-1476): an event that failed is not handled, nor is one
@@ -497,8 +528,7 @@ fn a_carried_event_does_not_end_a_stream_told_of_further() {
 }
 
 /// Why: where the handler's store takes no write, neither position nor letter
-/// can be saved, and no message may be answered done: it is asked for again,
-/// after the longest delay. Once there is room the stream is handled, and
+/// can be saved, and no message may be answered done: it is asked for again. Once there is room the stream is handled, and
 /// the message answered when it comes again.
 #[test]
 fn a_handler_whose_store_is_full_answers_nothing_done() {
@@ -510,11 +540,11 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
     world.disk.faulty.refuse_writes(Some(full));
     published(&world, &broker, 1, 1);
     world.run();
-    assert_eq!(broker.answers(), [(0, LATER)]);
+    assert_eq!(broker.answers(), [(0, again(2))]);
 
     broker.send_again();
     world.run();
-    assert_eq!(broker.answers(), [(0, LATER), (0, LATER)]);
+    assert_eq!(broker.answers(), [(0, again(2)), (0, again(2))]);
     world.disk.faulty.refuse_writes(None);
     world.pass(SECOND);
     assert_eq!(world.disk.position(1), 1);
@@ -616,7 +646,10 @@ fn what_comes_for_a_held_stream_is_given_back_at_once() {
     broker.publish_whole(1, 2);
     broker.bring_again(0);
     world.run();
-    assert_eq!(broker.answers(), [(0, LATER), (0, LATER), (1, LATER)]);
+    assert_eq!(
+        broker.answers(),
+        [(0, again(2)), (0, again(2)), (1, again(4))]
+    );
 
     world.disk.commit(1, 3);
     world.pass(2 * SECOND);
@@ -772,7 +805,7 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     let _attached = world.attach(&hub, &broker);
     broker.publish(1, 0);
     world.run();
-    assert_eq!(broker.answers(), [(0, LATER)]);
+    assert_eq!(broker.answers(), [(0, again(2))]);
     broker.send_again();
     world.disk.commit(1, 1);
     world.pass(SECOND);

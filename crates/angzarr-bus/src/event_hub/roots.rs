@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::trace::Causes;
-use angzarr_ports::{tombstone, StoredInstant as _, Timestamp, Touched};
+use angzarr_ports::{tombstone, SignedDuration, StoredInstant as _, Timestamp, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
@@ -59,6 +59,8 @@ struct Pause {
     at: Option<u64>,
     /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady).
     due: Duration,
+    /// How long a broker is asked to wait meanwhile.
+    later: SignedDuration,
     /// Where the last try crashed, or another copy is at work on it, a new event waits as
     /// well.
     why: Why,
@@ -496,16 +498,16 @@ impl<T> Roots<T> {
     }
 
     /// Whether a broker's message of `stream`, which has events up to `head`, is given back
-    /// at `now`: the stream waits for its next try, and this has it tried no sooner, being
-    /// `redelivered` or told of before ([`Roots::wakes`]).
+    /// at `now`, and for how long: the stream waits for its next try, and this has it tried
+    /// no sooner, being `redelivered` or told of before ([`Roots::wakes`]).
     pub(super) fn waits(
         &self,
         stream: &StreamKey,
         (head, redelivered): (u64, bool),
         now: Duration,
-    ) -> bool {
-        let is_due = |pause: &Pause| pause.due <= now;
-        !self.pauses.get(stream).is_none_or(is_due) && (redelivered || !self.wakes(stream, head))
+    ) -> Option<SignedDuration> {
+        let pause = self.pauses.get(stream).filter(|pause| pause.due > now)?;
+        (redelivered || !self.wakes(stream, head)).then_some(pause.later)
     }
 
     /// Whether `stream` is held, and to be tried at once for an event that was told of up to
@@ -524,7 +526,13 @@ impl<T> Roots<T> {
         let since = (self.roots.get(stream).and_then(|root| root.in_hand))
             .or_else(|| before.as_ref().and_then(|pause| pause.since));
         let pause = match how {
-            Ended::Away { at, after, why, .. } => {
+            Ended::Away {
+                at,
+                after,
+                later,
+                why,
+                ..
+            } => {
                 let back = self
                     .given_back
                     .get(stream)
@@ -536,6 +544,7 @@ impl<T> Roots<T> {
                     head: head.max(told),
                     at: *at,
                     due: now.saturating_add(TimeLimit::from(*after).into()),
+                    later: *later,
                     why: *why,
                     since,
                     brought,
