@@ -944,6 +944,34 @@ fn a_refusal_after_the_node_was_read_names_what_was_asked_of_that_node_only() {
     );
 }
 
+/// Why: a type's hand-written decode that asks for a value before its key breaks serde's
+/// rule, and the program that reads a file with it must be told, not ended.
+#[test]
+fn a_type_that_asks_for_a_value_before_its_key_is_refused() {
+    struct Hasty;
+    impl<'de> serde::de::Visitor<'de> for Hasty {
+        type Value = Hasty;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a mapping")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Hasty, A::Error> {
+            map.next_value::<String>().map(|_| Hasty)
+        }
+    }
+    impl<'de> Deserialize<'de> for Hasty {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Hasty, D::Error> {
+            d.deserialize_map(Hasty)
+        }
+    }
+    let refused = decode::<Hasty>(&doc("a: x\n")).err().unwrap();
+    assert_eq!(refused.key_path(), "");
+    assert!(
+        matches!(&refused.problem, DecodeProblem::Invalid { text, .. }
+            if text == "MapAccess::next_value called before next_key"),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn a_type_that_wraps_a_failure_carries_its_code_and_args() {
     struct Wrapped;

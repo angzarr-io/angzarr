@@ -40,8 +40,6 @@ groups=(
     "angzarr-app|--no-default-features"
 )
 
-format=json-diagnostic-short
-[ "${VERBOSE:-}" = 1 ] && format=json-diagnostic-rendered-ansi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -52,9 +50,7 @@ for n in "${!groups[@]}"; do
     packages=()
     for crate in "${crates[@]}"; do packages+=(-p "$crate"); done
     status=0
-    cargo clippy -q --message-format="$format" "${packages[@]}" --lib "${args[@]}" \
-        -- -D warnings > "$work/$n.json" || status=$?
-    jq -rj 'select(.reason == "compiler-message") | .message.rendered' "$work/$n.json"
+    CLIPPY_JSON="$work/$n.json" scripts/clippy.sh "${packages[@]}" --lib "${args[@]}" || status=$?
     [ "$status" -eq 0 ] || rc=$status
     # Only the group's own crates: clippy lints no other.
     scripts/feature-off.sh units lib "$work/$n.json" "${crates[@]}" >> "$work/linted"

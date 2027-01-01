@@ -36,10 +36,9 @@ impl Default for Limits {
             max_connection_age: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE),
             max_connection_age_grace: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE),
             request_timeout: None,
-            max_concurrent_streams: NonZeroU32::new(
-                crate::Listener::DEFAULT_MAX_CONCURRENT_STREAMS,
-            )
-            .expect("the default is not zero"),
+            max_concurrent_streams: const {
+                NonZeroU32::new(crate::Listener::DEFAULT_MAX_CONCURRENT_STREAMS).unwrap()
+            },
         }
     }
 }

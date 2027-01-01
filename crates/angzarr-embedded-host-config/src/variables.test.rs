@@ -23,7 +23,8 @@ fn read(
 /// The settings as the page lists them.
 fn table() -> String {
     let head = "| In the file | Its variable | Takes |\n|---|---|---|\n".to_string();
-    settings().listed().iter().fold(head, |table, setting| {
+    let all = settings().expect("each has a variable");
+    all.listed().iter().fold(head, |table, setting| {
         let (key, variable) = (&setting.key, &setting.variable);
         let (more, takes) = match setting.takes.as_str() {
             _ if key.ends_with(".env") => ("_<KEY>", "text, for the variable `<KEY>`".to_string()),
@@ -62,11 +63,12 @@ fn the_page_lists_the_variable_of_every_setting() {
 /// Why: these names are the owner's ruling (767), whatever the mapping is made of.
 #[test]
 fn the_names_are_those_that_were_ruled() {
-    let listed = settings().listed();
+    let listed = settings().expect("each has a variable").listed();
     for (key, variable) in [
         ("retry.max_retries", "ANGZARR_RETRY_MAX_RETRIES"),
         ("store.snapshots.every", "ANGZARR_STORE_SNAPSHOTS_EVERY"),
         ("components.<name>.dir", "ANGZARR_COMPONENTS_<NAME>_DIR"),
+        (super::OF_AGGREGATE, super::OF_AGGREGATE_VARIABLE),
     ] {
         let named = listed.iter().find(|s| s.key == key).expect(key);
         assert_eq!(named.variable, variable);

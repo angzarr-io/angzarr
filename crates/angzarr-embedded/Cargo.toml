@@ -56,7 +56,8 @@ tracing = { workspace = true }
 # macros, and it builds for wasm32-unknown-unknown.
 futures-channel = "0.3.32"
 # `Shared`: the end of a stopped event handler, which whoever asks for it waits
-# for, and finishes where another was dropped at it (`event_handlers`). No
+# for, and finishes where another was dropped at it (`event_handlers`); and
+# the lock that a projector's one instance is under while it runs (`markup`). No
 # executor and no macros; it builds for wasm32-unknown-unknown.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 

@@ -109,16 +109,16 @@ fn a_current_file_loads() {
                 entry("agg-dealer", dealer),
             ],
             supervision: Supervision {
-                handshake_timeout_ms: ms(10_000),
-                health_check_interval_ms: ms(1_000),
-                health_check_deadline_ms: ms(500),
+                handshake_timeout_ms: ms::<10_000>(),
+                health_check_interval_ms: ms::<1_000>(),
+                health_check_deadline_ms: ms::<500>(),
                 unhealthy_grace_ms: 10_000,
                 unhealthy_restart_limit: 5,
                 unhealthy_reset_ms: 300_000,
                 socket_dir: Some(PathBuf::from("/run/user/1000")),
-                start_poll_ms: ms(50),
-                initial_backoff_ms: ms(500),
-                max_backoff_ms: ms(60_000),
+                start_poll_ms: ms::<50>(),
+                initial_backoff_ms: ms::<500>(),
+                max_backoff_ms: ms::<60_000>(),
                 restart_backoff_multiplier: Multiplier::new(1.5).unwrap(),
                 restart_backoff_jitter: Fraction::new(0.1).unwrap(),
                 liveness_failure_threshold: NonZeroU32::new(2).unwrap(),
@@ -185,19 +185,19 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
         Supervision::default(),
         Supervision {
-            handshake_timeout_ms: ms(30_000),
-            initial_backoff_ms: ms(1_000),
-            max_backoff_ms: ms(120_000),
+            handshake_timeout_ms: ms::<30_000>(),
+            initial_backoff_ms: ms::<1_000>(),
+            max_backoff_ms: ms::<120_000>(),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
-            call_timeout_ms: ms(30_000),
-            health_check_interval_ms: ms(5_000),
-            health_check_deadline_ms: ms(2_000),
+            call_timeout_ms: ms::<30_000>(),
+            health_check_interval_ms: ms::<5_000>(),
+            health_check_deadline_ms: ms::<2_000>(),
             unhealthy_grace_ms: 15_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
-            start_poll_ms: ms(20),
+            start_poll_ms: ms::<20>(),
             restart_backoff_multiplier: Multiplier::new(1.6).unwrap(),
             restart_backoff_jitter: Fraction::new(0.2).unwrap(),
             liveness_failure_threshold: NonZeroU32::new(3).unwrap(),
@@ -220,8 +220,8 @@ fn the_restart_backoff_and_the_failure_threshold_are_the_hosts_to_set() {
     )
     .unwrap();
     let supervision = config.supervision;
-    assert_eq!(supervision.initial_backoff_ms, ms(250));
-    assert_eq!(supervision.max_backoff_ms, ms(30_000));
+    assert_eq!(supervision.initial_backoff_ms, ms::<250>());
+    assert_eq!(supervision.max_backoff_ms, ms::<30_000>());
     assert_eq!(supervision.restart_backoff_multiplier.get(), 2.5);
     assert_eq!(supervision.restart_backoff_jitter.get(), 0.35);
     assert_eq!(supervision.liveness_failure_threshold.get(), 5);

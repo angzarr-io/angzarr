@@ -11,6 +11,7 @@ use angzarr_embedded::v1::{Cover, Sequence, Uuid};
 use angzarr_embedded::{
     Aggregate, GeneratedDescriptors as _, Misconfigured, PageContext, Registry, State, Timestamp,
 };
+use angzarr_proto::ids::RootedName;
 use prost::Name as _;
 
 use crate::SchedulerError;
@@ -32,7 +33,8 @@ pub(crate) const LONGEST_NAME: usize = 1024;
 pub fn scheduler_of(target: &Cover) -> SchedulerAggregateRoot {
     let root = target.root.as_ref().map(Uuid::to_string);
     let text = format!("{}/{}", target.aggregate, root.unwrap_or_default());
-    SchedulerAggregateRoot::natural(&text).expect("the scheduler's name holds no ':'")
+    const NAME: RootedName<'_> = RootedName::new(SchedulerAggregateRoot::AGGREGATE).unwrap();
+    SchedulerAggregateRoot::of(NAME.root(&text))
 }
 
 /// The component's name, which is not that of its streams.

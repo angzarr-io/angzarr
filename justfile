@@ -121,7 +121,8 @@ lint:
 lint-delete:
     @GATE_FEATURES='{{delete_flavour}}' just _run lint-delete workspace cargo just _lint
 
-# Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
+# Clippy (scripts/clippy.sh: warnings denied, and in production code `unwrap`
+# and `expect`) over the workspace. `GATE_FEATURES` (a space
 # separated list) turns a flavour's features on. With none (the plain flavour)
 # a second pass, scripts/plain-lint.sh, lints every crate with a
 # `cfg(not(feature = "X"))` body outside its tests on its library alone (no
@@ -131,25 +132,23 @@ lint-delete:
 _lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    terse=(-q --message-format=short)
-    [ "${VERBOSE:-}" = 1 ] && terse=()
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
-    cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
+    scripts/clippy.sh --workspace --all-targets ${features[@]+"${features[@]}"}
     # angzarr-store-postgres's integration tests, behind its `server` feature:
     # they need a server to run (`just test-postgres`), never to build.
-    cargo clippy "${terse[@]}" -p angzarr-store-postgres --all-targets \
-        --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/delete}" -- -D warnings
+    scripts/clippy.sh -p angzarr-store-postgres --all-targets \
+        --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/delete}"
     # What runs the scheduler on Postgres, for the same reason.
-    cargo clippy "${terse[@]}" -p angzarr-scheduler -p angzarr-scheduler-app -p angzarr-scheduler-pod --all-targets \
-        --features angzarr-scheduler/server,angzarr-scheduler-app/server,angzarr-scheduler-pod/server -- -D warnings
+    scripts/clippy.sh -p angzarr-scheduler -p angzarr-scheduler-app -p angzarr-scheduler-pod --all-targets \
+        --features angzarr-scheduler/server,angzarr-scheduler-app/server,angzarr-scheduler-pod/server
     # The kernel's tests on Postgres, too.
-    cargo clippy "${terse[@]}" -p angzarr-embedded --all-targets --features angzarr-embedded/server -- -D warnings
+    scripts/clippy.sh -p angzarr-embedded --all-targets --features angzarr-embedded/server
     # angzarr-bus-rabbitmq's, for the same reason (`just test-rabbitmq`).
-    cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
-    cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
+    scripts/clippy.sh -p angzarr-bus-rabbitmq --all-targets --features server
+    scripts/clippy.sh -p angzarr-embedded-conformance --all-targets --features rabbitmq
     # angzarr-coordinator-app's (`just test-coordinator`, `just deploy::slice-test`).
-    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,delete}" -- -D warnings
+    scripts/clippy.sh -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,delete}"
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -214,6 +213,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/push-servers.selftest.sh
     @{{justfile_directory()}}/gates/selftest/affected.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-delete-check.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/clippy.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/scaffold-pins.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh

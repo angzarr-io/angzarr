@@ -2681,6 +2681,104 @@ fn a_starting_child_is_looked_at_again_on_the_hosts_time() {
     );
 }
 
+/// A starting child's health that tells its connections apart: the first `hung` of them
+/// answer no check, as one whose other end is gone does not; on the next, the checks
+/// answer NOT_SERVING twice and then SERVING.
+#[derive(Clone)]
+struct Starting {
+    /// Which connection this is, from 1.
+    connection: usize,
+    hung: usize,
+    checks: Arc<AtomicU64>,
+}
+
+#[tonic::async_trait]
+impl tonic_health::pb::health_server::Health for Starting {
+    type WatchStream =
+        tokio_stream::wrappers::ReceiverStream<Result<HealthCheckResponse, tonic::Status>>;
+
+    async fn check(
+        &self,
+        _: tonic::Request<HealthCheckRequest>,
+    ) -> Result<tonic::Response<HealthCheckResponse>, tonic::Status> {
+        if self.connection <= self.hung {
+            return std::future::pending().await;
+        }
+        let status = match self.checks.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => ServingStatus::NotServing,
+            _ => ServingStatus::Serving,
+        };
+        let status = status as i32;
+        Ok(tonic::Response::new(HealthCheckResponse { status }))
+    }
+
+    async fn watch(
+        &self,
+        _: tonic::Request<HealthCheckRequest>,
+    ) -> Result<tonic::Response<Self::WatchStream>, tonic::Status> {
+        Err(tonic::Status::unimplemented("no health watch"))
+    }
+}
+
+/// How many connections a child's start made until it was ready, its first `hung` of them
+/// answering nothing. The child's process only lives; its socket is served here.
+async fn connections_until_ready(hung: usize) -> usize {
+    use tonic_health::pb::health_server::HealthServer;
+    let sockets = for_sockets("angzarr-ready");
+    let socket = sockets.join("child.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let made = Arc::new(AtomicU64::new(0));
+    let (counted, checks) = (Arc::clone(&made), Arc::new(AtomicU64::new(0)));
+    tokio::spawn(async move {
+        loop {
+            let (io, _) = listener.accept().await.unwrap();
+            let connection = counted.fetch_add(1, Ordering::SeqCst) as usize + 1;
+            let checks = Arc::clone(&checks);
+            let health = HealthServer::new(Starting {
+                connection,
+                hung,
+                checks,
+            });
+            let one = tokio_stream::once(Ok::<_, std::io::Error>(io));
+            // The stream stays open: a server whose incoming ended would stop.
+            let incoming = tokio_stream::StreamExt::chain(one, tokio_stream::pending());
+            let server = tonic::transport::Server::builder().add_service(health);
+            tokio::spawn(server.serve_with_incoming(incoming));
+        }
+    });
+    let mut child = Command::new("sleep")
+        .arg("600")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut supervision = config(Vec::new()).supervision;
+    supervision.start_poll_ms = millis(Duration::from_millis(1));
+    supervision.health_check_deadline_ms = millis(Duration::from_millis(500));
+    supervision.handshake_timeout_ms = millis(Duration::from_secs(20));
+    let clock = Clock::of(Arc::new(crate::TokioTime::new()));
+    let spawn: Arc<dyn Spawn> = Arc::new(TokioSpawn::new(tokio::runtime::Handle::current()));
+    let given = (&clock, &unobserved(), &spawn);
+    let ready = ready("player", &mut child, &socket, &supervision, given, false).await;
+    let (_connection, status) = ready.expect("it came to serve");
+    assert_eq!(status, ServingStatus::Serving);
+    made.load(Ordering::SeqCst) as usize
+}
+
+/// Why: a child may take minutes to start, and is asked every `start_poll_ms`. Each answer
+/// says that its connection is good: one dropped at every look would be hundreds made, for
+/// nothing, to a process that is busy starting.
+#[tokio::test]
+async fn a_starting_child_that_answers_is_asked_on_the_same_connection() {
+    assert_eq!(connections_until_ready(0).await, 1);
+}
+
+/// Why: a connection made as the child came up may never answer. Asked on it again and
+/// again, a child that has long come to serve would fail its start.
+#[tokio::test]
+async fn a_starting_childs_connection_that_answers_nothing_is_replaced() {
+    assert_eq!(connections_until_ready(1).await, 2);
+}
+
 /// A component that never says what it is.
 struct Undescribed;
 

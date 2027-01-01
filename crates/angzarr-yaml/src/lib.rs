@@ -701,16 +701,17 @@ fn plain_comment(s: &str) -> usize {
 /// and it is never part of the first key.
 pub fn parse(src: &str) -> Result<Value, Error> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let lines = lines(src)?;
-    if lines.is_empty() {
-        return Ok(Value::Null);
-    }
+    value_of(lines(src)?)
+}
+
+/// What a document's `lines` say.
+fn value_of(lines: Vec<Line<'_>>) -> Result<Value, Error> {
+    let indent = lines.first().map_or(0, |first| first.indent);
     let mut p = Parser {
         lines,
         at: 0,
         dash_rest: None,
     };
-    let indent = p.lines[0].indent;
     let v = p.block(indent, 0)?;
     if let Some(l) = p.peek() {
         return err(l.no, ParseProblem::UnexpectedIndent);
@@ -786,8 +787,11 @@ impl<'a> Parser<'a> {
 
     /// A block at exactly `indent`, within `depth` collections: a sequence
     /// if it starts with `- `, else a mapping, else a single scalar line.
+    /// Null where no line is left.
     fn block(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
-        let first = self.peek().expect("a line");
+        let Some(first) = self.peek() else {
+            return Ok(Value::Null);
+        };
         if is_item(&first.text) {
             self.seq(indent, nest(first.no, depth)?)
         } else if split_key(&first.text).is_some() {
@@ -1305,6 +1309,14 @@ fn literal(s: &str) -> Option<(&'static str, Vec<&str>)> {
     Some((header, lines))
 }
 
+/// `v` as a literal block scalar, if it is a scalar that is one ([`literal`]).
+fn literal_of(v: &Value) -> Option<(&'static str, Vec<&str>)> {
+    match v {
+        Value::Scalar(text) => literal(text),
+        _ => None,
+    }
+}
+
 /// Write `lines` under a block scalar's header, at `indent`; an empty line
 /// is written empty.
 fn literal_lines(lines: &[&str], indent: usize, out: &mut String) {
@@ -1384,17 +1396,16 @@ fn block(v: &Value, indent: usize, depth: usize, flow_depth: usize, out: &mut St
         Value::Map(entries) => {
             for (k, val) in entries {
                 let key = scalar_text(k, At::Key);
-                match val {
-                    Value::Scalar(text) if literal(text).is_some() => {
-                        let (header, lines) = literal(text).expect("just checked");
+                match literal_of(val) {
+                    Some((header, lines)) => {
                         out.push_str(&format!("{pad}{key}: {header}\n"));
                         literal_lines(&lines, indent + 2, out);
                     }
-                    _ if as_block(val, depth, flow_depth) => {
+                    None if as_block(val, depth, flow_depth) => {
                         out.push_str(&format!("{pad}{key}:\n"));
                         block(val, indent + 2, depth + 1, flow_depth, out);
                     }
-                    _ => {
+                    None => {
                         let text = flow(val).unwrap_or_default();
                         if text.is_empty() {
                             out.push_str(&format!("{pad}{key}:\n"));
@@ -1407,24 +1418,23 @@ fn block(v: &Value, indent: usize, depth: usize, flow_depth: usize, out: &mut St
         }
         Value::Seq(items) => {
             for item in items {
-                match item {
-                    Value::Scalar(text) if literal(text).is_some() => {
-                        let (header, lines) = literal(text).expect("just checked");
+                match (item, literal_of(item)) {
+                    (_, Some((header, lines))) => {
                         out.push_str(&format!("{pad}- {header}\n"));
                         literal_lines(&lines, indent + 2, out);
                     }
-                    Value::Map(_) if as_block(item, depth, flow_depth) => {
+                    (Value::Map(_), None) if as_block(item, depth, flow_depth) => {
                         let mut inner = String::new();
                         block(item, indent + 2, depth + 1, flow_depth, &mut inner);
                         // The first line moves up beside the dash.
                         let first = inner.trim_start_matches(' ');
                         out.push_str(&format!("{pad}- {first}"));
                     }
-                    Value::Seq(_) if as_block(item, depth, flow_depth) => {
+                    (Value::Seq(_), None) if as_block(item, depth, flow_depth) => {
                         out.push_str(&format!("{pad}-\n"));
                         block(item, indent + 2, depth + 1, flow_depth, out);
                     }
-                    _ => {
+                    (_, None) => {
                         let text = flow(item).unwrap_or_default();
                         out.push_str(&format!("{pad}- {text}\n").replace("- \n", "-\n"));
                     }

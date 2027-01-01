@@ -3,3 +3,7 @@
 # package's is not. taskloom's complexity gate: nesting deeper than 6 is
 # `excessive_nesting` (enabled in the root Cargo.toml's [workspace.lints]).
 excessive-nesting-threshold = 6
+# `unwrap` and `expect` are for tests alone (scripts/clippy.sh): in a `#[test]`
+# and under `#[cfg(test)]`, which is where the *.test.rs files stand.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

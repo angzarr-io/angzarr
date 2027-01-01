@@ -40,6 +40,7 @@ use angzarr_embedded::{BoxFuture, Registry, v1::component_descriptor::Kind};
 use angzarr_embedded_host::ComponentConfig;
 use angzarr_embedded_host::config::{File, InProgram};
 use coded_diagnostic::Report;
+use tokio::runtime::Runtime;
 
 use error::{Why, Wrong};
 
@@ -65,23 +66,25 @@ Usage: angzarr-app [FILE]
 ANGZARR_LISTEN=127.0.0.1:50051 opens a port for its clients. Ctrl-C stops it.
 ";
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let asked: Vec<_> = std::env::args_os().skip(1).collect();
-    let ended = match asked_for(&asked) {
-        Ok(Asked::Told(text)) => {
-            print!("{text}");
-            Ok(())
-        }
-        Ok(Asked::Started(file)) => run(&file).await,
-        Err(why) => Err(why),
-    };
-    match ended {
+fn main() -> ExitCode {
+    match ended() {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("angzarr-app: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What the program was asked for, done.
+fn ended() -> Result<(), Why> {
+    let asked: Vec<_> = std::env::args_os().skip(1).collect();
+    match asked_for(&asked)? {
+        Asked::Told(text) => {
+            print!("{text}");
+            Ok(())
+        }
+        Asked::Started(file) => Runtime::new()?.block_on(run(&file)),
     }
 }
 

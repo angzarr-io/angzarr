@@ -287,7 +287,7 @@ async fn whichever_setting_stops_the_start_its_variable_is_named_and_never_shown
     assert!(ends.contains("player"), "{ends}");
     let long = format!("[/{}]", "xyzzy/".repeat(400));
     let mut named = 0;
-    for setting in settings().listed() {
+    for setting in settings().expect("named").listed() {
         let values = match setting.takes.as_str() {
             "text" => vec!["xyzzy", "no/xyzzy/such", &long[1..long.len() - 1]],
             "list" => vec!["[]", "[xyzzy]", "[no/xyzzy, a]", &long],

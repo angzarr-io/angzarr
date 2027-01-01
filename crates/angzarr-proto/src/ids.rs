@@ -167,11 +167,34 @@ impl FromStr for v1::Uuid {
 /// being the UTF-8 bytes with no normalisation. Refuses an aggregate containing
 /// `':'`, which would make the name ambiguous.
 pub fn compute_root(aggregate: &str, key: &str) -> Result<v1::Uuid, UuidError> {
-    if aggregate.contains(':') {
-        return Err(UuidError::AggregateContainsColon);
+    let named = RootedName::new(aggregate).ok_or(UuidError::AggregateContainsColon)?;
+    Ok(named.root(key))
+}
+
+/// The name of an aggregate whose roots are derived from keys: one without `':'`. Made in
+/// a constant, it is checked as the program is compiled, and a root of it cannot fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootedName<'a>(&'a str);
+
+impl<'a> RootedName<'a> {
+    /// `aggregate`, unless it has a `':'`.
+    pub const fn new(aggregate: &'a str) -> Option<RootedName<'a>> {
+        let bytes = aggregate.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at] == b':' {
+                return None;
+            }
+            at += 1;
+        }
+        Some(RootedName(aggregate))
     }
-    let name = format!("{aggregate}:{key}");
-    Ok(uuid::Uuid::new_v5(&ROOT_NAMESPACE, name.as_bytes()).into())
+
+    /// The root that `key` names under it, as [`compute_root`] says.
+    pub fn root(self, key: &str) -> v1::Uuid {
+        let name = format!("{}:{key}", self.0);
+        uuid::Uuid::new_v5(&ROOT_NAMESPACE, name.as_bytes()).into()
+    }
 }
 
 /// An external fact's id: UUIDv5([`FACT_CORRELATION_NAMESPACE`],

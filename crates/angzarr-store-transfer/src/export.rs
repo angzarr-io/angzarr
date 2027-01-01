@@ -538,18 +538,22 @@ impl Counts {
             ExportRow::DeadLetter { letter, .. } => &letter.stream,
             ExportRow::SeenFact(_) | ExportRow::Suspension(_) => return Ok(()),
         };
-        if self.last.as_ref() != Some(stream) {
-            self.streams.push(StreamCount {
-                cover: writer.cover(stream, &|| row_at(row))?,
-                pages: Count(0),
-                head: Count(0),
-                snapshot: None,
-                positions: Count(0),
-                dead_letters: Count(0),
-            });
-            self.last = Some(stream.clone());
-        }
-        let count = self.streams.last_mut().expect("pushed above");
+        let goes_on = self.last.as_ref() == Some(stream);
+        let mut count = match self.streams.pop_if(|_| goes_on) {
+            Some(count) => count,
+            None => {
+                let cover = writer.cover(stream, &|| row_at(row))?;
+                self.last = Some(stream.clone());
+                StreamCount {
+                    cover,
+                    pages: Count(0),
+                    head: Count(0),
+                    snapshot: None,
+                    positions: Count(0),
+                    dead_letters: Count(0),
+                }
+            }
+        };
         match row {
             ExportRow::Page { sequence, .. } => {
                 count.pages.0 += 1;
@@ -568,6 +572,7 @@ impl Counts {
             | ExportRow::SeenFact(_)
             | ExportRow::Suspension(_) => {}
         }
+        self.streams.push(count);
         Ok(())
     }
 }

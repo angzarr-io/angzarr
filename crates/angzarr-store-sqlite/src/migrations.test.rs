@@ -1556,3 +1556,24 @@ async fn migrated_by_a_newer_build(conn: &mut sqlx::SqliteConnection) {
         sqlx::query(statement).execute(&mut *conn).await.unwrap();
     }
 }
+
+/// Why: a run asks for the versions that were planned for its own migrations, and an undo
+/// too. One that they do not have must be refused under its number, never end the program
+/// in the middle of a write.
+#[tokio::test]
+async fn a_version_that_the_migrations_do_not_have_is_refused() {
+    let migrator = &crate::sqlite::MIGRATOR;
+    let none = super::latest(&super::build(migrator)) + 1;
+    let connections = crate::connections::SqliteConnections::in_memory(
+        sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+    );
+    let mut conn = connections.taken().await.unwrap();
+    assert_eq!(
+        super::brought_up(&mut conn, migrator, &[none], 0).await,
+        Err(StoreError::MigrationUnknown { version: none })
+    );
+    assert_eq!(
+        super::down(migrator, none).map(|down| down.version),
+        Err(StoreError::MigrationIrreversible { version: none })
+    );
+}

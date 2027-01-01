@@ -473,10 +473,8 @@ fn given(registry: Registry) -> impl Register {
 
 /// The operating system's files, a relative path the working directory's.
 fn files() -> Arc<dyn Fs> {
-    Arc::new(match std::env::current_dir() {
-        Ok(cwd) => Os::new(os::host(), &cwd).expect("a working directory is absolute"),
-        Err(why) => Os::without_cwd(os::host(), why),
-    })
+    let fs = std::env::current_dir().and_then(|cwd| Os::new(os::host(), &cwd));
+    Arc::new(fs.unwrap_or_else(|why| Os::without_cwd(os::host(), why)))
 }
 
 /// The folder of the children's sockets, unless the config names one: the runtime

@@ -1012,24 +1012,18 @@ pub trait AsyncProjector: Send + 'static {
 /// event is handled.
 /// [`Registry::projector`](super::Registry::projector) registers one.
 pub struct Projected<P> {
-    held: std::sync::Mutex<Held<P>>,
-}
-
-/// The one instance, when no dispatch has it out, and the dispatches
-/// waiting for it.
-struct Held<P> {
-    instance: Option<P>,
-    waiting: Vec<std::task::Waker>,
+    /// The one instance, locked while a dispatch runs it: a concurrent
+    /// dispatch sleeps until it is let go of, a turn at a time, which it is
+    /// however the dispatch holding it ends: returned, dropped mid-run (a
+    /// deadline, a caller gone) or unwound.
+    one: futures_util::lock::Mutex<P>,
 }
 
 impl<P: AsyncProjector> Projected<P> {
     /// `projector`, served.
     pub fn new(projector: P) -> Projected<P> {
         Projected {
-            held: std::sync::Mutex::new(Held {
-                instance: Some(projector),
-                waiting: Vec::new(),
-            }),
+            one: futures_util::lock::Mutex::new(projector),
         }
     }
 }
@@ -1051,72 +1045,11 @@ impl<P: AsyncProjector> Projected<P> {
         &self,
         request: &cpb::EventCall,
     ) -> Result<cpb::ProjectResponse, angzarr_router::error::CodedError> {
-        let mut taken = self.take().await;
-        let ran = project_event(taken.instance(), request).await;
-        drop(taken);
+        let mut one = self.one.lock().await;
+        let ran = project_event(&mut *one, request).await;
+        drop(one);
         ran.map_err(|bug| angzarr_router::error::map_handler_error(bug.into()))?;
         Ok(cpb::ProjectResponse::default())
-    }
-}
-
-impl<P> Projected<P> {
-    /// The one instance, out of the lock while it runs: a concurrent
-    /// dispatch sleeps until it is back, a turn at a time. It comes back
-    /// when its [`Taken`] drops, however the dispatch holding it ends:
-    /// returned, dropped mid-run (a deadline, a caller gone) or unwound.
-    async fn take(&self) -> Taken<'_, P> {
-        std::future::poll_fn(|cx| self.try_take(cx)).await
-    }
-
-    /// The instance, if it is in; else `cx` woken when it is back.
-    fn try_take(&self, cx: &std::task::Context<'_>) -> std::task::Poll<Taken<'_, P>> {
-        let mut held = self.lock();
-        match held.instance.take() {
-            Some(instance) => std::task::Poll::Ready(Taken {
-                from: self,
-                instance: Some(instance),
-            }),
-            None => {
-                if !held.waiting.iter().any(|w| w.will_wake(cx.waker())) {
-                    held.waiting.push(cx.waker().clone());
-                }
-                std::task::Poll::Pending
-            }
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Held<P>> {
-        self.held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// The one instance, out of its [`Projected`] while a dispatch runs it:
-/// put back, and every waiting dispatch woken, when this drops.
-struct Taken<'p, P> {
-    from: &'p Projected<P>,
-    instance: Option<P>,
-}
-
-impl<P> Taken<'_, P> {
-    fn instance(&mut self) -> &mut P {
-        self.instance
-            .as_mut()
-            .expect("the instance is out until its Taken drops")
-    }
-}
-
-impl<P> Drop for Taken<'_, P> {
-    fn drop(&mut self) {
-        let waiting = {
-            let mut held = self.from.lock();
-            held.instance = self.instance.take();
-            std::mem::take(&mut held.waiting)
-        };
-        for waker in waiting {
-            waker.wake();
-        }
     }
 }
 

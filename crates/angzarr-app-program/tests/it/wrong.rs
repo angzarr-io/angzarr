@@ -1,6 +1,8 @@
 //! Every start that goes wrong tells what to mend. The errors of the file and of a launched
 //! component are held where they are made; here, that this program tells them.
 
+use std::process::Command;
+
 use crate::program::{ALARMS, folder, program, refused};
 
 /// Why: whoever starts this program writes no Rust, and has only its last line to go by: it
@@ -68,4 +70,23 @@ fn a_wrong_start_tells_what_to_mend() {
         assert!(!told.contains("angzarr-app-program-"), "no code: {told}");
         assert!(!folder.join("angzarr.db").exists(), "{file:?}");
     }
+}
+
+/// Why: the runtime opens files of its own, so a system that has none left refuses the
+/// program before it has read anything. Whoever starts it is told so in a sentence, not by
+/// a crash.
+#[test]
+fn a_system_without_a_file_left_is_told() {
+    let folder = folder(Some(ALARMS));
+    let started = program(folder.path(), &[]);
+    let mut limited = Command::new("sh");
+    limited.args(["-c", "ulimit -n 4 && exec \"$0\""]);
+    limited
+        .arg(started.get_program())
+        .current_dir(folder.path());
+    let told = refused(&mut limited);
+    assert!(
+        told.starts_with("angzarr-app: the system refused the program: "),
+        "{told}"
+    );
 }

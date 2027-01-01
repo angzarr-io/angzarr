@@ -49,18 +49,20 @@ pub(crate) fn build(migrator: &Migrator) -> Vec<Migration> {
     format::build(migrator)
 }
 
-/// `migrator`'s up migration of `version`.
-fn up(migrator: &Migrator, version: u64) -> Option<&sqlx::migrate::Migration> {
+/// `migrator`'s up migration of `version`; refused, one that it does not have.
+fn up(migrator: &Migrator, version: u64) -> Result<&sqlx::migrate::Migration, StoreError> {
     migrator
         .iter()
         .find(|m| m.version as u64 == version && m.migration_type.is_up_migration())
+        .ok_or(StoreError::MigrationUnknown { version })
 }
 
-/// `migrator`'s down migration of `version`.
-fn down(migrator: &Migrator, version: u64) -> Option<&sqlx::migrate::Migration> {
+/// `migrator`'s down migration of `version`; refused, one that it does not have.
+fn down(migrator: &Migrator, version: u64) -> Result<&sqlx::migrate::Migration, StoreError> {
     migrator
         .iter()
         .find(|m| m.version as u64 == version && m.migration_type.is_down_migration())
+        .ok_or(StoreError::MigrationIrreversible { version })
 }
 
 /// The ledger's table, as sqlx's `Migrate` is told to write it: the one
@@ -425,7 +427,7 @@ pub(crate) async fn brought_up(
         .await
         .map_err(unavailable)?;
     for version in planned {
-        let migration = up(migrator, *version).expect("a planned version is the build's");
+        let migration = up(migrator, *version)?;
         conn.apply(&ledger_table(), migration)
             .await
             .map_err(unapplied)?;
@@ -481,7 +483,7 @@ pub(crate) async fn undo_to(
     };
     let undone = async {
         for version in &planned {
-            let migration = down(migrator, *version).expect("a planned version has its down");
+            let migration = down(migrator, *version)?;
             tx.revert(&ledger_table(), migration)
                 .await
                 .map_err(unavailable)?;

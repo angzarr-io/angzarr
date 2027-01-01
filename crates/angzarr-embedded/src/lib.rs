@@ -688,7 +688,13 @@ fn store_samples() -> Vec<StoreError> {
 
 /// Each [`PayloadError`] variant.
 fn payload_samples() -> Vec<PayloadError> {
-    vec![
+    // A tag without its value is no message.
+    let undecodable = <prost_types::Timestamp as prost::Message>::decode(&[0x08][..]).err();
+    let undecodable = undecodable.map(|error| PayloadError::Decode {
+        type_url: "/toy.v1.Deposited".to_string(),
+        error,
+    });
+    let others = [
         PayloadError::Invalid {
             type_url: "/toy.v1.Deposited".to_string(),
             reason: sample_report(),
@@ -696,12 +702,8 @@ fn payload_samples() -> Vec<PayloadError> {
         PayloadError::UnknownType {
             type_url: "/toy.v9.Bonus".to_string(),
         },
-        PayloadError::Decode {
-            type_url: "/toy.v1.Deposited".to_string(),
-            error: <prost_types::Timestamp as prost::Message>::decode(&[0x08][..])
-                .expect_err("a tag without its value is not a message"),
-        },
-    ]
+    ];
+    others.into_iter().chain(undecodable).collect()
 }
 
 /// Each [`Misconfigured`] variant.
