@@ -397,8 +397,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             until("it is given up", || w.letters().len() == 1);
             holds_the_crash(w);
             assert_ne!(w.letters()[0].id, w.dlq.before[0].id);
-            let alerts = w.alerts().len();
-            assert_eq!(alerts, 2, "for each of the two dead letters");
+            // The dead letter is there before anybody is told of it.
+            until("an alert for each of the two dead letters", || {
+                w.alerts().len() == 2
+            });
             done()
         },
     ),
