@@ -271,10 +271,8 @@ since Debian 12 and Ubuntu 24.04.
 ```bash
 # An application in Python: angzarr.yaml, which lists its processes, and a project to fill in.
 angzarr scaffold app --lang python -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# The same without protos: an example that runs, with an aggregate, a policy,
-# a projector, a reactor and their tests. shop/README.md says how to start it and send
-# it a command.
-angzarr scaffold app shop --lang python
+# The same of all the protos below a folder, in a new folder `shop`.
+angzarr scaffold app shop --lang python -I protos
 # What the protos gained later: files and functions that are lacking. Yours stay.
 angzarr scaffold app --lang python --missing -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 
@@ -303,8 +301,8 @@ angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
 angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
-A proto to begin with is that of the
-[example](crates/angzarr-cli/src/example/order.proto).
+A ready application to begin with, to copy, is in the examples' repository: `angzarr scaffold
+app shop --lang python`, which refuses a name without protos, says where that is.
 
 An application in Python is started by the program [`angzarr-app`](crates/angzarr-app-program),
 in the folder of its `angzarr.yaml`: `uv run angzarr-app`.

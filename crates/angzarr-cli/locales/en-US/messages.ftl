@@ -12,9 +12,9 @@ language-of-part-twice = component "{ $name }" is given a language twice; say on
 language-mixed = component "{ $name }" is given a language of its own, which none has in an application in Python: for a component in Rust the application is in Rust, --lang rust, with --lang <name>=python for each in Python
 components-not-in-python = `scaffold components` writes Rust; in an application in Python, `scaffold app --lang python` writes the components that are new
 option-of-other = { $option } says nothing of an application in { $language }: leave it out
-protos-unsaid = say the .proto files of the application, and with -I the directory that they are in
+protos-unsaid = say the .proto files of the application, and with -I the directory that they are in. A ready application to copy is in { $examples }
 app-named-twice = { $first } and { $second } both read as the application's name: say one, and each .proto file with its ending
-app-without-protos = { $path } has no .proto file: put those of the application there, or say with -I the directory that they are in. A new application starts from an example: `angzarr scaffold app shop --lang python`
+app-without-protos = { $path } has no .proto file: put those of the application there, or say with -I the directory that they are in. A ready application to copy is in { $examples }
 language-of-part = component "{ $name }" is given a language of its own, which only `scaffold app` takes: a component in Python has a project, which `scaffold python` writes
 package-malformed = --package { $value } is not <package>=<crate>
 package-malformed-fix = name the proto package and the crate that has its types, as Rust names it, e.g. --package shop.v1=::shop

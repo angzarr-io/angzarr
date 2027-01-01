@@ -17,9 +17,8 @@ use serde::Serialize;
 
 use crate::args::{App, Components, PROGRAM_VERSION, Protos, Python};
 use crate::error::CliError;
-use crate::example;
 use crate::output::{Answer, Shown, table};
-use crate::run::{Carried, Imports, World};
+use crate::run::{Imports, World};
 
 /// What a scaffold did, one entry for each file.
 #[derive(Serialize)]
@@ -159,8 +158,8 @@ fn seed(
     })
 }
 
-/// The application in Python: that of the line's protos, of those below its own `proto/`,
-/// or, where it has a name and none of them, the example.
+/// The application in Python: that of the line's protos, or of all below the folders that it
+/// says, its own `proto/` where it says none. One without any is refused.
 fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliError> {
     no_options(
         "Python",
@@ -183,37 +182,22 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
         }
     };
     let its_own = dir.join(angzarr_build::PROTO_DIR).display().to_string();
-    let mut includes = match args.includes.as_slice() {
+    let includes = match args.includes.as_slice() {
         [] => vec![its_own],
         said => said.to_vec(),
     };
     if protos.is_empty() {
         protos = angzarr_build::proto_names(world.fs, &includes).map_err(CliError::Build)?;
     }
-    let is_new = protos.is_empty();
-    // A folder that was named and has none is a mistake, and no wish for the example.
-    if is_new && !(args.includes.is_empty() && names.len() == 1) {
+    if protos.is_empty() {
         let path = includes.join(", ");
         return Err(CliError::AppWithoutProtos { path });
-    }
-    if is_new {
-        includes.clear();
     }
     let python = Languages {
         whole: Whole::Python,
         parts: Vec::new(),
     };
     let seed = seed(args, world, (&dir, &includes), &python)?;
-    // The example's protos are protoc's to read before they are the application's: one that
-    // came to nothing leaves none that the next run would take for the author's.
-    let example = match is_new {
-        true => Some(Carried::below(world.fs, &world.scratch, example::PROTOS)?),
-        false => None,
-    };
-    if let Some(example) = &example {
-        includes.push(example.include());
-        protos.extend(example::PROTOS.iter().map(|(name, _)| name.to_string()));
-    }
     let imports = Imports::of(world.fs, &world.scratch, &includes)?;
     let own = imports.own();
     let done = angzarr_build::python_app_into(
@@ -222,10 +206,6 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
         (&strs(&protos), &world.protoc(imports.includes(&own))),
         &seed,
         (PROGRAM_VERSION, existing(args.missing)),
-        match is_new {
-            true => example::begun,
-            false => |files| files,
-        },
     );
     let mut done = done.map_err(CliError::Build)?;
     // By name as ever, the deleted last, whichever was written first.

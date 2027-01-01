@@ -49,7 +49,7 @@ jobs:
       # The Python of angzarr-codegen's
       # test_the_generated_project_runs_its_tests_against_the_pinned_client, of
       # angzarr-cli's the_librarys_tests_of_the_probe_pass_with_this_program and
-      # the_python_application_that_the_scaffold_writes_passes_its_own_tests, and of
+      # an_application_in_python_passes_the_tests_that_its_author_writes, and of
       # angzarr-app-program's
       # every_kind_of_part_in_python_takes_its_turn_on_one_stream, the image's
       # uv-managed one: the projects' floor.

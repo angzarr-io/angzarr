@@ -202,7 +202,7 @@ The application says so in its log each time it starts with a port.
   an answer has it.
 
 A client in Python is generated with the project, one for each aggregate (here the order of
-`angzarr scaffold app shop --lang python`):
+a shop):
 
 ```python
 from uuid import uuid4

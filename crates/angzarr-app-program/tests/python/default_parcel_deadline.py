@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ._gen.domain import RecordLost, ReturnParcel, alarm
+from ._gen.domain import RecordLost, ReturnParcel, alarm, cancel_alarm
 from ._gen.logic import ParcelDeadline
 
 
@@ -20,4 +20,4 @@ class DefaultParcelDeadline(ParcelDeadline):
         return []
 
     def stream_ended(self, ctx):
-        return []
+        return [cancel_alarm(ctx.source_root, "collect")]

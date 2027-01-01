@@ -24,17 +24,12 @@ use crate::{
 ///
 /// A component that is new to the project is not in two files of the author's: what
 /// `angzarr.yaml` and `__main__.py` lack is in their notes.
-///
-/// `begun` has the files before they are written and answers what is: an application that
-/// starts with logic of its caller's has it there in the place of the empty functions, and
-/// files of its own beside. Any other takes them as they are.
 pub fn python_app_into(
     fs: &dyn Fs,
     root: &Path,
     (protos, protoc): (&[&str], &Protoc<'_>),
     seed: &AppSeed,
     (program_version, existing): (&str, Existing),
-    begun: impl FnOnce(Vec<ScaffoldFile>) -> Vec<ScaffoldFile>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     python_protoc_fits(fs, root, protoc.program)?;
     let seed = of_package(fs, root, seed)?;
@@ -45,7 +40,7 @@ pub fn python_app_into(
     };
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files = python_app(&bytes, protos, &seed, program_version, config.as_deref());
-    let files = headed_files(begun(files.map_err(BuildError::Codegen)?));
+    let files = headed_files(files.map_err(BuildError::Codegen)?);
     written(fs, root, (files, existing), (&bytes, protos, protoc), &seed)
 }
 

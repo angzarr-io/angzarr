@@ -46,7 +46,7 @@ pub(crate) enum Scaffold {
     /// An application that builds: its manifest, main, components, and host
     /// config where it needs one. Run again, it rewrites build.rs alone, and what
     /// a part in Python has generated. With `--lang python` one in Python alone, which
-    /// angzarr-app starts: `angzarr scaffold app shop --lang python`.
+    /// angzarr-app starts: `angzarr scaffold app shop --lang python -I protos`.
     App(App),
     /// The first implementation of each component, into a project that is there:
     /// for a component that was added. Name every proto of the project: with more
@@ -78,9 +78,8 @@ pub(crate) struct Protos {
 #[derive(Args, Debug)]
 pub(crate) struct App {
     /// The `.proto` files that declare the components, as another would import them. In
-    /// Python also, or instead, the name of a new folder for the application: without a
-    /// `.proto` file it starts from an example, and one that is there already from all
-    /// that are below its `proto/`.
+    /// Python also, or instead, the name of a folder for the application: without a
+    /// `.proto` file it is of all those below the DIR of `-I`.
     #[arg(value_name = "NAME|PROTO")]
     pub(crate) of: Vec<String>,
     /// A directory where the protos and their imports are found [default, in Python: the
@@ -122,7 +121,7 @@ pub(crate) struct App {
     /// Rust names it: the application uses its types.
     #[arg(long, value_name = "CRATE")]
     pub(crate) domain_crate: Option<String>,
-    /// That crate's module of wire types, e.g. `examples_proto::v1`.
+    /// That crate's module of wire types, e.g. `shop_proto::v1`.
     #[arg(long, value_name = "PATH", requires = "domain_crate")]
     pub(crate) domain_wire: Option<String>,
 }
