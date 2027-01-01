@@ -7,6 +7,7 @@ use std::process::Command;
 use file_system::Fs as _;
 use test_dir::TestDir;
 
+use crate::starts::starts_and_stops;
 use crate::{angzarr, disk, ended, value};
 
 const PROTOS: &[&str] = &[
@@ -727,12 +728,12 @@ fn buf_generates_the_messages_of_protos_that_import_angzarrs() {
     }
 }
 
-/// What the command starts is an application that builds, with the angzarr it
-/// pins: a user's first `cargo build`. Weekly: it compiles angzarr's crates
+/// What the command starts is an application that builds and runs, with the angzarr it
+/// pins: a user's first `cargo build`, and the start after it. Weekly: it compiles angzarr's crates
 /// from their pinned commit.
 #[test]
 #[ignore = "builds an application at angzarr's pinned commit: slow, and needs github.com"]
-fn a_scaffolded_application_builds() {
+fn a_scaffolded_application_builds_and_runs() {
     let dir = workspace();
     scaffolded(dir.path(), "");
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/local-apps");
@@ -743,4 +744,5 @@ fn a_scaffolded_application_builds() {
         .env("CARGO_TARGET_DIR", target);
     let (exit, _, err) = ended(&mut build);
     assert_eq!(exit, Some(0), "{err}");
+    starts_and_stops(&dir.path().join("shop"), "shop");
 }

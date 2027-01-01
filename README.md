@@ -6,9 +6,10 @@ An event-sourcing framework: an application's business logic, and everything aro
 
 You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs. When a part of your code goes down, angzarr stays up: the other parts go on, whoever sends that part a command is told to try again, and events for it wait until it is back ([where this ends](docs/intent/platform/platform-design.md#one-process-or-many)).
 
-- **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors, reactors and upcasters can also run as child processes, reached over gRPC.
+- **Now**: on one machine, with SQLite as its store. Components in Python run as processes of their own, which angzarr starts and reaches over gRPC. Components in Rust can do the same, or be compiled into the application's program.
+- **`angzarr.yaml` is a configuration file that lists the processes to be launched.** There is no logic in it. The program `angzarr-app` reads it and takes over the integration: it starts the processes, connects them, stores the events, brings them on and tries again. The business logic is the author's alone ([Settings of an application](docs/embedded/configuration.md)).
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
-- **Planned**: other languages.
+- **Planned**: more languages.
 
 Start with the [high-level design](docs/high-level-design.md). [What we give up](docs/what-we-give-up.md) says early whether angzarr fits, and [Prior art](docs/prior-art.md) which known patterns it uses.
 
@@ -256,15 +257,30 @@ dead letters, puts one back, sees how a component stands and resumes it:
 ## The `angzarr` command
 
 It starts a project from its protos, checks it, and tests a component that a
-child process serves. Install it from a commit of this repository, with `protoc`
-on `PATH`, which it runs too:
+child process serves. Install it from a commit of this repository. That takes Rust, and
+`protoc` on `PATH`, which the command runs too:
 
 ```bash
 cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit> angzarr-cli
 ```
 
+For Python, install `angzarr-app-program` in the same way: it is the program `angzarr-app`,
+which starts the application. Such a project also needs [`uv`](https://docs.astral.sh/uv/),
+which brings Python, and [`buf`](https://buf.build/docs/cli/installation/).
+
 ```bash
-# An application that builds: manifest, build script, library, main and components.
+# An application in Python: angzarr.yaml, which lists its processes, and a project to fill in.
+angzarr scaffold app --lang python -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
+# The same without protos: an example that runs, with an aggregate, a policy,
+# a projector, a reactor and their tests. shop/README.md says how to start it and send
+# it a command.
+angzarr scaffold app shop --lang python
+# What the protos gained later: files and functions that are lacking. Yours stay.
+angzarr scaffold app --lang python --missing -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
+
+# One in Rust that builds: manifest, build script, library, main and components. What you
+# have still to write is a warning of the build, and a command that needs it fails;
+# src/main.rs says how one is sent. The first build takes minutes.
 angzarr scaffold app --lang rust -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A component that the protos gained later: its file, which you then declare in lib.rs
 # (in main.rs, where the application has no library), give to `Components` in main.rs,
@@ -273,7 +289,7 @@ angzarr scaffold components --lang rust -I protos --dir shop shop/v1/cart.proto 
 # A handler in a crate of its own, of another crate's events: say which crate has them.
 angzarr scaffold components --lang rust -I tell/proto -I shop/proto --package shop.v1=::shop --dir tell tell/v1/board.proto
 
-# With a component in Python: a child process, in a project of its own beside the host
+# One in Rust with a component in Python: a child process, in a project of its own beside the host
 # config (angzarr.yaml), which buf and uv are run for.
 angzarr scaffold app --lang rust --lang agg-cart=python -I protos --dir till shop/v1/cart.proto
 # The host config against the protos: exit 49 when they disagree.
@@ -287,7 +303,13 @@ angzarr probe agg-cart --config till/angzarr.yaml --command /shop.v1.AddLine
 angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
-An application's parts are a library (`lib.rs`), so that a second program and a test in
+A proto to begin with is that of the
+[example](crates/angzarr-codegen/src/python/example/order.proto).
+
+An application in Python is started by the program [`angzarr-app`](crates/angzarr-app-program),
+in the folder of its `angzarr.yaml`: `uv run angzarr-app`.
+
+The parts of an application in Rust are a library (`lib.rs`), so that a second program and a test in
 `tests` use them too. Its `main` starts it with [`angzarr-app`](crates/angzarr-app),
 which keeps the events in one file and makes the usual choices, each replaced by one call. Its
 settings are environment variables, then those of `angzarr.yaml`, then the defaults
@@ -339,13 +361,12 @@ earlier runtime, on another design, is kept in the archive under the tag
 
 ## Other languages
 
-Business logic in other languages is planned. The contract that a component in any
-language meets is the specification's gRPC services, and its handler-contract
-features are what every language's router is held to. Python comes first:
+Business logic can be written in Rust and in Python; more languages are planned. The
+contract that a component in any language meets is the specification's gRPC services, and
+its handler-contract features are what every language's router is held to. For Python
 `angzarr scaffold python` writes the project of one component, of any kind but an ingester,
-which an application launches beside its parts in Rust, and `angzarr scaffold app shop --lang python`
-a whole application in Python, which `angzarr-app` (the crate `angzarr-app-program`) starts: an
-example to run and change, or your own protos'. The library that it stands on
+which an application launches beside its parts in Rust, and `angzarr scaffold app --lang python` a whole
+application, which `angzarr-app` starts. An ingester is written in Rust. The library that it stands on
 ([angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python)) is installed from
 its repository, at one commit. The repositories `angzarr-client-cpp`, `-csharp`, `-go` and `-java`, and the
 packages named `angzarr-client` on crates.io and PyPI, are for an earlier angzarr and do
@@ -356,7 +377,7 @@ not work with this one.
 - **[High-level design](docs/high-level-design.md)** — How angzarr works; what is wanted but not built is marked *(planned)*
 - **[What we give up](docs/what-we-give-up.md)** — What the design costs, and so whether angzarr fits
 - **[The `angzarr` command](#the-angzarr-command)** — A first application, generated from its messages
-- **[angzarr-embedded](docs/embedded/README.md)** — An application in one program, and its [settings](docs/embedded/configuration.md)
+- **[angzarr-embedded](docs/embedded/README.md)** — An application on one machine, and its [settings](docs/embedded/configuration.md)
 - **[Aggregates](docs/intent/aggregates/aggregates-design.md)** and **[handlers](docs/intent/handlers/handlers-design.md)** — What each kind of component is for
 - **[Prior art](docs/prior-art.md)** — The known patterns that it uses, and what is its own
 
