@@ -9,10 +9,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
-angzarr-app = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
+angzarr-app = { git = "https://github.com/angzarr-io/angzarr", rev = "12653a39e15570c4527f80562cc0a53a5733546b" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "12653a39e15570c4527f80562cc0a53a5733546b" }
 # The wire types name io.angzarr.v1's messages as this crate's.
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "12653a39e15570c4527f80562cc0a53a5733546b" }
 prost = "0.14"
 # google.protobuf's types, which the wire types hold as prost's.
 prost-types = "0.14"
@@ -21,10 +21,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 # For the tests of your logic: `angzarr_embedded::testing`.
 [dev-dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1", features = ["test-support"] }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "12653a39e15570c4527f80562cc0a53a5733546b", features = ["test-support"] }
 
 [build-dependencies]
-angzarr-build = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
+angzarr-build = { git = "https://github.com/angzarr-io/angzarr", rev = "12653a39e15570c4527f80562cc0a53a5733546b" }
 
 # Fast dev and test builds: the app's own crates at opt-level 0, every
 # dependency at opt-level 2, built once and reused, and no debug info.
