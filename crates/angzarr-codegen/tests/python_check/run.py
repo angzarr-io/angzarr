@@ -169,7 +169,7 @@ def calls(client, base):
         for way in "_command", "_fact":
             setattr(calling, way, lambda *args: sent.append(args))
         for name, method in vars(kind).items():
-            if name.startswith("__"):
+            if name.startswith("__") or name == "read_stream":
                 continue
             hints = typing.get_type_hints(method, vars(client) | {"_client": base})
             given = [sample(hints[a]) for a in ("command", "fact") if a in hints]

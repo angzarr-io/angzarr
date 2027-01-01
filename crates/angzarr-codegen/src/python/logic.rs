@@ -37,6 +37,8 @@ enum Body {
     Unwritten(&'static str),
     /// It answers this, which an author may leave so.
     Answers(String),
+    /// It does this, its lines; no author writes it.
+    Whole(String),
 }
 
 /// The interface's name: its component's, as Rust's trait is named.
@@ -53,6 +55,14 @@ pub(super) fn default_class(unit: &Unit) -> String {
 /// answer, or what is awaited for it, so that a type checker takes both.
 const ANSWER: &str = "\n# What a plain function answers, or an ``async`` one.\n\
     _T = _TypeVar(\"_T\")\n_Answer = _T | _Awaitable[_T]\n";
+
+/// What the signature of a fold of a list names, as the module imports it: from Python's
+/// own library, and for a type checker alone, as a state is folded without a client.
+const FOLDS: [&str; 3] = [
+    "from collections.abc import Iterable as _Iterable\n",
+    "from typing import TYPE_CHECKING as _TYPE_CHECKING\n",
+    "\nif _TYPE_CHECKING:\n    from .._client import Envelope as _Envelope\n",
+];
 
 /// The state of an interface whose proto declares none: the type variable that the
 /// author's class names.
@@ -167,7 +177,62 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     });
     (new_state.into_iter().chain(decisions))
         .chain(state.iter().flat_map(|state| folds(unit, state)))
+        .chain(state.iter().filter_map(|state| fold(unit, state)))
         .collect()
+}
+
+/// The type of an event that an aggregate may record.
+pub(super) fn recorded(unit: &Unit) -> String {
+    union(&unit.component.events)
+}
+
+/// Whether its interface folds a list of its events: that of an aggregate of an
+/// application, whose client reads them, if it records any.
+fn folds_a_list(unit: &Unit) -> bool {
+    unit.place.home.is_some()
+        && unit.kind() == ComponentKind::Aggregate
+        && !unit.component.events.is_empty()
+}
+
+/// What folds a list of its events by the functions for each, from the state of a stream
+/// without any ([`folds_a_list`]).
+fn fold(unit: &Unit, state: &str) -> Option<Method> {
+    if !folds_a_list(unit) {
+        return None;
+    }
+    let events = &unit.component.events;
+    let fresh = match unit.keeps_its_own() {
+        true => "self.new_state()".to_string(),
+        false => format!("{state}()"),
+    };
+    let arms = events.iter().enumerate().map(|(at, event)| {
+        let word = if at == 0 { "if" } else { "elif" };
+        format!(
+            "            {word} isinstance(recorded.event, {}):\n                \
+             state = self.{}(state, recorded.event, recorded.page)\n",
+            class(event),
+            method("apply_", event)
+        )
+    });
+    let body = format!(
+        "        \"\"\"The state after ``events``, those that a client's ``read_stream`` gives.\"\"\"\n        \
+         state = {fresh}\n        for recorded in events:\n{}            else:\n                \
+         given = type(recorded.event).__name__\n                \
+         raise {}(\"event-not-declared\", type=given)\n        return state\n",
+        arms.collect::<String>(),
+        given(unit, "Bug"),
+    );
+    Some(Method {
+        name: "fold".to_string(),
+        of: unit.component.marker.full_name().to_string(),
+        params: vec![param(
+            "events",
+            &format!("_Iterable[_Envelope[{}]]", recorded(unit)),
+        )],
+        returns: state.to_string(),
+        todo: String::new(),
+        body: Body::Whole(body),
+    })
 }
 
 /// An aggregate's folds: one per event, from its `state` to the next.
@@ -324,9 +389,18 @@ fn end_methods<'a>(ctx: &'a str, returns: &'a str) -> impl Iterator<Item = Metho
     })
 }
 
-/// What a signature names that no module of the project has: Python's own, and the state's
-/// type variable.
-const NOT_IMPORTED: [&str; 6] = ["", "None", "list", "object", "tuple", OWN_STATE];
+/// What a signature names that `domain.py` has not: Python's own, the state's type
+/// variable, and what a fold is given.
+const NOT_IMPORTED: [&str; 8] = [
+    "",
+    "None",
+    "list",
+    "object",
+    "tuple",
+    OWN_STATE,
+    "_Iterable",
+    "_Envelope",
+];
 
 /// Every name in the parameter and return types of `methods`, each once, sorted.
 fn words(methods: &[Method]) -> BTreeSet<String> {
@@ -346,6 +420,9 @@ pub(super) fn named_types(unit: &Unit, methods: &[Method]) -> BTreeSet<String> {
     let mut names = words(methods);
     names.retain(|name| !NOT_IMPORTED.contains(&name.as_str()));
     names.remove(&given(unit, "UUID"));
+    if methods.iter().any(|m| matches!(m.body, Body::Whole(_))) {
+        names.insert(given(unit, "Bug"));
+    }
     names
 }
 
@@ -446,6 +523,13 @@ fn decides(unit: &Unit) -> Vec<String> {
              each time and stored nowhere.",
             logic_name(unit)
         ));
+    }
+    if folds_a_list(unit) {
+        said.push(
+            "``fold`` is there already: it makes the state of the events that the client's \
+             ``read_stream`` gives, by your own functions, and needs no application."
+                .to_string(),
+        );
     }
     said
 }
@@ -558,14 +642,18 @@ pub(super) fn interface(unit: &Unit) -> String {
         ),
         _ => ("", "", "", "ABC"),
     };
+    let [iterable, checking, envelope] = match folds_a_list(unit) {
+        true => FOLDS,
+        false => [""; 3],
+    };
     let mut out = format!(
         "{GENERATED}{doc}\n\"\"\"\n\nfrom __future__ import annotations\n\n\
-         from abc import ABC, abstractmethod\n{collections}{typing}{}\n",
+         from abc import ABC, abstractmethod\n{iterable}{collections}{checking}{typing}{}\n",
         uuid(unit, &all),
     );
     // What it answers itself is of `domain.py` too.
     out.push_str(&import(".domain", &named_types(unit, &all)));
-    out.push_str(&format!("{variable}\n\nclass {name}({bases}):\n"));
+    out.push_str(&format!("{envelope}{variable}\n\nclass {name}({bases}):\n"));
     let class_doc = crate::common::wrap(
         &format!(
             "\"\"\"What ``{own}`` has to define. Without one of the functions marked abstract \
@@ -587,6 +675,7 @@ pub(super) fn interface(unit: &Unit) -> String {
             Body::Answers(answer) => {
                 format!("\n{}\n        return {answer}\n", signature(4, method, ""))
             }
+            Body::Whole(lines) => format!("\n{}\n{lines}", signature(4, method, "")),
         });
     }
     out
@@ -623,7 +712,7 @@ fn own_state(unit: &Unit, taken: &BTreeSet<String>) -> String {
 pub(super) fn implementation(unit: &Unit) -> String {
     let (name, own) = (logic_name(unit), default_class(unit));
     let mut stubs = methods(unit);
-    stubs.retain(|method| !matches!(method.body, Body::Answers(_)));
+    stubs.retain(|method| !matches!(method.body, Body::Answers(_) | Body::Whole(_)));
     let types = named_types(unit, &stubs);
     let at = |module: &str| format!("._gen.{}", unit.place.module(module).join("."));
     let command = if unit.place.home.is_some() {

@@ -29,6 +29,7 @@ pub(super) fn client_py(unit: &Unit) -> String {
         types.extend(emitted(unit, input));
         types.extend(refused(input));
     }
+    types.extend(unit.component.events.iter().map(class));
     let mut name = format!("{}Client", unit.component.name);
     while types.contains(&name) {
         name.push('_');
@@ -42,7 +43,7 @@ pub(super) fn client_py(unit: &Unit) -> String {
     };
     let doc = wrap(&format!(
         "\"\"\"{name}: sends ``{aggregate}`` its commands and facts, from a program of its own \
-         or a test.",
+         or a test, and reads its streams.",
     ));
     let mut out = format!(
         "{GENERATED}{doc}\n\"\"\"\n\nfrom __future__ import annotations\n\n\
@@ -68,7 +69,54 @@ pub(super) fn client_py(unit: &Unit) -> String {
         class_doc.replace('\n', "\n    ")
     ));
     out.extend(inputs.iter().map(|input| method(unit, input)));
+    out.push_str(&read_stream(unit));
     out
+}
+
+/// The method that reads a stream back; none of an aggregate that records nothing. Where
+/// its commands name a stream by a key, the stream is asked for by that too.
+fn read_stream(unit: &Unit) -> String {
+    let component = &unit.component;
+    if component.events.is_empty() {
+        return String::new();
+    }
+    let roots = component
+        .inputs
+        .iter()
+        .filter_map(|input| input.root.as_ref());
+    let keyed = roots
+        .into_iter()
+        .any(|root| root.kind == RootKind::NaturalKey);
+    let (root, by) = match keyed {
+        true => ("_UUID | str", "``root``, its id or its key"),
+        false => ("_UUID", "``root``"),
+    };
+    let of = [
+        "self".to_string(),
+        format!("root: {root}"),
+        "*".to_string(),
+        "timeout: float = 30.0".to_string(),
+    ];
+    let returns = format!(
+        "tuple[_client.Envelope[{}], ...]",
+        super::logic::recorded(unit)
+    );
+    let doc = crate::common::wrap(
+        &format!(
+            "\"\"\"The events of the stream of {by}, in order; none of one that nobody wrote to, \
+             or that is deleted. ``{}().fold`` makes the state of them. An event that cannot \
+             be read is an error, and never left out.\"\"\"",
+            super::logic::default_class(unit)
+        ),
+        75,
+    );
+    format!(
+        "\n{}\n        {}\n        stream = _client.stream_of({:?}, root)\n        \
+         return self._read(stream, _EVENTS, timeout)\n",
+        head(4, "def read_stream", &of, &returns, ""),
+        doc.replace('\n', "\n        "),
+        component.aggregate,
+    )
 }
 
 /// `# {doc}\n{name} = {..}`: each of `messages` once, by its full name, with its type on the

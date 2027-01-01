@@ -1,0 +1,212 @@
+//! What a program of its own reads back: a stream by the generated client, and the state
+//! that the author's own functions make of it. The application is the example, run with
+//! `tests/python_check/library.py` in the place of the angzarr library; that a running one
+//! answers so is proved by the example's own tests, weekly.
+
+use angzarr_codegen::{
+    AppSeed, PYTHON_EXAMPLE_PROTOS, RetrySeed, ScaffoldFile, python_app, python_example,
+};
+use test_dir::TestDir;
+
+use crate::common::{self, descriptors, descriptors_of};
+
+const LIBRARY: &str = include_str!("../python_check/library.py");
+
+fn seed() -> AppSeed {
+    AppSeed {
+        name: "shop".to_string(),
+        includes: Vec::new(),
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: false,
+        angzarr_build: None,
+        domain: None,
+    }
+}
+
+/// The example, as its author starts with it.
+fn example() -> Vec<ScaffoldFile> {
+    let files: Vec<&str> = (PYTHON_EXAMPLE_PROTOS.iter())
+        .map(|(name, _)| *name)
+        .collect();
+    let bytes = descriptors_of(PYTHON_EXAMPLE_PROTOS, &files);
+    python_example(&bytes, &seed(), "0.1.0").unwrap()
+}
+
+/// The application of `files`.
+fn app(files: &[&str]) -> Vec<ScaffoldFile> {
+    python_app(&descriptors(files), files, &seed(), "0.1.0", None).unwrap()
+}
+
+/// `script` in the application `project`, after what each such script begins with: it ends
+/// well, saying nothing.
+fn run(project: &[ScaffoldFile], script: &str) {
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-read"));
+    for file in project {
+        let path = dir.join(&file.path);
+        common::create_dir_all(path.parent().unwrap()).unwrap();
+        common::write(path, &file.source).unwrap();
+    }
+    common::write(dir.join("library.py"), LIBRARY).unwrap();
+    let main = dir.join("check.py");
+    let begin = format!(
+        "import sys\nsys.path.insert(0, {:?})\nimport library\nlibrary.install({:?})\n{BEGIN}{script}",
+        dir.display().to_string(),
+        dir.join("src").display().to_string(),
+    );
+    common::write(&main, begin).unwrap();
+    let mut python = std::process::Command::new("python3");
+    let ran = python.arg("-I").arg(&main).output().expect("python3");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+}
+
+/// A stream as the application answers it, and the calls that were made for it.
+const BEGIN: &str = "\
+from datetime import UTC, datetime
+from uuid import UUID
+from library import Bug, Message, Payload
+AT, ID = datetime(2026, 12, 31, tzinfo=UTC), UUID(int=7)
+asked = []
+
+def page(sequence, name, command='command', **fields):
+    cause = Message(**{f'{command}_id': Message(value=ID.bytes)})
+    causation = Message(WhichOneof=lambda _: command, **{command: cause})
+    meta = Message(
+        WhichOneof=causation.WhichOneof, **{command: cause},
+        correlation_id=Message(value=ID.bytes),
+        recorded_at=Message(at=AT), program_version='1.2.3',
+    )
+    at = Message(sequence=sequence)
+    return Message(event=Payload(name, **fields), sequence=at, meta=meta)
+
+class Calls:
+    def __init__(self, *books):
+        self.query, self.books = self, [Message(pages=book) for book in books]
+    def get_events(self, query, timeout):
+        asked.append((query.cover.aggregate, query.cover.root, timeout))
+        return self.books
+
+def fails(run, *args):
+    try:
+        run(*args)
+    except Bug as failed:
+        return failed.args
+    raise AssertionError('it did not fail')
+";
+
+/// Why: a program of its own shows what became of a command, and a projector is a lot to
+/// write for that. It has each event as the author's own type, in order and with where
+/// and when it was recorded, over all the parts that the answer comes in; and the state is
+/// that which the next command is decided on, for the author's own functions make it.
+#[test]
+fn a_stream_is_read_as_the_authors_types_and_folded_by_his_functions() {
+    run(
+        &example(),
+        "\
+from shop._gen.order.client import OrderClient
+from shop._gen.order.domain import OrderPaid, OrderPlaced, OrderStatus
+from shop.order import DefaultOrder, State
+placed = page(0, 'shop.v1.OrderPlaced', item='tea', quantity=2, pay_by=Message(at=AT))
+paid = page(1, 'shop.v1.OrderPaid', 'fact', item='tea', quantity=2)
+orders = OrderClient(Calls([placed], [paid]))
+events = orders.read_stream(ID)
+assert asked == [('order', ID, 30.0)], asked
+assert [one.event for one in events] == [
+    OrderPlaced(item='tea', quantity=2, pay_by=AT), OrderPaid(item='tea', quantity=2)
+]
+for at, one in enumerate(events):
+    assert (one.sequence, one.recorded_at) == (at, AT), one
+    assert (one.command_id, one.correlation_id) == (ID, ID), one
+    assert one.program_version == '1.2.3' and one.meta.recorded_at.at == AT, one
+state = DefaultOrder().fold(events)
+assert state == State(status=OrderStatus.PAID, item='tea', quantity=2, pay_by=AT), state
+assert DefaultOrder().fold(events[:1]).status is OrderStatus.OPEN
+orders.read_stream(ID, timeout=2)
+assert asked[1][2] == 2
+",
+    );
+}
+
+/// Why: a stream that nobody wrote to and one that is deleted have no events, which is no
+/// error, and neither the mark of a delete nor that of an end is an event of the author's.
+#[test]
+fn a_stream_without_events_is_read_as_none() {
+    run(
+        &example(),
+        "\
+from shop._gen.order.client import OrderClient
+from shop.order import DefaultOrder, State
+assert OrderClient(Calls()).read_stream(ID) == ()
+deleted = page(2, 'io.angzarr.v1.StreamDeleted', 'request')
+assert OrderClient(Calls([deleted])).read_stream(ID) == ()
+ended = page(0, 'shop.v1.OrderPaid')
+ended.event = None
+assert OrderClient(Calls([ended])).read_stream(ID) == ()
+assert DefaultOrder().fold(()) == State()
+",
+    );
+}
+
+/// Why: a state folded without an event that could not be read would be taken for the
+/// stream's own. What this program does not know, and what lacks what every recorded
+/// event has, is told with its place.
+#[test]
+fn an_event_that_cannot_be_read_is_never_left_out() {
+    run(
+        &example(),
+        "\
+from shop._gen._client import Envelope
+from shop._gen.order.client import OrderClient
+from shop.order import DefaultOrder
+newer = page(3, 'shop.v2.OrderPaid')
+told = fails(OrderClient(Calls([newer])).read_stream, ID)
+assert told == ('message-unknown', {'type': 'shop.v2.OrderPaid', 'sequence': 3}), told
+none = Message(value=b'')
+for lost, left in ('correlation_id', none), ('recorded_at', None):
+    half = page(4, 'shop.v1.OrderPaid')
+    setattr(half.meta, lost, left)
+    told = fails(OrderClient(Calls([half])).read_stream, ID)
+    assert told == ('event-incomplete', {'field': lost, 'sequence': 4}), told
+half = page(4, 'shop.v1.OrderPaid', 'command')
+half.meta.command.command_id = none
+told = fails(OrderClient(Calls([half])).read_stream, ID)
+assert told == ('event-incomplete', {'field': 'causation', 'sequence': 4}), told
+told = fails(DefaultOrder().fold, [Envelope('no event')])
+assert told == ('event-not-declared', {'type': 'str'}), told
+",
+    );
+}
+
+/// Why: a state that the protos declare is the author's plain type too, and a stream whose
+/// key its commands hold is asked for by that key, as they are sent by it.
+#[test]
+fn a_declared_state_is_folded_and_a_keyed_stream_is_read_by_its_key() {
+    run(
+        &app(&["gauge/v1/gauge.proto"]),
+        "\
+from shop._gen._client import Envelope
+from shop._gen.reading.domain import ReadingState, ReadingTaken
+from shop._gen.reading.logic import Reading
+class Mine(Reading):
+    def take_reading(self, fact, state, ctx): ...
+    def apply_reading_taken(self, state, event, page):
+        return ReadingState(readings=state.readings + 1)
+assert Mine().fold([Envelope(ReadingTaken())] * 3) == ReadingState(readings=3)
+",
+    );
+    run(
+        &app(&["rooted/v1/rooted.proto"]),
+        "\
+import shop._gen._client as base
+from shop._gen.locker.client import LockerClient
+base.compute_root = lambda aggregate, key: (aggregate, key)
+lockers = LockerClient(Calls())
+lockers.read_stream('12')
+lockers.read_stream(ID)
+assert [root for _, root, _ in asked] == [('locker', '12'), ID], asked
+assert fails(lockers.read_stream, '') == ('root-field-empty', {})
+",
+    );
+}

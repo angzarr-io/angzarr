@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 from typing import Any, Generic, TypedDict, TypeVar
 from uuid import UUID
 
-from angzarr import CommandHandlerClient, compute_root, full_type_url, uuid_to_proto
+from angzarr import (
+    DomainClient,
+    compute_root,
+    full_type_url,
+    proto_to_uuid,
+    uuid_to_proto,
+)
+from angzarr.proto.io.angzarr.transport.distributed.v1 import query_pb2 as _q
 from angzarr.proto.io.angzarr.v1 import types_pb2 as _t
-from angzarr.router import Bug
+from angzarr.router import Bug, PageContext
 
 EventT = TypeVar("EventT", covariant=True)
 ClientT = TypeVar("ClientT", bound="Client")
@@ -78,19 +87,58 @@ class Accepted(Generic[EventT]):
         return f"Accepted({self._answer!r})"
 
 
+@dataclass(frozen=True)
+class Envelope(Generic[EventT]):
+    """An event that a stream holds, with where and when it was recorded."""
+
+    event: EventT
+    page: PageContext = PageContext()
+    """What an ``apply_`` function is given beside it. It names no stream."""
+
+    @property
+    def sequence(self) -> int:
+        """Its number in its stream, from 0."""
+        return self.page.sequence.sequence
+
+    @property
+    def recorded_at(self) -> datetime:
+        """When it was recorded, in UTC."""
+        return self.page.recorded_at
+
+    @property
+    def command_id(self) -> UUID:
+        """The id of the command or the fact that it came of."""
+        return proto_to_uuid(_cause(self.meta))
+
+    @property
+    def correlation_id(self) -> UUID:
+        """What the message that it came of belonged to."""
+        return proto_to_uuid(self.meta.correlation_id)
+
+    @property
+    def program_version(self) -> str:
+        """The version of the program that decided it."""
+        return self.meta.program_version
+
+    @property
+    def meta(self) -> _t.EventMeta:
+        """All that is recorded beside it, such as where a fact came from."""
+        return self.page.meta or _t.EventMeta()
+
+
 class Client:
     """The calls to one aggregate, over a connection to the application.
 
     A call that is not answered is a ``GRPCError``, and may be sent again under the same
     id: what was done is not done twice."""
 
-    def __init__(self, calls: CommandHandlerClient) -> None:
+    def __init__(self, calls: DomainClient) -> None:
         self._calls = calls
 
     @classmethod
     def connect(cls: type[ClientT], address: str) -> ClientT:
         """The client of the application at ``address``, ``127.0.0.1:1310`` say."""
-        return cls(CommandHandlerClient.connect(address))
+        return cls(DomainClient.connect(address))
 
     def close(self) -> None:
         """Closes its connection."""
@@ -117,7 +165,8 @@ class Client:
     ) -> Any:
         """``message`` sent to ``stream``, answered with an event or a refusal of
         ``answers``."""
-        book = self._calls.command(*stream).with_id(command_id)
+        calls = self._calls.command_handler
+        book = self._calls.command_handler.command(*stream).with_id(command_id)
         book = book.with_command(full_type_url(message), message)
         if "correlation_id" in options:
             book = book.with_correlation_id(options["correlation_id"])
@@ -126,9 +175,9 @@ class Client:
         timeout = options.get("timeout", 30.0)
         handlers = options.get("wait_for", ())
         if handlers:
-            result = self._calls.handle_sync(book.build(), timeout, handlers=handlers)
+            result = calls.handle_sync(book.build(), timeout, handlers=handlers)
         else:
-            result = self._calls.handle(book.build(), timeout)
+            result = calls.handle(book.build(), timeout)
         events, refusals = answers
         if result.HasField("refused"):
             return plain(result.refused, refusals)
@@ -156,24 +205,71 @@ class Client:
         timeout = options.get("timeout", 30.0)
         handlers = options.get("wait_for", ())
         if handlers:
-            answer = self._calls.record_sync(book, timeout, handlers=handlers)
+            answer = self._calls.command_handler.record_sync(book, timeout, handlers=handlers)
         else:
-            answer = self._calls.record(book, timeout)
+            answer = self._calls.command_handler.record(book, timeout)
         return Accepted(answer, events)
 
+    def _read(
+        self, stream: tuple[str, UUID], events: Messages, timeout: float
+    ) -> tuple[Any, ...]:
+        """Each of ``events`` that ``stream`` holds, in order."""
+        aggregate, root = stream
+        query = _q.Query(cover=_t.Cover(aggregate=aggregate, root=uuid_to_proto(root)))
+        books = self._calls.query.get_events(query, timeout)
+        # What angzarr itself put there, a delete or an end, is no event of the aggregate.
+        return tuple(
+            _envelope(page, events)
+            for book in books
+            for page in book.pages
+            if page.HasField("event") and not _is_a_delete(page.event)
+        )
 
-def plain(packed: Any, messages: Messages) -> Any:
-    """The message that ``packed`` holds, one of ``messages``."""
+
+def _is_a_delete(packed: Any) -> bool:
+    return packed.type_url.rpartition("/")[2] == "io.angzarr.v1.StreamDeleted"
+
+
+def _envelope(page: _t.EventPage, messages: Messages) -> Envelope[Any]:
+    """The event of ``page``, with what every recorded event has."""
+    at = page.sequence.sequence
+    recorded = {
+        "causation": len(_cause(page.meta).value) == 16,
+        "correlation_id": len(page.meta.correlation_id.value) == 16,
+        "recorded_at": page.meta.HasField("recorded_at"),
+    }
+    for field, there in recorded.items():
+        if not there:
+            raise Bug("event-incomplete", field=field, sequence=at)
+    event = plain(page.event, messages, sequence=at)
+    return Envelope(event, PageContext.of(None, page))
+
+
+def _cause(meta: _t.EventMeta) -> Any:
+    """The id of what caused the event of ``meta``."""
+    arm = meta.WhichOneof("causation")
+    if arm == "command":
+        return meta.command.command_id
+    if arm == "fact":
+        return meta.fact.fact_id
+    return meta.request.request_id
+
+
+def plain(packed: Any, messages: Messages, **place: int) -> Any:
+    """The message that ``packed`` holds, one of ``messages``; one that is not is told
+    with its ``place``."""
     name = packed.type_url.rpartition("/")[2]
     if name not in messages:
-        raise Bug("message-unknown", type=name)
+        raise Bug("message-unknown", type=name, **place)
     wire, to_plain = messages[name]
     return to_plain(wire.FromString(packed.value))
 
 
 def stream_of(aggregate: str, named: Any) -> tuple[str, UUID]:
-    """The stream of ``aggregate`` that a field of a message names, which holds
-    ``named``: a key, or the stream's own id."""
+    """The stream of ``aggregate`` that ``named`` names, as a field of a message does: a
+    key, or the stream's own id."""
+    if isinstance(named, UUID):
+        return aggregate, named
     if not named:
         raise Bug("root-field-empty")
     if isinstance(named, str):
