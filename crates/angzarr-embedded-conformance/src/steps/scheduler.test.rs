@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use angzarr_embedded::angzarr_bus::Failed;
 use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::log;
 use angzarr_embedded::markup::AggregateRoot as _;
@@ -30,7 +31,7 @@ use tonic::Status;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::failed_messages::away;
-use crate::tests::hosted::{until, until_passing, Running};
+use crate::tests::hosted::{until, Running};
 use crate::tests::messages::sends;
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Reaction, Root};
@@ -50,6 +51,10 @@ const MIDNIGHT: Duration = Duration::from_secs(1_699_920_000);
 
 /// The longest that the clock waits, unless its platform says otherwise.
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// Longer than any pause between two tries that the scenarios here let pass, and shorter than
+/// the time of a step.
+const A_PAUSE: Duration = Duration::from_secs(30);
 
 /// What a scenario of alarms keeps between its steps.
 #[derive(Default)]
@@ -708,11 +713,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the list can be written again, and nobody does anything more$",
         |w, _| {
             w.hosted().keeps_busy_no_more();
-            let list = w.last_failed();
-            let clock = Arc::clone(&w.hosted().clock);
-            until_passing(&clock, "the list has it", || {
-                w.position(&list.subscription, &list.stream) == 1
-            });
+            let list = given_up_by_the_list(w).expect("it failed");
+            pauses_pass(w);
+            assert_eq!(w.position(&list.subscription, &list.stream), 1);
             w.hosted().settles = true;
             done()
         },
@@ -956,8 +959,31 @@ fn is_set_in_vain(w: &mut Coordinator, target: &Cover, alarm: &str, text: &str) 
         clock.wakes().contains(&ends)
     });
     clock.advance(MINUTE);
-    let told = Arc::clone(&w.failed);
-    until("it is given up", || !locked(&told).is_empty());
+    until("it is given up", || given_up_by_the_list(w).is_some());
+}
+
+/// What the scheduler's list failed on last. The busy store may fail its delivery too, before
+/// the list or after it.
+fn given_up_by_the_list(w: &Coordinator) -> Option<Failed> {
+    let failed = locked(&w.failed);
+    let of_it = failed.iter().rfind(|one| one.subscription == LIST);
+    of_it.cloned()
+}
+
+/// Every handler goes on with what it waits at once its pause is over, until none waits. The
+/// time stands still between two pauses, so no alarm comes due.
+fn pauses_pass(w: &mut Coordinator) {
+    let clock = Arc::clone(&w.hosted().clock);
+    let running = w.hosted().running();
+    let app = Arc::clone(&running.app);
+    let quiet = running.begin(async move { app.quiet().await });
+    until("what waited is handled", || {
+        let soon = clock.elapsed() + A_PAUSE;
+        if let Some(ends) = clock.wakes().first().filter(|ends| **ends <= soon) {
+            clock.advance(ends.saturating_sub(clock.elapsed()));
+        }
+        quiet.is_finished()
+    });
 }
 
 /// `alarm`, of the target that the steps speak of, cancelled.
