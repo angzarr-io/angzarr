@@ -176,6 +176,8 @@ async fn a_chain_is_counted_on_through_a_delete_in_another_process() {
     let here = limited_over(here, 1, [first.deleting()]);
 
     let (live, live_there) = (here.started().await, there.started().await);
+    // Something is recorded, so the start did not wait for its look (`toys::looked`).
+    live_there.quiet().await;
     here.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(here.letters(), [], "the delete is at the limit");

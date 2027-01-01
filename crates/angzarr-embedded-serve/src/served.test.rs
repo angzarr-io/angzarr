@@ -219,6 +219,8 @@ pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableA
     .start()
     .await
     .expect("the app starts");
+    // Its look at what a stop left is over: a late one gives an event that failed again.
+    app.quiet().await;
     Arc::new(app)
 }
 

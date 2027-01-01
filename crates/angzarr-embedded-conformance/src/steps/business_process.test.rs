@@ -437,7 +437,7 @@ async fn started(
         max: SignedDuration::from_millis(20),
         jitter: 0.0,
     };
-    App::builder(Arc::new(store), registry, TokioTime::new())
+    let app = App::builder(Arc::new(store), registry, TokioTime::new())
         .host(host)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .metrics(metrics.clone())
@@ -460,7 +460,10 @@ async fn started(
         })
         .start()
         .await
-        .expect("it starts")
+        .expect("it starts");
+    // Its look at what a stop left is over: a late one gives an event that failed again.
+    app.quiet().await;
+    app
 }
 
 /// Waits until `count` comes to `expected`, and holds it to that: one that went past it

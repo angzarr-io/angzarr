@@ -25,12 +25,27 @@ use crate::v1::{
     FactOrigin, FactPage, Handling, ReferenceBook, Sequence, Uuid,
 };
 use crate::{
-    ids, pack, Aggregate, Any, Decoder, Misconfigured, Payload, PayloadError, Policy, Registry,
-    State, Timestamp, Upcaster,
+    ids, pack, Aggregate, Any, Decoder, EventHandlers, Misconfigured, Payload, PayloadError,
+    Policy, Registry, State, Timestamp, Upcaster,
 };
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
 use angzarr_proto_transport_distributed::v1 as wire;
 use coded_diagnostic::{Arg, Diagnostic, Report};
+
+/// `handlers`, just started over `store`, its look at what a stop left being over if
+/// nothing was there yet to be left.
+///
+/// Why: that look runs beside the test. Late, it finds what the test has recorded, and an
+/// event that failed just then is given once more (C-2468): one try too many for a test that
+/// counts them or whose script fails once. A start that finds something is a test's own
+/// business, so it is handed back at once.
+pub(crate) async fn looked<S: ListStreams>(handlers: EventHandlers, store: &S) -> EventHandlers {
+    let there = store.list_streams(None).await.expect("listed");
+    if there.is_empty() {
+        handlers.quiet().await;
+    }
+    handlers
+}
 
 /// The output to `to` of the type named `type_name`, the `place`th of an answer
 /// of that type there, as its id is derived.

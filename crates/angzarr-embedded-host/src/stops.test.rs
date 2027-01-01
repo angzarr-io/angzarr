@@ -479,6 +479,8 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     };
     let app = over(Arc::clone(&store), registry, &clock).on_retryable(retry);
     let app = Arc::new(app.start().await.expect("the app starts"));
+    // Its look at what a stop left is over: a late one gives an event that failed again.
+    app.quiet().await;
     applied(app.handle(order(1)).await);
     let waits = tokio::time::timeout(SAFETY_NET, asked.notified()).await;
     waits.expect("it is asked");

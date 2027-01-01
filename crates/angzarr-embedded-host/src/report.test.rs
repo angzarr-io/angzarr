@@ -36,6 +36,8 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
         .start()
         .await
         .expect("the App starts");
+    // Its look at what a stop left is over: a late one gives an event that failed again.
+    app.quiet().await;
     let call = app.handle(send("table", 1, "test.table.v1.Seat"));
     call.await.expect("the call's own decision stands");
     app.quiet().await;
