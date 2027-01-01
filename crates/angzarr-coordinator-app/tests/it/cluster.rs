@@ -37,9 +37,17 @@ const REACTOR: &str = "reactor-order-receipt";
 const INGESTER: &str = "ingester-bank-payments";
 const SCHEDULER: &str = "agg-scheduler";
 
+/// `program`, which reaches whatever cluster the caller's settings name: only as
+/// `just deploy::slice-test` says that it is the test cluster. Started by hand, a step
+/// would restart and drain the pods of any other.
+fn in_the_cluster(program: &str) -> Command {
+    given("ENGINE");
+    Command::new(program)
+}
+
 /// `kubectl` in the shop's namespace, or in that of the servers.
 fn kubectl(namespace: &str, arguments: &[&str]) -> String {
-    let asked = Command::new("kubectl")
+    let asked = in_the_cluster("kubectl")
         .args(["--namespace", namespace])
         .args(arguments)
         .stderr(Stdio::inherit())
@@ -82,7 +90,7 @@ fn on_the_node(command: &str, of: &[&str]) {
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/deploy-cluster.sh"
     );
-    let done = Command::new(script)
+    let done = in_the_cluster(script)
         .args([&given("ENGINE"), command])
         .args(of)
         .status();
@@ -214,7 +222,7 @@ impl Endings {
 }
 
 fn following(pod: &str, lines: &Lines) -> Program {
-    let mut logs = Command::new("kubectl");
+    let mut logs = in_the_cluster("kubectl");
     logs.args(["--namespace", "shop", "logs", "--follow", "--timestamps"]);
     logs.args(["--container", "component", pod]);
     Program::started(&mut logs, lines)
@@ -419,7 +427,7 @@ async fn drained(app: &str) {
     let node = node.trim().trim_start_matches("node/").to_string();
     let there = pods("shop", app);
     let of = format!("--pod-selector=app.kubernetes.io/name={app}");
-    let drains = Command::new("kubectl")
+    let drains = in_the_cluster("kubectl")
         .args(["drain", &node, &of, "--ignore-daemonsets"])
         .spawn();
     let mut drains = drains.expect("kubectl runs");
@@ -731,7 +739,7 @@ async fn an_order_waits_for_the_broker() {
 /// `helm upgrade`, which replaces every pod; whether it went well.
 fn released() -> bool {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy-shop.sh");
-    let release = Command::new(script).arg("upgrade").status();
+    let release = in_the_cluster(script).arg("upgrade").status();
     release.expect("the script runs").success()
 }
 

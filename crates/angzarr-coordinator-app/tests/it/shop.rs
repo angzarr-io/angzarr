@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use angzarr_component_serve_app::{adapters, default_stock::DefaultStock};
@@ -124,29 +125,52 @@ async fn an_order_is_accepted_without_the_broker(world: &mut World) {
 /// Why: a release stops every program while customers order. An order that is accepted
 /// is reserved, and once; one whose answer was lost is sent again and is no second one.
 async fn a_release_under_load_loses_nothing(world: &mut World) {
-    const ORDERS: std::ops::RangeInclusive<u32> = 101..=200;
-    world.callers.receives("sofa", 100_000).await;
+    world.callers.receives("sofa", 100_000_000).await;
     let customers = world.callers.clone();
+    let over = AtomicBool::new(false);
     let ordering = async {
-        for n in ORDERS {
+        let mut ordered = Vec::new();
+        for n in 1001.. {
             customers.orders(n, "sofa", n).await;
+            ordered.push(n);
+            if over.load(Ordering::Relaxed) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
+        ordered
     };
-    // The policy before the stock that it sends to: an order that waits for a stock which
-    // is away, as the policy's copy ends, comes back only after the broker's own pause of
-    // 10 minutes.
+    let policy = Lines::default();
+    world.restart_coordinator(POLICY, &policy).await;
+    // `helm upgrade` ends the stock and the policy that sends to it at nearly the same time:
+    // so here orders wait for the stock as the policy's copy ends, and only the broker still
+    // has them.
+    let waits = async || {
+        let waits = |line: &String| line.contains("outcome=\"failed\"");
+        (policy.all().iter().filter(|line| waits(line)).count() > TRIES).then_some(())
+    };
     let released = async {
-        for component in ["order", POLICY, "stock", "projector-stock-reservations"] {
-            world.stop(component).await;
-            world.start(component);
-            world.works(component).await;
+        for together in [
+            &["order"][..],
+            &["stock", POLICY],
+            &["projector-stock-reservations"],
+        ] {
+            for component in together {
+                world.stop(component).await;
+                if *component == "stock" {
+                    until("orders wait for the stock", waits).await;
+                }
+            }
+            for component in together {
+                world.start(component);
+                world.works(component).await;
+            }
         }
+        over.store(true, Ordering::Relaxed);
     };
-    tokio::join!(ordering, released);
-    let wanted: Vec<u32> = ORDERS.collect();
-    assert_eq!(world.reserved("sofa", wanted.len()).await, wanted);
-    for n in ORDERS {
+    let (ordered, ()) = tokio::join!(ordering, released);
+    assert_eq!(world.reserved("sofa", ordered.len()).await, ordered);
+    for n in ordered {
         assert_eq!(
             world.callers.events(n).await.expect("read"),
             [PLACED],
