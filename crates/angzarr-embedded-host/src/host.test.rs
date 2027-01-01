@@ -503,7 +503,7 @@ fn a_socket_dir_is_judged_where_the_hosts_filesystem_places_it() {
     let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
     let refused = start(file_system::Os::without_cwd(os::host(), gone));
     assert!(
-        matches!(&refused, Some(HostError::Spawn { aggregate, .. }) if aggregate == "player"),
+        matches!(&refused, Some(HostError::NoSocketDir { dir, .. }) if dir == "run"),
         "{refused:?}"
     );
 }
@@ -552,8 +552,43 @@ fn a_socket_in_an_open_directory_has_a_private_folder_of_its_own() {
     drop(other);
     assert_eq!(files_in(&given), 0);
 
+    // The group is others too, and a component in Rust refuses it as it does `/tmp`.
+    set(os::Mode::from_bits(0o770));
+    assert_eq!(fresh().parent().unwrap().parent(), Some(&*given));
+
     set(os::Mode::from_bits(0o700));
     assert_eq!(fresh().parent(), Some(&*given));
+}
+
+/// Why: a folder that is not there is made by the child, its own alone. The host makes none
+/// in its place, which would be as open as the user's others are.
+#[test]
+fn a_socket_in_a_directory_that_is_not_there_waits_for_its_child() {
+    let given = for_sockets("angzarr-absent");
+    let absent = given.join("run");
+    let socket = SocketFile::within(crate::disk::given(), &absent).unwrap();
+    assert_eq!(socket.parent(), Some(&*absent));
+    assert_eq!(files_in(&given), 0);
+}
+
+/// Why: a runtime directory that nobody may write in was told as a program that is not
+/// installed, and the operator looked for that.
+#[test]
+fn a_directory_that_takes_no_socket_is_named_with_the_reason() {
+    let given = for_sockets("angzarr-shut");
+    let set = |mode| file_system::Fs::set_permissions(&crate::disk::real(), &given, mode).unwrap();
+    set(os::Mode::from_bits(0o500));
+    let (files, time) = (crate::disk::given(), crate::TokioTime::new());
+    let started = Host::launcher(config(vec![player(mode::SERVE)]), &*given, files, time).start();
+    let refused = fake_child::runtime().block_on(started).err();
+    let refused = refused.expect("no socket, no child");
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&refused),
+        "angzarr-embedded-host-no-socket-dir"
+    );
+    let told = refused.to_string();
+    assert!(told.contains(&given.display().to_string()), "{told}");
+    assert!(told.contains("Permission denied"), "{told}");
 }
 
 /// Why: what the operator named is his: his directory takes the sockets as it is, and a

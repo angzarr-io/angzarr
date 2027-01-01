@@ -99,6 +99,7 @@
 //! the stops left to the supervisors on the host's executor (a runtime
 //! shut down first kills the children: they are killed on drop).
 
+use std::fs::DirBuilder;
 use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -949,7 +950,7 @@ pub const MAX_SOCKET_PATH: usize =
 
 /// The longest name [`SocketFile::fresh`] gives, with its leading `/`: a pid
 /// (at most 7 digits on Linux) and a counter (at most 20). The path in a folder
-/// that [`SocketFile::within`] makes is shorter: the pid, six letters and `/serve.sock`.
+/// that [`SocketFile::within`] makes is as long at most: it ends in `/sock` instead.
 const MAX_SOCKET_NAME: usize = "/angzarr--.sock".len() + 7 + 20;
 
 /// The longest socket directory the host takes: one that holds its socket
@@ -958,6 +959,28 @@ const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 
 /// The mode of the only directory that a component in Rust serves in.
 const OWNERS_ALONE: Mode = Mode::from_bits(0o700);
+
+/// Which of this process's sockets it is, so that no two have one name.
+fn nth_socket() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A folder made in `dir`, its owner's alone from the start: a moment later others could
+/// have put something in it. One that is there already, whoever made it, is left alone. The
+/// filesystem's own temporary folder is as open as the user's others are.
+fn private_folder(fs: &dyn Fs, dir: &Path) -> std::io::Result<PathBuf> {
+    let mut builder = DirBuilder::new();
+    fs.os().dir_mode(&mut builder, OWNERS_ALONE);
+    loop {
+        let folder = dir.join(format!("angzarr-{}-{}", std::process::id(), nth_socket()));
+        match builder.create(fs.real_path(&folder)?) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 /// Where the host puts its sockets: the directory its config names
 /// (`configured`), else the one its host gave (`given`); refused when too
@@ -1015,9 +1038,11 @@ impl SocketFile {
     /// most [`MAX_SOCKET_NAME`] bytes after `dir`); a leftover file there
     /// is removed. Refused when `fs` cannot place it on disk.
     pub(crate) fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
+        let path = dir.join(format!(
+            "angzarr-{}-{}.sock",
+            std::process::id(),
+            nth_socket()
+        ));
         let real = fs.real_path(&path)?;
         let _ = fs.remove_file(&path);
         Ok(SocketFile {
@@ -1036,10 +1061,8 @@ impl SocketFile {
         if mode.is_none_or(|mode| mode.bits() & 0o777 == OWNERS_ALONE.bits()) {
             return SocketFile::fresh(fs, dir);
         }
-        let folder = fs.make_temp_dir(dir, &format!("angzarr-{}-", std::process::id()))?;
-        // It is made as open as the user's other folders are.
-        fs.set_permissions(&folder, OWNERS_ALONE)?;
-        let path = folder.join("serve.sock");
+        let folder = private_folder(&*fs, dir)?;
+        let path = folder.join("sock");
         Ok(SocketFile {
             real: fs.real_path(&path)?,
             path,
@@ -1957,7 +1980,8 @@ impl Supervisor {
             Some(_) => SocketFile::fresh,
             None => SocketFile::within,
         };
-        let socket = socket(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
+        let socket = socket(Arc::clone(&self.fs), &self.socket_dir);
+        let socket = socket.map_err(|e| (self.without_socket(&e), ChildExit::NotRunning))?;
         let socket = Arc::new(socket);
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
@@ -2032,6 +2056,15 @@ impl Supervisor {
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.
             Err(error) => Err((error, self.stop_process(&mut child, stdin).await)),
+        }
+    }
+
+    /// No child started, for its socket could be put nowhere, `e` the reason.
+    fn without_socket(&self, e: &std::io::Error) -> HostError {
+        HostError::NoSocketDir {
+            aggregate: self.aggregate.clone(),
+            dir: self.socket_dir.display().to_string(),
+            ext_err_txt: e.to_string(),
         }
     }
 

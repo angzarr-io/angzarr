@@ -77,6 +77,13 @@ pub enum HostError {
     },
     /// The `dir` that `aggregate`'s entry gives its `launch` is no folder that is there.
     NoDir { aggregate: String, dir: String },
+    /// No socket of `aggregate`'s can be put in `dir`, the directory of the host's
+    /// sockets, so nothing was started. `ext_err_txt` is the system's reason.
+    NoSocketDir {
+        aggregate: String,
+        dir: String,
+        ext_err_txt: String,
+    },
     /// `ComponentService.Describe` failed; `grpc_code` is the status's wire
     /// code, and `cause` the child's status as the host reads any status of
     /// a child's (its `ErrorInfo`'s reason and metadata, else
@@ -356,6 +363,7 @@ impl Diagnostic for HostError {
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
             HostError::NoDir { .. } => return code!("no-dir"),
+            HostError::NoSocketDir { .. } => return code!("no-socket-dir"),
             HostError::ExitedEarly { .. } => return code!("exited-early"),
             HostError::NeverReady { .. } => return code!("never-ready"),
             HostError::ProbeStopped { .. } => return code!("probe-stopped"),
@@ -459,6 +467,7 @@ impl Diagnostic for HostError {
             ],
             HostError::Spawn { .. }
             | HostError::NoDir { .. }
+            | HostError::NoSocketDir { .. }
             | HostError::ExitedEarly { .. }
             | HostError::NeverReady { .. }
             | HostError::ProbeStopped { .. }
@@ -495,6 +504,15 @@ impl HostError {
             HostError::NoDir { aggregate, dir } => {
                 vec![("component", text(aggregate)), ("dir", text(dir))]
             }
+            HostError::NoSocketDir {
+                aggregate,
+                dir,
+                ext_err_txt,
+            } => vec![
+                ("component", text(aggregate)),
+                ("dir", text(dir)),
+                (core_args::EXT_ERR_TXT, text(ext_err_txt)),
+            ],
             HostError::ExitedEarly { component, status }
             | HostError::NeverReady { component, status } => {
                 vec![("component", text(component)), ("status", text(status))]
@@ -715,6 +733,11 @@ fn host_samples() -> Vec<HostError> {
         HostError::NoDir {
             aggregate: "player".to_string(),
             dir: "player/src".to_string(),
+        },
+        HostError::NoSocketDir {
+            aggregate: "player".to_string(),
+            dir: "/run/user/1000".to_string(),
+            ext_err_txt: "Permission denied (os error 13)".to_string(),
         },
         HostError::ExitedEarly {
             component: "player".to_string(),
