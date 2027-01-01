@@ -17,6 +17,7 @@ mod contract;
 mod format;
 mod migrations;
 mod outbox;
+mod pooler;
 mod races;
 mod relay;
 mod server;

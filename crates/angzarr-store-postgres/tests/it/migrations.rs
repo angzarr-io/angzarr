@@ -63,13 +63,13 @@ async fn migrators_racing_apply_the_set_once() {
 #[tokio::test]
 async fn migrators_racing_make_the_schema_that_they_are_told_once() {
     let database = Database::bare().await;
-    let pool = |schema: &str| {
-        let within = [("search_path", format!("\"{schema}\""))];
-        PgPoolOptions::new().connect_lazy_with(server::options(&database.0).options(within))
+    let connections = |schema: &str| {
+        let pool = PgPoolOptions::new().connect_lazy_with(server::options(&database.0));
+        server::over(pool).in_schema(schema)
     };
     let mut runs = Vec::new();
     for name in ["agg-order", "agg-stock"].repeat(3) {
-        let schema = PostgresSchema::new(server::over(pool(name))).made_in(name);
+        let schema = PostgresSchema::new(connections(name));
         runs.push(tokio::spawn(async move { schema.run().await }));
     }
     let mut applied = 0;
@@ -78,7 +78,7 @@ async fn migrators_racing_make_the_schema_that_they_are_told_once() {
     }
     assert_eq!(applied, 12, "each migration once in each of the two");
     for name in ["agg-order", "agg-stock"] {
-        let opened = PostgresStore::open(server::over(pool(name)), Settings::default()).await;
+        let opened = PostgresStore::open(connections(name), Settings::default()).await;
         opened.expect("its tables are where the store looks");
     }
 }

@@ -29,7 +29,8 @@
 //!   at `ANGZARR_EMBEDDED_REV`, angzarr-build at `ANGZARR_BUILD_REV`), build.rs,
 //!   main.rs, driver and components into a directory outside the tree, its
 //!   protos vendored beside them, and its binary,
-//!   main.rs included, is built. Nothing of it is run.
+//!   main.rs included, is built, started and stopped. No command is sent to it: its
+//!   components are `todo!()` bodies.
 //!
 //! They build the embedded runtime and its dependencies, fetched from the
 //! network on a cold cache, so they are `#[ignore]`d from a plain `cargo
@@ -46,6 +47,8 @@ use angzarr_build::{
 };
 
 use test_dir::TestDir;
+
+use crate::starts::starts_and_stops;
 
 /// The real filesystem the tests' paths are on, a relative one resolved
 /// against the crate's directory (Cargo's working directory for a test).
@@ -350,7 +353,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Sc
 /// what its build.rs generates every build (angzarr-build at
 /// `ANGZARR_BUILD_REV`) agree with the runtime they pin. The goldens hold
 /// main.rs's text; only this compiles it. Both forms are built, with a host config and
-/// without one.
+/// without one, and each starts, says that it runs, and ends well at a SIGTERM.
 #[test]
 #[ignore = "builds angzarr-app and angzarr-build at the pins: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
@@ -371,13 +374,14 @@ fn builds_at_the_pins(retry: RetrySeed) {
         "the generated blackjack app builds:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    starts_and_stops(&root, "blackjack");
 }
 
 /// The same with every crate of this repository taken from this tree: what the
 /// generator writes today and what the runtime is today agree, whatever the pins
 /// name. A generator's change that the pins do not hold yet is seen here first. Both
 /// forms are built, with a host config and without one, each with a second program and
-/// a test of its author's, which use its types and its components.
+/// a test of its author's, which use its types and its components, and started.
 #[test]
 #[ignore = "builds angzarr-app and angzarr-build: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
@@ -441,7 +445,7 @@ fn test_a_new_library_builds_as_an_app_with_the_lines_that_it_is_told() {
 }
 
 /// The generated application at `root` builds, its programs and its tests, with every
-/// crate of this repository taken from this tree.
+/// crate of this repository taken from this tree, and its own program starts and stops.
 fn assert_builds_on_this_tree(root: &Path) {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let patches: Vec<String> = ["angzarr-build", "angzarr-embedded", "angzarr-embedded-host"]
@@ -462,6 +466,7 @@ fn assert_builds_on_this_tree(root: &Path) {
         "the generated blackjack app builds:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    starts_and_stops(root, "blackjack");
 }
 
 /// A retry setting, which an application needs a host config to say.

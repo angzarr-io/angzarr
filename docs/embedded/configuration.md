@@ -4,13 +4,47 @@ For whoever writes an angzarr application, and whoever runs it. The rules are
 PLATFORM-CONFIG-001 and -002 (configuration.feature); what `[proposed]` means stands in the
 [high-level design](../high-level-design.md).
 
+**`angzarr.yaml` is a configuration file. It describes the processes to be launched**, one
+entry for each [component](#components) that is a program of its own, and the settings that
+differ from the defaults. There is no logic in it, and angzarr makes no code of it. The
+launcher takes over the integration: it starts the processes, connects them, stores the
+events, brings each event to its handlers, and tries again what failed. **The business logic
+is the author's alone**, in programs of his own.
+
+**An application in Python** is launched by the program `angzarr-app`, which reads that file:
+
+```text
+uv run angzarr-app                    # in the folder of its angzarr.yaml
+uv --directory shop run angzarr-app   # from elsewhere: in the folder shop
+```
+
+Start it in that folder, by either line: a process begins in the folder that `angzarr-app` is
+started in, unless its entry has a `dir`. It can take another file, `angzarr-app
+other.yaml`, but the processes do not follow it.
+
+It takes the variables below, needs the file, and a `launch` for each component. Only the
+scheduler is inside: `agg-scheduler: {}` switches it on, and a component that sets alarms does
+not start without it. Its [log](#the-log) and its [measures](#opentelemetry) are as a Rust
+application's, the latter under the name of the file's folder. For a test,
+`ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
+
+**An application in Rust** is its own launcher. Its `main` takes the file, if there is one,
+and hands over the components that are compiled in:
+
 ```rust,ignore
 let app = angzarr_app::on_file("angzarr.yaml")
     .env(std::env::vars_os())
+    .observed("shop")
     .with(Components { /* yours */ })
     .start()
     .await?;
 ```
+
+Ctrl-C or SIGTERM stops either in order. A second one ends it at once, and kills its child
+processes.
+
+On Kubernetes there is no such file: the chart lists the components, and Kubernetes launches
+them ([README](../../README.md#images-chart-and-test-cluster)).
 
 Each setting is taken from the first of these that has it:
 
@@ -18,28 +52,14 @@ Each setting is taken from the first of these that has it:
 2. **the file**, `angzarr.yaml`;
 3. **the default**.
 
-**You need no file.** Write one for what is the same wherever the application runs, and
+**In Rust you need no file.** Write one for what is the same wherever the application runs, and
 for [components that are programs of their own](#components), which only the file can list. Use variables for what
 differs: the database's place, a limit, a password for a child. That is what
 [the twelve-factor app](https://12factor.net/config) asks for.
 
-**angzarr never reads the environment itself.** The `.env(..)` line in your `main` hands it
-over. Without that line no variable counts. A test hands over what it likes:
+**angzarr's libraries never read the environment themselves.** In Rust the `.env(..)` line in
+your `main` hands it over. Without that line no variable counts. A test hands over what it likes:
 `.env([("ANGZARR_STORE_PATH", "test.db")])`.
-
-**An application with no Rust in it** has no `main`: the program `angzarr-app` starts it.
-
-```text
-angzarr-app                       # with the angzarr.yaml of this folder
-angzarr-app shop/angzarr.yaml     # or with another
-```
-
-It takes the same file and the same variables, and here the file is needed, with a `launch`
-for each component. Only the scheduler is inside: `agg-scheduler: {}` switches it on, and a
-component that sets alarms does not start without it. Ctrl-C or SIGTERM stops the
-application in order, a second one at once. Its [log](#the-log) and its
-[measures](#opentelemetry) are as a Rust application's, the latter under the name of the
-file's folder. For a test, `ANGZARR_STORE_IN_MEMORY=true` keeps the events in memory.
 
 ## Components
 
@@ -156,7 +176,7 @@ variable, so leave to the environment what an operator is to decide.
 An application answers on no port until you name one:
 
 ```sh
-ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 cargo run
+ANGZARR_LISTEN=127.0.0.1:50051 ANGZARR_MANAGEMENT_LISTEN=127.0.0.1:50052 uv run angzarr-app
 ```
 
 - `listen` is where a client sends commands, reads streams and follows them.
@@ -178,9 +198,21 @@ The application says so in its log each time it starts with a port.
   not start, and has opened no database and started no child.
 - **Port 0** takes a free one: `app.listens_on()` tells which `[proposed]`.
 - **A caller during the start** waits until the application has started.
-- **At the stop** `listen` closes first, and `management_listen` last. Ctrl-C or SIGTERM
-  begins it, and whoever waits for an answer has it. A second one ends the program at
-  once, and kills its child processes.
+- **At the stop** `listen` closes first, and `management_listen` last, and whoever waits for
+  an answer has it.
+
+A client in Python is generated with the project, one for each aggregate (here the order of
+`angzarr scaffold app shop --lang python`):
+
+```python
+from uuid import uuid4
+from shop._gen.order.client import OrderClient
+from shop._gen.order.domain import PlaceOrder
+
+with OrderClient.connect("127.0.0.1:50051") as orders:
+    tea = PlaceOrder(item="tea", quantity=2)
+    answer = orders.place_order(uuid4(), tea, command_id=uuid4())
+```
 
 A client in Rust is the one that your own program uses, over a connection. It takes
 `angzarr-proto-transport-distributed` and tonic, and the code generated from your protos
@@ -231,30 +263,34 @@ async fn balance() -> Result<i64, AppError> {
 ## The log
 
 Angzarr's libraries write their log by `tracing`: an open port, an event that a handler
-failed to take, a handler that is stopped. Who shows it is your program: the `main` that
-`angzarr scaffold app` writes shows it on stderr, by `.observed("shop")`, one line each, in
-the form that angzarr's own programs have. A line of yours by `tracing` is shown with them.
+failed to take, a handler that is stopped. The program shows it on stderr, one line each:
+`angzarr-app` by itself, and a program in Rust by the line `.observed("shop")` in the `main`
+that `angzarr scaffold app` writes. What your own code logs stands between them: in Python by
+the standard `logging`, in Rust by `tracing`.
 
 - **Once the application runs**, one line at `info` says so, with the ports that it
   answers on, or that none is open.
 - `ANGZARR_LOG` says from which level on: `error`, `warn`, `info` (the default), `debug`,
   `trace`, or `off`. Any other value ends the start.
-- **To have it otherwise**, take `.observed(..)` out of `main`, and put in a `tracing`
-  listener of your own: nothing else writes a log.
+- **To have your own lines otherwise in Python**, give the root logger a handler before the
+  call of `run` in `__main__.py`.
+- **To have all of it otherwise in Rust**, take `.observed(..)` out of `main`, and put in a
+  `tracing` listener of your own: nothing else writes a log.
 
 ## OpenTelemetry
 
-**It is on by default**, by the same `.observed("shop")`, and sends nothing until a variable
-says where to: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317` has your application send
-its measures and traces to the collector there, as those of `shop`. The start says so in the
-log. The other variables of the standard are in the documentation of the crate angzarr-otel.
+**It is on by default**, in `angzarr-app` and by the same `.observed("shop")` in Rust, and
+sends nothing until a variable says where to:
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317` has your application send its measures and
+traces to the collector there, as those of `shop`. For a Python application that is the name
+of its folder. The start says so in the log. The other variables of the standard are in the documentation of the crate angzarr-otel.
 
 - **What is sent, and what never is:** the box at the top of
   [angzarr-embedded](README.md).
-- **Off for one run:** `OTEL_SDK_DISABLED=true`. **Not even built in:**
+- **Off for one run:** `OTEL_SDK_DISABLED=true`. **In Rust, not even built in:**
   `angzarr-app = { .., default-features = false }`.
 - **A stop** sends the last of it, and waits for the collector for two seconds at most.
-- **With a `tracing` listener of your own** in the program, that one stays. The measures are
+- **With a `tracing` listener of your own** in a Rust program, that one stays. The measures are
   sent, but no trace, and a warning says so. To have those too, take `.observed(..)` out and
   use angzarr-otel yourself: its layer goes into your listener.
 
@@ -307,11 +343,11 @@ angzarr stays up when your code goes down, and one failure costs one event or on
 three times in all, unless `retry.max_retries` and the waits beside it say otherwise. After a
 crash at each of them the sender is told `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`.
 
-**By default the program lives on** when your code panics: angzarr catches it, and everything
-else goes on. Each crash is in the log and in the measures (OpenTelemetry), its cause
+**By default the program lives on** when your code crashes, by an exception in Python or a panic
+in Rust: angzarr catches it, and everything else goes on. Each crash is in the log and in the measures (OpenTelemetry), its cause
 `ANGZARR_REASON_HANDLER_PANICKED`, so you can tell it from a network that failed.
 
-**To have the program end instead**, say so in your application's own Cargo.toml:
+**To have a program in Rust end instead**, say so in your application's own Cargo.toml:
 
 ```toml
 [profile.release]

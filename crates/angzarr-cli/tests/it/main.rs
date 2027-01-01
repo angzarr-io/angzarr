@@ -6,6 +6,8 @@ mod disk;
 mod library;
 mod probe;
 mod project;
+#[path = "../../../angzarr-build/tests/it/starts.rs"]
+mod starts;
 
 use std::path::Path;
 use std::process::{Command, Output};

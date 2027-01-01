@@ -45,6 +45,7 @@ fn every_cause_has_this_crates_code_once() {
             code!("unanswered"),
             code!("connect-refused"),
             code!("pool-timed-out"),
+            code!("statements-mixed"),
         ]
     );
 }

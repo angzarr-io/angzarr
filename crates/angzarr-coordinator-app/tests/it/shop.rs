@@ -16,7 +16,7 @@ use coded_diagnostic::{Diagnostic as _, Report};
 use crate::COORDINATOR;
 use crate::ports::free;
 use crate::program::{Lines, Program, until};
-use crate::world::{Broker, World, database};
+use crate::world::{Broker, World, database, through};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
@@ -36,6 +36,36 @@ async fn the_shop_runs_over_nats() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shop_runs_over_rabbitmq() {
     trades(World::open("rabbitmq", Broker::RabbitMq).await).await;
+}
+
+/// Why (866): a company that runs PgBouncer before its databases has every component
+/// behind it, on a few connections that they take turns with. A component that lost its
+/// own schema there would take another's events, and nothing would say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shop_runs_in_one_database_through_a_pooler() {
+    let shared = database("pooled").await;
+    let pooled = Some(through("TRANSACTION", &shared));
+    trades(World::open_in("pooled", Broker::nats(), pooled).await).await;
+    let mut asks = PgConnection::connect(&shared).await.expect("it answers");
+    let stray = "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'";
+    let stray = sqlx::query_scalar::<_, i64>(stray).fetch_one(&mut asks);
+    assert_eq!(stray.await.expect("read"), 0);
+}
+
+/// Why (912): a pooler that mixes up what its clients send cannot be made safe from here,
+/// so the program does not start. Were it to wait as for a database that is away, nobody
+/// would learn what to set.
+#[tokio::test]
+async fn a_pooler_that_mixes_up_statements_ends_the_program_and_is_told_what_to_set() {
+    let store = database("mixed").await;
+    assert!(migrated(&store, Some("agg-order")).await.0, "without it");
+    let lines = Lines::default();
+    let mut command = nowhere(&through("UNTRACKED", &store));
+    command.env("ANGZARR_STORE_SCHEMA", "agg-order");
+    let mut program = Program::started(&mut command, &lines);
+    assert_eq!(program.ended().await.code(), Some(1));
+    let said = async || (lines.all().into_iter()).find(|s| s.contains("max_prepared_statements"));
+    until("it says what to set", said).await;
 }
 
 /// Why (C-2457, ruling 690): a pod's coordinator answers some seconds before its program
@@ -194,18 +224,24 @@ async fn an_order_is_taken_by_a_coordinator_that_is_to_end(world: &World) {
 #[tokio::test]
 async fn a_database_without_its_migrations_ends_the_program() {
     let lines = Lines::default();
-    let mut command = Command::new(COORDINATOR);
-    command
-        .env("ANGZARR_SOCKET", "/nowhere/component.sock")
-        .env("ANGZARR_STORE_URL", database("unmigrated").await)
-        .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
-        .env("ANGZARR_LISTEN", free().to_string())
-        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string())
-        .env("ANGZARR_DRAINED_LISTEN", free().to_string());
+    let mut command = nowhere(&database("unmigrated").await);
     let mut program = Program::started(&mut command, &lines);
     assert_eq!(program.ended().await.code(), Some(1));
     let said = async || (lines.all().into_iter()).find(|said| said.contains("coordinator migrate"));
     until("it says what to run", said).await;
+}
+
+/// A coordinator on the database at `store`, its component and its broker nowhere.
+fn nowhere(store: &str) -> Command {
+    let mut command = Command::new(COORDINATOR);
+    command
+        .env("ANGZARR_SOCKET", "/nowhere/component.sock")
+        .env("ANGZARR_STORE_URL", store)
+        .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
+        .env("ANGZARR_LISTEN", free().to_string())
+        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string())
+        .env("ANGZARR_DRAINED_LISTEN", free().to_string());
+    command
 }
 
 /// `migrate` run for `schema` of the database at `store`, or as the address says: whether

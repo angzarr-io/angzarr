@@ -127,6 +127,15 @@ pub async fn database(name: &str) -> String {
     format!("{server}/{name}")
 }
 
+/// The address of the database at `at` by the PgBouncer that lends so (`way`).
+pub fn through(way: &str, at: &str) -> String {
+    let (direct, pooled) = (
+        given("POSTGRES_PORT"),
+        given(&format!("PGBOUNCER_{way}_PORT")),
+    );
+    at.replace(&format!(":{direct}/"), &format!(":{pooled}/"))
+}
+
 /// The program `name` of the shop.
 pub fn program(name: &str) -> Command {
     Command::new(PathBuf::from(given("PROGRAMS")).join(name))
@@ -158,6 +167,8 @@ struct Place {
     management: SocketAddr,
     drained: SocketAddr,
     database: String,
+    /// The component's, in a database of all of them.
+    schema: Option<String>,
 }
 
 pub struct World {
@@ -180,8 +191,17 @@ pub struct World {
 impl World {
     /// The shop over `broker`, open: each coordinator ready that can be, each handler fed.
     pub async fn open(name: &str, broker: Broker) -> World {
+        World::open_in(name, broker, None).await
+    }
+
+    /// The same, each component in a schema of its own in the one database at `shared`.
+    pub async fn open_in(name: &str, broker: Broker, shared: Option<String>) -> World {
         let mut places = BTreeMap::new();
         for (component, program) in COMPONENTS {
+            let database = match &shared {
+                Some(shared) => shared.clone(),
+                None => database(&format!("{name}_{}", component.replace('-', "_"))).await,
+            };
             let place = Place {
                 component,
                 program,
@@ -189,7 +209,8 @@ impl World {
                 ordinary: free(),
                 management: free(),
                 drained: free(),
-                database: database(&format!("{name}_{}", component.replace('-', "_"))).await,
+                database,
+                schema: shared.as_ref().map(|_| component.to_string()),
             };
             places.insert(component, place);
         }
@@ -227,6 +248,7 @@ impl World {
         let mut copies = self.places.values();
         let copy = copies.find(|place| place.component == component);
         let program = copy.map_or(component, |copy| copy.program);
+        let schema = copy.and_then(|copy| copy.schema.clone());
         let database = match copy {
             Some(copy) => Ok(copy.database.clone()),
             None => Err(format!("{}_{}", self.name, component.replace('-', "_"))),
@@ -243,6 +265,7 @@ impl World {
             management: free(),
             drained: free(),
             database,
+            schema,
         };
         self.places.insert(pod, place);
         if is_first {
@@ -283,7 +306,8 @@ impl World {
             .env("ANGZARR_STORE_URL", &place.database)
             .env("ANGZARR_LISTEN", place.ordinary.to_string())
             .env("ANGZARR_MANAGEMENT_LISTEN", place.management.to_string())
-            .env("ANGZARR_DRAINED_LISTEN", place.drained.to_string());
+            .env("ANGZARR_DRAINED_LISTEN", place.drained.to_string())
+            .envs((place.schema.iter()).map(|schema| ("ANGZARR_STORE_SCHEMA", schema)));
         // The ingester has none, and needs none.
         if place.component != PAYMENTS {
             command

@@ -140,8 +140,8 @@ its columns brings the list under a new name, which is backfilled; until that is
 ## Where it runs
 Everything above holds embedded, without a broker, as it does distributed, and the author's code is the same.
 
-- **From a file** *(planned)*: the supplied program contains the package, switched off. The file switches it on, and names the
-  list's storage and the pause. So an application in Python alone has alarms.
+- **From a file**: the supplied program contains the package, switched off. The file switches it on, by `agg-scheduler: {}`.
+  The list's storage is the application's own database; the file is to name another, and the pause *(planned)*. So an application in Python alone has alarms.
 - **By a Rust application:** it adds the package in code, and hands in the list's connection, the one time that it gives the
   App, a task for the clock, and its way to send. The package opens, starts and reads nothing by itself.
 - **Distributed**, a program of its own, `angzarr-scheduler-pod`, runs the scheduler's three components and its

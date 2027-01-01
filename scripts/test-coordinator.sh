@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # `just test-coordinator`: the coordinator program as it is deployed. The example
 # shop's programs (angzarr-component-serve-app), a coordinator beside each, one
-# Postgres with a database for each, and a broker: nats-server (the pinned one), then
-# RabbitMQ. Postgres and RabbitMQ are in containers of their own, removed at the end;
+# Postgres with a database for each, or one for all through PgBouncer (pgbouncer.sh), and a
+# broker: nats-server (the pinned one), then RabbitMQ. Postgres, PgBouncer and RabbitMQ are in containers of their own, removed at the end;
 # CONTAINER_ENGINE picks podman (the default) or docker.
 #
 # The tests are given where all of it is (ANGZARR_TEST_*), and start, kill and stop
@@ -11,6 +11,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 engine=${CONTAINER_ENGINE:-podman}
+. scripts/pgbouncer.sh
 postgres=angzarr-test-coordinator-postgres-$$
 rabbitmq=angzarr-test-coordinator-rabbitmq-$$
 
@@ -25,7 +26,7 @@ gates/jobserver.sh cargo build --package angzarr-component-serve-app --bins
 target=$(cargo metadata --no-deps --format-version 1 | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 export ANGZARR_TEST_PROGRAMS=$target/debug
 
-trap '"$engine" rm --force --volumes "$postgres" "$rabbitmq" > /dev/null 2>&1' EXIT
+trap 'pgbouncer_end "$engine" "$postgres"; "$engine" rm --force --volumes "$postgres" "$rabbitmq" > /dev/null 2>&1' EXIT
 # On a port that is named here, below those that a system gives out by itself: docker
 # would pick another when the container is started again. Tried again: it may be taken.
 # The arguments: the container's name, its port, then what `run` takes; `at` is the
@@ -53,13 +54,15 @@ answers() {
     echo "$name does not answer"
     return 1
 }
-started "$postgres" 5432 --env POSTGRES_PASSWORD=postgres \
+started "$postgres" 5432 --env POSTGRES_PASSWORD=postgres $pgbouncer_ports \
     docker.io/library/postgres:16 -c max_connections=500 -c fsync=off
 export ANGZARR_TEST_POSTGRES_PORT=$at
 started "$rabbitmq" 5672 docker.io/library/rabbitmq:4.4.2
 export ANGZARR_TEST_RABBITMQ_PORT=$at
 # Over TCP: the image's first server, which only makes the cluster, listens on none.
-answers "$postgres" postgres pg_isready --quiet --host 127.0.0.1
+# Its user by number: podman may not know the name in a container that has just begun.
+answers "$postgres" 999 pg_isready --quiet --host 127.0.0.1
+pgbouncer_start "$engine" "$postgres"
 # As the server's own user: root's first call would write the cookie that the server
 # then cannot read.
 # Its own user by number, as in test-rabbitmq.sh.
