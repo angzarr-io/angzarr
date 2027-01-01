@@ -1170,7 +1170,7 @@ fn test_a_time_and_a_span_are_pythons_own_in_every_shape() {
         source(&files, "box_angzarr.py"),
         &[
             "datetime=_az.from_timestamp(_there(pb, \"datetime\")),",
-            "datetime=_az.to_timestamp(value.datetime),",
+            "datetime=_az.to_timestamp(_said(value.datetime, \"p.Put.datetime\")),",
             "all=tuple(_az.from_timestamp(v) for v in pb.all),",
             "all=[_az.to_timestamp(v) for v in value.all],",
             "steps={k: _az.from_duration(v) for k, v in pb.steps.items()},",

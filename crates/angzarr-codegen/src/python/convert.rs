@@ -46,13 +46,18 @@ pub(super) const NUMBER: &str = "\n\ndef _number(kind, value, field) -> _Any:\n 
     raise _az.Bug(\"enum-member-of-another\", field=field, given=given)\n    \
     return int(value)\n";
 
-/// What reads a time that a message always has: one without it was made by a mistake, and
+/// What reads and what writes a time that a message always has: one without it was made by a mistake, and
 /// a time made up for it would be taken for what the sender said.
 pub(super) const THERE: &str = "\n\ndef _there(pb, name):\n    \
     \"\"\"The time ``name`` of ``pb``, which cannot be read without it.\"\"\"\n    \
     if not pb.HasField(name):\n        \
     raise _az.any_decode_error(f\"/{pb.DESCRIPTOR.full_name}\", ValueError(f\"{name}: not set\"))\n    \
-    return getattr(pb, name)\n";
+    return getattr(pb, name)\n\n\n\
+    def _said(time, field):\n    \
+    \"\"\"``time``, which the message always has in ``field``.\"\"\"\n    \
+    if time is None:\n        \
+    raise _az.Bug(\"field-empty\", field=field)\n    \
+    return time\n";
 
 /// What converts one value of `field`, wire to plain and plain to wire, each what a call
 /// has before the value and after it; none for one that is the same on both sides.
@@ -123,7 +128,7 @@ fn conversions(
         ),
         (Some(each), ..) if types.always_there(field) => (
             each.to(&format!("_there(pb, {:?})", field.name())),
-            each.from(value),
+            each.from(&format!("_said({value}, {:?})", field.full_name())),
         ),
         (Some(each), ..) if field.supports_presence() => (
             format!("{} {there}", each.to(wire)),

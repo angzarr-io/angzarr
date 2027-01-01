@@ -83,7 +83,8 @@ def page(sequence, name, command='command', **fields):
 
 class Calls:
     def __init__(self, *books):
-        self.query, self.books = self, [Message(pages=book) for book in books]
+        self.query, cover = self, Message(aggregate='of', root=ID)
+        self.books = [Message(pages=book, cover=cover) for book in books]
     def get_events(self, query, timeout):
         asked.append((query.cover.aggregate, query.cover.root, timeout))
         return self.books
@@ -175,6 +176,53 @@ told = fails(OrderClient(Calls([half])).read_stream, ID)
 assert told == ('event-incomplete', {'field': 'causation', 'sequence': 4}), told
 told = fails(DefaultOrder().fold, [Envelope('no event')])
 assert told == ('event-not-declared', {'type': 'str'}), told
+",
+    );
+}
+
+/// Why: the state that is folded here is to be the one that the next command is decided on,
+/// and nothing says so when it is not. A function that asks which stream it folds is told
+/// it here too, and one that forgets its `return` fails here as it does when it runs.
+#[test]
+fn a_state_is_folded_as_the_running_aggregate_folds_it() {
+    run(
+        &app(&["gauge/v1/gauge.proto"]),
+        "\
+from shop._gen.reading.client import ReadingClient
+from shop._gen.reading.domain import ReadingState, ReadingTaken
+from shop._gen.reading.logic import Reading
+covers = []
+class Mine(Reading):
+    def take_reading(self, fact, state, ctx): ...
+    def apply_reading_taken(self, state, event, page):
+        covers.append(page.cover)
+taken = page(0, 'gauge.v1.ReadingTaken')
+events = ReadingClient(Calls([taken])).read_stream(ID)
+told = fails(Mine().fold, events)
+assert told == ('no-answer', {}), told
+assert [(cover.aggregate, cover.root) for cover in covers] == [('of', ID)], covers
+",
+    );
+}
+
+/// Why: an event that was stored before its message had a time cannot be read, and a stream
+/// is long: what is told without its number is looked for event by event.
+#[test]
+fn a_stored_event_without_its_time_is_told_with_its_number() {
+    run(
+        &app(&["parcel/v1/parcel.proto"]),
+        "\
+from library import CodedError
+from shop._gen.parcel.client import ParcelClient
+old = page(5, 'parcel.v1.ParcelSent')
+try:
+    ParcelClient(Calls([old])).read_stream(ID)
+except CodedError as failed:
+    assert failed.code == 'undecodable', failed
+    assert failed.extras['sequence'] == '5', failed
+    assert 'collect_by: not set' in failed.extras.values(), failed
+else:
+    raise AssertionError('it was read')
 ",
     );
 }

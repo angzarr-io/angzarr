@@ -104,8 +104,10 @@ fn read_stream(unit: &Unit) -> String {
     let doc = crate::common::wrap(
         &format!(
             "\"\"\"The events of the stream of {by}, in order; none of one that nobody wrote to, \
-             or that is deleted. ``{}().fold`` makes the state of them. An event that cannot \
-             be read is an error, and never left out.\"\"\"",
+             or that is deleted. **Warning:** there are none either, and no error, where \
+             ``expose`` in ``angzarr.yaml`` keeps the aggregate from this caller. \
+             ``{}().fold`` makes the state of them. An event that cannot be read is an \
+             error, and never left out.\"\"\"",
             super::logic::default_class(unit)
         ),
         75,
