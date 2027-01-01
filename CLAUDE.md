@@ -125,6 +125,7 @@ loop; deleting a stream is for good, and is the cargo feature `delete` (off by d
 - Complexity: `cognitive_complexity`, `too_many_lines`, `excessive_nesting`
   (threshold 6) warn, and `just lint` denies warnings. Refactor into named
   helpers; never `#[allow]`, `#[expect]` or a raised threshold.
+- `unwrap` and `expect` (and their `_err`) are denied in production code by `just lint` (`scripts/clippy.sh`, which says what that is); tests, contract suites, build scripts and crates described as `Test-only` keep them.
 - `invisible_characters`, `unicode_not_nfc` and `non_ascii_literal` are denied:
   write a non-ASCII character as an escape (`"\u{e9}"`).
 - Windows and macOS CI build and test only `portable_crates`

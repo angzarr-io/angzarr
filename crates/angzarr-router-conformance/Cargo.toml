@@ -1,6 +1,7 @@
 [package]
 name = "angzarr-router-conformance"
 version = "0.1.0"
+description = "Test-only: the spec's handler-contract tier (its .feature files and .txtpb fixtures, read through the angzarr-project package) run against angzarr-router through its public API alone."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish = false
