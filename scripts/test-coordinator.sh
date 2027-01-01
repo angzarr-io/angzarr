@@ -60,7 +60,8 @@ export ANGZARR_TEST_POSTGRES_PORT=$at
 started "$rabbitmq" 5672 docker.io/library/rabbitmq:4.4.2
 export ANGZARR_TEST_RABBITMQ_PORT=$at
 # Over TCP: the image's first server, which only makes the cluster, listens on none.
-answers "$postgres" postgres pg_isready --quiet --host 127.0.0.1
+# Its user by number: podman may not know the name in a container that has just begun.
+answers "$postgres" 999 pg_isready --quiet --host 127.0.0.1
 pgbouncer_start "$engine" "$postgres"
 # As the server's own user: root's first call would write the cookie that the server
 # then cannot read.
