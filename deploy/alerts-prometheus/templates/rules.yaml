@@ -72,14 +72,14 @@ spec:
           annotations:
             summary: '{{`{{ $labels.handler }}`}} of {{`{{ $labels.job | reReplaceAll "/.*" "" }}`}} has {{`{{ $value }}`}} dead letters'
             description: >-
-              This component could not handle an event, was tried again in vain, and has put the
-              event aside as a dead letter, which nobody handles now. Later events of the same
-              order, account or the like may wait behind it. Where to look: ListDeadLetters lists
-              them, each with its reason, and so does the log of the coordinator in the
-              component's pod. What to do: mend the cause, mostly a mistake in the component's
-              program or in the data, and release it. Then have the events handled again with
-              ReplayDeadLetters. The coordinator serves these calls on port 50052; how to make
-              them:
+              This component could not handle an event, and has put it aside as a dead letter, which
+              nobody handles now. Either no further try can help, or the component's program crashed
+              on it every time. Later events of the same order, account or the like may wait behind
+              it. Where to look: ListDeadLetters lists them, each with its reason, and so does the log
+              of the coordinator in the component's pod. What to do: mend the cause, mostly a mistake
+              in the component's program or in the data, and release it. Then have the events handled
+              again with ReplayDeadLetters. The coordinator serves these calls on port 50052; how to
+              make them:
               https://github.com/angzarr-io/angzarr/blob/main/deploy/README.md#what-an-operator-calls
         - alert: AngzarrHandlerSuspended
           expr: max by (job, handler) (angzarr_handler_suspended) == 1

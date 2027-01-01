@@ -984,9 +984,8 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// handlers may change it. While one of them blocks, every stream that it reads
 /// waits, and where the application limits a call
 /// ([`Settings::logic_within`](super::Settings::logic_within)) an event that has
-/// waited so long has a dead letter of its own. A projector that has to go on
-/// with the other streams is a `ProjectorService` that takes several calls at
-/// once.
+/// waited so long is tried again later. A projector that has to go on with the
+/// other streams is a `ProjectorService` that takes several calls at once.
 ///
 /// Its name and the aggregates whose events it projects (at least one, each
 /// stream's events in their order; [`ProjectionContext::stream`] says which
