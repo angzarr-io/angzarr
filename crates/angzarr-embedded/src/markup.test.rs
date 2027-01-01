@@ -138,6 +138,48 @@ fn a_dispatch_waiting_for_the_instance_sleeps_until_it_is_back() {
     assert_eq!(projected.load(Ordering::SeqCst), 2);
 }
 
+/// Two dispatches wait for the instance, and the first is dropped once it was woken and
+/// before it ran, as one whose caller gave up is: the second is woken in its place.
+///
+/// Why: a wake that ended with the dropped one would leave the projector idle and the
+/// second asleep for good, with nothing left to wake it.
+#[test]
+fn a_woken_dispatch_that_is_dropped_passes_its_wake_on() {
+    let (handler, open, projected) = gated();
+    let request = request();
+    let noop = &mut Context::from_waker(Waker::noop());
+    let mut running = pin!(handler.project(&request, Deadline::NONE));
+    assert!(running.as_mut().poll(noop).is_pending(), "the gate is shut");
+    let (first_woken, second_woken) = (Arc::new(Wakes::default()), Arc::new(Wakes::default()));
+    let first_waker = Waker::from(Arc::clone(&first_woken));
+    let second_waker = Waker::from(Arc::clone(&second_woken));
+    let mut first = Box::pin(handler.project(&request, Deadline::NONE));
+    let mut second = pin!(handler.project(&request, Deadline::NONE));
+    let waiting = first.as_mut().poll(&mut Context::from_waker(&first_waker));
+    assert!(waiting.is_pending());
+    let waiting = second
+        .as_mut()
+        .poll(&mut Context::from_waker(&second_waker));
+    assert!(waiting.is_pending());
+
+    open.store(true, Ordering::SeqCst);
+    assert!(matches!(running.as_mut().poll(noop), Poll::Ready(Ok(_))));
+    let woken = || {
+        (
+            first_woken.0.load(Ordering::SeqCst),
+            second_woken.0.load(Ordering::SeqCst),
+        )
+    };
+    assert_eq!(woken(), (1, 0), "the instance is back: the first's turn");
+    drop(first);
+    assert_eq!(woken(), (1, 1), "the second's turn");
+    let ran = second
+        .as_mut()
+        .poll(&mut Context::from_waker(&second_waker));
+    assert!(matches!(ran, Poll::Ready(Ok(_))));
+    assert_eq!(projected.load(Ordering::SeqCst), 2);
+}
+
 // ---------------------------------------------------------------- contexts
 
 /// A full event metadata: a fact's cause with its origin, a correlation, an
