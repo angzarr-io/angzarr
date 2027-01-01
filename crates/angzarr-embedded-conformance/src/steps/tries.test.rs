@@ -699,9 +699,9 @@ fn tried_after(w: &mut Coordinator, pause: Duration) {
     until("it is tried again", || events(w, &order).len() > tried);
 }
 
-/// The next try of what the scenario's order waits at, after the pause that follows as many
-/// failures as it has had.
-fn tried_again(w: &mut Coordinator) {
+/// Every try of what the scenario's order waits at is over, and told of: the handler is
+/// handed an event before the try of it fails.
+fn its_failure_is_told(w: &Coordinator) {
     let (name, order) = (its_handler(w), w.order());
     until("its failure is told", || {
         let failed = locked(&w.failed);
@@ -711,11 +711,18 @@ fn tried_again(w: &mut Coordinator) {
         let tried = events(w, &order).len() as u64;
         tried > 0 && failed as u64 + w.position(&name, &order) == tried
     });
+}
+
+/// The next try of what the scenario's order waits at, after the pause that follows as many
+/// failures as it has had.
+fn tried_again(w: &mut Coordinator) {
+    its_failure_is_told(w);
+    let order = w.order();
     let pause = PAUSES.delay(nth(w, &order) - 1, 0.5);
     tried_after(w, pause.unsigned_abs());
 }
 
-/// `span` passes, and all that `order` waits at is tried in it.
+/// `span` passes, and all that `order` waits at is tried in it, the last try over too.
 fn passes(w: &mut Coordinator, order: &Cover, span: Duration) {
     assert_eq!(*order, w.order(), "the one that waits");
     let clock = Arc::clone(&w.hosted().clock);
@@ -723,6 +730,7 @@ fn passes(w: &mut Coordinator, order: &Cover, span: Duration) {
     while clock.elapsed() < end {
         tried_again(w);
     }
+    its_failure_is_told(w);
 }
 
 /// The event is tried `tries` times, and then never.
