@@ -550,9 +550,8 @@ fn same_ignores_only_the_order_of_mapping_keys() {
 /// edit must refuse rather than write, as it would a bug in its own splicing.
 fn out_of_step(text: &str, value: &str) -> Document {
     Document {
-        bom: false,
-        lines: super::split(text),
         value: parse(value).unwrap(),
+        ..doc(text)
     }
 }
 

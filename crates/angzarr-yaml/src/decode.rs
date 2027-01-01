@@ -944,10 +944,12 @@ impl<'a, 'de> MapAccess<'de> for Entries<'a, 'de> {
     }
 
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, Failure> {
-        let (k, v) = self
-            .value
-            .take()
-            .expect("serde asks for a key before its value");
+        // A type whose own decode breaks serde's rule is told so, as its refusal.
+        let Some((k, v)) = self.value.take() else {
+            return Err(de::Error::custom(
+                "MapAccess::next_value called before next_key",
+            ));
+        };
         let child = self.node.child(At::Value(v), PathSeg::Key(k.to_string()));
         let (path, at, ctx) = (child.path.clone(), child.at, child.ctx);
         seed.deserialize(child)
