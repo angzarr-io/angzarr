@@ -75,14 +75,15 @@
 //!                               # store's write lock this many lock waits
 //!                               # is wedged: liveness fails (at least 2)
 //! retry:
-//!   max_retries: 2              # a retryable failure is retried this often
-//!                               # (0: never), then dead-lettered; waiting
+//!   max_retries: 2              # a client's own command or fact that met a failure
+//!                               # which can pass is tried again this often (0:
+//!                               # never), then answered; waiting
 //!   max_race_runs: 10           # a command that keeps losing its write to
 //!                               # another write to its stream runs this often,
-//!                               # the first included, then is given up (a
-//!                               # policy's dead-lettered); at least 1, 0
-//!                               # refused at load: there is no mode that
-//!                               # hands a lost race back unrun; waiting
+//!                               # the first included, then is answered as one
+//!                               # that can pass; at least 1, 0 refused at load:
+//!                               # there is no mode that hands a lost race back
+//!                               # unrun; waiting
 //!   initial_backoff_ms: 100     # this long first,
 //!   multiplier: 2.0             # this many times longer each retry,
 //!   max_backoff_ms: 5000        # at most this long,
@@ -90,7 +91,13 @@
 //!   suspend_after: 128          # an event handler stopped for good on this many
 //!                               # streams is suspended until an operator resumes
 //!                               # it (at least 1)
+//!   dead_letter_after_crashes: 16 # an event over which its handler crashed this
+//!                               # often is a dead letter (0: never, it is tried
+//!                               # until it is handled)
 //! ```
+//!
+//! An event whose failure can pass is tried until it is handled, after pauses that grow
+//! from 1 second to 10 minutes; no key changes that, `max_retries` least of all.
 //!
 //! - **Versioned.** The file is stamped `schema_version` ([`KEY`]), an
 //!   unsigned integer that only increases, and this build reads version
@@ -257,18 +264,17 @@ pub fn stamped(body: &str) -> String {
     format!("{KEY}: {CURRENT}\n{body}")
 }
 
-/// The `retry` mapping: how the kernel retries a step whose failure is
-/// retryable (UNAVAILABLE, ABORTED, UNIMPLEMENTED, DEADLINE_EXCEEDED,
-/// RESOURCE_EXHAUSTED and the like), with exponential backoff and jitter,
-/// before it gives it up. Its defaults are the kernel's own
-/// (angzarr-embedded's `OnRetryable`). Retrying is on with no config;
-/// `max_retries: 0` turns it off. Every key has a default, so the mapping
-/// may be left out.
+/// The `retry` mapping: how the kernel retries a client's own command or fact whose
+/// failure can pass (UNAVAILABLE, ABORTED, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the
+/// like), with exponential backoff and jitter, before it answers the failure; and when an
+/// event is given up. Its defaults are the kernel's own (angzarr-embedded's
+/// `OnRetryable`). Retrying is on with no config; `max_retries: 0` turns it off. Every key
+/// has a default, so the mapping may be left out.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RetryConfig {
-    /// Retries after the first attempt, then the step is given up: an event's
-    /// is dead-lettered, a caller's is answered; 0 turns retrying off.
+    /// Retries of a client's command or fact after the first attempt, then it is answered;
+    /// 0 turns retrying off.
     pub max_retries: u32,
     /// Runs of a command stamped with the head it loaded while it loses its
     /// write to another write to its stream, the first included: the race
@@ -291,6 +297,10 @@ pub struct RetryConfig {
     /// every handler of the application. At least 1, a 0 refused as
     /// `max_race_runs`' is.
     pub suspend_after: NonZeroU32,
+    /// After how many crashes over one event that is a dead letter: one number for every
+    /// handler of the application, and for an ingester's facts. 0, after no number of them:
+    /// it is tried until it is handled. They are counted in memory, so a start counts anew.
+    pub dead_letter_after_crashes: u32,
 }
 
 impl Default for RetryConfig {
@@ -304,6 +314,7 @@ impl Default for RetryConfig {
             max_backoff_ms: 5_000,
             jitter: Fraction::default(),
             suspend_after: NonZeroU32::new(128).expect("128 is not 0"),
+            dead_letter_after_crashes: 16,
         }
     }
 }

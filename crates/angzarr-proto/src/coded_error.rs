@@ -319,7 +319,7 @@ impl CodedError {
     /// down), under the status it picks (decision 14.37, owner's
     /// rulings): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
     /// and `details` as its cause, flattened as [`Self::bug`]'s are. The
-    /// runtime retries it with capped backoff, then dead-letters it; it
+    /// runtime tries it again, an event's until that is handled; it
     /// never reaches a policy's HandleRefusal.
     pub fn retryable_bug(
         status: RetryableStatus,

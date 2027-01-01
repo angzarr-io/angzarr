@@ -194,6 +194,19 @@ An aggregate and an upcaster handle no events, and the application does not star
 - **With 1, a handler must not wait for itself:** one whose own code sends a command and
   waits until the handler has seen what came of it on another stream stands still.
 
+## When a handler fails
+
+- **A failure that can pass**, such as a database that is away, holds up its stream alone:
+  the event is tried again after 1 second, then ever more slowly, up to every 10 minutes,
+  until it is handled. A new event of the stream has it tried at once.
+- **A crash** is tried again in the same way, but counted. At the 16th over one event that is
+  a dead letter: `retry.dead_letter_after_crashes` is the number, and 0 means never. They are
+  counted in memory, so a start of the application counts anew.
+- **Any other failure** makes the event a dead letter at once.
+
+`retry.max_retries` and the waits beside it are for a command or a fact that a client sends,
+and for no event.
+
 ## Every setting
 
 What each one does is explained in the documentation of the crate
@@ -243,3 +256,4 @@ number from 0 to 1. A `retry.multiplier` below 1 counts as 1: the waits do not g
 | `retry.max_backoff_ms` | `ANGZARR_RETRY_MAX_BACKOFF_MS` | a whole number |
 | `retry.jitter` | `ANGZARR_RETRY_JITTER` | a number |
 | `retry.suspend_after` | `ANGZARR_RETRY_SUSPEND_AFTER` | a whole number |
+| `retry.dead_letter_after_crashes` | `ANGZARR_RETRY_DEAD_LETTER_AFTER_CRASHES` | a whole number |

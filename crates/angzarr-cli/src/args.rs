@@ -95,8 +95,8 @@ pub(crate) struct App {
     /// other is kept back. Without it all are reached. Repeatable.
     #[arg(long, value_name = "NAME=loopback|ip")]
     pub(crate) expose: Vec<String>,
-    /// How often work that failed in passing is tried again [default: the
-    /// host's].
+    /// How often a client's command that failed in passing is tried again
+    /// [default: the host's].
     #[arg(long, value_name = "N")]
     pub(crate) max_retries: Option<u32>,
     /// How often a command that lost a race is run, the first time included

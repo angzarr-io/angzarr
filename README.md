@@ -218,7 +218,7 @@ broker keeps its messages for its own time. (SQLite overwrites the bytes in its 
 
   | Setting | Fixed at |
   |---|---|
-  | how a failed try is repeated | the core's tries and growing pauses |
+  | how a failed try is repeated | the core's pauses, from 1 second to 10 minutes |
   | streams that a handler may stop at before it is suspended | 128 |
   | a snapshot of an aggregate's state | every 100 events |
   | calls that an aggregate has under way at once | 256 |

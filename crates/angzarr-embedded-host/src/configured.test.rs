@@ -53,8 +53,8 @@ async fn register_is_called_for_the_in_process_aggregates() {
 }
 
 /// A kernel of the app's settings retries a step's retryable failure as the
-/// config's `retry` says, and suspends a handler at its `suspend_after`, the
-/// defaults (the kernel's) when it is left out: retrying is on with no config.
+/// config's `retry` says, suspends a handler at its `suspend_after`, and gives up an event at
+/// its `dead_letter_after_crashes`, the defaults (the kernel's) when it is left out: retrying is on with no config.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kernel_follows_the_configs_retry_setting() {
     use angzarr_embedded::OnRetryable;
@@ -62,10 +62,17 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     let app = run_config(&of(body), nothing).await.unwrap();
     assert_eq!(kernel(&app).retryable(), OnRetryable::default());
     assert_eq!(kernel(&app).settings().suspended_after().get(), 128);
+    let crashes = |app: &App<_>| {
+        kernel(app)
+            .settings()
+            .crashes()
+            .map_or(0, |crashes| crashes.get())
+    };
+    assert_eq!(crashes(&app), 16);
     drop(app);
     let body = "store:\n  in_memory: true\nretry:\n  max_retries: 5\n  max_race_runs: 4\n  \
          initial_backoff_ms: 50\n  multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n  \
-         suspend_after: 3\n";
+         suspend_after: 3\n  dead_letter_after_crashes: 5\n";
     let app = run_config(&of(body), nothing).await.unwrap();
     assert_eq!(
         kernel(&app).retryable(),
@@ -81,6 +88,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         }
     );
     assert_eq!(kernel(&app).settings().suspended_after().get(), 3);
+    assert_eq!(crashes(&app), 5);
     drop(app);
 }
 

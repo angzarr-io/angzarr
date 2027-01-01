@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 use crate::alone::elsewhere;
-use crate::callers::given;
+use crate::callers::{dead_letters, given};
 use crate::ports::free;
 use crate::program::{Lines, Program, health, until};
 use crate::world::{Broker, World};
@@ -141,6 +141,50 @@ async fn an_aggregate_told_to_stop_in_the_midst_of_its_drain_ends_well() {
     assert!(drain.runs(), "it is still called");
     assert!(world.terminate("order").await.success());
     assert!(drain.ended().await.success(), "nor does its hook wait on");
+}
+
+/// A projector that crashes on each event, after it has said that it was given it.
+struct Crashes(mpsc::UnboundedSender<u32>);
+
+impl Reservations for Crashes {
+    async fn stock_reserved(
+        &mut self,
+        event: &StockReserved,
+        _: &ProjectionContext,
+    ) -> Result<(), Bug> {
+        self.0.send(event.quantity).expect("the test runs");
+        panic!("the test's own: a projector that crashes");
+    }
+}
+
+/// Why (BUS-STUCK-002): whoever finds out that sixteen crashes are too many, or too few,
+/// for his program sets the number at its pod, which reads no angzarr.yaml.
+async fn an_event_is_given_up_after_the_crashes_that_are_set(name: &str, broker: Broker) {
+    let mut world = World::open(name, broker).await;
+    let (given, mut is_given) = mpsc::unbounded_channel();
+    world.stand_in(PROJECTOR, adapters::Reservations(Crashes(given)));
+    world.settings = vec![("ANGZARR_DEAD_LETTER_AFTER_CRASHES", "2".to_string())];
+    world
+        .restart_coordinator(PROJECTOR, &Lines::default())
+        .await;
+    world.callers.receives("lamp", 5).await;
+    world.callers.orders(1, "lamp", 3).await;
+    let given_up =
+        async || (dead_letters(world.management(PROJECTOR), PROJECTOR).await == 1).then_some(());
+    until("it is a dead letter", given_up).await;
+    let times = std::iter::from_fn(|| is_given.try_recv().ok());
+    assert_eq!(times.collect::<Vec<_>>(), [3, 3]);
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_is_given_up_after_the_crashes_that_are_set_over_nats() {
+    an_event_is_given_up_after_the_crashes_that_are_set("crashes_nats", Broker::nats()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_is_given_up_after_the_crashes_that_are_set_over_rabbitmq() {
+    an_event_is_given_up_after_the_crashes_that_are_set("crashes_rabbitmq", Broker::RabbitMq).await;
 }
 
 /// Why: a business process that hangs on one event would hang its coordinator's work on

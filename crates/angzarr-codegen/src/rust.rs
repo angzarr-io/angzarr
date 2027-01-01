@@ -708,9 +708,10 @@ fn handler_reexports() -> TokenStream {
         /// `Failed::Rejected`, one of the command's typed refusals, an OK
         /// answer the caller reads from the response body;
         /// `Failed::Bug`, a [`Bug`],
-        /// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
-        /// a [`Bug`] under the [`RetryableStatus`] the handler picks,
-        /// retried with capped backoff, then dead-lettered.
+        /// answered at once; or `Failed::retryable_bug(status, &bug)`,
+        /// a [`Bug`] under the [`RetryableStatus`] the handler picks: a
+        /// client's command is tried a few times, then answered; an event
+        /// that led to the command is tried until it is handled.
         /// `Err(refusal)?` and `Err(bug)?` both convert. A command that
         /// refuses nothing fails with `Failed<Unrefusable>`.
         ///
@@ -805,8 +806,9 @@ fn handler_context() -> TokenStream {
         /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
         /// `cause`, and the runtime alerts it and dead-letters the input at
         /// once; or, marked `retryable` (a dependency down for now), under
-        /// the status the handler picks, retried with capped backoff, then
-        /// dead-lettered.
+        /// the status the handler picks: an event is tried again, ever more
+        /// slowly, until it is handled, and a client is answered after a few
+        /// tries.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct Bug {
             pub key: &'static str,

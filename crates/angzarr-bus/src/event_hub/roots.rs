@@ -307,6 +307,11 @@ impl<T> Roots<T> {
         root.map(|root| root.causes.clone()).unwrap_or_default()
     }
 
+    /// The event of `stream` at `sequence`, if it waits here.
+    pub(super) fn kept(&self, stream: &StreamKey, sequence: u64) -> Option<Arc<EventPage>> {
+        self.roots.get(stream)?.pages.get(&sequence).cloned()
+    }
+
     /// The events of `stream` that wait from `next` on, each following the one
     /// before it, at most `most`. They are kept: an attempt may fail.
     pub(super) fn run(&mut self, stream: &StreamKey, mut next: u64, most: usize) -> Vec<EventPage> {

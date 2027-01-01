@@ -165,6 +165,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             max_backoff_ms: 5_000,
             jitter: Fraction::default(),
             suspend_after: NonZeroU32::new(128).unwrap(),
+            dead_letter_after_crashes: 16,
         }
     );
     assert_eq!(
@@ -508,7 +509,8 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     assert_eq!(
         retry(
             "retry:\n  max_retries: 5\n  max_race_runs: 4\n  initial_backoff_ms: 50\n  \
-             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n  suspend_after: 3\n"
+             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n  suspend_after: 3\n  \
+             dead_letter_after_crashes: 0\n"
         ),
         Ok(RetryConfig {
             max_retries: 5,
@@ -518,6 +520,7 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
             max_backoff_ms: 1_000,
             jitter: Fraction::new(0.5).unwrap(),
             suspend_after: NonZeroU32::new(3).unwrap(),
+            dead_letter_after_crashes: 0,
         })
     );
     assert_eq!(
@@ -530,6 +533,13 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     assert_eq!(retry(""), Ok(RetryConfig::default()));
     let (_, none) = refused_at("retry:\n  suspend_after: 0\n");
     assert!(none.starts_with("retry.suspend_after"), "{none}");
+    for wrong in ["-1", "many", "1.5"] {
+        let (_, told) = refused_at(&format!("retry:\n  dead_letter_after_crashes: {wrong}\n"));
+        assert!(
+            told.starts_with("retry.dead_letter_after_crashes"),
+            "{told}"
+        );
+    }
 }
 
 /// Why (BUS-FEED-008): a handler that worked on no stream would stand still without a

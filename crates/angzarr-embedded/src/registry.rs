@@ -720,9 +720,9 @@ impl Registry {
     /// is handed each event of them committed, an event at a time, apart
     /// from the call that committed it. A failure does not stop the other projectors, and is reported, never
     /// the caller's (the events stay committed), each by its class
-    /// (decision 14.37, 14.41): a retryable one is run again under the
-    /// kernel's [`OnRetryable`](super::OnRetryable) first, any other (a bug, its
-    /// own ABORTED among them) is not; then its event is dead-lettered.
+    /// (decision 14.37, 14.41): after a retryable one the event is given again
+    /// until it is handled; after any other (a bug, its own ABORTED among them) it is
+    /// dead-lettered.
     /// Refused for a descriptor that is not a
     /// projector's ([`Misconfigured::DescriptorNoKind`]), no source
     /// ([`Misconfigured::NoInputAggregate`]), a name registered already and

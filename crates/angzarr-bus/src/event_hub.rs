@@ -423,6 +423,8 @@ pub struct Book {
     next: u64,
     /// As of [`Book::end`].
     end: u64,
+    /// As of [`Book::newest`].
+    newest: Option<Arc<EventPage>>,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
     /// Closed as the step's write begins: what is told of from then on is after
@@ -526,6 +528,12 @@ impl Book {
     /// last event that is to come after these, or past these if none is.
     pub fn end(&self) -> u64 {
         self.end
+    }
+
+    /// The event before [`Book::end`], where it came with its message and the hub has it
+    /// still.
+    pub fn newest(&self) -> Option<&EventPage> {
+        self.newest.as_deref()
     }
 
     /// Whether the hub was told that its events are deleted. A delete leaves the

@@ -15,6 +15,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         Asked::Time,
         Asked::Instant,
         Asked::Count,
+        Asked::CountOrNone,
         Asked::Schema,
         Asked::OneSchema,
         Asked::LogLevel,
@@ -46,6 +47,9 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
             component: "payments".to_string(),
         },
         AppError::NoHandler {
+            component: "order".to_string(),
+        },
+        AppError::NothingGivenUp {
             component: "order".to_string(),
         },
         AppError::bus(&fmt::Error),

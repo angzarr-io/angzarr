@@ -39,6 +39,7 @@
 #     image: registry.example/shop-reactor-order-receipt:1.4.0
 #     handleFrom: "2027-01-01T00:00:00Z"
 #     streamsAtOnce: 20              # 8 unless said; see below
+#     deadLetterAfterCrashes: 5      # 16 unless said; see below
 #   ingester-bank-payments:
 #     image: registry.example/shop-ingester-bank-payments:1.4.0
 #   agg-scheduler: {}                # for an application with alarms, see below
@@ -55,6 +56,12 @@
 # as for a mail server; that must then bear so many calls at once from every copy. More
 # than 256 do nothing more. An aggregate and an ingester take none: the coordinator says
 # so and does not run.
+#
+# An event that fails for a cause that can pass is tried until it is handled, after pauses
+# that grow from 1 second to 10 minutes. One over which your program crashes is given up,
+# as a dead letter, after `deadLetterAfterCrashes` crashes; 0 is never. Each crash ends the
+# program, and Kubernetes waits up to 5 minutes before it starts it again. An aggregate
+# takes none.
 #
 # With more than one of `replicas`, whoever subscribes to an aggregate hears only what
 # the copy that it reached has recorded, and nothing says that something is missing.

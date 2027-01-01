@@ -28,6 +28,8 @@ pub enum Asked {
     /// A date and a time.
     Instant,
     Count,
+    /// A number that may be 0.
+    CountOrNone,
     /// A schema of the database's.
     Schema,
     /// The same, and none beside it in the address.
@@ -77,6 +79,7 @@ impl Diagnostic for Wrong {
             Asked::Time => code!("setting-time"),
             Asked::Instant => code!("setting-instant"),
             Asked::Count => code!("setting-count"),
+            Asked::CountOrNone => code!("setting-count-or-none"),
             Asked::Schema => code!("setting-schema"),
             Asked::OneSchema => code!("setting-one-schema"),
             Asked::LogLevel => code!("setting-log-level"),
@@ -124,6 +127,8 @@ pub enum AppError {
     IngesterHandlesNone { component: String },
     /// A number of streams at once for an aggregate or an ingester, which handle no events.
     NoHandler { component: String },
+    /// A number of crashes for an aggregate, which handles no events.
+    NothingGivenUp { component: String },
     /// A program whose components are inside has none.
     NothingInside,
     /// `migrate` was told to stop before it was done.
@@ -231,6 +236,7 @@ impl Diagnostic for AppError {
             AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
             AppError::IngesterHandlesNone { .. } => code!("handle-from-ingester"),
             AppError::NoHandler { .. } => code!("streams-at-once-no-handler"),
+            AppError::NothingGivenUp { .. } => code!("dead-letter-after-crashes-aggregate"),
             AppError::NothingInside => code!("nothing-inside"),
             AppError::MigrationStopped { .. } => code!("migration-stopped"),
             AppError::MigrationDenied { .. } => code!("migration-denied"),
@@ -250,7 +256,8 @@ impl Diagnostic for AppError {
             AppError::ProjectorHandlesAll { component }
             | AppError::AggregateHandlesNone { component }
             | AppError::IngesterHandlesNone { component }
-            | AppError::NoHandler { component } => {
+            | AppError::NoHandler { component }
+            | AppError::NothingGivenUp { component } => {
                 vec![("component", component.as_str().into())]
             }
             AppError::BusNotConnected | AppError::NothingInside => Vec::new(),

@@ -30,6 +30,7 @@ same tag as the others'. */}}
   "upcaster" "its events are angzarr's own, whose old forms each release of it reads"
   "handleFrom" "it is an aggregate, which records what it is told and handles no history"
   "streamsAtOnce" "it is an aggregate, which handles no events"
+  "deadLetterAfterCrashes" "it is an aggregate, which handles no events"
   "restartHung" "it has no program of yours beside its coordinator to be debugged or restarted" }}
 {{- range $value, $because := $why }}
 {{- if hasKey $ $value }}
@@ -71,11 +72,17 @@ entry says of env and resources is said of it. */}}
     - name: ANGZARR_STREAMS_AT_ONCE
       value: {{ int64 . | quote }}
     {{- end }}
+    {{- /* Asked whether it is there: 0 is a number here, and nothing to Helm. */}}
+    {{- if hasKey .is "deadLetterAfterCrashes" }}
+    - name: ANGZARR_DEAD_LETTER_AFTER_CRASHES
+      value: {{ int64 .is.deadLetterAfterCrashes | quote }}
+    {{- end }}
     {{- /* Each name once: of two, a server-side apply takes neither. */}}
     {{- $own := ternary .is.env list $isAlone | default list }}
     {{- $names := dict }}
     {{- if .is.handleFrom }}{{ $_ := set $names "ANGZARR_HANDLE_FROM" true }}{{ end }}
     {{- if .is.streamsAtOnce }}{{ $_ := set $names "ANGZARR_STREAMS_AT_ONCE" true }}{{ end }}
+    {{- if hasKey .is "deadLetterAfterCrashes" }}{{ $_ := set $names "ANGZARR_DEAD_LETTER_AFTER_CRASHES" true }}{{ end }}
     {{- range $own }}{{ $_ := set $names .name true }}{{ end }}
     {{- range $values.coordinator.env }}
     {{- if not (hasKey $names .name) }}

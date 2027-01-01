@@ -32,7 +32,7 @@ The first two cost the same however long the history is.
 
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
 whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself, one that is tried again and again included. The second says how many dead letters it has, and how old the oldest
-is: what has failed and needs someone. An event is in one of them at most, so what waits behind a dead letter is counted in the first. One whose dead letter was put back counts in the first again, until it is handled or fails for good anew *(planned)* `[proposed]`. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. In the supplied program it is built in, and sends nothing until it is given the address of a collector, by OpenTelemetry's own variable `OTEL_EXPORTER_OTLP_ENDPOINT`.
+is: what has failed and needs someone. An event is in one of them at most, so what waits behind a dead letter is counted in the first. One whose dead letter was put back counts in the first again, until it is handled or fails for good anew `[proposed]`. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. In the supplied program it is built in, and sends nothing until it is given the address of a collector, by OpenTelemetry's own variable `OTEL_EXPORTER_OTLP_ENDPOINT`.
 A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. A store that cannot be read is told of in the log, once; the last numbers are reported for an hour more, and then none until it can be read `[proposed]`: a gap says that nobody knows, where a 0 would say that all is well. So collect at least once an hour. Each copy of a program reports the whole: take the highest, not the sum.
 What waits for a [broker](../bus/bus-design.md#transports) is in the first pair too, under the name `angzarr.publisher`, as of one more handler. It has no dead letters.
 The limit: what was recorded before a handler was added, or before the release that brought the outbox, is in neither. Nobody sees that such a quiet stream waits, short of a backfill.
@@ -116,7 +116,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 ## Acting
 | Act | What the operator names | What the operator is told | Whose effect |
 |---|---|---|---|
-| **Replay** | a dead letter, or all of one handler or of one stream | at once *(planned)*: which are put back; and why any other is not, such as a suspended handler's | Bus |
+| **Replay** | a dead letter, or all of one handler or of one stream | at once: which are put back; and why any other is not, such as a suspended handler's | Bus |
 | **Throw out** | one dead letter, by its id; and, of the only copy of a fact that its feed waits for, that it may be lost `[proposed]` | that it is gone | Bus |
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
@@ -125,7 +125,7 @@ ways: a listener that writes each step with its duration to the program's own lo
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator does not wait
-for the tries *(planned)*. Whether his repair helped he sees on the DLQ afterwards, and in the measures of what waits. What waits behind the event in its stream follows by itself.
+for the tries. Whether his repair helped he sees on the DLQ afterwards, and in the measures of what waits. What waits behind the event in its stream follows by itself.
 
 **Throw out** (MANAGE-DISCARD-001) removes a dead letter and its alert, and nothing else: whatever waited behind the event waits on (Bus). An ingester's fact is lost with
 it, for the dead letter is its only copy. While its feed waits for it, the call is refused, and names the fact's type, stream and id. Only a caller who says `lose_only_copy` `[proposed]` has it thrown out all the same, and the feed goes on.

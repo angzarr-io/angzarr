@@ -165,7 +165,7 @@ behalf.
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal.
   For a handler's fact it is a failure of the event that led to it (Sealing).
 - **A handler's message** has nobody waiting. At a permanent failure the event that led to it goes on the DLQ of its sender at once. At a transient that
-  event waits and is tried until it is handled *(planned)*, but for a crash that comes too often (Bus). Sensitive values that cannot be fetched are a transient.
+  event waits and is tried until it is handled, but for a crash that comes too often (Bus). Sensitive values that cannot be fetched are a transient.
 
 ## Ended and deleted streams
 **A stream is ended** by a person, or by its aggregate with the last event of an answer. Its events stay, and shreds are
@@ -245,7 +245,7 @@ what could be read of it, never with a sensitive value.
 | A snapshot every 100 events, unless the platform says otherwise | At every write | A large state is not written again each time. The cost: a command reads up to 99 events besides, and they travel to the business logic. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |
-| Logic that crashes is a transient, and the aggregate counts nothing | Permanent, after a count of crashes | For a handler's message its sender's bus counts, and puts the event that led to it on the DLQ after too many *(planned)*. One that a client meets is alerted, like a permanent failure. |
+| Logic that crashes is a transient, and the aggregate counts nothing | Permanent, after a count of crashes | For a handler's message its sender's bus counts, and puts the event that led to it on the DLQ after too many. One that a client meets is alerted, like a permanent failure. |
 | The logic never reads outside | It may read, but not write | The same question gets the same answer, in a test, a second try or an edition. The cost: whoever sends the command has to ask first. angzarr cannot check that an author keeps to it. |
 | Answer with all events at once | Decide in steps | The coordinator cannot see steps, and one answer is easier to check. |
 | A text form beside the cover | The cover as a string on the wire; `?edition=trial` | A message needs no parsing, and shells take `?` for a pattern. |

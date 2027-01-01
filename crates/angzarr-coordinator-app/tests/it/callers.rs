@@ -29,14 +29,12 @@ use angzarr_embedded::{
     angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest, v1::RuntimeCondition,
 };
 
-#[cfg(feature = "cluster")]
-use {
-    angzarr_component_serve_app::domain::shop::v1::StockReserved,
-    angzarr_embedded::Timestamp,
-    angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-        ListDeadLettersRequest, dead_letter_queue_service_client::DeadLetterQueueServiceClient,
-    },
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    ListDeadLettersRequest, dead_letter_queue_service_client::DeadLetterQueueServiceClient,
 };
+
+#[cfg(feature = "cluster")]
+use {angzarr_component_serve_app::domain::shop::v1::StockReserved, angzarr_embedded::Timestamp};
 
 /// How long one try of a call is waited for.
 pub const ANSWERED: Duration = Duration::from_secs(5);
@@ -234,7 +232,6 @@ async fn asked(from: &Channel, cover: &Cover) -> Result<Slice, StoreError> {
 }
 
 /// How many dead letters `component` has, whose coordinator's management port is `at`.
-#[cfg(feature = "cluster")]
 pub async fn dead_letters(at: SocketAddr, component: &str) -> usize {
     let request = ListDeadLettersRequest {
         handler: component.to_string(),

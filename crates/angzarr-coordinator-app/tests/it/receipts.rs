@@ -286,16 +286,25 @@ async fn twenty_are_printed_at_once_over_rabbitmq() {
 }
 
 /// Why (BUS-FEED-008): an operator who gives an aggregate a number of streams at once
-/// believes that he made it faster. He is told, in words, that it has none.
+/// believes that he made it faster, and one who gives it a number of crashes that its work
+/// waits. He is told, in words, that it has neither.
 // @spec C-2605
 #[tokio::test(flavor = "multi_thread")]
-async fn streams_at_once_for_an_aggregate_are_refused_in_words() {
+async fn what_an_aggregate_has_no_use_for_is_refused_in_words() {
     let mut world = World::open("unhandled", Broker::nats()).await;
-    world.settings = vec![("ANGZARR_STREAMS_AT_ONCE", "20".to_string())];
-    let lines = Lines::default();
-    world.replace_coordinator("stock", &lines).await;
-    assert_eq!(world.ended("stock").await.code(), Some(1));
-    let told = "ANGZARR_STREAMS_AT_ONCE is set for \"stock\", which handles no events";
-    let said = async || (lines.all().into_iter()).find(|said| said.contains(told));
-    until("it says why", said).await;
+    for (setting, is) in [
+        ("ANGZARR_STREAMS_AT_ONCE", "\"stock\""),
+        (
+            "ANGZARR_DEAD_LETTER_AFTER_CRASHES",
+            "the aggregate \"stock\"",
+        ),
+    ] {
+        world.settings = vec![(setting, "20".to_string())];
+        let lines = Lines::default();
+        world.replace_coordinator("stock", &lines).await;
+        assert_eq!(world.ended("stock").await.code(), Some(1));
+        let told = format!("{setting} is set for {is}, which handles no events");
+        let said = async || (lines.all().into_iter()).find(|said| said.contains(&told));
+        until("it says why", said).await;
+    }
 }

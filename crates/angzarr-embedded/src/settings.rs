@@ -468,7 +468,7 @@ impl Settings {
 
     /// How many crashes over one event make it a dead letter
     /// ([`Settings::dead_letter_after_crashes`]); none, no number does.
-    pub(crate) fn crashes(&self) -> Option<NonZeroU32> {
+    pub fn crashes(&self) -> Option<NonZeroU32> {
         self.crashes
     }
 

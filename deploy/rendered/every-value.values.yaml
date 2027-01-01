@@ -34,6 +34,7 @@ components:
     image: registry.example/order-receipt:3
     handleFrom: "2027-01-01T00:00:00Z"
     streamsAtOnce: 20
+    deadLetterAfterCrashes: 0
 storeSecret: postgres
 eventBusSecret: broker
 migrate: true

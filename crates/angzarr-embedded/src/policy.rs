@@ -719,10 +719,9 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// is a bug, tried once, and its event the dead letter; one
 /// the policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted to
-/// again first, with capped backoff ([`OnRetryable`](super::OnRetryable)). A
+/// again, ever more slowly ([`PAUSES`](super::PAUSES)), until the event is handled. A
 /// fact is recorded by its target and never refused. A message its target
-/// fails on, a fact or a command, is sent again the same way, and then it too
-/// leaves the event unhandled. Each command is decided by its
+/// fails on, a fact or a command, leaves the event unhandled in the same way. Each command is decided by its
 /// target and may be refused with a typed refusal: the policy's ONE
 /// HandleRefusal callback ([`Policy::on_refused`]) answers it with a
 /// compensation, one fact for the stream of the event, or with nothing; a
@@ -762,8 +761,7 @@ pub trait Policy: Send + Sync + 'static {
     /// cannot happen, or one of a type it handles that does not decode):
     /// its event is dead-lettered for a handler's bug (its reason
     /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the error's code and args
-    /// its `cause`); a retryable one is reacted to again first, to the
-    /// kernel's cap.
+    /// its `cause`); a retryable one is reacted to again until it is handled.
     fn on_event(
         &self,
         event: &Received<'_>,
@@ -781,8 +779,7 @@ pub trait Policy: Send + Sync + 'static {
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
     /// answer that fails the kernel's checks, the trigger is dead-lettered.
-    /// A bug it marks retryable is run again with capped backoff first
-    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is.
+    /// A bug it marks retryable is run again, as `on_event`'s is.
     fn on_refused(&self, refused: &Refused) -> Result<Option<Any>, Bug> {
         Err(no_refusal_handler(refused))
     }

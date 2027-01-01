@@ -313,12 +313,6 @@ const UNBOUND_TRACE_PLATFORMS: Tag = Tag {
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
-/// What unit 5 of this branch builds.
-const PENDING_UNIT_5: Tag = Tag {
-    name: "pending_retry_unit_5",
-    why: "built in unit 5 of this branch",
-};
-
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
     ("C-1222", UNBUILT_ADMIN_APPLICATION),
@@ -476,7 +470,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1485#7", PARKED),
     ("C-1485#8", PARKED),
     ("C-2611#2", PARKED),
-    ("C-2617", PENDING_UNIT_5),
     ("C-1166#5", PARKED),
     ("C-2634#4", PARKED),
     ("C-2634#5", PARKED),

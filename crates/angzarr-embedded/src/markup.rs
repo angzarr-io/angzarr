@@ -600,9 +600,8 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 ///   clear (a dependency that is down), under the [`RetryableStatus`] the
 ///   handler picks. It goes out under that status as
 ///   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause as a fatal bug's
-///   (angzarr-router's `Bug::retryable_bug`); the kernel retries it with
-///   capped backoff first. Never a
-///   policy's refusal path.
+///   (angzarr-router's `Bug::retryable_bug`); the kernel tries it
+///   again. Never a policy's refusal path.
 ///
 /// A handler or step that only refuses keeps returning `X` as is: it
 /// converts into a `Failed` by `From`, so `?` on a `Result<_, X>` works
@@ -1010,8 +1009,8 @@ pub trait AsyncProjector: Send + 'static {
 /// the page's [`ProjectionContext`]. A failure is its [`Bug`], answered
 /// as a remote projector's is (angzarr-router's `map_handler_error`): a
 /// coded bug INTERNAL, its code and args the cause, dead-lettered at once;
-/// a retryable one ([`Bug::retryable`]) under its status, retried with
-/// capped backoff, then dead-lettered.
+/// a retryable one ([`Bug::retryable`]) under its status, tried again until the
+/// event is handled.
 /// [`Registry::projector`](super::Registry::projector) registers one.
 pub struct Projected<P> {
     held: std::sync::Mutex<Held<P>>,

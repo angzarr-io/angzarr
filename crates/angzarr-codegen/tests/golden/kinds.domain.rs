@@ -535,9 +535,10 @@ pub use ::angzarr_embedded::markup::PageContext;
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
 /// `Failed::Bug`, a [`Bug`],
-/// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
-/// a [`Bug`] under the [`RetryableStatus`] the handler picks,
-/// retried with capped backoff, then dead-lettered.
+/// answered at once; or `Failed::retryable_bug(status, &bug)`,
+/// a [`Bug`] under the [`RetryableStatus`] the handler picks: a
+/// client's command is tried a few times, then answered; an event
+/// that led to the command is tried until it is handled.
 /// `Err(refusal)?` and `Err(bug)?` both convert. A command that
 /// refuses nothing fails with `Failed<Unrefusable>`.
 ///
@@ -575,8 +576,9 @@ pub use ::angzarr_embedded::markup::Compensation;
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
 /// once; or, marked `retryable` (a dependency down for now), under
-/// the status the handler picks, retried with capped backoff, then
-/// dead-lettered.
+/// the status the handler picks: an event is tried again, ever more
+/// slowly, until it is handled, and a client is answered after a few
+/// tries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bug {
     pub key: &'static str,
@@ -3901,7 +3903,7 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// One async method per projected event, of any of its source aggregates
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
 /// dead-lettered at once, or, marked `retryable` (a dependency down for now),
-/// retried with capped backoff first.
+/// tried again, ever more slowly, until the event is handled.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -3947,7 +3949,7 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 /// One async method per projected event, of any of its source aggregates
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
 /// dead-lettered at once, or, marked `retryable` (a dependency down for now),
-/// retried with capped backoff first.
+/// tried again, ever more slowly, until the event is handled.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -4093,11 +4095,12 @@ impl LedgerAuditPolicyRefusal {
 /// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
 /// defect, since a policy reacts to events the application's own aggregates
 /// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when a command it sends can be refused, takes the refused
-/// command, a choice of exactly those commands, and its refusal, a choice of
-/// exactly those there can be (a missing arm does not compile), and answers its
-/// compensation: a fact of the aggregate it follows that its `sends` lists
+/// for now), reacted to again, ever more slowly, until the event is handled.
+/// Its one `refused` callback, required when a command it sends can be refused,
+/// takes the refused command, a choice of exactly those commands, and its
+/// refusal, a choice of exactly those there can be (a missing arm does not
+/// compile), and answers its compensation: a fact of the aggregate it follows
+/// that its `sends` lists
 /// (`Ok(Compensation::new().hold_lost().short(1).send()?)`), or `None`. It
 /// names no target: the fact goes to the stream whose event caused the command.
 /// Or it answers its `Bug`: it cannot decline.

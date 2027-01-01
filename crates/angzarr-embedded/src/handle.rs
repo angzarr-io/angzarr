@@ -37,10 +37,10 @@
 //!   [saga log], and is looked in before a command is sent for an event that may
 //!   have been handled before ([`Run::is_compensated`]). A target's failure
 //!   is no answer, whatever its status, and is never translated;
-//! - **a call or a message that fails** is tried a few times
-//!   ([`super::attempts`]). What is still not done then is the event's failure,
-//!   and the event is the dead letter: nothing says that any message was sent,
-//!   and the position stays before it.
+//! - **a call or a message that fails** is the event's failure ([`super::attempt`]):
+//!   nothing says that any message was sent, and the position stays before it. The
+//!   whole step is done again where the failure can pass, and the event is a dead
+//!   letter where it cannot.
 //!
 //! Which policies run is the registry's one list ([`Registry::policy`]). Each
 //! output's provenance carries its causation depth, one more than its trigger's,

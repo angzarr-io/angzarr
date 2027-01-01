@@ -21,6 +21,7 @@
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
 //! | `ANGZARR_HANDLE_FROM` | From when on a policy or a reactor handles what is recorded: a fixed date and time, as `2027-01-01T00:00:00Z`, the same at every start. A projector and an aggregate take none | the whole history, with a reactor's acts |
 //! | `ANGZARR_STREAMS_AT_ONCE` | How many streams a policy, a projector or a reactor works on at once, one event of each: 1 or more. More than 256 do nothing more, for one copy holds no more of a broker's events. An aggregate and an ingester take none | 8 |
+//! | `ANGZARR_DEAD_LETTER_AFTER_CRASHES` | After how many crashes of the business process over one event, or one fact of an ingester's, that is given up, as a dead letter: 0 or more, and with 0 never. They are counted in memory, so a new pod counts anew. An aggregate takes none | 16 |
 //! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
 //!
 //! **OpenTelemetry is built in, and on by default:** give the address of a collector in
@@ -74,6 +75,7 @@ pub mod name {
     pub const STOP_WITHIN: &str = "ANGZARR_STOP_WITHIN";
     pub const HANDLE_FROM: &str = "ANGZARR_HANDLE_FROM";
     pub const STREAMS_AT_ONCE: &str = "ANGZARR_STREAMS_AT_ONCE";
+    pub const DEAD_LETTER_AFTER_CRASHES: &str = "ANGZARR_DEAD_LETTER_AFTER_CRASHES";
     pub const LOG: &str = "ANGZARR_LOG";
 }
 
@@ -97,6 +99,8 @@ pub struct Settings {
     pub handle_from: Option<Timestamp>,
     /// How many streams a policy, a projector or a reactor works on at once, if it is said.
     pub streams_at_once: Option<NonZeroU16>,
+    /// After how many crashes over it an event or a fact is a dead letter, if it is said.
+    pub dead_letter_after_crashes: Option<u32>,
 }
 
 /// What is coordinated.
@@ -228,6 +232,11 @@ impl Settings {
             true => None,
             false => from.if_set(count, |value| value.parse().ok()),
         };
+        let crashes = (name::DEAD_LETTER_AFTER_CRASHES, Asked::CountOrNone);
+        let dead_letter_after_crashes = match is_inside {
+            true => None,
+            false => from.if_set(crashes, |value| value.parse().ok()),
+        };
         // The log is there before the settings are ([`log_level`]).
         from.one((name::LOG, Asked::LogLevel), Some("info"), level);
         let all = (|| {
@@ -244,6 +253,7 @@ impl Settings {
                 stop_within: stop_within?,
                 handle_from,
                 streams_at_once,
+                dead_letter_after_crashes,
             })
         })();
         match all {

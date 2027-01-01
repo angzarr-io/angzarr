@@ -375,6 +375,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
         let end = task.told.max(seen);
+        let newest = locked(&self.mail).kept(stream, end.saturating_sub(1));
         let book = Book {
             traces: task.traces(locked(&self.mail).causes(stream)),
             step: missed.step,
@@ -383,6 +384,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             position,
             next: whole,
             end: if task.only() { whole } else { end },
+            newest,
             cancellation: task.cancellation.clone(),
             writing,
             deleted,
@@ -537,6 +539,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             position: sequence,
             next: asked.head,
             end: asked.head,
+            newest: None,
             cancellation: Cancellation::default(),
             writing,
             deleted,

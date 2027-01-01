@@ -16,7 +16,8 @@
 //! `ANGZARR_EVENT_BUS_URL`, the application's broker.
 //! What is said there of a business process does not count here, as there is none:
 //! `ANGZARR_SOCKET`, `ANGZARR_UPCASTER_SOCKET`, `ANGZARR_LOGIC_WITHIN`,
-//! `ANGZARR_HANDLE_FROM` and `ANGZARR_STREAMS_AT_ONCE`.
+//! `ANGZARR_HANDLE_FROM`, `ANGZARR_STREAMS_AT_ONCE` and
+//! `ANGZARR_DEAD_LETTER_AFTER_CRASHES`.
 //!
 //! **Found** as any aggregate is: the others send to `http://agg-scheduler:50051`, unless
 //! they are told otherwise. It finds the aggregate that an alarm is for in the same way.

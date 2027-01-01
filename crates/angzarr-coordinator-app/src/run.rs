@@ -442,6 +442,25 @@ fn working_on(
     }
 }
 
+/// `builder` with the number of crashes that `settings` give the component of
+/// `descriptor`, if any: an ingester's too, whose facts have dead letters.
+///
+/// # Errors
+///
+/// It is given to an aggregate.
+fn giving_up(
+    builder: AppBuilder<Arc<PostgresStore>>,
+    settings: &Settings,
+    descriptor: &ComponentDescriptor,
+) -> Result<AppBuilder<Arc<PostgresStore>>, Report> {
+    let component = descriptor.name.clone();
+    match (settings.dead_letter_after_crashes, Has::of(descriptor)) {
+        (None, _) => Ok(builder),
+        (Some(_), Has::Callers) => Err(report(AppError::NothingGivenUp { component })),
+        (Some(crashes), _) => Ok(builder.dead_letter_after_crashes(crashes)),
+    }
+}
+
 impl Has<'_> {
     /// As the component of `descriptor` does.
     fn of(descriptor: &ComponentDescriptor) -> Has<'_> {
@@ -522,6 +541,7 @@ async fn started(
         .logic_within(settings.logic_within);
     let builder = handling_from(builder, settings, &descriptor)?;
     let builder = working_on(builder, settings, &descriptor)?;
+    let builder = giving_up(builder, settings, &descriptor)?;
     let builder = match &opened.sending {
         Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
         None => builder,

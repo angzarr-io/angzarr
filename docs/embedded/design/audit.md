@@ -184,14 +184,19 @@ Everything else is a failure, classed by its gRPC status alone, in one place
 | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | the sender's | answered, never tried again |
 | ABORTED | read again and decide again | answered at once to a caller. A handler never answers it: from one it is a bug |
 | INTERNAL, UNKNOWN, DATA_LOSS | a bug | answered, or the event's dead letter, at once; an alert |
+| UNIMPLEMENTED | a bug: no code is written for it | as INTERNAL |
 | every other, UNAVAILABLE among them | may pass | tried again |
 
-What may pass is tried three times in all, 100 ms and then 200 ms apart, each wait
-moved by up to a fifth at random (`OnRetryable`). Trying again is always safe: it
-begins at the lookup. Then it is given up. A caller is answered with the last
-failure, and nothing of its message is kept. For an event handler the event is the
-dead letter, and its position stays before it. After a message to a stream that is over it
-moves on ([Bus, *When it fails*](../../intent/bus/bus-design.md#when-it-fails)).
+Trying again is always safe: it begins at the lookup.
+
+- **A client's command or fact** that may pass is tried three times in all, 100 ms and then
+  200 ms apart, each wait moved by up to a fifth at random (`OnRetryable`). Then the client
+  is answered with the last failure, and nothing of its message is kept.
+- **An event** that may pass is tried until it is handled, after 1 s first and then ever more
+  slowly, at most every 10 minutes (`PAUSES`). Its handler's position stays before it. A crash
+  over it is counted, and the 16th makes it a dead letter, or the number that
+  `retry.dead_letter_after_crashes` says. After a message to a stream that is over the handler
+  moves on ([Bus, *When it fails*](../../intent/bus/bus-design.md#when-it-fails)).
 
 Logic that runs too long is given up as well: 30 seconds in an application
 (`AppBuilder::logic_within`), no limit in a kernel that is given none.

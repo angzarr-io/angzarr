@@ -692,7 +692,7 @@ fn handling(kind: ComponentKind) -> &'static str {
             "One async method per projected event, of any of its source aggregates \
              (`ctx.stream()` says which), returning its `Bug` when the projection fails: \
              dead-lettered at once, or, marked `retryable` (a dependency down for now), \
-             retried with capped backoff first."
+             tried again, ever more slowly, until the event is handled."
         }
         ComponentKind::Reactor => {
             "Each act on an event takes the event and its context, may read and write \
@@ -700,7 +700,7 @@ fn handling(kind: ComponentKind) -> &'static str {
              (`Outputs::new().record_booking(root).booking(id).send()`) by the functions of \
              the target's `<Aggregate>Outputs`, which take only what its `sends` lists; or \
              its `Bug`: dead-lettered at once, or, marked `retryable` (a dependency down for \
-             now), run again with capped backoff first. An event may be handed again after \
+             now), run again, ever more slowly, until the event is handled. An event may be handed again after \
              its act was done, by a crash say: `ctx.key()` is the same each time, so give it \
              to what is outside. Unless the reactor is declared idempotent, each act has a \
              `_verdict`, asked first and handed the same: `Deliver` where the act was not \
@@ -726,7 +726,7 @@ fn handling(kind: ComponentKind) -> &'static str {
              its `sends` lists: anything else does not compile. Or its `Bug`: a defect, \
              since a policy reacts to events the application's own aggregates recorded, \
              dead-lettered at once, or, marked `retryable` (a dependency down for now), \
-             reacted to again with capped backoff first. \
+             reacted to again, ever more slowly, until the event is handled. \
              Its one `refused` \
              callback, required when a command it sends can be refused, takes the refused \
              command, a choice of exactly those commands, and its refusal, a choice of \

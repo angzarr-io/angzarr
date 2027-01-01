@@ -54,6 +54,7 @@ refused "a time that is none" 'stopSeconds: 0'
 refused "a start time that is a date alone" 'components: {reactor-a: {image: a, handleFrom: "2027-01-01"}}'
 refused "no stream at once" 'components: {reactor-a: {image: a, streamsAtOnce: 0}}'
 refused "a number of streams in quotes" 'components: {reactor-a: {image: a, streamsAtOnce: "20"}}'
+refused "fewer crashes than none" 'components: {reactor-a: {image: a, deadLetterAfterCrashes: -1}}'
 refused "a value beside the components that switches the scheduler on" 'scheduler: true'
 refused "a scheduler's misspelt value" 'components: {agg-scheduler: {replica: 2}}'
 refused "a scheduler without its braces, which would else be none" 'components: {agg-scheduler: }'
@@ -95,10 +96,10 @@ has "the scheduler's own variable" $'name: ANGZARR_LOG\nvalue: debug' "$own"
 
 # Why: `coordinator.env` is for every component. Of two variables of one name the last wins
 # without a word, or neither does, and a component's own number would be passed over.
-both='components: {reactor-a: {image: a, handleFrom: "2027-01-01T00:00:00Z", streamsAtOnce: 20}}
-coordinator: {env: [{name: ANGZARR_STREAMS_AT_ONCE, value: "5"}, {name: ANGZARR_HANDLE_FROM, value: "2020-01-01T00:00:00Z"}]}'
+both='components: {reactor-a: {image: a, handleFrom: "2027-01-01T00:00:00Z", streamsAtOnce: 20, deadLetterAfterCrashes: 0}}
+coordinator: {env: [{name: ANGZARR_DEAD_LETTER_AFTER_CRASHES, value: "3"}, {name: ANGZARR_STREAMS_AT_ONCE, value: "5"}, {name: ANGZARR_HANDLE_FROM, value: "2020-01-01T00:00:00Z"}]}'
 both=$(template shop deploy/chart --values - <<< "$both")
-for own in 'ANGZARR_STREAMS_AT_ONCE|"20"' 'ANGZARR_HANDLE_FROM|"2027-01-01T00:00:00Z"'; do
+for own in 'ANGZARR_STREAMS_AT_ONCE|"20"' 'ANGZARR_DEAD_LETTER_AFTER_CRASHES|"0"' 'ANGZARR_HANDLE_FROM|"2027-01-01T00:00:00Z"'; do
     has "a component's own value beside everybody's" $'name: '"${own%|*}"$'\nvalue: '"${own#*|}" "$both"
     [ "$(grep -c "name: ${own%|*}$" <<< "$both")" = 1 ] || fail "a variable of a component's is there twice: $both"
 done
@@ -112,6 +113,7 @@ means_nothing() {
 means_nothing '{upcaster: {image: a}}' "agg-scheduler takes no \`upcaster\`"
 means_nothing '{handleFrom: "2027-01-01T00:00:00Z"}' "agg-scheduler takes no \`handleFrom\`"
 means_nothing '{streamsAtOnce: 20}' "agg-scheduler takes no \`streamsAtOnce\`"
+means_nothing '{deadLetterAfterCrashes: 0}' "agg-scheduler takes no \`deadLetterAfterCrashes\`"
 means_nothing '{restartHung: false}' "agg-scheduler takes no \`restartHung\`"
 
 # Its tables are made ready as any component's, by its own image.

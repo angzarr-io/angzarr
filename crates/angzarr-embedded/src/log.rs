@@ -1275,7 +1275,7 @@ pub fn not_alive((component, place): (&str, &str), failure: &dyn Diagnostic) {
 }
 
 /// `failed`, an event a handler failed on, under [`BUS`]: at error, an alert,
-/// when it was dead-lettered, or is held and its quick tries are spent; at warn
+/// when it was dead-lettered, or is held and was tried often enough to tell somebody; at warn
 /// otherwise.
 pub fn item_failed(failed: &Failed) {
     let (outcome, level) = match failed.outcome {

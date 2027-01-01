@@ -27,6 +27,7 @@ pub struct Configured {
     exposure: Exposure,
     retry: OnRetryable,
     suspend_after: NonZeroU32,
+    dead_letter_after_crashes: u32,
     /// Of the entries that say it.
     streams_at_once: Vec<(String, NonZeroU16)>,
     snapshots: SnapshotPolicy,
@@ -57,6 +58,7 @@ impl Configured {
                 registry,
                 retry: on_retryable(&config.retry),
                 suspend_after: config.retry.suspend_after,
+                dead_letter_after_crashes: config.retry.dead_letter_after_crashes,
                 streams_at_once: (config.components.iter())
                     .filter_map(|one| Some((one.name.clone(), one.streams_at_once?)))
                     .collect(),
@@ -76,6 +78,7 @@ impl Configured {
             .exposed(self.exposure)
             .on_retryable(self.retry)
             .suspend_after(self.suspend_after.get())
+            .dead_letter_after_crashes(self.dead_letter_after_crashes)
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor);
         let given = self.streams_at_once.into_iter();

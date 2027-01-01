@@ -4,7 +4,6 @@
 # runs this one cannot. `just lint` fails for one that is neither used in the program nor
 # listed here, and for one listed that is used, or is gone (scripts/sidecar-settings.py).
 AppBuilder.retry_on	Missing: a failed event is tried again after 1 s, up to every 10 minutes.
-AppBuilder.dead_letter_after_crashes	Missing: an event is given up after 16 crashes of its handler, the core's own number.
 AppBuilder.suspend_after	Missing: a handler is suspended at 128 streams that fail; in one program angzarr.yaml sets it.
 AppBuilder.ingested_ids_within	Missing: an ingester's ids are known for 30 days; in one program its host sets it.
 AppBuilder.ingested_ids_for_ever	As AppBuilder.ingested_ids_within.

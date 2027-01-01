@@ -657,12 +657,19 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
         if written < self.began {
             return Ok(true);
         }
+        let is_later = |page: &EventPage| {
+            let recorded = page
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.recorded_at.as_ref());
+            recorded.is_some_and(|recorded| recorded.nearest() >= written)
+        };
+        if let Some(newest) = book.newest() {
+            return Ok(is_later(newest));
+        }
         let (at, to) = (book.stream.at(), Some(book.end()));
         let last = EventRead::read(&*self.events, at, last, to).await?;
-        let mut recorded = (last.pages.iter())
-            .filter_map(|page| page.meta.as_ref()?.recorded_at.as_ref())
-            .map(|recorded| recorded.nearest());
-        Ok(recorded.any(|recorded| recorded >= written))
+        Ok(last.pages.iter().any(is_later))
     }
 
     /// The dead letter that `book`'s event has, if it has one.
