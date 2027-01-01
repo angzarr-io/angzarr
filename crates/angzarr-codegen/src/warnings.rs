@@ -256,21 +256,20 @@ fn cycles(components: &[Component]) -> Vec<Warning> {
     let mut found = Vec::new();
     for start in edges.keys() {
         let mut path = vec![start.clone()];
-        walk(&edges, start, &mut path, &mut found);
+        walk(&edges, (start, start), &mut path, &mut found);
     }
     found
 }
 
-/// The cycles back to `path[0]` through nodes greater than it, depth
-/// first from the last node of `path`.
+/// The cycles back to `start`, the first node of `path`, through nodes greater than it,
+/// depth first from `last`, its last.
 fn walk(
     edges: &BTreeMap<Node, BTreeSet<Node>>,
-    start: &Node,
+    (start, last): (&Node, &Node),
     path: &mut Vec<Node>,
     found: &mut Vec<Warning>,
 ) {
-    let last = path.last().expect("a path").clone();
-    for next in edges.get(&last).into_iter().flatten() {
+    for next in edges.get(last).into_iter().flatten() {
         if next == start {
             let names: Vec<&str> = path.iter().chain([start]).map(Node::name).collect();
             found.push(Warning::Cycle {
@@ -278,7 +277,7 @@ fn walk(
             });
         } else if next > start && !path.contains(next) {
             path.push(next.clone());
-            walk(edges, start, path, found);
+            walk(edges, (start, next), path, found);
             path.pop();
         }
     }

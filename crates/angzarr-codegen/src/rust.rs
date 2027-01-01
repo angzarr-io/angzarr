@@ -25,7 +25,7 @@ use quote::{format_ident, quote};
 use crate::Paths;
 use crate::common::{
     choice_name, enum_name, message_name, refusal_choice_name, refusal_key, refusal_reason,
-    screaming, wire_name,
+    wire_name,
 };
 use crate::error::ProtoError;
 use crate::model::{COVER, Component, ComponentKind, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
@@ -108,7 +108,11 @@ impl Layer<'_> {
     }
 }
 
-pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> String {
+pub(crate) fn markup_package(
+    package: &Package,
+    name: &str,
+    paths: &Paths,
+) -> Result<String, ProtoError> {
     let at = Layer {
         package: name,
         paths,
@@ -162,13 +166,12 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     {
         items.extend(no_events_message(component, wire));
     }
-    let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
-    let mut out = prettyplease::unparse(&file);
+    let mut out = printed(items)?;
     for (_, interface) in &package.interfaces {
         out.push('\n');
         out.push_str(interface);
     }
-    out
+    Ok(out)
 }
 
 /// What the layer declares of `component`, an aggregate, for its handlers and its
@@ -243,7 +246,8 @@ const OF_RUST: &[&str] = &[
 /// `package`'s layer with names that compile. Refused: a type, or a component's
 /// interface, with a name of [`OF_RUST`]; and what prost, casing names, gives no name
 /// of its own: two fields of a message, or two messages in one place, of one name
-/// ([`prost_field`], [`prost_type`]), or one of no letter.
+/// ([`prost_field`], [`prost_type`]), or one of no letter; and an enum's value that
+/// has none beside the enum's own name.
 pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
     let components = package.components.iter().map(|c| &c.marker);
     let components = components.map(|m| (m.full_name().to_string(), m.name().to_string()));
@@ -251,13 +255,16 @@ pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
     if let Some((message, name)) = named.find(|(_, name)| OF_RUST.contains(&name.as_str())) {
         return Err(ProtoError::ReservedName { message, name });
     }
-    for message in &package.messages {
-        cased_apart(named_in(message), prost_field)?;
-        for oneof in message.oneofs() {
-            let arms = oneof.fields();
-            let arms = arms.map(|f| (f.full_name().to_string(), f.name().to_string()));
-            cased_apart(arms, prost_type)?;
-        }
+    package.messages.iter().try_for_each(members_cased_apart)?;
+    let unnamed = |e: &EnumDescriptor| {
+        let mut values = e.values().filter(|v| v.number() != 0);
+        values.find(|v| wire_name(e, v.name()).trim_matches('_').is_empty())
+    };
+    if let Some(value) = package.enums.iter().find_map(unnamed) {
+        return Err(ProtoError::ReservedName {
+            message: value.full_name().to_string(),
+            name: value.name().to_string(),
+        });
     }
     let mut places: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for message in &package.messages {
@@ -268,6 +275,16 @@ pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
     }
     let mut places = places.into_values();
     places.try_for_each(|there| cased_apart(there, prost_type))
+}
+
+/// `message`, which prost gives each field and each arm of a choice a name of its own.
+pub(crate) fn members_cased_apart(message: &MessageDescriptor) -> Result<(), ProtoError> {
+    cased_apart(named_in(message), prost_field)?;
+    message.oneofs().try_for_each(|oneof| {
+        let arms = oneof.fields();
+        let arms = arms.map(|f| (f.full_name().to_string(), f.name().to_string()));
+        cased_apart(arms, prost_type)
+    })
 }
 
 /// The full name and the name of each field of `message`, a oneof being one.
@@ -281,7 +298,7 @@ fn named_in(message: &MessageDescriptor) -> impl Iterator<Item = (String, String
 
 /// `named`, each a full name and its last part, with a name of its own each as
 /// `cased`.
-fn cased_apart(
+pub(crate) fn cased_apart(
     named: impl IntoIterator<Item = (String, String)>,
     cased: fn(&str) -> syn::Ident,
 ) -> Result<(), ProtoError> {
@@ -346,27 +363,30 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         return no_item_taken(&messages, &items);
     }
     for (component, source) in &package.interfaces {
-        let source = syn::parse_str(source).expect("the emitter writes valid Rust");
+        let source = syn::parse_str(source).map_err(ProtoError::not_rust)?;
         items.extend(declared(source).map(|name| (component.clone(), name)));
     }
     let reactor = package.components.iter();
     let reactor = reactor.filter(|c| c.kind == ComponentKind::Reactor).take(1);
-    let read: Vec<(&Component, String)> = reactor
-        .flat_map(|c| declared_in(reactor_reexports()).map(move |name| (c, name)))
-        .collect();
+    let mut read: Vec<(&Component, String)> = Vec::new();
+    for c in reactor {
+        read.extend(declared_in(reactor_reexports())?.map(|name| (c, name)));
+    }
     let is_read = |name: &String| read.iter().any(|(_, other)| other == name);
-    let runtime = [handler_context(), window_reexports(package)];
-    let runtime: Vec<String> = runtime.into_iter().flat_map(declared_in).collect();
+    let (context, window) = (handler_context(), window_reexports(package));
+    let runtime: Vec<String> = declared_in(quote!(#context #window))?.collect();
     let mut named = (messages.iter().filter(|(_, name)| runtime.contains(name)))
         .chain((items.iter()).filter(|(_, name)| runtime.contains(name) || is_read(name)));
     if let Some((message, name)) = named.next().cloned() {
         return Err(ProtoError::ReservedName { message, name });
     }
-    let payloads = (package.components.iter()).flat_map(|c| {
-        let of = declared_in(payloads(c)).chain(declared_in(choices_of_refusals(c)));
-        of.chain(client::names(c)).map(move |name| (c, name))
-    });
-    items.extend((payloads.chain(read)).map(|(c, name)| (c.marker.full_name().to_string(), name)));
+    let named = |c: &Component, name: String| (c.marker.full_name().to_string(), name);
+    for c in &package.components {
+        let (payloads, refusals) = (payloads(c), choices_of_refusals(c));
+        let of = declared_in(quote!(#payloads #refusals))?;
+        items.extend(of.chain(client::names(c)).map(|name| named(c, name)));
+    }
+    items.extend(read.into_iter().map(|(c, name)| named(c, name)));
     no_item_taken(&messages, &items)
 }
 
@@ -390,8 +410,18 @@ fn no_item_taken(
 }
 
 /// [`declared`], of `items` as the emitter writes them.
-fn declared_in(items: TokenStream) -> impl Iterator<Item = String> {
-    declared(syn::parse2(items).expect("the emitter writes valid Rust"))
+fn declared_in(items: TokenStream) -> Result<impl Iterator<Item = String>, ProtoError> {
+    Ok(declared(parsed(items)?))
+}
+
+/// `items`, a whole file as the emitter writes it, read as Rust.
+fn parsed(items: TokenStream) -> Result<syn::File, ProtoError> {
+    syn::parse2(items).map_err(ProtoError::not_rust)
+}
+
+/// `items`, a whole file, as formatted source: what every emitter writes by.
+pub(crate) fn printed(items: TokenStream) -> Result<String, ProtoError> {
+    Ok(prettyplease::unparse(&parsed(items)?))
 }
 
 /// The name of each type and trait that `file` declares or imports.
@@ -420,17 +450,18 @@ fn imported(tree: syn::UseTree) -> Vec<syn::Ident> {
 
 /// The wiring layer of `policies` (decision 14.153): its handler context and
 /// `Bug`, then `items`, each policy's choices and interface, as source.
-pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String {
+pub(crate) fn wiring_layer(
+    policies: &[&Component],
+    items: &[String],
+) -> Result<String, ProtoError> {
     let context = handler_context();
     let more = reexports_of(policies.iter().copied());
-    let file: syn::File =
-        syn::parse2(quote!(#context #more)).expect("the emitter writes valid Rust");
-    let mut out = prettyplease::unparse(&file);
+    let mut out = printed(quote!(#context #more))?;
     for item in items.iter().filter(|i| !i.is_empty()) {
         out.push('\n');
         out.push_str(item);
     }
-    out
+    Ok(out)
 }
 
 /// The facts of other packages that this one's aggregates take, and the events of
@@ -941,7 +972,7 @@ fn refusal_diagnostic(message: &MessageDescriptor, at: &Layer) -> TokenStream {
         Some(e) => {
             let ty = ident(&enum_name(&e));
             let arms = e.values().filter(|v| v.number() != 0).map(|v| {
-                let variant = ident(&camel(wire_name(&e, v.name())));
+                let variant = variant(wire_name(&e, v.name()));
                 let key = refusal_key(message.full_name(), Some(wire_name(&e, v.name())));
                 quote!(#ty::#variant => #key)
             });
@@ -1104,7 +1135,7 @@ fn field_arg(field: &FieldDescriptor, at: &Layer) -> Option<TokenStream> {
         Kind::Enum(e) => {
             let ty = at.domain(e.package_name(), &enum_name(&e));
             let arms = e.values().filter(|v| v.number() != 0).map(|v| {
-                let variant = ident(&camel(wire_name(&e, v.name())));
+                let variant = variant(wire_name(&e, v.name()));
                 let wire = wire_name(&e, v.name());
                 quote!(#ty::#variant => #wire)
             });
@@ -1250,7 +1281,8 @@ pub(crate) fn sender_choices(
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
     if sender.kind == ComponentKind::Ingester {
-        return Ok(written(ingest_client::items(sender, home, pool, paths)?));
+        let items = ingest_client::items(sender, home, pool, paths)?;
+        return Ok(printed(items)?);
     }
     let doc = format!(
         " What {} sends, as its `sends` in the proto declares: the marker its `Outputs` carry.",
@@ -1259,17 +1291,11 @@ pub(crate) fn sender_choices(
     let marker = format_ident!("{}", sends_marker_name(sender));
     let marker = all_sends_marker(&marker, sender, home, pool, paths, &doc)?;
     let choices = refusal_choices(sender, home, pool, paths)?;
-    Ok(written(quote! {
+    Ok(printed(quote! {
         #marker
 
         #choices
-    }))
-}
-
-/// `items` as source.
-fn written(items: TokenStream) -> String {
-    let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
-    prettyplease::unparse(&file)
+    })?)
 }
 
 /// The marker `marker`, documented `doc`: `Sends<C>` for each command or
@@ -1503,14 +1529,10 @@ fn typed_payload(name: &syn::Ident, typed: &[(syn::Ident, TokenStream)]) -> Toke
 
 fn enumeration(e: &EnumDescriptor) -> TokenStream {
     let name = ident(&enum_name(e));
-    let prefix = format!("{}_", screaming(e.name()));
     let values: Vec<(syn::Ident, i32)> = e
         .values()
         .filter(|v| v.number() != 0)
-        .map(|v| {
-            let bare = v.name().strip_prefix(&prefix).unwrap_or(v.name());
-            (ident(&camel(bare)), v.number())
-        })
+        .map(|v| (variant(wire_name(e, v.name())), v.number()))
         .collect();
     let variants = values.iter().map(|(v, _)| v);
     let into = values.iter().map(|(v, n)| quote!(#name::#v => #n));
@@ -2057,6 +2079,11 @@ pub(crate) fn prost_field(name: &str) -> syn::Ident {
 /// (prost-build's `to_upper_camel`): `HTTPGet` as `HttpGet`.
 pub(crate) fn prost_type(name: &str) -> syn::Ident {
     ident(&heck::ToUpperCamelCase::to_upper_camel_case(name))
+}
+
+/// The variant of an enum's value, `name` without the enum's own.
+fn variant(name: &str) -> syn::Ident {
+    ident(&camel(name))
 }
 
 /// `SHIPPED_LATE` as `ShippedLate`.

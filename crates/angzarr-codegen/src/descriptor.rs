@@ -197,10 +197,10 @@ pub fn descriptors_rs(
         format!(" its protos with this build's version, {program_version:?}, as its"),
         " program_version (decision 14.42). It is answered to `Describe` unchanged.".to_string(),
     ];
-    let source = crate::scaffold::file(quote! {
+    let source = crate::rust::printed(quote! {
         #(#[doc = #doc])*
         pub const DESCRIPTORS: &[(&str, &[u8])] = &[#(#entries),*];
-    });
+    })?;
     Ok(crate::headed(
         ".rs",
         format!(

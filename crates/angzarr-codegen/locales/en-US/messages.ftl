@@ -7,6 +7,7 @@
 descriptors = the descriptor set does not decode: { $ext_err_txt }
 file-not-in-set = { $file } is not in the descriptor set
 member-taken = { $declared } would generate the name { $name } in { $item }, which has that name itself: rename it
+not-rust = the code generated from your protos is no Rust: { $ext_err_txt }. This is a fault of angzarr, not of your protos: please report it with them
 no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
 no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold components` (--package { $package }=::the_crate)

@@ -285,3 +285,55 @@ fn a_command_named_as_a_function_that_folds_is_refused() {
         assert_eq!(refused, Err(CodegenError::Proto(taken)));
     }
 }
+
+/// The generation's three files of a desk called `desk`, whose enum has the value `value`.
+fn of_a_desk(desk: &str, value: &str) -> Result<String, CodegenError> {
+    const FILE: &str = "desk/v1/desk.proto";
+    let source = format!(
+        r#"syntax = "proto3"; package desk.v1;
+        import "io/angzarr/v1/options.proto";
+        message {desk} {{
+          option (io.angzarr.v1.component) = {{component_name: "desk" aggregate: {{aggregate: "desk"}}}};
+          message Takes {{ Put put = 1; }}
+        }}
+        enum Kind {{ KIND_UNSPECIFIED = 0; {value} = 1; KIND_OLD = 2; }}
+        message Put {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Set set = 1; }} }}
+        message Set {{ Kind kind = 1; }}"#
+    );
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    let layer = markup_domain(&set, &[FILE], &[("desk.v1", "crate::wire")])?;
+    let adapters = adapters(&set, &[FILE], &[])?;
+    let first = scaffold(&set, &[FILE])?;
+    Ok(flat(
+        &[&layer[0].source, &adapters, &first[0].source]
+            .map(String::as_str)
+            .concat(),
+    ))
+}
+
+/// Why: a component named by a keyword, as `message async`, ended the build in a panic of
+/// the generator, which named no proto. Its interface is escaped as any message is.
+#[test]
+fn a_component_named_by_a_keyword_is_escaped() {
+    for (desk, name) in [("async", "r#async"), ("Self", "Self_"), ("_", "__")] {
+        let source = of_a_desk(desk, "KIND_NEW").unwrap();
+        let first = format!("impl {name} for Default{desk}");
+        for expected in [&format!("pub trait {name}:"), &first] {
+            assert!(source.contains(expected), "{expected}:\n{source}");
+        }
+    }
+}
+
+/// Why: an enum's value that has no letter beside the enum's name has no variant of its
+/// own, and ended in a panic of the generator that named no proto.
+#[test]
+fn an_enum_value_without_a_letter_of_its_own_is_refused() {
+    for value in ["KIND__", "_", "KIND_"] {
+        let error = ProtoError::ReservedName {
+            message: format!("desk.v1.{value}"),
+            name: value.to_string(),
+        };
+        let of = of_a_desk("Desk", value);
+        assert_eq!(of, Err(CodegenError::Proto(error)), "{value}");
+    }
+}

@@ -12,8 +12,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Completion, Existing, MarkupError, Notes, Owner, ScaffoldFile, UseError,
-    adapters, complete, markup_domain, scaffold, scaffold_with,
+    CodegenError, Completion, Existing, MarkupError, Notes, Owner, ProtoError, ScaffoldFile,
+    UseError, adapters, complete, markup_domain, scaffold, scaffold_with,
 };
 use common::*;
 
@@ -1207,6 +1207,18 @@ fn default_test_complete_refuses_a_file_without_the_components() {
             component: "buyin.v1.Wallet".to_string(),
         }))
     );
+}
+
+/// Why: a fault of the generator's own was a panic in the author's build script. It is
+/// told as a fault of angzarr, with what the parser says of it.
+#[test]
+fn a_scaffold_that_is_no_rust_is_told_as_a_fault_of_angzarr() {
+    let files = buyin();
+    let mut fresh = file_at(&files, "default_wallet.rs").clone();
+    let user = std::mem::replace(&mut fresh.source, "impl {".to_string());
+    let error = complete(&fresh, &user, Existing::Keep).unwrap_err();
+    let is_ours = matches!(&error, CodegenError::Proto(ProtoError::NotRust { ext_err_txt }) if !ext_err_txt.is_empty());
+    assert!(is_ours, "{error}");
 }
 
 #[test]

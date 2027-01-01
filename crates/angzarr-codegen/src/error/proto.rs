@@ -71,6 +71,18 @@ pub enum ProtoError {
         name: String,
         item: String,
     },
+    /// What the generator wrote is no Rust (`ext_err_txt`, the parser's own words): a fault
+    /// of angzarr, since a name or a path that no Rust can have is refused before.
+    NotRust { ext_err_txt: String },
+}
+
+impl ProtoError {
+    /// [`ProtoError::NotRust`], as the parser says it.
+    pub(crate) fn not_rust(error: syn::Error) -> ProtoError {
+        ProtoError::NotRust {
+            ext_err_txt: error.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for ProtoError {
@@ -89,6 +101,7 @@ impl Diagnostic for ProtoError {
             | ProtoError::RefusalChoiceName { .. }
             | ProtoError::InterfaceName { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
             ProtoError::MemberTaken { .. } => code!("member-taken"),
+            ProtoError::NotRust { .. } => code!("not-rust"),
             ProtoError::JsonFlatten { .. } => AngzarrReason::FlattenFieldUnusable.as_str_name(),
             ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
             ProtoError::EnumZero { .. } => AngzarrReason::EnumZeroNotUnspecified.as_str_name(),
@@ -99,7 +112,7 @@ impl Diagnostic for ProtoError {
     fn args(&self) -> Vec<(&'static str, Arg)> {
         use ProtoError as E;
         match self {
-            E::Descriptors { ext_err_txt } => texts![ext_err_txt],
+            E::Descriptors { ext_err_txt } | E::NotRust { ext_err_txt } => texts![ext_err_txt],
             E::NameTaken {
                 name,
                 first,
@@ -141,6 +154,9 @@ pub(super) fn samples() -> Vec<ProtoError> {
     use ProtoError as E;
     vec![
         E::Descriptors {
+            ext_err_txt: text("ext_err_txt"),
+        },
+        E::NotRust {
             ext_err_txt: text("ext_err_txt"),
         },
         E::NameTaken {

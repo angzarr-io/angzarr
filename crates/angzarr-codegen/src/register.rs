@@ -18,8 +18,8 @@ use quote::{format_ident, quote};
 use crate::common::snake;
 use crate::error::CodegenError;
 use crate::model::{Component, ComponentKind};
-use crate::rust::{ident, root};
-use crate::scaffold::{Generation, application, file, home};
+use crate::rust::{ident, printed, root};
+use crate::scaffold::{Generation, application, home};
 
 /// The generated registration of every component of the application
 /// declared in `files`, each with its generated descriptor at
@@ -44,14 +44,14 @@ pub fn register_with(
     program_version: &str,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
-    crate::Paths::of(&[], domain)?;
+    let paths = crate::Paths::of(&[], domain)?;
     let keep =
         |c: &Component| c.kind == ComponentKind::Policy || !remote.contains(&c.aggregate.as_str());
     let kept = Kept {
         keep: &keep,
         generation: Generation::Ordinary,
     };
-    registration(descriptor_set, files, program_version, &kept, domain)
+    registration(descriptor_set, files, program_version, &kept, &paths)
 }
 
 /// The generated registration of the components of `files` named in
@@ -65,13 +65,13 @@ pub fn register_only(
     program_version: &str,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
-    crate::Paths::of(&[], domain)?;
+    let paths = crate::Paths::of(&[], domain)?;
     let keep = |c: &Component| names.contains(&c.component_name.as_str());
     let kept = Kept {
         keep: &keep,
         generation: Generation::Ordinary,
     };
-    registration(descriptor_set, files, program_version, &kept, domain)
+    registration(descriptor_set, files, program_version, &kept, &paths)
 }
 
 /// The registration of the policies and reactors declared in `files` alone, but for
@@ -88,7 +88,13 @@ pub(crate) fn policies(
         keep: &|c| !by_hand.contains(&c.component_name.as_str()),
         generation: Generation::PoliciesAlone,
     };
-    registration(descriptor_set, files, program_version, &kept, &[])
+    registration(
+        descriptor_set,
+        files,
+        program_version,
+        &kept,
+        &crate::Paths::of(&[], &[])?,
+    )
 }
 
 /// Which components of `files` a registration registers: those its
@@ -108,7 +114,7 @@ fn registration(
     files: &[&str],
     program_version: &str,
     Kept { keep, generation }: &Kept,
-    domain: &[(&str, &str)],
+    paths: &crate::Paths,
 ) -> Result<String, CodegenError> {
     let (components, descriptors): (Vec<Component>, Vec<crate::descriptor::Descriptor>) =
         crate::descriptor::build(descriptor_set, files, program_version)?
@@ -141,15 +147,15 @@ fn registration(
     let registers = kept
         .iter()
         .map(|c| {
-            let layer = home(c, &components, *generation).path(domain);
-            one(c, layer)
+            let layer = home(c, &components, *generation).layer(paths);
+            one(c, &layer)
         })
         .collect::<Vec<_>>();
-    let source = file(quote! {
+    let source = printed(quote! {
         #all
         #(#registers)*
         #table
-    });
+    })?;
     Ok(crate::headed(
         ".rs",
         format!(
@@ -198,11 +204,10 @@ fn everything(kept: &[&Component]) -> TokenStream {
 }
 
 /// The registration of `component`'s adapter with its descriptor, its interface in
-/// the layer at the Rust path `layer` (its [`home`]'s).
-fn one(component: &Component, layer: &str) -> TokenStream {
+/// the layer at `layer` (its [`home`]'s).
+fn one(component: &Component, layer: &TokenStream) -> TokenStream {
     let root = root();
     let name = ident(&component.name);
-    let layer: syn::Path = syn::parse_str(layer).expect("a path that parses");
     let table = format_ident!("{TABLE}");
     let declared = &component.component_name;
     let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #declared)?);

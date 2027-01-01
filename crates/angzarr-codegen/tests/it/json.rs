@@ -255,3 +255,38 @@ fn what_prost_cases_its_own_way_is_read_and_written_as_prost_names_it() {
         assert!(json.contains(expected), "{expected}:\n{json}");
     }
 }
+
+/// Why: protobuf takes `_` for a name and prost has none for it, which ended in a panic of
+/// the generator that named no proto.
+#[test]
+fn a_name_without_a_letter_is_refused_in_json() {
+    const FILE: &str = "cased/v1/cased.proto";
+    for (at, body) in [
+        ("cased.v1.A._", "message A { string _ = 1; }"),
+        ("cased.v1._", "message _ { message B { string b = 1; } }"),
+        ("cased.v1.A._", "message A { oneof c { string _ = 1; } }"),
+    ] {
+        let source = format!("syntax = \"proto3\"; package cased.v1; {body}");
+        let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+        let error = ProtoError::ReservedName {
+            message: at.to_string(),
+            name: "_".to_string(),
+        };
+        let json = json(&set, &[FILE], &[("cased.v1", "crate::wire")]);
+        assert_eq!(json, Err(CodegenError::Proto(error)), "{body}");
+    }
+}
+
+/// Why: a path that is none was dropped, and its package said to have no path; one with
+/// generic arguments, which no name can follow, ended in a panic.
+#[test]
+fn a_wire_path_that_is_none_is_refused_as_it_is_written() {
+    for path in ["not a path", "crate::wire<u8>"] {
+        let error = UseError::UnparsablePath {
+            package: "json.v1".to_string(),
+            path: path.to_string(),
+        };
+        let json = json(&descriptors(&[JSON]), &[JSON], &[("json.v1", path)]);
+        assert_eq!(json, Err(CodegenError::Use(error)));
+    }
+}

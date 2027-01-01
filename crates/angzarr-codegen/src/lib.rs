@@ -183,18 +183,29 @@ pub(crate) struct Paths {
     pub domain: std::collections::BTreeMap<String, syn::Path>,
 }
 
+/// `text` read as a Rust path that a name can follow: one without generic arguments.
+pub(crate) fn rust_path(text: &str) -> Option<syn::Path> {
+    syn::parse::Parser::parse_str(syn::Path::parse_mod_style, text).ok()
+}
+
 impl Paths {
+    /// The domain layer of `package` (`crate::domain` when no path is given for it).
+    pub(crate) fn layer(&self, package: &str) -> proc_macro2::TokenStream {
+        match self.domain.get(package) {
+            Some(path) => quote::quote!(#path),
+            None => scaffold::own_layer(),
+        }
+    }
+
     /// The paths of `wire` and `domain`, each parsed as a Rust path: one
     /// that does not parse refused ([`UseError::UnparsablePath`]).
     fn of(wire: &[(&str, &str)], domain: &[(&str, &str)]) -> Result<Paths, UseError> {
         let parsed = |pairs: &[(&str, &str)]| {
             (pairs.iter())
                 .map(|(package, rust)| {
-                    let path = syn::parse_str::<syn::Path>(rust).map_err(|_| {
-                        UseError::UnparsablePath {
-                            package: package.to_string(),
-                            path: rust.to_string(),
-                        }
+                    let path = rust_path(rust).ok_or_else(|| UseError::UnparsablePath {
+                        package: package.to_string(),
+                        path: rust.to_string(),
                     })?;
                     Ok((package.to_string(), path))
                 })
@@ -215,7 +226,7 @@ fn generate(
     packages: std::collections::BTreeMap<String, model::Package>,
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
-    emit: fn(&model::Package, &str, &Paths) -> String,
+    emit: fn(&model::Package, &str, &Paths) -> Result<String, ProtoError>,
 ) -> Result<Vec<Generated>, CodegenError> {
     let paths = Paths::of(wire, domain)?;
     for (package, content) in &packages {
@@ -238,7 +249,7 @@ fn generate(
     let mut generated = Vec::with_capacity(packages.len());
     for (package, content) in packages {
         generated.push(Generated {
-            source: headed(".rs", emit(&content, &package, &paths)),
+            source: headed(".rs", emit(&content, &package, &paths)?),
             package,
         });
     }

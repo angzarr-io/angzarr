@@ -215,19 +215,17 @@ pub(crate) fn screaming(camel: &str) -> String {
 /// `text` wrapped at `width` columns, on spaces: prose for a generated
 /// comment or docstring.
 pub(crate) fn wrap(text: &str, width: usize) -> String {
-    let mut lines: Vec<String> = vec![String::new()];
+    let (mut full, mut line) = (String::new(), String::new());
     for word in text.split(' ') {
-        let line = lines.last_mut().expect("a line");
-        if !line.is_empty() && line.len() + 1 + word.len() > width {
-            lines.push(word.to_string());
-        } else {
-            if !line.is_empty() {
-                line.push(' ');
+        if !line.is_empty() {
+            match line.len() + 1 + word.len() > width {
+                true => full += &(std::mem::take(&mut line) + "\n"),
+                false => line.push(' '),
             }
-            line.push_str(word);
         }
+        line.push_str(word);
     }
-    lines.join("\n")
+    full + &line
 }
 
 /// The root type of `component`'s streams (`BuyInAggregateRoot`): what a policy sends an input marking no root field to

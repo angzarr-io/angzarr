@@ -207,7 +207,7 @@ pub fn app(
     };
     if let Some(domain) = &domain {
         for path in std::iter::once(&domain.path).chain(&domain.wire) {
-            if syn::parse_str::<syn::Path>(path).is_err() {
+            if crate::rust_path(path).is_none() {
                 return Err(AppError::DomainPath { path: path.clone() }.into());
             }
         }
@@ -1157,15 +1157,15 @@ fn using(library: &str, names: &[String]) -> String {
     if one.trim_end().len() <= WIDTH {
         return one;
     }
-    let mut lines = vec!["   ".to_string()];
+    let (mut full, mut line) = (String::new(), "   ".to_string());
     for name in names {
-        let last = lines.last_mut().expect("it starts with one");
-        match last.len() + name.len() + " ,".len() <= WIDTH {
-            true => *last += &format!(" {name},"),
-            false => lines.push(format!("    {name},")),
+        if line.len() + name.len() + " ,".len() > WIDTH {
+            full += &format!("{line}\n");
+            line = "   ".to_string();
         }
+        line += &format!(" {name},");
     }
-    format!("use {library}::{{\n{}\n}};\n", lines.join("\n"))
+    format!("use {library}::{{\n{full}{line}\n}};\n")
 }
 
 /// The user's main, written once: an async `main` that starts the components `served`

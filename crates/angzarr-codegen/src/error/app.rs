@@ -79,16 +79,10 @@ impl Diagnostic for AppError {
 
 /// One value of every [`AppError`].
 pub(super) fn samples() -> Vec<AppError> {
-    vec![
-        // The reader's own error, so no other crate's code is spelled here;
-        // its path the arg's name.
-        match crate::app::read("path", "[]").expect_err("a sequence is no host config") {
-            AppError::Config { cause, .. } => AppError::Config {
-                path: text("path"),
-                cause,
-            },
-            other => other,
-        },
+    // The reader's own error for a sequence, which is no host config, so no other
+    // crate's code is spelled here; its path the arg's name.
+    let config = crate::app::read("path", "[]").err();
+    let others = [
         AppError::Refused {
             first: crate::AppLint::PolicySourceAbsent {
                 policy: text("component"),
@@ -104,5 +98,6 @@ pub(super) fn samples() -> Vec<AppError> {
             known: text("known"),
         },
         AppError::DomainPath { path: text("path") },
-    ]
+    ];
+    config.into_iter().chain(others).collect()
 }
