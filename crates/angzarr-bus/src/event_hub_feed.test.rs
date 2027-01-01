@@ -209,6 +209,58 @@ fn a_held_streams_message_comes_again_soon_after_the_next_try() {
     assert_eq!(world.ledger.books_of(1).len(), 8);
 }
 
+/// Why (BUS-AWAY-001): each new event has the stream tried at once. Were each such try one
+/// more failure in a row, a busy stream would wait for the longest pause after its target was
+/// away for a moment, here and at the broker, and somebody would be called at once.
+#[test]
+fn new_events_in_a_short_outage_lengthen_no_pause() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    for event in 0..12 {
+        world.ledger.next_on(1, Does::Away("target-away"));
+        world.disk.commit(1, 1);
+        broker.publish(1, event);
+        world.run();
+        assert_eq!(
+            world.ledger.books_of(1).len() as u64,
+            event + 1,
+            "it is tried"
+        );
+        assert_eq!(broker.answers().last(), Some(&(event as usize, again(2))));
+    }
+    let held = world.ledger.held();
+    assert!(
+        held.iter().all(|(_, _, failures)| *failures == 1),
+        "{held:?}"
+    );
+    world.pass(SECOND);
+    assert_eq!(world.disk.position(1), 12);
+}
+
+/// Why (BUS-AWAY-001): a stream that always has new events comes to an alert, and to longer
+/// pauses, all the same: what a new event began leaves the pause the end that it had.
+#[test]
+fn a_busy_stream_counts_its_pauses_all_the_same() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    for _ in 0..40 {
+        world.ledger.next_on(1, Does::Away("target-away"));
+    }
+    // The pauses: 1, 2 and 4 seconds.
+    for event in 0..15 {
+        world.disk.commit(1, 1);
+        broker.publish(1, event);
+        world.run();
+        world.pass(SECOND / 2);
+    }
+    let most = world.ledger.held().iter().map(|held| held.2).max();
+    assert_eq!(most, Some(4));
+}
+
 /// Why (BUS-FEED-003, C-1476): an event that failed is not handled, nor is one
 /// that waits behind it, whatever letter is kept. Done, the broker would forget
 /// both. Each is asked for again; brought again, the later one has the failed one
@@ -648,7 +700,7 @@ fn what_comes_for_a_held_stream_is_given_back_at_once() {
     world.run();
     assert_eq!(
         broker.answers(),
-        [(0, again(2)), (0, again(2)), (1, again(4))]
+        [(0, again(2)), (0, again(2)), (1, again(2))]
     );
 
     world.disk.commit(1, 3);

@@ -44,6 +44,7 @@ use super::reader::{Ended, Why};
 use super::traces::Trace;
 use super::StreamKey;
 use crate::component::Cancellation;
+use crate::retry::Failures;
 
 /// The bytes of events ([`EventPage::size`]) kept for a handler, of all its streams
 /// together. An event that comes past it is dropped, and read from the store in
@@ -57,8 +58,8 @@ struct Pause {
     head: u64,
     /// Where the handler stood, if that is known: past it, the stream goes on.
     at: Option<u64>,
-    /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady).
-    due: Duration,
+    /// The tries that failed, and when the next is due.
+    failures: Failures,
     /// How long a broker is asked to wait meanwhile.
     later: SignedDuration,
     /// Where the last try crashed, or another copy is at work on it, a new event waits as
@@ -147,6 +148,66 @@ fn recorded(page: &EventPage) -> Option<Timestamp> {
     Some(recorded.nearest())
 }
 
+/// The messages given back, of each stream by the head they told of, with how many there were:
+/// a broker brings them about when it was asked to, and what came of their events meanwhile
+/// makes them no messages too many. They are kept in two lots, and the older is dropped as a
+/// whole: to look at each would take longer with every stream that is held, under the lock
+/// that all streams share.
+#[derive(Default)]
+struct GivenBack {
+    lots: [HashMap<StreamKey, BTreeMap<u64, usize>>; 2],
+    /// When the newer lot began.
+    began: Duration,
+}
+
+impl GivenBack {
+    fn add(&mut self, stream: &StreamKey, head: u64) {
+        let heads = self.lots[0].entry(stream.clone()).or_default();
+        *heads.entry(head).or_default() += 1;
+    }
+
+    /// Whether one of `stream` that told of `head` was given back, which it is no more.
+    fn take(&mut self, stream: &StreamKey, head: u64) -> bool {
+        self.lots.iter_mut().any(|lot| {
+            let Some(heads) = lot.get_mut(stream) else {
+                return false;
+            };
+            let Some(messages) = heads.get_mut(&head) else {
+                return false;
+            };
+            *messages -= 1;
+            if *messages == 0 {
+                heads.remove(&head);
+            }
+            if heads.is_empty() {
+                lot.remove(stream);
+            }
+            true
+        })
+    }
+
+    /// The furthest head that one of `stream` told of; 0, if none was given back.
+    fn last(&self, stream: &StreamKey) -> u64 {
+        let heads = self.lots.iter().filter_map(|lot| lot.get(stream));
+        let last = heads.filter_map(|heads| heads.last_key_value());
+        last.map(|(head, _)| *head).max().unwrap_or(0)
+    }
+
+    /// Forgets those that were given back `long` before `now`, and twice that at the latest.
+    /// One that comes later is taken for one too many.
+    fn forgets(&mut self, now: Duration, long: Duration) {
+        let old = now.saturating_sub(self.began);
+        if old >= long {
+            let newer = std::mem::take(&mut self.lots[0]);
+            self.lots[1] = match old < long.saturating_mul(2) {
+                true => newer,
+                false => HashMap::new(),
+            };
+            self.began = now;
+        }
+    }
+}
+
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -157,11 +218,8 @@ pub(super) struct Roots<T> {
     handed: HashMap<StreamKey, u64>,
     /// Each stream that is held.
     pauses: HashMap<StreamKey, Pause>,
-    /// The heads of the messages that were given back, each with how many there were and
-    /// until when they are remembered: a broker brings them about when it was asked to, and
-    /// what came of their events meanwhile makes them no messages too many. One that comes
-    /// later is taken for one.
-    given_back: HashMap<StreamKey, BTreeMap<u64, (usize, Duration)>>,
+    /// The messages that were given back.
+    given_back: GivenBack,
     /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
     /// None is taken of the broker any more ([`Roots::leave`]): the streams whose
@@ -177,7 +235,7 @@ impl<T> Roots<T> {
             kept: 0,
             handed: HashMap::new(),
             pauses: HashMap::new(),
-            given_back: HashMap::new(),
+            given_back: GivenBack::default(),
             brokered: false,
             left: None,
         }
@@ -369,12 +427,9 @@ impl<T> Roots<T> {
         is_another && !asked_for
     }
 
-    /// One message of `stream` that told of `head` is given back, and remembered `until`
-    /// then.
-    pub(super) fn gives_back(&mut self, stream: &StreamKey, head: u64, until: Duration) {
-        let given_back = self.given_back.entry(stream.clone()).or_default();
-        let (messages, last) = given_back.entry(head).or_default();
-        (*messages, *last) = (*messages + 1, until);
+    /// One message of `stream` that told of `head` is given back.
+    pub(super) fn gives_back(&mut self, stream: &StreamKey, head: u64) {
+        self.given_back.add(stream, head);
         self.brings(stream, head);
         self.knows(stream, head);
     }
@@ -405,25 +460,7 @@ impl<T> Roots<T> {
     /// Whether a message of `stream` that told of `head` was given back, which it is no
     /// more.
     pub(super) fn is_back(&mut self, stream: &StreamKey, head: u64) -> bool {
-        let Some(heads) = self.given_back.get_mut(stream) else {
-            return false;
-        };
-        let Some((messages, _)) = heads.get_mut(&head) else {
-            return false;
-        };
-        *messages -= 1;
-        if *messages == 0 {
-            heads.remove(&head);
-        }
-        true
-    }
-
-    /// Forgets what was given back and has not come by `now`.
-    fn forgets(&mut self, now: Duration) {
-        self.given_back.retain(|_, heads| {
-            heads.retain(|_, (_, until)| *until > now);
-            !heads.is_empty()
-        });
+        self.given_back.take(stream, head)
     }
 
     /// This copy takes no message any more, and begins with none that waits: the
@@ -506,7 +543,10 @@ impl<T> Roots<T> {
         (head, redelivered): (u64, bool),
         now: Duration,
     ) -> Option<SignedDuration> {
-        let pause = self.pauses.get(stream).filter(|pause| pause.due > now)?;
+        let pause = self
+            .pauses
+            .get(stream)
+            .filter(|pause| pause.failures.due > now)?;
         (redelivered || !self.wakes(stream, head)).then_some(pause.later)
     }
 
@@ -516,6 +556,14 @@ impl<T> Roots<T> {
         let is_new =
             |pause: &Pause| matches!(pause.why, Why::Away | Why::NeedAway) && head > pause.head;
         self.pauses.get(stream).is_some_and(is_new)
+    }
+
+    /// The tries of `stream` that failed in a row, now that the handler stands `at`: none,
+    /// where it has got on since.
+    pub(super) fn failures(&self, stream: &StreamKey, at: Option<u64>) -> Failures {
+        let stands = |pause: &&Pause| at.is_none() || pause.at.is_none() || pause.at == at;
+        let pause = self.pauses.get(stream).filter(stands);
+        pause.map_or_else(Failures::default, |pause| pause.failures)
     }
 
     /// A turn on `stream` ended so at `now`: held, if what it needs is away. A turn that
@@ -528,22 +576,22 @@ impl<T> Roots<T> {
         let pause = match how {
             Ended::Away {
                 at,
+                failures,
                 after,
                 later,
                 why,
                 ..
             } => {
-                let back = self
-                    .given_back
-                    .get(stream)
-                    .and_then(BTreeMap::last_key_value);
-                let back = back.map_or(0, |(head, _)| *head);
+                let back = self.given_back.last(stream);
                 let (head, brought) = before.map_or((0, back), |it| (it.head, it.brought));
                 let told = self.roots.get(stream).map_or(0, Root::told_of);
                 Some(Pause {
                     head: head.max(told),
                     at: *at,
-                    due: now.saturating_add(TimeLimit::from(*after).into()),
+                    failures: Failures {
+                        row: *failures,
+                        due: now.saturating_add(TimeLimit::from(*after).into()),
+                    },
                     later: *later,
                     why: *why,
                     since,
@@ -586,7 +634,7 @@ impl<T> Roots<T> {
         now: Duration,
         later: Duration,
     ) -> Settled<T> {
-        self.forgets(now);
+        self.given_back.forgets(now, later.saturating_mul(2));
         self.rests(stream, how, now);
         if let Ended::At { next, .. } = how {
             self.passed(stream, *next);
@@ -609,10 +657,9 @@ impl<T> Roots<T> {
                 .map(|(head, _)| head.saturating_sub(1))
                 .collect(),
             _ => {
-                let until = now.saturating_add(later.saturating_mul(2));
                 let each = (settled.iter())
                     .flat_map(|(head, one)| std::iter::repeat_n(*head, one.tickets.len()));
-                each.for_each(|head| self.gives_back(stream, head, until));
+                each.for_each(|head| self.gives_back(stream, head));
                 Vec::new()
             }
         };

@@ -337,7 +337,7 @@ fn a_stream_whose_position_a_call_cannot_read_is_owed_all_it_asked_for() {
 
 /// Why: a caller must not sit out the delay of a failure that is over. It is
 /// tried at once, and what turns out is the caller's answer and the stream's:
-/// an attempt of its own, counted on after those before it.
+/// an attempt of its own, which lengthens no pause.
 #[test]
 fn a_call_on_a_held_stream_is_tried_at_once() {
     let mut world = World::new();
@@ -357,7 +357,7 @@ fn a_call_on_a_held_stream_is_tried_at_once() {
     let failures: Vec<u32> = (world.ledger.held().iter())
         .map(|(_, _, failures)| *failures)
         .collect();
-    assert_eq!(failures, [1, 2]);
+    assert_eq!(failures, [1, 1]);
     let well = call(&world, &hub, 1, 1);
     world.run();
     // No time has passed.

@@ -32,6 +32,7 @@ fn away(after: Duration) -> Ended {
     let error = CodedError::panicked();
     Ended::Away {
         at: Some(0),
+        failures: 1,
         after: TimeLimit::from(after).into(),
         later: TimeLimit::from(after * 2).into(),
         why: Why::Away,
@@ -358,7 +359,7 @@ fn what_was_told_of_by_a_try_is_never_new_again() {
         }
         roots.end(&key(1), &away(LATER), NOW, LATER);
         match told {
-            3 => roots.gives_back(&key(1), 9, NOW + LATER),
+            3 => roots.gives_back(&key(1), 9),
             4 => drop(roots.came(&key(1), (9, true), 'a')),
             _ => {}
         }

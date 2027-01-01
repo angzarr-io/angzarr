@@ -20,9 +20,7 @@ use super::events::{Pages, Read, PAGE};
 use super::roots::Roots;
 use super::traces::{Trace, Traces};
 use super::{Answer, Book, Called, Events, Handled, Handler, Positions, StreamKey, Turned};
-use crate::component::{
-    unless_panicked, Answered, Asked, Behind, Cancellation, Hold, Outcome, Step,
-};
+use crate::component::{unless_panicked, Answered, Asked, Behind, Cancellation, Outcome, Step};
 use crate::RetryPolicy;
 
 /// What a message is answered through, whichever feed it came by.
@@ -136,8 +134,6 @@ struct Task {
     told: u64,
     /// As of [`Behind::look`].
     look: bool,
-    /// How many attempts in a row have failed before this one.
-    failures: u32,
     /// Closed before the step writes anything.
     cancellation: Cancellation,
 }
@@ -181,10 +177,12 @@ pub(super) enum Ended {
     },
     /// The handler is paused, its position `at`.
     Paused { at: u64 },
-    /// Nothing of it is in the store. It is tried again after this, and its messages are to
-    /// come again `later` than that. The position is `at`, where it could be read.
+    /// Nothing of it is in the store, for so many tries in a row by now ([`Failures::row`]). It is
+    /// tried again after this, and its messages are to come again `later` than that. The
+    /// position is `at`, where it could be read.
     Away {
         at: Option<u64>,
+        failures: u32,
         after: SignedDuration,
         later: SignedDuration,
         why: Why,
@@ -260,10 +258,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             Ok(position) => position,
             Err(error) => {
                 let error = self.handler.coded(&error);
-                return (
-                    self.held(stream, (None, None), task, (error, Why::Away)),
-                    None,
-                );
+                return (self.held(stream, (None, None), (error, Why::Away)), None);
             }
         };
         let step = Box::pin(self.step(stream, position, task));
@@ -272,7 +267,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             Ok(stepped) => stepped,
             Err(error) => {
                 let at = (Some(position), Some(position));
-                (self.held(stream, at, task, (error, Why::Away)), None)
+                (self.held(stream, at, (error, Why::Away)), None)
             }
         }
     }
@@ -397,7 +392,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             caught_up: (task.asked.as_ref()).is_some_and(|asked| asked.only && !asked.goes_on),
         };
         let at = (Some(position), Some(first));
-        let held = |met| Ok((self.held(stream, at, task, met), None));
+        let held = |met| Ok((self.held(stream, at, met), None));
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
                 Ok((Ended::At { next, end }, Some(answer)))
@@ -415,18 +410,11 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             Handled::NeedAway(error) => held((error, Why::NeedAway)),
             Handled::Crashed(error) => held((error, Why::Crashed)),
             Handled::Elsewhere(error, left) => {
-                let usual = self.retry.after(task.failures, self.time.draw());
-                let after = match left > SignedDuration::ZERO {
-                    true => usual.min(left),
-                    false => usual,
+                let most = match left > SignedDuration::ZERO {
+                    true => left,
+                    false => SignedDuration::MAX,
                 };
-                let away = Ended::Away {
-                    at: Some(position),
-                    after,
-                    later: self.retry.past(task.failures),
-                    why: Why::Elsewhere,
-                    error,
-                };
+                let away = self.away(stream, Some(position), (error, Why::Elsewhere), most);
                 Ok((away, None))
             }
             Handled::Stopped(error) => {
@@ -443,16 +431,35 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         &self,
         stream: &StreamKey,
         (at, next): (Option<u64>, Option<u64>),
-        task: &Task,
-        (error, why): (CodedError, Why),
+        met: (CodedError, Why),
     ) -> Ended {
-        let failures = task.failures.saturating_add(1);
-        self.handler.held(stream, next, &error, failures);
-        let after = self.retry.after(task.failures, self.time.draw());
+        let away = self.away(stream, at, met, SignedDuration::MAX);
+        if let Ended::Away {
+            failures, error, ..
+        } = &away
+        {
+            self.handler.held(stream, next, error, *failures);
+        }
+        away
+    }
+
+    /// The attempt came to nothing, the handler's position `at`: the next is due after the
+    /// stream's pause, `most` at the most.
+    fn away(
+        &self,
+        stream: &StreamKey,
+        at: Option<u64>,
+        (error, why): (CodedError, Why),
+        most: SignedDuration,
+    ) -> Ended {
+        let (now, draw) = (self.time.steady(), self.time.draw());
+        let pause = |row| TimeLimit::from(self.retry.after(row, draw).min(most)).into();
+        let failures = locked(&self.mail).failures(stream, at).and_at(now, pause);
         Ended::Away {
             at,
-            after,
-            later: self.retry.past(task.failures),
+            failures: failures.row,
+            after: TimeLimit::from(failures.due.saturating_sub(now)).into(),
+            later: self.retry.past(failures.row.saturating_sub(1)),
             why,
             error,
         }
@@ -598,11 +605,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 }
 
-/// How many attempts in a row had failed when `hold` was made.
-fn failures(hold: Option<Hold>) -> u32 {
-    hold.map_or(0, |hold| hold.failures)
-}
-
 impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
     type Request = Through;
     type Response = Called<H::Answer>;
@@ -641,7 +643,6 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 asked: None,
                 told: behind.head,
                 look: behind.look,
-                failures: failures(behind.hold),
                 // Nobody waits for it, so nobody leaves.
                 cancellation: Cancellation::default(),
             };
@@ -682,7 +683,6 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 told,
                 // How far the stream goes, only the store says.
                 look: look || request.goes_on,
-                failures: failures(hold),
                 cancellation,
             };
             let (ended, answer) = self.through(&stream, &task).await;

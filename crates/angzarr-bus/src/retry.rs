@@ -2,6 +2,8 @@
 //!
 //! [retry]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#retry
 
+use std::time::Duration;
+
 use angzarr_ports::{Backoff, SignedDuration};
 
 /// How what failed is tried again: for as long as it takes, each delay on its
@@ -53,6 +55,31 @@ impl RetryPolicy {
     /// The curve's longest delay: what a broker is asked for where no try is due.
     pub(crate) fn longest(&self) -> SignedDuration {
         self.backoff.base(u32::MAX).max(Self::MIN_DELAY)
+    }
+}
+
+/// The tries in a row that failed, of one stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Failures {
+    /// So many, each after a pause.
+    pub(crate) row: u32,
+    /// When the pause after the last is over, by [`Time::steady`](angzarr_ports::Time::steady).
+    pub(crate) due: Duration,
+}
+
+impl Failures {
+    /// A try failed at `now`, after which one that failed so many times in a row waits for as
+    /// long as `pause` says. One that a new event began before a pause was over is no further
+    /// failure, and leaves the pause its end: else many events in a short outage would have
+    /// the stream wait long after it.
+    pub(crate) fn and_at(self, now: Duration, pause: impl FnOnce(u32) -> Duration) -> Failures {
+        match self.due > now {
+            true => self,
+            false => Failures {
+                row: self.row.saturating_add(1),
+                due: now.saturating_add(pause(self.row)),
+            },
+        }
     }
 }
 

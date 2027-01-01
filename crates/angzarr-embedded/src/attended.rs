@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::{pin, Pin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -62,8 +62,23 @@ const RETRY: Backoff = Backoff {
 
 /// The time a held stream waits on: its clock and its draw are the kernel's,
 /// and no sleep of it ends, so that how many attempts a call sees does not hang on how fast
-/// the kernel's time passes: whoever waits for the handlers says when a pause is over.
-struct Held(Arc<dyn Time>);
+/// the kernel's time passes: whoever waits for the handlers says when a pause is over
+/// ([`Held::passes`]).
+struct Held {
+    time: Arc<dyn Time>,
+    /// How many pauses are over.
+    passed: AtomicU32,
+}
+
+impl Held {
+    /// A stream's pause, one that follows `passed` others, is over on the kernel's time. The
+    /// hub's clock is then past its own.
+    async fn passes(&self, passed: u32) {
+        let pause = TimeLimit::from(PAUSES.base(passed)).into();
+        self.time.sleep(pause).await;
+        self.passed.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 impl Time for Held {
     fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
@@ -71,15 +86,17 @@ impl Time for Held {
     }
 
     fn now(&self) -> Timestamp {
-        self.0.now()
+        self.time.now()
     }
 
     fn steady(&self) -> Duration {
-        self.0.steady()
+        let pause = Duration::from(TimeLimit::from(RETRY.max));
+        let passed = pause.saturating_mul(self.passed.load(Ordering::SeqCst));
+        self.time.steady().saturating_add(passed)
     }
 
     fn draw(&self) -> f64 {
-        self.0.draw()
+        self.time.draw()
     }
 }
 
@@ -188,7 +205,10 @@ impl Attended {
             conditions: &conditions,
             told: Holds::heard(&holds, Arc::clone(&self.told)),
         };
-        let time = Arc::new(Held(Arc::clone(self.kernel.settings().time())));
+        let time = Arc::new(Held {
+            time: Arc::clone(self.kernel.settings().time()),
+            passed: AtomicU32::new(0),
+        });
         // Told of each commit by whoever waits for it ([`Handlers::told`]), and
         // by nothing beside it: a turn that nobody waits for, a later event's
         // on a stream given up, would be cut off by the end of the call or not
@@ -199,9 +219,8 @@ impl Attended {
                 woken: false,
                 positions,
             };
-            EventHandlers::told_by(&self.kernel, &store, (&on, time), &hears)
+            EventHandlers::told_by(&self.kernel, &store, (&on, Arc::clone(&time) as _), &hears)
         };
-        let time = Arc::clone(self.kernel.settings().time());
         let handlers = Handlers {
             running,
             holds,
@@ -535,8 +554,8 @@ impl Hold {
 struct Handlers {
     running: EventHandlers,
     holds: Arc<Holds>,
-    /// The kernel's, on which a pause passes.
-    time: Arc<dyn Time>,
+    /// On which a pause passes.
+    time: Arc<Held>,
 }
 
 impl Handlers {
@@ -567,9 +586,7 @@ impl Handlers {
 
     /// The pause of `hold` waited out, and its handler given the stream again.
     async fn paused(&self, hold: &Hold) {
-        self.time
-            .sleep(TimeLimit::from(PAUSES.base(hold.passed)).into())
-            .await;
+        self.time.passes(hold.passed).await;
         let running = self.running.running.iter();
         for (name, runs) in running.filter(|(name, _)| *name == hold.handler) {
             self.given((name, &**runs), (&hold.stream, hold.head), None)

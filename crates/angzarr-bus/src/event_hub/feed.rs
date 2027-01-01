@@ -7,11 +7,9 @@ use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Time, Touched};
-use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -228,7 +226,7 @@ impl<H: Handler> Taker<H> {
             let mut mail = locked(&self.mail);
             let asked_for = mail.is_back(&stream, head);
             if !handled {
-                mail.gives_back(&stream, head, self.until());
+                mail.gives_back(&stream, head);
             }
             asked_for
         };
@@ -239,13 +237,6 @@ impl<H: Handler> Taker<H> {
             self.handler.skipped(&stream, &[sequence]);
         }
         Answer::Done
-    }
-
-    /// Until when a message is remembered that is given back to come again, [`Taker::later`]
-    /// at most: a broker may take its time.
-    fn until(&self) -> Duration {
-        let later = Duration::from(TimeLimit::from(self.later()));
-        (self.time.steady()).saturating_add(later.saturating_mul(2))
     }
 
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
@@ -284,7 +275,7 @@ impl<H: Handler> Taker<H> {
             if let Some(later) = waits {
                 // One that was given back before is still the one message.
                 mail.is_back(&stream, head);
-                mail.gives_back(&stream, head, self.until());
+                mail.gives_back(&stream, head);
                 drop(mail);
                 due.give(Answer::Again(later));
             } else {

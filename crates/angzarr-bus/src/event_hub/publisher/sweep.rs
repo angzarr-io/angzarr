@@ -18,7 +18,7 @@ use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
-use super::mail::{Failing, Left, Mail, Page, Sent};
+use super::mail::{Left, Mail, Page, Sent};
 use super::Publishing;
 use crate::component::{Answered, Asked, Behind, Outcome, Step};
 use crate::event_hub::events::lost;
@@ -86,9 +86,9 @@ impl<B, S> Sweeper<B, S> {
         };
         let (now, draw) = (self.time.steady(), self.time.draw());
         let pause = |before| TimeLimit::from(retry.after(before, draw)).into();
-        let Failing { failures, left } = self.mail().failed(stream, now, pause);
-        (self.publishing.held)(stream, at, &error, failures);
-        let after = TimeLimit::from(left).into();
+        let failed = self.mail().failed(stream, now, pause);
+        (self.publishing.held)(stream, at, &error, failed.row);
+        let after = TimeLimit::from(failed.due.saturating_sub(now)).into();
         Outcome::Held { after, error }
     }
 }

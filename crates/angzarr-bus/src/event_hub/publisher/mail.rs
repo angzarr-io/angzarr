@@ -16,6 +16,7 @@ use angzarr_proto::CodedError;
 
 use crate::event_hub::opening::STREAMS;
 use crate::event_hub::StreamKey;
+use crate::retry::Failures;
 use crate::PublishFault;
 
 /// The bytes of events ([`EventPage::size`]) that are kept, of all streams together. One that
@@ -61,15 +62,6 @@ pub(super) enum Left {
     Refused(Refused),
 }
 
-/// The sweeps of a stream that failed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Failing {
-    /// So many in a row, each after a pause.
-    pub(super) failures: u32,
-    /// How long the pause still is.
-    pub(super) left: Duration,
-}
-
 /// One stream.
 #[derive(Default)]
 struct Waits {
@@ -91,9 +83,8 @@ struct Waits {
     refused: Option<Refused>,
     /// One that was refused in the sweep could not be kept.
     lacks: bool,
-    /// How many sweeps failed in a row, and when the pause after the last is over.
-    failures: u32,
-    due: Duration,
+    /// The sweeps that failed in a row.
+    failures: Failures,
 }
 
 impl Waits {
@@ -295,7 +286,7 @@ impl Mail {
         }
         let refused = waits.refused.take();
         if refused.is_none() {
-            (waits.failures, waits.due) = (0, Duration::ZERO);
+            waits.failures = Failures::default();
         }
         // What is behind the page was not looked at, and what is not kept has to be named.
         let lacks = std::mem::take(&mut waits.lacks) || page.is_full();
@@ -309,27 +300,19 @@ impl Mail {
     }
 
     /// A sweep of `stream` failed at `now`, after which one that failed so many times in a row
-    /// waits for as long as `pause` says. One that a new event began before a pause was over
-    /// is no further failure, and leaves the pause its end: else many saves in a short outage
-    /// would have the stream wait long after it. The next sweep asks the store what waits:
-    /// by then another copy may have sent it, or deleted the stream.
+    /// waits for as long as `pause` says ([`Failures::and_at`]). The next sweep asks the store
+    /// what waits: by then another copy may have sent it, or deleted the stream.
     pub(super) fn failed(
         &mut self,
         stream: &StreamKey,
         now: Duration,
         pause: impl FnOnce(u32) -> Duration,
-    ) -> Failing {
+    ) -> Failures {
         let waits = self.waits(stream);
         // What is kept is as old as the pause will be.
         waits.ask += 1;
-        if waits.due <= now {
-            waits.due = now.saturating_add(pause(waits.failures));
-            waits.failures = waits.failures.saturating_add(1);
-        }
-        Failing {
-            failures: waits.failures,
-            left: waits.due.saturating_sub(now),
-        }
+        waits.failures = waits.failures.and_at(now, pause);
+        waits.failures
     }
 
     /// Whether something of `stream` waits here: it is being swept, or is to be.
