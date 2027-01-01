@@ -7,7 +7,9 @@ use angzarr_embedded::{SignedDuration, Time as _, TimeLimit};
 
 use crate::clock::Clock;
 use crate::door::Lets;
-use crate::pod::{Place, both_stand_at, database, listed, lists, recorded, unwritten};
+use crate::pod::{
+    Place, both_stand_at, database, listed, lists, recorded, schemas, through_a_pooler, unwritten,
+};
 use crate::program::{Lines, until};
 use crate::shop::{Shop, payment};
 
@@ -93,6 +95,24 @@ async fn an_alarm_waits_for_an_aggregate_that_is_away() {
     // Its own events come in order, so by the second alarm all of the first is over.
     place.sets("two", time.now()).await;
     shop.is_told(2).await;
+}
+
+/// Why (866): the scheduler has a table beside its store's. Were either looked for in
+/// another schema behind a pooler, an alarm would be lost, or be another component's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alarm_goes_off_through_a_pooler_from_the_schedulers_own_schema() {
+    let place = through_a_pooler().await;
+    let shop = Shop::with_alarms_at(place.at).await;
+    let time = Arc::new(Clock::default());
+    let _pod = place.on_time(&shop, time.clone()).await;
+    place
+        .sets("one", time.now() + Duration::from_secs(60))
+        .await;
+    passes(&time, "the payment is told", async || {
+        !shop.events("payment").await.is_empty()
+    })
+    .await;
+    assert_eq!(schemas(&place).await, ["agg-scheduler"]);
 }
 
 /// Why (760): two copies run for a moment as a node is drained. Both find an alarm due, and

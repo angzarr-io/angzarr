@@ -21,13 +21,15 @@
 //! from options it names whole (sqlx's `PgConnectOptions::new()` reads
 //! `PG*` variables, so the crate never calls it).
 //!
-//! Through a proxy that gives a connection of the server's to one transaction at a
-//! time (PgBouncer's transaction mode), the store runs as it does without: its locks
-//! and its settings end with each transaction. sqlx prepares each statement by name,
-//! though, and runs it apart from that, so the proxy has to follow prepared
-//! statements: PgBouncer does with `max_prepared_statements` above 0. sqlx's cache of
-//! statements turned off is not enough. The schema is then named for the role or the
-//! database (`ALTER ROLE .. SET search_path`), not by each connection.
+//! Through a connection pooler, held to PgBouncer in its session and its transaction
+//! mode, a store whose schema is named ([`PostgresConnections::in_schema`]) runs as it
+//! does without: the schema, the locks and the settings are each transaction's own. sqlx
+//! prepares each statement by name, and runs it apart from that, so a pooler that lends
+//! by transaction has to keep its clients' names apart, as PgBouncer does with
+//! `max_prepared_statements` above 0, its default from 1.24 on. One found not to is
+//! refused at each start ([`PgError::StatementsMixed`]). The host's pool says nothing as
+//! a connection begins that PgBouncer refuses: `extra_float_digits(None)`, and no
+//! `options`. No number is the worse for it: the store reads none as text.
 //!
 //! An open never migrates: a database with a
 //! migration pending is refused
@@ -46,6 +48,7 @@
 mod error;
 mod lent;
 mod migrations;
+mod pooled;
 mod schema;
 mod statements;
 pub mod store;

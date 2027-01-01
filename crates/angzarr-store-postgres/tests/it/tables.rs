@@ -8,7 +8,7 @@ use sea_query::{ColumnDef, Expr, ExprTrait as _, Index, Query, Table};
 
 use crate::server::{Database, HANGS};
 
-async fn made(tables: &PostgresTables) -> Result<(), StoreError> {
+pub(crate) async fn made(tables: &PostgresTables) -> Result<(), StoreError> {
     let table = Table::create()
         .table("own")
         .col(ColumnDef::new("name").text().not_null().primary_key())
@@ -23,14 +23,18 @@ async fn made(tables: &PostgresTables) -> Result<(), StoreError> {
 }
 
 /// `name` put there, with `number`: how many rows that changed.
-async fn put(tables: &mut PostgresTables, name: &str, number: i64) -> Result<u64, StoreError> {
+pub(crate) async fn put(
+    tables: &mut PostgresTables,
+    name: &str,
+    number: i64,
+) -> Result<u64, StoreError> {
     let mut put = Query::insert();
     let put = put.into_table("own").columns(["name", "number"]);
     let put = put.values([name.into(), number.into()]);
     tables.insert(put.map(|put| put.take())).await
 }
 
-async fn numbers(tables: &mut PostgresTables) -> Vec<i64> {
+pub(crate) async fn numbers(tables: &mut PostgresTables) -> Vec<i64> {
     let read = Query::select().column("number").from("own").take();
     let rows = tables.rows(read).await.expect("read");
     let numbers = rows.iter().map(|row| row.number(0));

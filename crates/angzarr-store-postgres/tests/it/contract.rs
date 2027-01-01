@@ -29,6 +29,8 @@ macro_rules! runtime_sections {
     )+};
 }
 
+pub(crate) use {runtime_sections, sections};
+
 sections!(store().await;
     base read_one_handle notify follow follow_letters follow_import until_time
     list_streams processed dead_letters export export_dead_letters export_every_kind

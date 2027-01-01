@@ -39,6 +39,9 @@ pub enum PgError {
     /// Every connection of the pool stayed in use for as long as one is waited for:
     /// `detail` is the pool's text, verbatim.
     PoolTimedOut { detail: String },
+    /// A pooler between mixes up the prepared statements of its clients: a name was
+    /// taken already, or was not there, or the start found it out.
+    StatementsMixed,
 }
 
 impl PgError {
@@ -51,6 +54,7 @@ impl PgError {
             PgError::Unanswered { .. } => code!("unanswered"),
             PgError::ConnectRefused { .. } => code!("connect-refused"),
             PgError::PoolTimedOut { .. } => code!("pool-timed-out"),
+            PgError::StatementsMixed => code!("statements-mixed"),
         }
     }
 
@@ -66,6 +70,7 @@ impl PgError {
             PgError::Unanswered { detail }
             | PgError::ConnectRefused { detail }
             | PgError::PoolTimedOut { detail } => vec![text(detail)],
+            PgError::StatementsMixed => Vec::new(),
         }
     }
 
@@ -117,6 +122,7 @@ pub fn errors() -> Vec<PgError> {
         PgError::Unanswered { detail: detail() },
         PgError::ConnectRefused { detail: detail() },
         PgError::PoolTimedOut { detail: detail() },
+        PgError::StatementsMixed,
     ])
 }
 
@@ -164,9 +170,7 @@ impl Driven for sqlx::Error {
     /// By the server's routine: of its SQLSTATE (`0A000`) is whatever the server
     /// does not support, too.
     fn stale(&self) -> bool {
-        (self.as_database_error())
-            .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
-            .is_some_and(|error| error.routine() == Some("RevalidateCachedQuery"))
+        routine(self) == Some("RevalidateCachedQuery")
     }
 
     fn text(&self) -> String {
@@ -190,9 +194,12 @@ impl Driven for sqlx::Error {
         }
     }
 
-    /// The first three are three repairs, and an operator is told which.
+    /// The first four are four repairs, and an operator is told which.
     fn cause(&self) -> PgError {
         use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+        if is_mixed(self) {
+            return PgError::StatementsMixed;
+        }
         let detail = self.text();
         match self {
             sqlx::Error::Io(error) if error.kind() == TimedOut => PgError::Unanswered { detail },
@@ -205,6 +212,26 @@ impl Driven for sqlx::Error {
                 detail,
             },
         }
+    }
+}
+
+/// The server's routine that raised `error`. A pooler's own error names none.
+fn routine(error: &sqlx::Error) -> Option<&str> {
+    (error.as_database_error())
+        .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
+        .and_then(PgDatabaseError::routine)
+}
+
+/// Whether a prepared statement's name is taken, or unknown, or is another statement's,
+/// one of other parameters. None is so on a connection of one's own: sqlx gives each name
+/// once, and uses none that it did not give.
+fn is_mixed(error: &sqlx::Error) -> bool {
+    match error.sqlstate().as_deref() {
+        // duplicate_prepared_statement, invalid_sql_statement_name.
+        Some("42P05" | "26000") => true,
+        // protocol_violation: PgBouncer's own timeouts and cuts have it too.
+        Some("08P01") => routine(error) == Some("exec_bind_message"),
+        _ => false,
     }
 }
 
