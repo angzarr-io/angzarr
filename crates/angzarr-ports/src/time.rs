@@ -77,7 +77,8 @@ pub trait Time: MaybeSend + MaybeSync {
     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()>;
 
     /// The instant now, as the computer's clock reads it at this reading: what
-    /// a step is recorded at, and a backup is named for. That clock is set, by
+    /// a step is recorded at, in whole microseconds however fine it is, and a
+    /// backup is named for. That clock is set, by
     /// an operator, NTP or a sleep of the computer, so the difference of two
     /// readings is not the time between them: [`Time::steady`] is for that.
     fn now(&self) -> Timestamp;

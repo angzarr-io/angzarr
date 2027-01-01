@@ -43,6 +43,7 @@ pub use intake::{Intake, TakenIn};
 use std::convert::Infallible;
 
 use crate::markup::AggregateRoot;
+use crate::settings::whole;
 use crate::v1::event_meta::Causation;
 use crate::v1::{
     command_cause, event_page, ClientCause, CommandBook, CommandCause, Cover, EventMeta, EventPage,
@@ -224,7 +225,7 @@ impl<D: Aggregate> Harness<D> {
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(id),
-            recorded_at: Some(WireTime::of(now)),
+            recorded_at: Some(WireTime::of(whole(now))),
             program_version: self
                 .registry
                 .catalog()
