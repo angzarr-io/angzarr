@@ -10,6 +10,7 @@ mod received;
 mod run;
 mod settings;
 mod start;
+mod stop;
 
 use angzarr_app::Starting;
 use angzarr_build_buyin_app::Components;

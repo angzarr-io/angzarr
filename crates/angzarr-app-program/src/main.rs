@@ -38,7 +38,6 @@ use angzarr_app::file_system::{Fs, Os};
 use angzarr_app::{App, HostConfig, os};
 use angzarr_embedded_host::ComponentConfig;
 use angzarr_embedded_host::config::{File, InProgram};
-use tokio::runtime::Runtime;
 
 use error::{Why, Wrong};
 
@@ -61,21 +60,17 @@ Usage: angzarr-app [FILE]
 ANGZARR_LISTEN=127.0.0.1:50051 opens a port for its clients. Ctrl-C stops it.
 ";
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let asked: Vec<_> = std::env::args_os().skip(1).collect();
-    let ended = asked_for(&asked).and_then(|asked| match asked {
-        Asked::Told(text) => {
+    let ended = match asked_for(&asked) {
+        Ok(Asked::Told(text)) => {
             print!("{text}");
             Ok(())
         }
-        Asked::Started(file) => {
-            let runtime = Runtime::new()?;
-            let ended = runtime.block_on(run(&file));
-            // Not waited for: a name that a library still looks up would hold up the end.
-            runtime.shutdown_background();
-            ended
-        }
-    });
+        Ok(Asked::Started(file)) => run(&file).await,
+        Err(why) => Err(why),
+    };
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {

@@ -26,14 +26,14 @@ angzarr-otel = { path = "../angzarr-otel", optional = true }
 # The log, on stderr, and the program's one listener, which hears the steps too (736).
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
-# The runtime that it is started on, which sends.
-tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
+# What hears the signals that end the program, and what sends, each on a thread of its own.
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "signal", "sync"] }
 
 [features]
 default = ["opentelemetry"]
 # OpenTelemetry in the program: ON by default (ruling 736), and sending nothing until a
 # variable says where. Without it `Starting::observed` writes the log alone.
-opentelemetry = ["dep:angzarr-otel", "dep:tokio"]
+opentelemetry = ["dep:angzarr-otel"]
 # Deleting a stream for good: the core's, and the store's that this crate opens. OFF by
 # default: a delete is then refused, and nothing that removes history is compiled in.
 delete = ["angzarr-embedded-host/delete", "angzarr-store-sqlite/delete"]
