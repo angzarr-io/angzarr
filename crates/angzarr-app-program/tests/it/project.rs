@@ -4,11 +4,9 @@ use std::path::Path;
 
 use angzarr_build::{Existing, Includes, Protoc, PythonApp, lock_python, scaffold_python_into};
 
-const PROTO: &str = "parcel/v1/parcel.proto";
-
-/// The project of the part `name` in `folder`, as the command writes, generates and locks
+/// The project of the part `name` of `proto` in `folder`, as the command writes, generates and locks
 /// it, with its author's `logic` as its `module`.
-pub(crate) fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) {
+pub(crate) fn project(folder: &Path, proto: &str, (name, module, logic): (&str, &str, &str)) {
     let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     let root = folder.join(name);
     let fixtures = concat!(
@@ -26,7 +24,7 @@ pub(crate) fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) 
         aggregate: name.to_string(),
         program_version: "0.1.0".to_string(),
     };
-    scaffold_python_into(&fs, &root, &[PROTO], &protoc, &app, Existing::Keep).unwrap();
+    scaffold_python_into(&fs, &root, &[proto], &protoc, &app, Existing::Keep).unwrap();
     lock_python(&fs, &root).unwrap();
     installed(&root);
     let package = format!("src/angzarr_{}", name.replace('-', "_"));

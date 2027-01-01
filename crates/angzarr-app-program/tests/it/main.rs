@@ -1,5 +1,6 @@
 //! The program as somebody starts it, in a folder with an `angzarr.yaml`.
 
+mod mixed;
 mod program;
 mod project;
 mod python;

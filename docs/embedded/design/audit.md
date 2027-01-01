@@ -152,7 +152,7 @@ The kernel stamps each event's `EventMeta`; business logic answers payloads only
 |---|---|
 | `causation` | the direct cause: the command or the fact, its id and its provenance as sent. For a reaction the provenance names the event that set it off, so the store holds the whole chain |
 | `correlation_id` | the message's; never unset |
-| `recorded_at` | the instant of the call, in whole microseconds, never earlier than the stream's last event, so a read "as of" a time is a prefix |
+| `recorded_at` | the instant of the call, in whole microseconds, never earlier than the stream's last event (whose time may be finer, if it was recorded so), so a read "as of" a time is a prefix |
 | `program_version` | the version of the build that decided, in full |
 
 - **Business time belongs in the payload**: a deadline, a draw's instant. The

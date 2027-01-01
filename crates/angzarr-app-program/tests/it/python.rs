@@ -58,7 +58,7 @@ const PARTS: [(&str, &str, &str); 5] = [
 fn listed(folder: &Path) -> String {
     let mut file = "components:\n  agg-scheduler: {}\n".to_string();
     for part in PARTS {
-        project(folder, part);
+        project(folder, "parcel/v1/parcel.proto", part);
         let name = part.0;
         file += &format!(
             "  {name}:\n    launch: [uv, run, --locked, angzarr-{name}]\n    dir: {name}\n    \

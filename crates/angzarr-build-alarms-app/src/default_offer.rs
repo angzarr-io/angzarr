@@ -37,7 +37,9 @@ impl Offer for DefaultOffer {
         _ctx: &Context,
     ) -> Result<OfferRecordAlarmEmits, Bug> {
         // One that was accepted, or made anew, waits for another alarm or for none.
-        let due = fact.alarm_id == END && self.open_until == Some(fact.at);
+        // Its end is the sender's, and may be finer than a policy in Python hands it back.
+        let end = self.open_until.map(|end| end.as_microsecond());
+        let due = fact.alarm_id == END && end == Some(fact.at.as_microsecond());
         Ok(match due {
             true => OfferLapsed {}.into(),
             false => OfferRecordAlarmEmits::none(),

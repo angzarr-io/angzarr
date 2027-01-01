@@ -152,7 +152,7 @@ impl Clock {
         &mut self,
         report: &mut (impl FnMut(&SchedulerError) + Send),
     ) -> Result<Duration, SchedulerError> {
-        let now = self.time.now();
+        let now = self.now();
         let due = self.list.due(now).await?;
         let there: BTreeSet<Setting> = due.iter().map(setting).collect();
         self.told.retain(|setting, _| there.contains(setting));
@@ -187,6 +187,13 @@ impl Clock {
         }
     }
 
+    /// The time in whole microseconds, as the application records it: an alarm that is set
+    /// finer is due once a record of it can have its instant, and is waited for till then.
+    fn now(&self) -> Timestamp {
+        let now = self.time.now();
+        Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
+    }
+
     /// How long the scheduler has to answer about one alarm.
     fn limit(&self) -> Duration {
         ANSWER.min(self.pause)
@@ -196,7 +203,7 @@ impl Clock {
     /// that an alarm is set for, or until an alarm that was told has rested, the pause
     /// at most.
     fn rest(&self, next: Option<Timestamp>) -> Duration {
-        let next = next.map(|next| TimeLimit::from(next.duration_since(self.time.now())).into());
+        let next = next.map(|next| TimeLimit::from(next.duration_since(self.now())).into());
         let steady = self.time.steady();
         let rested = (self.told.values().min()).map(|until| until.saturating_sub(steady));
         let first = next.into_iter().chain(rested).min();

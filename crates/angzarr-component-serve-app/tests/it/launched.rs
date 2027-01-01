@@ -132,7 +132,7 @@ async fn a_killed_host_leaves_no_part_behind_in_either_language() {
         return hosts(folder.as_ref()).await;
     }
     let folder = folder();
-    project(&folder, PARCEL);
+    project(&folder, "parcel/v1/parcel.proto", PARCEL);
     let test = "launched::a_killed_host_leaves_no_part_behind_in_either_language";
     killed(&folder, test, 2);
 }
