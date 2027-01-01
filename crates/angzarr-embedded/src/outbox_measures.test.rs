@@ -165,7 +165,7 @@ async fn an_event_that_failed_for_good_is_told_of_as_a_dead_letter_alone() {
     let told = app.told().await;
     assert_eq!(told, [waits(2, 10_798, (1, 3_600))]);
     // The next event has the failed one tried again, and what is behind it handled.
-    app.world.commit(4).await;
+    app.world.commit(10_800).await;
     handlers.quiet().await;
     assert_eq!(app.told().await, [waits(0, 0, (0, 0))]);
 }

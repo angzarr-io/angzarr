@@ -504,7 +504,8 @@ async fn what_is_brought_again_leaves_a_dead_letter_alone_in_every_copy() {
 
 /// Why (C-2468, C-2637): a copy that starts may be a corrected release, so it tries what
 /// failed before if an event waits behind that; the failed event alone tells of nothing new.
-/// What failed since its own start it has tried itself.
+/// What failed since its own start it has tried itself, at the very time of it too: a clock
+/// may give both the same.
 #[tokio::test(start_paused = true)]
 async fn a_dead_letter_older_than_a_copys_start_is_tried_if_a_later_event_waits() {
     let clock = Arc::new(crate::toys::Clock::at(10));
@@ -513,7 +514,6 @@ async fn a_dead_letter_older_than_a_copys_start_is_tried_if_a_later_event_waits(
     let world = World::projecting_so(&view, |settings| settings.time_with(time));
     let told = Heard::default();
     let old = world.copy(PROJECTOR, &told);
-    clock.set(20);
     world.commit(1).await;
     brought(&old, 1).await;
     assert_eq!(world.letters().len(), 1);
@@ -522,9 +522,9 @@ async fn a_dead_letter_older_than_a_copys_start_is_tried_if_a_later_event_waits(
     let new = world.copy(PROJECTOR, &told);
     brought(&new, 1).await;
     assert_eq!(view.handed(), [0], "nothing waits behind it");
-    world.commit(12).await;
+    world.commit(8).await;
     brought(&old, 2).await;
-    assert_eq!(view.handed(), [0], "older than what failed since its start");
+    assert_eq!(view.handed(), [0], "it failed as this copy started");
     brought(&new, 2).await;
     assert_eq!(view.handed(), [0, 0, 1]);
     assert_eq!(world.letters(), []);

@@ -210,7 +210,12 @@ async fn what_waited_behind_a_failed_event_is_read_once_the_next_one_comes() {
     world.commit(4).await;
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 0, 1, 2, 3]);
-    assert_eq!(read.load(Ordering::SeqCst), 3, "all but the last");
+    let (last, before_it) = (1, 3);
+    assert_eq!(
+        read.load(Ordering::SeqCst),
+        last + before_it,
+        "when the last was recorded, then those"
+    );
 }
 
 // ------------------------------------------------ what waits for a handler

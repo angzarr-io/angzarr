@@ -39,20 +39,22 @@ const A_MOMENT: Duration = Duration::from_millis(50);
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-1485
     given(
-        r#"^(the \w+ "\w+") of aggregate "order", and (.+ answers UNAVAILABLE|.+ \(UNAUTHENTICATED\),) for the events of order "([\w-]+)"$"#,
+        r#"^(the \w+ "\w+") of aggregate "order", and <what fails> for the events of order "([\w-]+)"$"#,
         |w, c| {
-            let (name, order) = (runs(w, c.text(0)), w.cover("order", c.text(2)));
-            match c.text(1).strip_prefix(r#""inventory", its target, "#) {
-                None => breaks(w, &name, &order, Some(Broken::Fails(away()))),
-                Some(how) => {
-                    let code = match how.starts_with("answers UNAVAILABLE") {
-                        true => Code::Unavailable,
-                        false => Code::Unauthenticated,
-                    };
-                    let fails = CodedError { code, ..away() };
-                    its_target_fails(w, &name, vec![order], fails);
+            let (name, order) = (runs(w, c.text(0)), w.cover("order", c.text(1)));
+            let code = match w.row["what fails"].as_str() {
+                "its own logic answers UNAVAILABLE" => {
+                    breaks(w, &name, &order, Some(Broken::Fails(away())));
+                    return done();
                 }
-            }
+                r#""inventory", its target, answers UNAVAILABLE"# => Code::Unavailable,
+                r#""inventory", its target, does not let angzarr in (UNAUTHENTICATED),"# => {
+                    Code::Unauthenticated
+                }
+                other => panic!("not built: {other}"),
+            };
+            let fails = CodedError { code, ..away() };
+            its_target_fails(w, &name, vec![order], fails);
             done()
         },
     ),

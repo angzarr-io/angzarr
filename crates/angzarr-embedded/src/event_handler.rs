@@ -654,7 +654,7 @@ impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
             return Ok(book.is_caught_up());
         }
         let written = rests.failure.at;
-        if written <= self.began {
+        if written < self.began {
             return Ok(true);
         }
         let (at, to) = (book.stream.at(), Some(book.end()));
