@@ -133,7 +133,10 @@ pub use configured::{contained, in_program, Configured};
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};
-pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
+pub use host::{
+    is_childs_socket, runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent,
+    Verdict,
+};
 pub use may_block::MayBlock;
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};

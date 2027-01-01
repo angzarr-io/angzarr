@@ -25,8 +25,9 @@ angzarr-proto = { path = "../angzarr-proto" }
 coded-diagnostic.workspace = true
 # The connection of an ingester's program to its coordinator.
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
-# The program is told to stop by either of two, a signal or its host's end (`terminated`).
-tokio = { workspace = true, features = ["macros", "sync"] }
+# The program is served until either of two, its `stop` or its host's end, which is the end
+# of a pipe.
+tokio = { workspace = true, features = ["io-util", "macros", "net"] }
 
 [build-dependencies]
 # The crate's catalog, under its name.

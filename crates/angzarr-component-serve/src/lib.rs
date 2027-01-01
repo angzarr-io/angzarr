@@ -38,8 +38,8 @@
 //! nothing while a call blocks.
 //!
 //! It ends when it is told to, and with the host that launched it, should that be
-//! killed: whoever is launched belongs to that host ([`terminated`]). In a pod it stays,
-//! though its input there is empty from the start.
+//! killed: whoever is launched belongs to that host ([`Component::serve`]). In a pod, or
+//! started by hand, it stays, though its input may be empty from the start.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -52,7 +52,7 @@ use angzarr_coordinator_grpc::{Listener, Server};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::{ComponentDescriptor, ComponentKind};
-use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster, kind_of};
+use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster, kind_of, log};
 use angzarr_embedded_host::{MayBlock, Signals, TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
@@ -132,10 +132,17 @@ impl Component {
     /// anyone who reaches it may call. It takes no host name: a program listens on
     /// its own machine, and a name is for whoever calls it.
     ///
+    /// At a socket that an angzarr host named for its child, with the pipe for its input
+    /// that such a host holds open, it is served until that host is gone too, and the log
+    /// says so. **Warning:** the whole process then ends, at the latest a second after the
+    /// time that the calls under way have ([`Component::stop_within`]), also in the middle
+    /// of work that does not end, or that `main` does after this.
+    ///
     /// # Errors
     ///
     /// No such place ([`ServeError::NoPlace`]), or one that cannot be listened on
-    /// ([`ServeError::Listen`]).
+    /// ([`ServeError::Listen`]); the system's, where the host's end cannot be heard
+    /// ([`ServeError::Signal`]).
     ///
     /// # Panics
     ///
@@ -145,7 +152,10 @@ impl Component {
         at: Option<OsString>,
         stop: impl Future<Output = ()>,
     ) -> Result<(), ServeError> {
-        let listener = listener(at.unwrap_or_default())?;
+        let at = at.unwrap_or_default();
+        let host_gone = launched::host_gone(at.as_ref()).map_err(unheard)?;
+        let component = self.descriptor.name.clone();
+        let listener = listener(at)?;
         let spawn = Arc::new(TokioSpawn::current());
         let time = Arc::new(TokioTime::new());
         let describes = component_service_grpc::Server(Arc::new(Describes(self.descriptor)));
@@ -176,7 +186,14 @@ impl Component {
         };
         let running = server.listen(listener).bind().await;
         let running = running.map_err(ServeError::Listen)?;
-        stop.await;
+        tokio::select! {
+            () = stop => {}
+            () = host_gone => {
+                log::host_gone(&component);
+                let grace = self.stop_within.into();
+                launched::end_after(grace, &TokioSpawn::current(), TokioTime::new());
+            }
+        }
         let stopped = running.shutdown_within(self.stop_within).await;
         stopped.map_err(ServeError::Listen)
     }
@@ -214,14 +231,8 @@ impl cpb::ComponentService for Describes {
     }
 }
 
-/// Ends once the program is told to stop: by SIGTERM, as Kubernetes does, or by Ctrl-C;
-/// or, where an angzarr host launched it, once that host closes its input or is gone.
-/// Calling it is what has the program hear them.
-///
-/// The host is known by the pipe that it holds open as the program's input, which this
-/// reads to its end. Any other input, closed, `/dev/null` or a terminal, is left alone,
-/// and its end ends nothing. **Warning:** so a program that is started by hand behind a
-/// pipe, as `docker run -i` does, ends with it.
+/// Ends once the program is told to stop: by SIGTERM, as Kubernetes and an
+/// angzarr host do, or by Ctrl-C. Calling it is what has the program hear them.
 ///
 /// # Errors
 ///
@@ -231,17 +242,15 @@ impl cpb::ComponentService for Describes {
 ///
 /// Outside a tokio runtime.
 pub fn terminated() -> Result<impl Future<Output = ()>, ServeError> {
-    let unheard = |error: std::io::Error| ServeError::Signal {
-        ext_err_txt: error.to_string(),
-    };
     let mut signals = Signals::heard().map_err(unheard)?;
-    let host_gone = launched::host_gone().map_err(unheard)?;
-    Ok(async move {
-        tokio::select! {
-            () = signals.told() => {}
-            () = host_gone => {}
-        }
-    })
+    Ok(async move { signals.told().await })
+}
+
+/// What tells the program to stop cannot be heard, `error` the reason.
+fn unheard(error: std::io::Error) -> ServeError {
+    ServeError::Signal {
+        ext_err_txt: error.to_string(),
+    }
 }
 
 /// This crate's en-US Fluent catalog, its name first: the text of

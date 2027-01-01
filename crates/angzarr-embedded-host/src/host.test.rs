@@ -529,6 +529,33 @@ fn a_socket_in_an_open_directory_has_a_private_folder_of_its_own() {
     assert_eq!(fresh().parent(), Some(&*given));
 }
 
+/// Why: a program ends with the host that launched it, and knows it by this name. Were a
+/// host's own not known, the program would go on for good; were another's taken for one, a
+/// program of a pod would end as soon as its input did.
+#[test]
+fn a_childs_socket_is_known_by_its_name() {
+    let given = for_sockets("angzarr-named");
+    let fresh = SocketFile::fresh(crate::disk::given(), &given).unwrap();
+    assert!(is_childs_socket(&fresh), "{}", fresh.display());
+    let alone = private_folder(&crate::disk::real(), &given).unwrap();
+    assert!(is_childs_socket(&alone.join(ALONE)), "{}", alone.display());
+    let others = [
+        "/run/angzarr/order.sock",
+        "/run/angzarr/sock",
+        "/run/angzarr-1/order.sock",
+        "/run/angzarr-order-1.sock",
+        "/run/angzarr-1-order.sock",
+        "/run/angzarr-1-0/c.sock",
+        "/run/angzarr-1-0",
+        "/run/1-0.sock",
+        "0.0.0.0:50051",
+        "",
+    ];
+    for other in others {
+        assert!(!is_childs_socket(Path::new(other)), "{other}");
+    }
+}
+
 /// Why: a folder that is not there is made by the child, its own alone. The host makes none
 /// in its place, which would be as open as the user's others are.
 #[test]

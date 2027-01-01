@@ -46,9 +46,10 @@ impl Program {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
-        Program {
-            child: child.expect("started"),
-        }
+        let mut child = child.expect("started");
+        // One that has a pipe for its input finds its end there.
+        drop(child.stdin.take());
+        Program { child }
     }
 
     /// Told to stop, as Kubernetes does: how it ended.

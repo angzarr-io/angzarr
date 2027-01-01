@@ -99,6 +99,7 @@
 //! the stops left to the supervisors on the host's executor (a runtime
 //! shut down first kills the children: they are killed on drop).
 
+use std::ffi::OsStr;
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::ops::Deref;
@@ -960,10 +961,30 @@ const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 /// The mode of the only directory that a component in Rust serves in.
 const OWNERS_ALONE: Mode = Mode::from_bits(0o700);
 
+/// The name of a socket in a folder of its own.
+const ALONE: &str = "sock";
+
 /// Which of this process's sockets it is, so that no two have one name.
 fn nth_socket() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether a host gave its child `socket` to serve on, by the name alone: the host's pid and
+/// a counter, of the socket or of its folder. So a program that serves there knows that a
+/// host launched it. Whoever writes a pod, or starts a program by hand, names it otherwise.
+pub fn is_childs_socket(socket: &Path) -> bool {
+    let name = match socket.ends_with(ALONE) {
+        true => socket.parent().and_then(Path::file_name),
+        false => (socket
+            .extension()
+            .is_some_and(|extension| extension == "sock"))
+        .then(|| socket.file_stem())
+        .flatten(),
+    };
+    let numbers = name.and_then(OsStr::to_str);
+    let numbers = numbers.and_then(|name| name.strip_prefix("angzarr-")?.split_once('-'));
+    numbers.is_some_and(|(pid, n)| pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok())
 }
 
 /// A folder made in `dir`, its owner's alone from the start: a moment later others could
@@ -1062,7 +1083,7 @@ impl SocketFile {
             return SocketFile::fresh(fs, dir);
         }
         let folder = private_folder(&*fs, dir)?;
-        let path = folder.join("sock");
+        let path = folder.join(ALONE);
         Ok(SocketFile {
             real: fs.real_path(&path)?,
             path,
