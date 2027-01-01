@@ -251,7 +251,7 @@ pub(crate) const FLOOD_BYTES: usize = 4 * 65_536;
 /// The `...Refuse` commands the fake's tests send, each declaring
 /// [`refusal`]'s type (`(command).refuses`), so the kernel takes its
 /// refusal as declared (decision 14.124).
-pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "examples.blackjack.Refuse"];
+pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "test.seat.v1.Refuse"];
 
 /// The other commands the fake's tests send it, each answered with one
 /// [`noted`] event.
@@ -262,9 +262,9 @@ const ANSWERED: &[&str] = &[
     "test.player.v1.Trace",
     "test.player.v1.Break",
     "test.player.v1.Die",
-    "examples.blackjack.SitDown",
-    "examples.blackjack.Hang",
-    "examples.blackjack.Die",
+    "test.seat.v1.SitDown",
+    "test.seat.v1.Hang",
+    "test.seat.v1.Die",
 ];
 
 /// The fake's command descriptors: [`REFUSING`], declaring [`refusal`]'s
@@ -295,7 +295,7 @@ const NOTED_AGAIN: &str = "test.player.v1.NotedAgain";
 /// The typed refusal a `...Refuse` command is answered with.
 pub(crate) fn refusal() -> Any {
     Any {
-        type_url: "/examples.blackjack.TableFull".to_string(),
+        type_url: "/test.seat.v1.TableFull".to_string(),
         value: vec![8, 6].into(),
     }
 }

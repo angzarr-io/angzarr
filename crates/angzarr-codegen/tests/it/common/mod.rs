@@ -49,8 +49,7 @@ pub const BUYIN: &[&str] = &[
 ];
 pub const BUYIN_WIRE: &[(&str, &str)] = &[("buyin.v1", "::buyin_proto::v1")];
 
-/// The spec's protos: the `angzarr-project` package's `proto`, which holds
-/// the blackjack example's (`io/angzarr/examples/v1`).
+/// The spec's protos: the `angzarr-project` package's `proto`.
 pub fn spec() -> PathBuf {
     angzarr_project::proto_dir().to_path_buf()
 }
@@ -220,15 +219,13 @@ pub fn s(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The blackjack example of spec decision 14.38, the spec's protos
-/// ([`spec`]).
-pub const BLACKJACK: &[&str] = &[
-    "io/angzarr/examples/v1/buy_in.proto",
-    "io/angzarr/examples/v1/cards.proto",
-    "io/angzarr/examples/v1/ledger.proto",
-    "io/angzarr/examples/v1/player.proto",
-    "io/angzarr/examples/v1/policies.proto",
-    "io/angzarr/examples/v1/table.proto",
-    "io/angzarr/examples/v1/wallet.proto",
+/// The parcel service, a file of each kind of thing: what the others share, two aggregates
+/// that send to each other, the policies, and a third aggregate with two projectors.
+pub const COURIER: &[&str] = &[
+    "courier/v1/carrier.proto",
+    "courier/v1/depot.proto",
+    "courier/v1/parcels.proto",
+    "courier/v1/policies.proto",
+    "courier/v1/views.proto",
 ];
-pub const PLAYER: &str = "io/angzarr/examples/v1/player.proto";
+pub const CARRIER: &str = "courier/v1/carrier.proto";

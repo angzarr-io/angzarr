@@ -95,6 +95,7 @@ message ParcelDeadline {
     io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1;
     ReturnParcel return_parcel = 2;
     RecordLost record_lost = 3;
+    io.angzarr.scheduler.v1.CancelAlarm cancel_alarm = 4;
   }
 }
 

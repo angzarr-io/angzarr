@@ -1,0 +1,44 @@
+# The compile fixture of angzarr-build's tests/local.rs: the parcel
+# service's wire types, domain layer, adapters and `Components` generated from
+# the courier fixture, its components the scaffold of the day (`todo!()`
+# bodies), type-checked against angzarr-embedded and angzarr-router. Never
+# run; a workspace of its own, outside angzarr-build's. Its Cargo.lock is a
+# build artifact, ignored.
+[package]
+name = "courier-app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+# The family's pins, as the other fixtures': angzarr-embedded and the router
+# it names, so the app has one router and one angzarr-proto.
+[dependencies]
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
+angzarr-router = { git = "https://github.com/angzarr-io/angzarr", rev = "a8e4c31ee05d09d6308c8b8905f7d92ee16eaac1" }
+prost = "0.14"
+
+[build-dependencies]
+angzarr-build = { path = "../../.." }
+
+# The root Cargo.toml's dev and test profiles, repeated: a workspace of its
+# own reads none of the root's. Built for speed of building: the app's own
+# crate unoptimised, every dependency at opt-level 2, built once and reused.
+[profile.dev]
+opt-level = 0
+debug = 0
+strip = true
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 0
+debug = 0
+strip = true
+incremental = true
+
+[profile.test.package."*"]
+opt-level = 2

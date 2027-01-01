@@ -8,6 +8,9 @@ use cli_support::{Exit, ExitClass, Failure};
 use coded_diagnostic::{Arg, Diagnostic, Report, Severity, code};
 use presentation::{Catalog, CatalogError};
 
+/// Where ready applications are, to copy and begin with.
+const EXAMPLES: &str = "https://github.com/angzarr-io/angzarr-examples-rust";
+
 /// Why a command failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CliError {
@@ -31,7 +34,7 @@ pub(crate) enum CliError {
     ProtosUnsaid,
     /// An application in Python is given more than one name.
     AppNamedTwice { first: String, second: String },
-    /// The application in Python at `path` has no proto, and no name says that it is new.
+    /// The application in Python has no proto in `path`, where its protos are looked for.
     AppWithoutProtos { path: String },
     /// A `--lang` for the one component `name`, where all are in the project's.
     LanguageOfPart { name: String },
@@ -109,8 +112,8 @@ impl Diagnostic for CliError {
             }
             CliError::LanguageUnsaid
             | CliError::LanguageTwice
-            | CliError::ProtosUnsaid
             | CliError::ComponentsNotInPython => Vec::new(),
+            CliError::ProtosUnsaid => vec![("examples", EXAMPLES.into())],
             CliError::LanguageOfPart { name }
             | CliError::LanguageOfPartTwice { name }
             | CliError::LanguageMixed { name } => {
@@ -124,7 +127,10 @@ impl Diagnostic for CliError {
                 ("first", first.as_str().into()),
                 ("second", second.as_str().into()),
             ],
-            CliError::AppWithoutProtos { path } => vec![("path", path.as_str().into())],
+            CliError::AppWithoutProtos { path } => vec![
+                ("path", path.as_str().into()),
+                ("examples", EXAMPLES.into()),
+            ],
             CliError::Lints { config, count } => vec![
                 ("config", config.as_str().into()),
                 ("count", u64::try_from(*count).unwrap_or(u64::MAX).into()),

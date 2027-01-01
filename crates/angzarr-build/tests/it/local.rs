@@ -19,12 +19,12 @@
 //!   path: the generated adapters, `Components` and the scaffold of the day
 //!   type-checked; the orders, declaring their state, snapshot as its wire
 //!   type and resume from it, and the catalog, declaring none, takes none.
-//! - `blackjack-app`: the blackjack example's protos (the spec's): the
+//! - `courier-app`: the parcel service's protos, an application of several files: the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
 //!   of either is run, and the scaffold is written there by the test, not
 //!   committed.
-//! - The blackjack example generated whole, as an application outside this
+//! - The parcel service generated whole, as an application outside this
 //!   repository is: `angzarr scaffold app` writes its manifest (angzarr-embedded
 //!   at `ANGZARR_EMBEDDED_REV`, angzarr-build at `ANGZARR_BUILD_REV`), build.rs,
 //!   main.rs, driver and components into a directory outside the tree, its
@@ -78,32 +78,25 @@ const KINDS_COMPONENTS: &[&str] = &[
     "default_ledger_view.rs",
     "default_tally.rs",
 ];
-/// The blackjack example, in the order its `build.rs` names them.
-const BLACKJACK: &[&str] = &[
-    "io/angzarr/examples/v1/cards.proto",
-    "io/angzarr/examples/v1/wallet.proto",
-    "io/angzarr/examples/v1/buy_in.proto",
-    "io/angzarr/examples/v1/table.proto",
-    "io/angzarr/examples/v1/player.proto",
-    "io/angzarr/examples/v1/policies.proto",
-    "io/angzarr/examples/v1/ledger.proto",
+/// The parcel service, in the order its `build.rs` names them.
+const COURIER: &[&str] = &[
+    "courier/v1/parcels.proto",
+    "courier/v1/depot.proto",
+    "courier/v1/carrier.proto",
+    "courier/v1/policies.proto",
+    "courier/v1/views.proto",
 ];
 /// The implementations its `src/lib.rs` declares: the scaffold of the
-/// example writes exactly these.
-const BLACKJACK_COMPONENTS: &[&str] = &[
-    "default_buy_in_aggregate.rs",
-    "default_buy_in_table_policy.rs",
-    "default_buy_in_wallet_policy.rs",
-    "default_player_aggregate.rs",
-    "default_player_table_policy.rs",
-    "default_table_aggregate.rs",
-    "default_table_buy_in_policy.rs",
-    "default_table_ledger_projector.rs",
-    "default_table_player_policy.rs",
-    "default_table_wallet_policy.rs",
-    "default_wallet_aggregate.rs",
-    "default_wallet_buy_in_policy.rs",
-    "default_wallet_ledger_projector.rs",
+/// protos writes exactly these.
+const COURIER_COMPONENTS: &[&str] = &[
+    "default_carrier_aggregate.rs",
+    "default_carrier_board_projector.rs",
+    "default_carrier_depot_policy.rs",
+    "default_depot_aggregate.rs",
+    "default_depot_board_projector.rs",
+    "default_depot_carrier_policy.rs",
+    "default_depot_pick_up_policy.rs",
+    "default_pick_up_aggregate.rs",
 ];
 
 /// The workspace member `name`, a fixture app whose tests run as any
@@ -125,7 +118,7 @@ fn fixtures() -> String {
         .to_string()
 }
 
-/// The spec's protos, which hold the blackjack example's.
+/// The spec's protos.
 fn spec() -> String {
     angzarr_project::proto_dir().display().to_string()
 }
@@ -297,34 +290,34 @@ fn assert_type_checks(app: &Path) {
     );
 }
 
-/// The blackjack example's protos, the spec's own: the generated layer
+/// The parcel service's protos: the generated layer
 /// (wire types, domain layer, adapters, `Components`) and the scaffold of
 /// the day.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
+fn test_the_courier_apps_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
-        &app("blackjack-app"),
-        BLACKJACK,
-        BLACKJACK_COMPONENTS,
-        &Includes::vendored(&[], &spec()),
+        &app("courier-app"),
+        COURIER,
+        COURIER_COMPONENTS,
+        &Includes::vendored(&[&fixtures()], &spec()),
     );
 }
 
-/// The blackjack example as `angzarr scaffold app` writes it for an
+/// The parcel service as `angzarr scaffold app` writes it for an
 /// application of its own in `root`: its protos vendored in `proto`, then its manifest,
 /// build.rs and main.rs, with a host config and a driver where `retry` has it need one,
 /// every component served in process from the store in
 /// memory, and its components, in the one call the command makes.
 fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Scaffolded> {
-    let spec = spec();
+    let (spec, fixtures) = (spec(), fixtures());
     for proto in protos {
         let vendored = root.join("proto").join(proto);
         crate::disk::create_dir_all(vendored.parent().unwrap()).unwrap();
-        crate::disk::copy(Path::new(&spec).join(proto), vendored).unwrap();
+        crate::disk::copy(Path::new(&fixtures).join(proto), vendored).unwrap();
     }
     let seed = AppSeed {
-        name: "blackjack".to_string(),
+        name: "courier".to_string(),
         includes: vec!["proto".to_string()],
         languages: Vec::new(),
         expose: Vec::new(),
@@ -333,7 +326,8 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Sc
         angzarr_build: None,
         domain: None,
     };
-    let includes = Includes::vendored(&[], &spec);
+    let own = [fixtures.as_str()];
+    let includes = Includes::vendored(&own, &spec);
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let protoc = Protoc {
         includes,
@@ -343,7 +337,7 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Sc
     let written = app_scaffold_into(&real_fs(), root, protos, &protoc, &seed).unwrap();
     let mut components: Vec<String> = created(&written);
     components.retain(|file| file.starts_with("default_"));
-    assert_eq!(components, BLACKJACK_COMPONENTS, "{written:?}");
+    assert_eq!(components, COURIER_COMPONENTS, "{written:?}");
     written
 }
 
@@ -356,25 +350,25 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) -> Vec<Sc
 /// without one, and each starts, says that it runs, and ends well at a SIGTERM.
 #[test]
 #[ignore = "builds angzarr-app and angzarr-build at the pins: slow; `just test-ignored`"]
-fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
+fn test_the_courier_protos_generated_as_an_app_builds_its_main_at_the_pins() {
     builds_at_the_pins(configured());
     builds_at_the_pins(RetrySeed::default());
 }
 
 fn builds_at_the_pins(retry: RetrySeed) {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
-    write_generated_app(&root, BLACKJACK, retry);
+    write_generated_app(&root, COURIER, retry);
     let manifest = crate::disk::read_to_string(root.join("Cargo.toml")).unwrap();
     for rev in [ANGZARR_EMBEDDED_REV, ANGZARR_BUILD_REV] {
         assert!(manifest.contains(&format!("rev = \"{rev}\"")), "{manifest}");
     }
-    let out = cargo(&root, &["build", "--quiet", "--bin", "blackjack"]);
+    let out = cargo(&root, &["build", "--quiet", "--bin", "courier"]);
     assert!(
         out.status.success(),
-        "the generated blackjack app builds:\n{}",
+        "the generated courier app builds:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    starts_and_stops(&root, "blackjack");
+    starts_and_stops(&root, "courier");
 }
 
 /// The same with every crate of this repository taken from this tree: what the
@@ -384,15 +378,15 @@ fn builds_at_the_pins(retry: RetrySeed) {
 /// a test of its author's, which use its types and its components, and started.
 #[test]
 #[ignore = "builds angzarr-app and angzarr-build: slow; `just test-ignored`"]
-fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
+fn test_the_courier_protos_generated_as_an_app_builds_its_main_on_this_tree() {
     builds_on_this_tree(configured());
     builds_on_this_tree(RetrySeed::default());
 }
 
 fn builds_on_this_tree(retry: RetrySeed) {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
-    write_generated_app(&root, BLACKJACK, retry);
-    let second = "use blackjack::Components;\nuse blackjack::domain::*;\n\n\
+    write_generated_app(&root, COURIER, retry);
+    let second = "use courier::Components;\nuse courier::domain::*;\n\n\
                   fn main() {\n    println!(\"{}\", std::any::type_name::<Components>());\n}\n";
     for path in ["src/bin/second.rs", "tests/whole.rs"] {
         let path = root.join(path);
@@ -411,11 +405,11 @@ fn test_a_new_library_builds_as_an_app_with_the_lines_that_it_is_told() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-library-app"));
     let made = Command::new(env!("CARGO"))
         .args(["init", "--quiet", "--lib", "--vcs", "none"])
-        .args(["--name", "blackjack"])
+        .args(["--name", "courier"])
         .arg(&*root)
         .status();
     assert!(made.expect("cargo runs").success());
-    let written = write_generated_app(&root, BLACKJACK, RetrySeed::default());
+    let written = write_generated_app(&root, COURIER, RetrySeed::default());
     let lacks = |name: &str| -> Vec<String> {
         let kept = written.iter().find_map(|done| match done {
             Scaffolded::Kept { path, notes } if path.ends_with(name) => Some(notes),
@@ -463,10 +457,10 @@ fn assert_builds_on_this_tree(root: &Path) {
     let out = cargo(root, &args);
     assert!(
         out.status.success(),
-        "the generated blackjack app builds:\n{}",
+        "the generated courier app builds:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    starts_and_stops(root, "blackjack");
+    starts_and_stops(root, "courier");
 }
 
 /// A retry setting, which an application needs a host config to say.

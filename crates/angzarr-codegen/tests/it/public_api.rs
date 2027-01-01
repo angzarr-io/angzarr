@@ -1,7 +1,7 @@
 //! The generated layer names only angzarr-embedded's public, documented
 //! API: every path into the runtime's crates in the generated domain
 //! layers, adapters, registrations and descriptors of the fixtures and the
-//! spec's blackjack protos, and in a wiring crate's layer of policies alone,
+//! parcel service's protos, and in a wiring crate's layer of policies alone,
 //! is one of [`ALLOWED`], and none is a `__`
 //! item. A hand-written component can name everything generated code
 //! does, so generated and hand-written code stay interchangeable.
@@ -279,11 +279,7 @@ fn test_generated_code_names_only_the_runtimes_public_api() {
             &[("kinds.v1", "crate::wire")],
             &[],
         ),
-        generated(
-            BLACKJACK,
-            &[("io.angzarr.examples.v1", "crate::wire")],
-            &["player"],
-        ),
+        generated(COURIER, &[("courier.v1", "crate::wire")], &["carrier"]),
         generated_with(
             &["handled/notes/v1/notes.proto", "handled/v1/handled.proto"],
             &[

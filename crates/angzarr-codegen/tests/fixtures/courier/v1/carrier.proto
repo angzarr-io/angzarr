@@ -1,0 +1,78 @@
+// The carrier, a small aggregate alone in its file: one command, one fact, an event of
+// each, and a state. StopPlanned has fields of the command that it answers.
+syntax = "proto3";
+
+package courier.v1;
+
+import "courier/v1/parcels.proto";
+import "io/angzarr/v1/options.proto";
+
+message CarrierAggregate {
+  option (io.angzarr.v1.component) = {
+    component_name: "carrier"
+    aggregate: {aggregate: "carrier"}
+  };
+  message Takes {
+    PlanStop plan_stop = 1;
+    RecordPlanRefused record_plan_refused = 2;
+  }
+  message Keeps {
+    CarrierState state = 1;
+  }
+}
+
+enum Handover {
+  HANDOVER_UNSPECIFIED = 0;
+  HANDOVER_DOOR = 1;
+  HANDOVER_NEIGHBOUR = 2;
+  HANDOVER_TAKE_BACK = 3; // Only where the command said may_take_back
+}
+
+// The depot asks the carrier what to do at a stop.
+message PlanStop {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    StopPlanned stop_planned = 1;
+  }
+  bytes depot_root = 1;
+  uint32 tour = 2;
+  int32 stop = 3;
+  repeated Parcel parcels = 4;
+  uint32 weight = 5;
+  bool late = 6;
+  Parcel heaviest = 7;
+  bool may_take_back = 8;
+  int64 room = 9;
+}
+
+message StopPlanned {
+  bytes depot_root = 1;
+  uint32 tour = 2;
+  int32 stop = 3;
+  Handover handover = 4;
+  repeated Parcel parcels = 5;
+  uint32 weight = 6;
+  bool late = 7;
+  Parcel heaviest = 8;
+}
+
+message RecordPlanRefused {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    PlanRefused plan_refused = 1;
+  }
+  int32 stop = 1;
+  Handover handover = 2;
+  string reason = 3;
+}
+
+message PlanRefused {
+  int32 stop = 1;
+  Handover handover = 2;
+  string reason = 3;
+}
+
+message CarrierState {
+  uint64 plans = 1;
+  uint64 tours = 2;
+}

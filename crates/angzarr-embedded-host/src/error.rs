@@ -698,7 +698,7 @@ fn component_samples() -> Vec<HostError> {
         },
         HostError::ProbeRefused {
             component: d(),
-            type_url: "type.googleapis.com/examples.blackjack.SeatTaken".to_string(),
+            type_url: "type.googleapis.com/test.seat.v1.SeatTaken".to_string(),
         },
         HostError::NotRegistered { aggregate: d() },
         HostError::NotListed {

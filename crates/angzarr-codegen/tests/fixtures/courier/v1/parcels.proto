@@ -1,0 +1,17 @@
+// The courier fixture, a parcel service: what its files share, in a file of its own. Each
+// of the others is there so that a test can take it or leave it out.
+syntax = "proto3";
+
+package courier.v1;
+
+enum Handling {
+  HANDLING_UNSPECIFIED = 0;
+  HANDLING_NORMAL = 1;
+  HANDLING_UPRIGHT = 2;
+  HANDLING_COLD = 3;
+}
+
+message Parcel {
+  uint32 weight = 1;
+  Handling handling = 2;
+}

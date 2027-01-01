@@ -181,21 +181,21 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
 
 #[test]
 fn test_register_leaves_out_a_policy_with_an_end_not_in_the_files() {
-    // The blackjack table, the player and the policies, without the wallet
-    // and the buy-in: what follows them, or sends to them, is left out.
+    // The depot, the carrier and the policies, without the pick-up: what
+    // follows it, or sends to it, is left out.
     const FILES: &[&str] = &[
-        "io/angzarr/examples/v1/table.proto",
-        "io/angzarr/examples/v1/player.proto",
-        "io/angzarr/examples/v1/policies.proto",
+        "courier/v1/depot.proto",
+        "courier/v1/carrier.proto",
+        "courier/v1/policies.proto",
     ];
-    let source = register(&descriptors(BLACKJACK), FILES, &[], "1.0.0").unwrap();
+    let source = register(&descriptors(COURIER), FILES, &[], "1.0.0").unwrap();
     assert_eq!(
         components(&source),
         [
-            "pubtable_aggregate:crate::default_table_aggregate::DefaultTableAggregate",
-            "pubplayer_aggregate:crate::default_player_aggregate::DefaultPlayerAggregate",
-            "pubtable_player_policy:crate::default_table_player_policy::DefaultTablePlayerPolicy",
-            "pubplayer_table_policy:crate::default_player_table_policy::DefaultPlayerTablePolicy",
+            "pubdepot_aggregate:crate::default_depot_aggregate::DefaultDepotAggregate",
+            "pubcarrier_aggregate:crate::default_carrier_aggregate::DefaultCarrierAggregate",
+            "pubdepot_carrier_policy:crate::default_depot_carrier_policy::DefaultDepotCarrierPolicy",
+            "pubcarrier_depot_policy:crate::default_carrier_depot_policy::DefaultCarrierDepotPolicy",
         ]
     );
 }

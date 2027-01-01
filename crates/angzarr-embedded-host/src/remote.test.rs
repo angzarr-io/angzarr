@@ -59,7 +59,7 @@ pub(crate) fn error_info(reason: &str, metadata: &[(&str, &str)]) -> Any {
 
 fn refusal() -> Any {
     Any {
-        type_url: "/examples.blackjack.TableFull".to_string(),
+        type_url: "/test.seat.v1.TableFull".to_string(),
         value: vec![8, 6].into(),
     }
 }

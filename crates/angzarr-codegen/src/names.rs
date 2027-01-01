@@ -40,7 +40,7 @@ pub(crate) fn aggregate_well_formed(name: &str) -> bool {
 /// One component of a descriptor set and its name in an application.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ComponentName {
-    /// The marker message's full name, `io.angzarr.examples.v1.TableAggregate`.
+    /// The marker message's full name, `courier.v1.DepotAggregate`.
     pub component: String,
     pub kind: NameKind,
     /// Its name in an application (its `component_name`).

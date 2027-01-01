@@ -22,17 +22,18 @@ use common::*;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/app");
 
-/// The blackjack example: its aggregates and the policies between them.
-const BLACKJACK: &[&str] = &[
-    "io/angzarr/examples/v1/table.proto",
-    "io/angzarr/examples/v1/player.proto",
-    "io/angzarr/examples/v1/policies.proto",
-    "io/angzarr/examples/v1/wallet.proto",
-    "io/angzarr/examples/v1/buy_in.proto",
+/// The parcel service: its aggregates, the policies between them and its projectors.
+const COURIER: &[&str] = &[
+    "courier/v1/depot.proto",
+    "courier/v1/carrier.proto",
+    "courier/v1/policies.proto",
+    "courier/v1/views.proto",
 ];
-/// The example's table, player and policies alone, what a config listing no
+/// Its depot, carrier and policies alone, what a config listing no
 /// other component of it is judged against.
-const TABLE_AND_PLAYER: &[&str] = &[BLACKJACK[0], BLACKJACK[1], BLACKJACK[2]];
+const DEPOT_AND_CARRIER: &[&str] = &[COURIER[0], COURIER[1], COURIER[2]];
+/// The projectors with the aggregates that they follow, and no policy.
+const BOARDS: &[&str] = &[COURIER[0], COURIER[1], COURIER[3]];
 const SHOP: &[&str] = &["shop/v1/shop.proto"];
 const BARE: &[&str] = &["bare/v1/bare.proto"];
 
@@ -60,14 +61,13 @@ fn configured(name: &str) -> AppSeed {
     }
 }
 
-/// What blackjack's e2e and examples-rust's `remote_player` hand-write:
-/// the player a Python child, every other component in process, the store in
+/// The parcel service as an application of two languages: the carrier a Python child, every other component in process, the store in
 /// memory.
-fn blackjack() -> AppSeed {
+fn courier() -> AppSeed {
     AppSeed {
-        languages: vec![("player".to_string(), "python".to_string())],
+        languages: vec![("carrier".to_string(), "python".to_string())],
         in_memory: true,
-        ..seed("blackjack")
+        ..seed("courier")
     }
 }
 
@@ -194,44 +194,36 @@ fn an_application_that_needs_a_config_or_has_one_gets_the_form_with_it() {
 }
 
 #[test]
-fn the_mixed_blackjack_app_is_its_golden_rust_table_python_player_and_policies() {
+fn the_mixed_courier_app_is_its_golden_rust_depot_python_carrier_and_policies() {
     let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
     )
     .unwrap();
-    assert_golden("blackjack", &files, CONFIGURED);
+    assert_golden("courier", &files, CONFIGURED);
 }
 
-/// examples-rust's layout: the domain layer is a library crate's
-/// (examples-proto), so the app generates none of its own.
-fn examples_proto() -> DomainCrate {
+/// The layout of several crates: the domain layer is a library crate's
+/// (courier-proto), so the app generates none of its own.
+fn courier_proto() -> DomainCrate {
     DomainCrate {
-        path: "examples_proto".to_string(),
-        wire: Some("examples_proto::v1".to_string()),
+        path: "courier_proto".to_string(),
+        wire: Some("courier_proto::v1".to_string()),
     }
 }
 
 #[test]
 fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
     let seeded = AppSeed {
-        domain: Some(examples_proto()),
-        ..blackjack()
+        domain: Some(courier_proto()),
+        ..courier()
     };
-    let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
-    assert_golden("blackjack-domain-crate", &files, CONFIGURED);
+    let files = app(&descriptors(COURIER), COURIER, &seeded, None, None, false).unwrap();
+    assert_golden("courier-domain-crate", &files, CONFIGURED);
     let lib = &file(&files, "src/lib.rs").source;
     assert!(
         lib.contains("angzarr_embedded::include_generated!();"),
@@ -240,7 +232,7 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
         manifest.contains(
-            "\n[package.metadata.angzarr.domain]\ncrate = \"examples_proto\"\nwire = \"examples_proto::v1\"\n"
+            "\n[package.metadata.angzarr.domain]\ncrate = \"courier_proto\"\nwire = \"courier_proto::v1\"\n"
         ),
         "{manifest}"
     );
@@ -298,22 +290,14 @@ fn a_domain_crate_with_no_wire_path_is_named_without_one() {
     let seeded = AppSeed {
         domain: Some(DomainCrate {
             wire: None,
-            ..examples_proto()
+            ..courier_proto()
         }),
-        ..blackjack()
+        ..courier()
     };
-    let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
+    let files = app(&descriptors(COURIER), COURIER, &seeded, None, None, false).unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
-        manifest.contains("\n[package.metadata.angzarr.domain]\ncrate = \"examples_proto\"\n\n"),
+        manifest.contains("\n[package.metadata.angzarr.domain]\ncrate = \"courier_proto\"\n\n"),
         "{manifest}"
     );
 }
@@ -342,21 +326,21 @@ fn a_build_script_names_protos_only_where_they_are_not_all_that_proto_holds() {
 
 #[test]
 fn the_manifest_on_disk_names_the_domain_crate_not_the_seed() {
-    let set = descriptors(BLACKJACK);
+    let set = descriptors(COURIER);
     let seeded = AppSeed {
-        domain: Some(examples_proto()),
-        ..blackjack()
+        domain: Some(courier_proto()),
+        ..courier()
     };
-    let over = app(&set, BLACKJACK, &seeded, None, None, false).unwrap();
+    let over = app(&set, COURIER, &seeded, None, None, false).unwrap();
     let manifest = file(&over, "Cargo.toml").source.clone();
     // The user's manifest names the crate: the seed (none) is unused.
-    let files = app(&set, BLACKJACK, &blackjack(), None, Some(&manifest), false).unwrap();
+    let files = app(&set, COURIER, &courier(), None, Some(&manifest), false).unwrap();
     // The manifest as this CLI would write it from the seed, which an
     // existing one's pins are judged against; the one on disk is kept.
     assert_eq!(
         file(&files, "Cargo.toml").source,
         file(
-            &app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap(),
+            &app(&set, COURIER, &courier(), None, None, false).unwrap(),
             "Cargo.toml"
         )
         .source
@@ -366,9 +350,9 @@ fn the_manifest_on_disk_names_the_domain_crate_not_the_seed() {
         file(&over, "build.rs").source
     );
     // And a manifest naming none generates the layer, whatever the seed.
-    let plain = app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap();
+    let plain = app(&set, COURIER, &courier(), None, None, false).unwrap();
     let mine = file(&plain, "Cargo.toml").source.clone();
-    let files = app(&set, BLACKJACK, &seeded, None, Some(&mine), false).unwrap();
+    let files = app(&set, COURIER, &seeded, None, Some(&mine), false).unwrap();
     assert_eq!(
         file(&files, "build.rs").source,
         file(&plain, "build.rs").source
@@ -377,18 +361,18 @@ fn the_manifest_on_disk_names_the_domain_crate_not_the_seed() {
 
 #[test]
 fn a_domain_crate_that_is_no_rust_path_or_a_manifest_that_does_not_read_is_refused() {
-    let set = descriptors(BLACKJACK);
-    for (path, wire) in [("examples-proto", None), ("examples_proto", Some("v1 x"))] {
+    let set = descriptors(COURIER);
+    for (path, wire) in [("courier-proto", None), ("courier_proto", Some("v1 x"))] {
         let seeded = AppSeed {
             domain: Some(DomainCrate {
                 path: path.to_string(),
                 wire: wire.map(str::to_string),
             }),
-            ..blackjack()
+            ..courier()
         };
         let bad = wire.unwrap_or(path).to_string();
         assert_eq!(
-            app(&set, BLACKJACK, &seeded, None, None, false),
+            app(&set, COURIER, &seeded, None, None, false),
             Err(CodegenError::App(AppError::DomainPath { path: bad }))
         );
     }
@@ -397,7 +381,7 @@ fn a_domain_crate_that_is_no_rust_path_or_a_manifest_that_does_not_read_is_refus
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\nwire = \"x\"\n",
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\ncrate = \"x\"\nwires = \"x\"\n",
     ] {
-        let error = app(&set, BLACKJACK, &blackjack(), None, Some(manifest), false).unwrap_err();
+        let error = app(&set, COURIER, &courier(), None, Some(manifest), false).unwrap_err();
         assert!(
             matches!(error, CodegenError::App(AppError::Manifest { .. })),
             "{manifest}"
@@ -417,33 +401,30 @@ fn settings(toml: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
+fn the_generated_courier_config_lists_every_component_and_launches_the_python_one() {
     let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
     )
     .unwrap();
-    // What the e2e hand-wrote, with every component listed: the player a
+    // Every component is listed: the carrier a
     // Python child with its whole launch line, the rest in process.
     let hand = "schema_version: 7\
                 \ncomponents:\
-                \n  table: {}\
-                \n  player:\
-                \n    launch: [uv, run, --locked, angzarr-player]\
-                \n    dir: player\
-                \n  wallet: {}\
-                \n  buy-in: {}\
-                \n  policy-table-wallet: {}\
-                \n  policy-table-player: {}\
-                \n  policy-player-table: {}\
-                \n  policy-table-buy-in: {}\
-                \n  policy-wallet-buy-in: {}\
-                \n  policy-buy-in-wallet: {}\
-                \n  policy-buy-in-table: {}\
+                \n  depot: {}\
+                \n  carrier:\
+                \n    launch: [uv, run, --locked, angzarr-carrier]\
+                \n    dir: carrier\
+                \n  pick-up: {}\
+                \n  policy-depot-carrier: {}\
+                \n  policy-carrier-depot: {}\
+                \n  policy-depot-pick-up: {}\
+                \n  projector-depot-board: {}\
+                \n  projector-carrier-board: {}\
                 \nstore:\
                 \n  in_memory: true\
                 \n";
@@ -507,7 +488,7 @@ fn every_generated_main_hands_the_environment_over() {
         ..rust()
     };
     for (protos, seed, on) in [
-        (BLACKJACK, blackjack(), "on_file(\"angzarr.yaml\")"),
+        (COURIER, courier(), "on_file(\"angzarr.yaml\")"),
         (SHOP, rust(), "on_file(\"angzarr.yaml\")"),
         (SHOP, memory(), "in_memory()"),
     ] {
@@ -527,9 +508,9 @@ fn every_generated_main_hands_the_environment_over() {
 #[test]
 fn the_generated_main_shuts_the_application_down_after_its_driver() {
     let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
@@ -564,9 +545,9 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
         kept.join("\n")
     };
     let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
@@ -705,9 +686,9 @@ fn a_manifest_is_told_the_dependencies_that_it_lacks_by_their_tables() {
 #[test]
 fn the_library_declares_only_the_in_process_components_implementations() {
     let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
@@ -715,39 +696,31 @@ fn the_library_declares_only_the_in_process_components_implementations() {
     .unwrap();
     let lib = &file(&files, "src/lib.rs").source;
     for module in [
-        "pub mod default_table_aggregate;",
-        "pub mod default_table_player_policy;",
-        "pub mod default_player_table_policy;",
+        "pub mod default_depot_aggregate;",
+        "pub mod default_depot_carrier_policy;",
+        "pub mod default_carrier_depot_policy;",
     ] {
         assert!(lib.contains(module), "{module}:\n{lib}");
     }
-    // The player is the Python child's.
-    let absent = "pub mod default_player_aggregate";
+    // The carrier is the Python child's.
+    let absent = "pub mod default_carrier_aggregate";
     assert!(!lib.contains(absent), "{absent}:\n{lib}");
 }
 
 #[test]
 fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
     let seeded = AppSeed {
-        expose: vec![("table".to_string(), Exposure::Loopback)],
+        expose: vec![("depot".to_string(), Exposure::Loopback)],
         retry: RetrySeed {
             max_retries: Some(5),
             max_race_runs: std::num::NonZeroU32::new(4),
         },
-        ..blackjack()
+        ..courier()
     };
-    let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
+    let files = app(&descriptors(COURIER), COURIER, &seeded, None, None, false).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert!(
-        config.contains("  table:\n    expose: loopback\n"),
+        config.contains("  depot:\n    expose: loopback\n"),
         "{config}"
     );
     assert!(
@@ -755,10 +728,10 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         "{config}"
     );
     let ip = AppSeed {
-        expose: vec![("table".to_string(), Exposure::Ip)],
-        ..blackjack()
+        expose: vec![("depot".to_string(), Exposure::Ip)],
+        ..courier()
     };
-    let files = app(&descriptors(BLACKJACK), BLACKJACK, &ip, None, None, false).unwrap();
+    let files = app(&descriptors(COURIER), COURIER, &ip, None, None, false).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert!(config.contains("    expose: ip\n"), "{config}");
     assert!(
@@ -767,9 +740,9 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
     );
 
     let plain = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         None,
         None,
         false,
@@ -784,20 +757,20 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
 
 #[test]
 fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
-    // The user moved the table to a Go child of their own and kept the
-    // player in Rust; the seed still says the player is Python.
+    // The user moved the depot to a Go child of their own and kept the
+    // carrier in Rust; the seed still says the carrier is Python.
     let mine = "schema_version: 7\
                 \ncomponents:\
-                \n  table:\
-                \n    launch: [./bin/table]\
-                \n  player: {}\
-                \n  policy-table-player: {}\
-                \n  policy-player-table: {}\
+                \n  depot:\
+                \n    launch: [./bin/depot]\
+                \n  carrier: {}\
+                \n  policy-depot-carrier: {}\
+                \n  policy-carrier-depot: {}\
                 \n";
     let files = app(
-        &descriptors(BLACKJACK),
-        TABLE_AND_PLAYER,
-        &blackjack(),
+        &descriptors(COURIER),
+        DEPOT_AND_CARRIER,
+        &courier(),
         Some(mine),
         None,
         false,
@@ -807,43 +780,36 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     assert_eq!(config.owner, Owner::User);
     assert_eq!(config.source, mine, "the config on disk is passed through");
     let lib = &file(&files, "src/lib.rs").source;
-    assert!(lib.contains("pub mod default_player_aggregate;"), "{lib}");
-    assert!(!lib.contains("pub mod default_table_aggregate;"), "{lib}");
+    assert!(lib.contains("pub mod default_carrier_aggregate;"), "{lib}");
+    assert!(!lib.contains("pub mod default_depot_aggregate;"), "{lib}");
 }
 
 #[test]
 fn generating_twice_from_the_same_inputs_is_byte_identical() {
-    let set = descriptors(BLACKJACK);
-    let first = app(&set, BLACKJACK, &blackjack(), None, None, false).unwrap();
+    let set = descriptors(COURIER);
+    let first = app(&set, COURIER, &courier(), None, None, false).unwrap();
     let config = file(&first, "angzarr.yaml").source.clone();
-    let second = app(&set, BLACKJACK, &blackjack(), Some(&config), None, false).unwrap();
+    let second = app(&set, COURIER, &courier(), Some(&config), None, false).unwrap();
     assert!(!first.is_empty());
     assert_eq!(first, second);
 }
 
-/// The blackjack application's components, as a refusal lists them.
-const BLACKJACKS: &str = "table, player, wallet, buy-in, policy-table-wallet, \
-                          policy-table-player, policy-player-table, policy-table-buy-in, \
-                          policy-wallet-buy-in, policy-buy-in-wallet, policy-buy-in-table";
+/// The parcel service's components, as a refusal lists them.
+const COURIERS: &str = "depot, carrier, pick-up, policy-depot-carrier, \
+                        policy-carrier-depot, policy-depot-pick-up, projector-depot-board, \
+                        projector-carrier-board";
 
 #[test]
 fn a_seed_naming_a_component_the_protos_lack_is_refused() {
     let seeded = AppSeed {
-        languages: vec![("dealer".to_string(), "python".to_string())],
-        ..blackjack()
+        languages: vec![("driver".to_string(), "python".to_string())],
+        ..courier()
     };
     assert_eq!(
-        app(
-            &descriptors(BLACKJACK),
-            BLACKJACK,
-            &seeded,
-            None,
-            None,
-            false
-        ),
+        app(&descriptors(COURIER), COURIER, &seeded, None, None, false),
         Err(CodegenError::App(AppError::NoSuchComponent {
-            name: "dealer".to_string(),
-            known: BLACKJACKS.to_string(),
+            name: "driver".to_string(),
+            known: COURIERS.to_string(),
         }))
     );
 }
@@ -852,12 +818,12 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
 fn an_existing_config_with_lints_is_refused() {
     let mine = "schema_version: 7\
                 \ncomponents:\
-                \n  dealer: {}\
+                \n  driver: {}\
                 \n";
     let refused = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &blackjack(),
+        &descriptors(COURIER),
+        COURIER,
+        &courier(),
         Some(mine),
         None,
         false,
@@ -869,7 +835,7 @@ fn an_existing_config_with_lints_is_refused() {
 }
 
 fn lints(config: &str, files: &[&str]) -> Vec<AppLint> {
-    lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), files)
+    lint_app("angzarr.yaml", config, &descriptors(COURIER), files)
         .unwrap()
         .lints
 }
@@ -881,7 +847,7 @@ fn the_generated_configs_have_no_lints() {
     let shop = &file(&shop, "angzarr.yaml").source;
     let linted = lint_app("angzarr.yaml", shop, &set, SHOP).unwrap();
     assert_eq!(linted.lints, []);
-    assert_eq!(lints(&golden("blackjack", "angzarr.yaml"), BLACKJACK), []);
+    assert_eq!(lints(&golden("courier", "angzarr.yaml"), COURIER), []);
 }
 
 /// The lint of a component that the config does not list.
@@ -899,15 +865,15 @@ fn unlisted(component: &str, kind: &str) -> AppLint {
 fn lint_app_flags_every_unlisted_component_and_takes_a_name_that_the_protos_lack() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
+                  \n  depot: {}\
                   \n  agg-scheduler: {}\
                   \n";
     assert_eq!(
-        lints(config, TABLE_AND_PLAYER),
+        lints(config, DEPOT_AND_CARRIER),
         [
-            unlisted("player", "AGGREGATE"),
-            unlisted("policy-table-player", "POLICY"),
-            unlisted("policy-player-table", "POLICY"),
+            unlisted("carrier", "AGGREGATE"),
+            unlisted("policy-depot-carrier", "POLICY"),
+            unlisted("policy-carrier-depot", "POLICY"),
         ]
     );
 }
@@ -916,19 +882,19 @@ fn lint_app_flags_every_unlisted_component_and_takes_a_name_that_the_protos_lack
 /// package may bring it; and it may be right, so it is a warning. The scheduler is known.
 #[test]
 fn lint_app_warns_of_a_name_that_no_proto_declares() {
-    let set = descriptors(BLACKJACK);
+    let set = descriptors(COURIER);
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  player: {}\
-                  \n  policy-table-player: {}\
-                  \n  policy-player-table: {}\
+                  \n  depot: {}\
+                  \n  carrier: {}\
+                  \n  policy-depot-carrier: {}\
+                  \n  policy-carrier-depot: {}\
                   \n  agg-scheduler: {}\
                   \n  reactor-typo: {}\
                   \n";
-    let found = lint_app("angzarr.yaml", config, &set, TABLE_AND_PLAYER).unwrap();
+    let found = lint_app("angzarr.yaml", config, &set, DEPOT_AND_CARRIER).unwrap();
     assert_eq!(found.lints, []);
-    let of_the_protos = angzarr_codegen::warnings(&set, TABLE_AND_PLAYER).unwrap();
+    let of_the_protos = angzarr_codegen::warnings(&set, DEPOT_AND_CARRIER).unwrap();
     let told: Vec<_> = (found.warnings.into_iter())
         .filter(|one| !of_the_protos.contains(one))
         .collect();
@@ -946,17 +912,17 @@ fn lint_app_warns_of_a_name_that_no_proto_declares() {
 fn lint_app_flags_an_entry_that_can_do_nothing() {
     let listed = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  player: {}\
-                  \n  policy-table-player: {}\
-                  \n  policy-player-table: {}\n";
+                  \n  depot: {}\
+                  \n  carrier: {}\
+                  \n  policy-depot-carrier: {}\
+                  \n  policy-carrier-depot: {}\n";
     let name = |name: &str| name.to_string();
     for (entry, lint) in [
         (
-            "table-upcaster: {launch: [./upcaster]}",
+            "depot-upcaster: {launch: [./upcaster]}",
             AppLint::UpcasterApart {
-                name: name("table-upcaster"),
-                component: name("table"),
+                name: name("depot-upcaster"),
+                component: name("depot"),
             },
         ),
         (
@@ -974,7 +940,7 @@ fn lint_app_flags_an_entry_that_can_do_nothing() {
         ),
     ] {
         assert_eq!(
-            lints(&format!("{listed}  {entry}\n"), TABLE_AND_PLAYER),
+            lints(&format!("{listed}  {entry}\n"), DEPOT_AND_CARRIER),
             [lint]
         );
     }
@@ -987,89 +953,91 @@ fn lint_app_flags_an_entry_that_can_do_nothing() {
 fn lint_app_takes_a_policy_under_a_name_of_its_own() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  player:\
-                  \n    launch: [uv, run, --locked, angzarr-player]\
-                  \n  policy-table-player-far:\
-                  \n    launch: [uv, run, --locked, angzarr-policy-table-player-far]\
-                  \n  policy-table-player: {}\
-                  \n  policy-player-table: {}\
+                  \n  depot: {}\
+                  \n  carrier:\
+                  \n    launch: [uv, run, --locked, angzarr-carrier]\
+                  \n  policy-depot-carrier-far:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-depot-carrier-far]\
+                  \n  policy-depot-carrier: {}\
+                  \n  policy-carrier-depot: {}\
                   \n";
-    assert_eq!(lints(config, TABLE_AND_PLAYER), []);
-    let misspelt = config.replace("policy-table-player: {}", "policy-tabel-player: {}");
+    assert_eq!(lints(config, DEPOT_AND_CARRIER), []);
+    let misspelt = config.replace("policy-depot-carrier: {}", "policy-tabel-carrier: {}");
     assert_eq!(
-        lints(&misspelt, TABLE_AND_PLAYER),
-        [unlisted("policy-table-player", "POLICY")]
+        lints(&misspelt, DEPOT_AND_CARRIER),
+        [unlisted("policy-depot-carrier", "POLICY")]
     );
 }
 
 #[test]
 fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
-    // The table alone, and the player-to-table policy listed: it reads the
-    // player, which nothing of the application owns. Unlisted, it is no part of
+    // The depot alone, and the carrier-to-depot policy listed: it reads the
+    // carrier, which nothing of the application owns. Unlisted, it is no part of
     // the application, and no lint.
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  policy-player-table: {}\
+                  \n  depot: {}\
+                  \n  policy-carrier-depot: {}\
                   \n";
-    let files = [BLACKJACK[0], BLACKJACK[2]];
+    let files = [COURIER[0], COURIER[2]];
     assert_eq!(
         lints(config, &files),
         [AppLint::PolicySourceAbsent {
-            policy: "policy-player-table".to_string(),
-            aggregate: "player".to_string(),
+            policy: "policy-carrier-depot".to_string(),
+            aggregate: "carrier".to_string(),
         }]
     );
-    let table = "schema_version: 7\
+    let depot = "schema_version: 7\
                  \ncomponents:\
-                 \n  table: {}\
+                 \n  depot: {}\
                  \n";
-    assert_eq!(lints(table, &files), []);
+    assert_eq!(lints(depot, &files), []);
 }
 
 #[test]
 fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
-    // A Python child serving the player-to-table policy, by its name from
-    // the protos, beside the table alone.
+    // A Python child serving the carrier-to-depot policy, by its name from
+    // the protos, beside the depot alone.
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  policy-player-table:\
-                  \n    launch: [uv, run, --locked, -m, player_table.serve]\
+                  \n  depot: {}\
+                  \n  policy-carrier-depot:\
+                  \n    launch: [uv, run, --locked, -m, carrier_depot.serve]\
                   \n";
-    let files = [BLACKJACK[0], BLACKJACK[2]];
+    let files = [COURIER[0], COURIER[2]];
     assert_eq!(
         lints(config, &files),
         [AppLint::PolicySourceAbsent {
-            policy: "policy-player-table".to_string(),
-            aggregate: "player".to_string(),
+            policy: "policy-carrier-depot".to_string(),
+            aggregate: "carrier".to_string(),
         }]
     );
 }
 
 #[test]
 fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
-    let files = &BLACKJACK[..4];
-    let set = descriptors(BLACKJACK);
+    let files = COURIER;
+    let set = descriptors(COURIER);
     let base = "schema_version: 7\
                 \ncomponents:\
-                \n  table: {}\
-                \n  player:\
-                \n    launch: [uv, run, --locked, angzarr-player]\
-                \n  policy-table-wallet: {}\
-                \n  policy-table-player: {}\
-                \n  policy-player-table: {}\
+                \n  depot: {}\
+                \n  carrier:\
+                \n    launch: [uv, run, --locked, angzarr-carrier]\
+                \n  policy-depot-pick-up: {}\
+                \n  policy-depot-carrier: {}\
+                \n  policy-carrier-depot: {}\
+                \n  projector-depot-board: {}\
+                \n  projector-carrier-board: {}\
                 \n";
     assert_eq!(
         lint_app("angzarr.yaml", base, &set, files).unwrap().lints,
         [AppLint::Unlisted {
-            component: "wallet".to_string(),
+            component: "pick-up".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         },]
     );
-    // The wallet served by a child of its own: no lint.
-    let remote = format!("{base}  wallet:\n    launch: [./bin/wallet]\n");
+    // The pick-up served by a child of its own: no lint.
+    let remote = format!("{base}  pick-up:\n    launch: [./bin/pick-up]\n");
     assert_eq!(
         lint_app("angzarr.yaml", &remote, &set, files)
             .unwrap()
@@ -1082,22 +1050,22 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
 fn lint_app_flags_exposing_anything_but_an_aggregate() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table:\
+                  \n  depot:\
                   \n    expose: ip\
-                  \n  player:\
-                  \n    launch: [uv, run, --locked, angzarr-player]\
-                  \n  policy-table-player:\
-                  \n    launch: [uv, run, --locked, angzarr-policy-table-player]\
+                  \n  carrier:\
+                  \n    launch: [uv, run, --locked, angzarr-carrier]\
+                  \n  policy-depot-carrier:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-depot-carrier]\
                   \n    expose: loopback\
-                  \n  policy-player-table: {}\
-                  \n  table-view:\
-                  \n    launch: [uv, run, --locked, angzarr-table-view]\
+                  \n  policy-carrier-depot: {}\
+                  \n  depot-view:\
+                  \n    launch: [uv, run, --locked, angzarr-depot-view]\
                   \n    expose: ip\
                   \n";
     assert_eq!(
-        lints(config, TABLE_AND_PLAYER),
+        lints(config, DEPOT_AND_CARRIER),
         [AppLint::NotExposable {
-            name: "policy-table-player".to_string(),
+            name: "policy-depot-carrier".to_string(),
             kind: "COMPONENT_KIND_POLICY".to_string(),
         },],
         "an exposed aggregate is fine, and what a name is that the protos lack is not known"
@@ -1108,19 +1076,19 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
 fn lint_app_flags_an_empty_launch_of_a_component_and_of_an_upcaster() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table:\
+                  \n  depot:\
                   \n    upcaster: {launch: []}\
-                  \n  player:\
+                  \n  carrier:\
                   \n    launch: []\
-                  \n  policy-table-player: {}\
-                  \n  policy-player-table: {}\
+                  \n  policy-depot-carrier: {}\
+                  \n  policy-carrier-depot: {}\
                   \n";
     let empty = |name: &str| AppLint::EmptyLaunch {
         name: name.to_string(),
     };
     assert_eq!(
-        lints(config, TABLE_AND_PLAYER),
-        [empty("table-upcaster"), empty("player")]
+        lints(config, DEPOT_AND_CARRIER),
+        [empty("depot-upcaster"), empty("carrier")]
     );
 }
 
@@ -1133,11 +1101,11 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         (
             "schema_version: 7\
              \ncomponents:\
-             \n  player:\
-             \n    launch: [uv, run, --locked, angzarr-player]\
+             \n  carrier:\
+             \n    launch: [uv, run, --locked, angzarr-carrier]\
              \n    lanuch: [x]\
              \n",
-            "components.player.lanuch",
+            "components.carrier.lanuch",
         ),
         (
             "schema_version: 7\
@@ -1150,7 +1118,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         (
             "schema_version: 7\
              \ncomponent:\
-             \n  - name: table\
+             \n  - name: depot\
              \n    kind: aggregate\
              \n",
             "component",
@@ -1158,18 +1126,18 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         (
             "schema_version: 7\
              \ncomponents:\
-             \n  table: {kind: aggregate}\
+             \n  depot: {kind: aggregate}\
              \n",
-            "components.table.kind",
+            "components.depot.kind",
         ),
         // A value outside a closed set.
         (
             "schema_version: 7\
              \ncomponents:\
-             \n  table:\
+             \n  depot:\
              \n    expose: world\
              \n",
-            "components.table.expose",
+            "components.depot.expose",
         ),
         (
             "schema_version: 7\
@@ -1194,7 +1162,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "supervision.call_timeout_ms",
         ),
     ] {
-        let refused = lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), BLACKJACK);
+        let refused = lint_app("angzarr.yaml", config, &descriptors(COURIER), COURIER);
         assert!(
             matches!(&refused, Err(e @ CodegenError::App(AppError::Config { .. }))
                 if e.to_string().contains(&format!("problem.key_path={key_path} "))),
@@ -1203,10 +1171,10 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     }
     // The old TOML is not the host's config, and neither is a file of a
     // newer version.
-    for config in ["[[component]]\nname = \"table\"\n", "schema_version: 8\n"] {
+    for config in ["[[component]]\nname = \"depot\"\n", "schema_version: 8\n"] {
         assert!(
             matches!(
-                lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), BLACKJACK),
+                lint_app("angzarr.yaml", config, &descriptors(COURIER), COURIER),
                 Err(CodegenError::App(AppError::Config { .. }))
             ),
             "{config}"
@@ -1219,13 +1187,13 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
 /// refuses it as `angzarr run` would.
 #[test]
 fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
-    let stamped = golden("blackjack", "angzarr.yaml");
+    let stamped = golden("courier", "angzarr.yaml");
     assert!(stamped.contains("\nschema_version: 7\n"), "{stamped}");
     let unstamped = stamped.replace("\nschema_version: 7\n", "\n");
-    assert_eq!(lints(&unstamped, BLACKJACK), []);
+    assert_eq!(lints(&unstamped, COURIER), []);
     let older = stamped.replace("\nschema_version: 7\n", "\nschema_version: 6\n");
     assert!(matches!(
-        lint_app("angzarr.yaml", &older, &descriptors(BLACKJACK), BLACKJACK),
+        lint_app("angzarr.yaml", &older, &descriptors(COURIER), COURIER),
         Err(CodegenError::App(AppError::Config { .. }))
     ));
 }
@@ -1236,14 +1204,14 @@ fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
 fn launched_components_are_those_with_a_launch_of_their_own() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table: {}\
-                  \n  wallet: {upcaster: {launch: [./upcasts]}}\
-                  \n  player: {launch: [./player]}\
-                  \n  policy-table-player: {launch: [./policy]}\
+                  \n  depot: {}\
+                  \n  pick-up: {upcaster: {launch: [./upcasts]}}\
+                  \n  carrier: {launch: [./carrier]}\
+                  \n  policy-depot-carrier: {launch: [./policy]}\
                   \n";
     assert_eq!(
         launched_components(config).unwrap(),
-        ["player".to_string(), "policy-table-player".to_string()]
+        ["carrier".to_string(), "policy-depot-carrier".to_string()]
     );
 }
 
@@ -1253,50 +1221,44 @@ fn launched_components_are_those_with_a_launch_of_their_own() {
 fn in_process_components_are_all_that_no_child_serves() {
     let config = "schema_version: 7\
                   \ncomponents:\
-                  \n  table:\
-                  \n    launch: [./table]\
-                  \n  policy-table-player:\
-                  \n    launch: [uv, run, --locked, angzarr-policy-table-player]\
+                  \n  depot:\
+                  \n    launch: [./depot]\
+                  \n  policy-depot-carrier:\
+                  \n    launch: [uv, run, --locked, angzarr-policy-depot-carrier]\
                   \n";
-    let set = descriptors(BLACKJACK);
+    let set = descriptors(COURIER);
     assert_eq!(
-        in_process_components(Some(config), &set, TABLE_AND_PLAYER).unwrap(),
-        ["player".to_string(), "policy-player-table".to_string()]
+        in_process_components(Some(config), &set, DEPOT_AND_CARRIER).unwrap(),
+        ["carrier".to_string(), "policy-carrier-depot".to_string()]
     );
 }
 
 #[test]
 fn a_projector_of_a_child_processs_aggregate_is_listed() {
-    const WITH_LEDGER: &[&str] = &[
-        "io/angzarr/examples/v1/table.proto",
-        "io/angzarr/examples/v1/wallet.proto",
-        "io/angzarr/examples/v1/ledger.proto",
-        "io/angzarr/examples/v1/player.proto",
-    ];
-    let set = descriptors(WITH_LEDGER);
+    let set = descriptors(BOARDS);
     let listed = |name: &str, files: &[&str], seed: &AppSeed| {
         let generated = app(&set, files, seed, None, None, false).unwrap();
         file(&generated, "angzarr.yaml")
             .source
             .contains(&format!("\n  {name}: {{}}\n"))
     };
-    // The ledger is two projectors, each of one aggregate's events.
-    for name in ["projector-wallet-ledger", "projector-table-ledger"] {
-        assert!(listed(name, WITH_LEDGER, &configured("ledger")), "{name}");
+    // Two projectors, each of one aggregate's events.
+    for name in ["projector-carrier-board", "projector-depot-board"] {
+        assert!(listed(name, BOARDS, &configured("boards")), "{name}");
     }
     // A Python aggregate that is not one of its sources leaves it listed.
-    let player = AppSeed {
-        languages: vec![("player".to_string(), "python".to_string())],
-        ..configured("ledger")
+    let pick_up = AppSeed {
+        languages: vec![("pick-up".to_string(), "python".to_string())],
+        ..configured("boards")
     };
-    assert!(listed("projector-wallet-ledger", WITH_LEDGER, &player));
-    // The wallet a Python child: the host records its events, so the
+    assert!(listed("projector-carrier-board", BOARDS, &pick_up));
+    // The carrier a Python child: the host records its events, so the
     // projector of it runs in process all the same.
     let python = AppSeed {
-        languages: vec![("wallet".to_string(), "python".to_string())],
-        ..configured("ledger")
+        languages: vec![("carrier".to_string(), "python".to_string())],
+        ..configured("boards")
     };
-    assert!(listed("projector-wallet-ledger", WITH_LEDGER, &python));
+    assert!(listed("projector-carrier-board", BOARDS, &python));
     // A projector of one source, in an application of its one aggregate.
     const LONE: &[&str] = &["lone/v1/lone.proto"];
     let files = app(
@@ -1340,41 +1302,26 @@ fn a_projector_is_listed_wherever_its_aggregates_are() {
 #[test]
 fn an_exposure_opens_its_component_alone_and_one_naming_none_is_refused() {
     let seeded = AppSeed {
-        expose: vec![("table".to_string(), Exposure::Ip)],
-        ..blackjack()
+        expose: vec![("depot".to_string(), Exposure::Ip)],
+        ..courier()
     };
-    let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
+    let files = app(&descriptors(COURIER), COURIER, &seeded, None, None, false).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     // An entry that says nothing is reached as far as the port is, so whoever names one
     // component means the others to be kept back, and only that says so.
     assert_eq!(config.matches("expose: ip").count(), 1, "{config}");
-    let aggregates = 4;
+    let aggregates = 3;
     assert_eq!(config.matches("expose: none").count(), aggregates - 1);
     assert_eq!(config.matches("expose: ").count(), aggregates, "{config}");
     let nowhere = AppSeed {
         expose: vec![("nowhere".to_string(), Exposure::Ip)],
-        ..blackjack()
+        ..courier()
     };
     assert_eq!(
-        app(
-            &descriptors(BLACKJACK),
-            BLACKJACK,
-            &nowhere,
-            None,
-            None,
-            false
-        ),
+        app(&descriptors(COURIER), COURIER, &nowhere, None, None, false),
         Err(CodegenError::App(AppError::NoSuchComponent {
             name: "nowhere".to_string(),
-            known: BLACKJACKS.to_string(),
+            known: COURIERS.to_string(),
         }))
     );
 }
@@ -1417,68 +1364,47 @@ fn entry<'a>(config: &'a str, name: &str) -> &'a str {
 fn a_seed_puts_each_component_it_names_in_its_language() {
     let seeded = AppSeed {
         languages: vec![
-            language("player", "python"),
-            language("policy-table-player", "python"),
+            language("carrier", "python"),
+            language("policy-depot-carrier", "python"),
         ],
-        ..blackjack()
+        ..courier()
     };
-    let files = app(
-        &descriptors(BLACKJACK),
-        BLACKJACK,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
+    let files = app(&descriptors(COURIER), COURIER, &seeded, None, None, false).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     assert_eq!(
-        entry(config, "policy-table-player"),
-        "  policy-table-player:\n    \
-         launch: [uv, run, --locked, angzarr-policy-table-player]\n    \
-         dir: policy-table-player"
+        entry(config, "policy-depot-carrier"),
+        "  policy-depot-carrier:\n    \
+         launch: [uv, run, --locked, angzarr-policy-depot-carrier]\n    \
+         dir: policy-depot-carrier"
     );
     assert_eq!(
-        entry(config, "policy-player-table"),
-        "  policy-player-table: {}"
+        entry(config, "policy-carrier-depot"),
+        "  policy-carrier-depot: {}"
     );
     // The Python policy is the child's: no module of it in lib.rs.
     let lib = &file(&files, "src/lib.rs").source;
-    assert!(!lib.contains("default_table_player_policy"), "{lib}");
+    assert!(!lib.contains("default_depot_carrier_policy"), "{lib}");
     assert!(
-        lib.contains("pub mod default_player_table_policy;"),
+        lib.contains("pub mod default_carrier_depot_policy;"),
         "{lib}"
     );
 }
 
 #[test]
 fn a_seed_puts_a_projector_in_its_language() {
-    const WITH_LEDGER: &[&str] = &[
-        "io/angzarr/examples/v1/table.proto",
-        "io/angzarr/examples/v1/wallet.proto",
-        "io/angzarr/examples/v1/ledger.proto",
-    ];
     let seeded = AppSeed {
-        languages: vec![language("projector-wallet-ledger", "python")],
-        ..configured("ledger")
+        languages: vec![language("projector-carrier-board", "python")],
+        ..configured("boards")
     };
-    let files = app(
-        &descriptors(WITH_LEDGER),
-        WITH_LEDGER,
-        &seeded,
-        None,
-        None,
-        false,
-    )
-    .unwrap();
+    let files = app(&descriptors(BOARDS), BOARDS, &seeded, None, None, false).unwrap();
     assert_eq!(
         entry(
             &file(&files, "angzarr.yaml").source,
-            "projector-wallet-ledger"
+            "projector-carrier-board"
         ),
-        "  projector-wallet-ledger:\n    \
-         launch: [uv, run, --locked, angzarr-projector-wallet-ledger]\n    \
-         dir: projector-wallet-ledger"
+        "  projector-carrier-board:\n    \
+         launch: [uv, run, --locked, angzarr-projector-carrier-board]\n    \
+         dir: projector-carrier-board"
     );
 }
 
@@ -1506,21 +1432,14 @@ fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
 #[test]
 fn a_seed_in_a_language_that_no_project_is_written_in_is_refused() {
     let seeded = AppSeed {
-        languages: vec![language("policy-table-player", "go")],
-        ..blackjack()
+        languages: vec![language("policy-depot-carrier", "go")],
+        ..courier()
     };
     assert_eq!(
-        app(
-            &descriptors(BLACKJACK),
-            BLACKJACK,
-            &seeded,
-            None,
-            None,
-            false
-        ),
+        app(&descriptors(COURIER), COURIER, &seeded, None, None, false),
         Err(CodegenError::App(AppError::Refused {
             first: AppLint::EmptyLaunch {
-                name: "policy-table-player".to_string(),
+                name: "policy-depot-carrier".to_string(),
             },
             more: Vec::new(),
         }))

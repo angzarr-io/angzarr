@@ -1,0 +1,61 @@
+// The pick-up, an aggregate with a hyphen in its name, and two projectors, each of one
+// aggregate, whose events are in two other files.
+syntax = "proto3";
+
+package courier.v1;
+
+import "courier/v1/carrier.proto";
+import "courier/v1/depot.proto";
+import "io/angzarr/v1/options.proto";
+
+message PickUpAggregate {
+  option (io.angzarr.v1.component) = {
+    component_name: "pick-up"
+    aggregate: {aggregate: "pick-up"}
+  };
+  message Takes {
+    RecordBay record_bay = 1;
+  }
+  message Keeps {
+    PickUpState state = 1;
+  }
+}
+
+message RecordBay {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    PickUpPlaced pick_up_placed = 1;
+  }
+  int32 bay = 1;
+}
+
+message PickUpPlaced {
+  int32 bay = 1;
+}
+
+message PickUpState {
+  int32 bay = 1;
+}
+
+message DepotBoardProjector {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-depot-board"
+    projector: {}
+  };
+  message Follows {
+    DepotOpened depot_opened = 1;
+    BayLoaded bay_loaded = 2;
+    BayReleased bay_released = 3;
+  }
+}
+
+message CarrierBoardProjector {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-carrier-board"
+    projector: {}
+  };
+  message Follows {
+    StopPlanned stop_planned = 1;
+    PlanRefused plan_refused = 2;
+  }
+}

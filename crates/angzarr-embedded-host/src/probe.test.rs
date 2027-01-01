@@ -2,14 +2,11 @@
 //! conforming or not, and against client-python's child shim (ignored by
 //! default: it needs uv and the Python player's checkout).
 
-use std::path::PathBuf;
-
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Diagnostic};
 
 use super::*;
-use crate::config::ComponentConfig;
 use crate::fake_child::{
     aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV,
     HUNG, IDEMPOTENT_ENV, INPUT_ENV, KIND_ENV, LOG_ENV, SOCKETS,
@@ -130,7 +127,7 @@ fn expect(passed: usize, failed: Option<&str>) -> Vec<(Step, Option<String>)> {
 fn a_conforming_child_passes_every_step() {
     let probed = probed(
         aggregate("player", "player", mode::SERVE),
-        command("player", any("/examples.blackjack.SitDown")),
+        command("player", any("/test.seat.v1.SitDown")),
     );
     assert_eq!(outcomes(&probed), expect(6, None));
     assert!(probed.passed());
@@ -153,10 +150,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
             std::sync::Arc::new(crate::TokioSpawn::current()),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
-        (
-            command("player", any("/examples.blackjack.SitDown")),
-            never(),
-        ),
+        (command("player", any("/test.seat.v1.SitDown")), never()),
     )
     .await;
     assert!(probed.passed(), "{probed:?}");
@@ -184,10 +178,7 @@ fn the_probe_waits_on_its_callers_time() {
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             time.clone(),
         ),
-        (
-            command("player", any("/examples.blackjack.SitDown")),
-            never(),
-        ),
+        (command("player", any("/test.seat.v1.SitDown")), never()),
     );
     let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(20), probing).await };
     let probed = runtime
@@ -284,10 +275,7 @@ fn a_reactor_that_answers_wrongly_fails_the_handle_step() {
 fn a_program_that_cannot_start_fails_the_launch() {
     let mut player = aggregate("player", "player", mode::SERVE);
     player.1.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
-    let probed = probed(
-        player,
-        command("player", any("/examples.blackjack.SitDown")),
-    );
+    let probed = probed(player, command("player", any("/test.seat.v1.SitDown")));
     assert_eq!(outcomes(&probed), expect(0, Some(code!("spawn"))));
     assert!(!probed.passed());
 }
@@ -302,7 +290,7 @@ fn what_a_part_is_handed_is_held_to_what_it_says_it_is() {
         aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
-    let sit_down = || any("/examples.blackjack.SitDown");
+    let sit_down = || any("/test.seat.v1.SitDown");
     let own = probed(table(), command("", sit_down()));
     assert_eq!(outcomes(&own), expect(6, None));
     let other = probed(table(), events("", sit_down()));
@@ -351,7 +339,7 @@ fn a_child_not_serving_fails_the_serving_step() {
         aggregate("player", "player", mode::SILENT),
     ] {
         let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
-        let input = command("player", any("/examples.blackjack.SitDown"));
+        let input = command("player", any("/test.seat.v1.SitDown"));
         let probed = probed_on(child, input, &generous(), time);
         assert_eq!(
             outcomes(&probed),
@@ -373,10 +361,7 @@ fn a_child_not_serving_fails_the_serving_step() {
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
-        (
-            command("player", any("/examples.blackjack.SitDown")),
-            never(),
-        ),
+        (command("player", any("/test.seat.v1.SitDown")), never()),
     );
     let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(60), probing).await };
     let probed = runtime
@@ -407,10 +392,7 @@ fn a_child_not_serving_fails_the_serving_step() {
 fn a_child_of_another_name_fails_the_describe_step() {
     let (_, player) = aggregate("player", "player", mode::SERVE);
     let misnamed = ("agg-player".to_string(), player);
-    let probed = probed(
-        misnamed,
-        command("player", any("/examples.blackjack.SitDown")),
-    );
+    let probed = probed(misnamed, command("player", any("/test.seat.v1.SitDown")));
     let not_its = "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
     assert_eq!(outcomes(&probed), expect(2, Some(not_its)));
 }
@@ -423,7 +405,7 @@ fn a_child_of_another_name_fails_the_describe_step() {
 fn an_input_not_answered_fails_the_handle_step() {
     let died = probed(
         aggregate("player", "player", mode::SERVE),
-        command("player", any("/examples.blackjack.Die")),
+        command("player", any("/test.seat.v1.Die")),
     );
     assert_eq!(
         outcomes(&died),
@@ -432,7 +414,7 @@ fn an_input_not_answered_fails_the_handle_step() {
     assert!(!died.passed(), "the steps before it passed; not the probe");
     let other_kind = probed(
         aggregate("player", "player", mode::SERVE),
-        events("player", any("/examples.blackjack.SitDown")),
+        events("player", any("/test.seat.v1.SitDown")),
     );
     assert_eq!(
         outcomes(&other_kind),
@@ -449,7 +431,7 @@ fn an_input_not_answered_fails_the_handle_step() {
 fn a_refused_command_fails_the_handle_step() {
     let refused = probed(
         aggregate("player", "player", mode::SERVE),
-        command("player", any("/examples.blackjack.Refuse")),
+        command("player", any("/test.seat.v1.Refuse")),
     );
     assert_eq!(outcomes(&refused), expect(3, Some(code!("probe-refused"))));
     let Some((_, Outcome::Failed(report))) = refused.steps.get(3) else {
@@ -471,7 +453,7 @@ fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
     supervision.shutdown_grace_ms = 500;
     let probed = probed_on(
         aggregate("player", "player", mode::STUBBORN),
-        command("player", any("/examples.blackjack.SitDown")),
+        command("player", any("/test.seat.v1.SitDown")),
         &supervision,
         std::sync::Arc::new(crate::TokioTime::new()),
     );
@@ -536,48 +518,6 @@ fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
         ]
     );
     assert!(probed.passed());
-}
-
-/// client-python's child shim (`run_child`), as the real Python player
-/// runs it (`uv run --locked angzarr-player`),
-/// passes every step, its `DecideMove` answered. Ignored by default: it
-/// needs uv, the player's checkout and its locked dependencies.
-/// `ANGZARR_PLAYER_DIR` names the checkout's `player` directory.
-#[test]
-#[ignore = "needs uv and the Python player's checkout"]
-fn client_pythons_child_shim_passes_every_step() {
-    let dir = std::env::var_os("ANGZARR_PLAYER_DIR")
-        .map(PathBuf::from)
-        .expect("ANGZARR_PLAYER_DIR names the Python player");
-    let launch = ["uv", "run", "--locked", "angzarr-player"];
-    let player = ComponentConfig {
-        launch: Some(launch.map(str::to_string).to_vec()),
-        dir: Some(dir),
-        ..ComponentConfig::default()
-    };
-    let player = program(("player".to_string(), player));
-    let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
-    let runtime = crate::fake_child::runtime();
-    let probed = runtime.block_on(probe(
-        &player,
-        &supervision,
-        Path::new(SOCKETS),
-        std::sync::Arc::new(crate::ToStderr),
-        (
-            crate::disk::given(),
-            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
-            std::sync::Arc::new(crate::TokioTime::new()),
-        ),
-        (
-            command(
-                "player",
-                any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),
-            ),
-            never(),
-        ),
-    ));
-    assert_eq!(outcomes(&probed), expect(5, None), "{probed:?}");
 }
 
 /// The probe's shutdown and input failures are the spec's keys (decision
@@ -660,7 +600,7 @@ fn a_child_lost_as_it_is_described_fails_the_describe_step() {
 /// run.
 #[test]
 fn a_probe_given_up_ends_its_child_as_at_its_normal_end() {
-    let hang = command("player", any("/examples.blackjack.Hang"));
+    let hang = command("player", any("/test.seat.v1.Hang"));
     let cases = [(mode::SILENT, 1, "serving"), (mode::SERVE, 3, "handle")];
     for (mode, passed, step) in cases {
         let dir = test_dir::TestDir::new("angzarr-embedded-host-given-up");

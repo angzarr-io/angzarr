@@ -1,7 +1,7 @@
 //! An aggregate served by a child process, as a hand-written Rust policy names
 //! it: its stand-in, generated from its proto among the adapters, its command
-//! set and its event set. Blackjack's table crate hosts the table and its
-//! two policies in process and the Python player as a child: the player's
+//! set and its event set. A parcel service hosts the depot and its
+//! two policies in process and the Python carrier as a child: the carrier's
 //! stand-in is what those policies take as their target and source.
 
 use crate::common;
@@ -10,7 +10,7 @@ use angzarr_codegen::adapters;
 use common::*;
 use test_dir::TestDir;
 
-const PLAYER: &str = "io/angzarr/examples/v1/player.proto";
+const CARRIER: &str = "courier/v1/carrier.proto";
 /// The buy-in's aggregates, its policies' proto left out.
 const AGGREGATES: &[&str] = &["buyin/v1/wallet.proto", "buyin/v1/buy_in.proto"];
 
@@ -44,27 +44,27 @@ fn impls(source: &str, ty: &str) -> Vec<(String, String)> {
 
 #[test]
 fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
-    let source = stand_ins(&descriptors(BLACKJACK), &[PLAYER]).unwrap();
-    let found = impls(&source, "PlayerAggregate");
+    let source = stand_ins(&descriptors(COURIER), &[CARRIER]).unwrap();
+    let found = impls(&source, "CarrierAggregate");
     let traits: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         traits,
         [
             "CommandTarget",
-            "Decides<DecideMove>",
+            "Decides<PlanStop>",
             "EventSource",
-            "Ingests<RecordMoveRefused>"
+            "Ingests<RecordPlanRefused>"
         ],
         "{source}"
     );
     let body = |name: &str| &found.iter().find(|(t, _)| t == name).unwrap().1;
     assert_eq!(
         body("CommandTarget"),
-        "constAGGREGATE:&'staticstr=\"player\";fncommand_types()->Vec<String>{vec![\"io.angzarr.examples.v1.DecideMove\".to_string()]}"
+        "constAGGREGATE:&'staticstr=\"carrier\";fncommand_types()->Vec<String>{vec![\"courier.v1.PlanStop\".to_string()]}"
     );
     assert_eq!(
         body("EventSource"),
-        "constAGGREGATE:&'staticstr=\"player\";fnevent_types()->Vec<String>{vec![\"io.angzarr.examples.v1.MoveDecided\".to_string(),\"io.angzarr.examples.v1.MoveRefused\".to_string()]}"
+        "constAGGREGATE:&'staticstr=\"carrier\";fnevent_types()->Vec<String>{vec![\"courier.v1.StopPlanned\".to_string(),\"courier.v1.PlanRefused\".to_string()]}"
     );
     assert!(
         source.starts_with(&format!("// {}", angzarr_codegen::LICENCE_HEADER)),
@@ -152,20 +152,20 @@ fn assert_compiles(app: &str) {
 /// as a target, its event set as a source.
 #[test]
 fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
-    let source = stand_ins(&descriptors(BLACKJACK), &[PLAYER]).unwrap();
+    let source = stand_ins(&descriptors(COURIER), &[CARRIER]).unwrap();
     assert_compiles(&format!(
         "pub mod domain {{\n\
-         #[derive(Clone)] pub struct DecideMove;\n\
-         impl ::angzarr_embedded::markup::DomainMessage for DecideMove {{}}\n\
-         #[derive(Clone)] pub struct RecordMoveRefused;\n\
-         impl ::angzarr_embedded::markup::DomainMessage for RecordMoveRefused {{}}\n\
+         #[derive(Clone)] pub struct PlanStop;\n\
+         impl ::angzarr_embedded::markup::DomainMessage for PlanStop {{}}\n\
+         #[derive(Clone)] pub struct RecordPlanRefused;\n\
+         impl ::angzarr_embedded::markup::DomainMessage for RecordPlanRefused {{}}\n\
          }}\n\
          {source}\n\
-         fn target<T: ::angzarr_embedded::markup::Decides<domain::DecideMove>>() -> &'static str {{\n\
+         fn target<T: ::angzarr_embedded::markup::Decides<domain::PlanStop>>() -> &'static str {{\n\
          <T as ::angzarr_embedded::markup::CommandTarget>::AGGREGATE\n}}\n\
          fn source<T: ::angzarr_embedded::markup::EventSource>() -> Vec<String> {{ T::event_types() }}\n\
          pub fn check() -> (&'static str, Vec<String>) {{\n\
-         (target::<adapters::PlayerAggregate>(), source::<adapters::PlayerAggregate>())\n}}\n"
+         (target::<adapters::CarrierAggregate>(), source::<adapters::CarrierAggregate>())\n}}\n"
     ));
 }
 

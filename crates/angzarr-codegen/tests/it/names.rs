@@ -10,9 +10,9 @@ use angzarr_codegen::{
 use common::*;
 
 #[test]
-fn test_component_names_are_the_blackjack_spec_names() {
+fn test_component_names_are_the_declared_names() {
     let names: Vec<(String, NameKind, String, String)> =
-        component_names(&descriptors(BLACKJACK), BLACKJACK)
+        component_names(&descriptors(COURIER), COURIER)
             .unwrap()
             .into_iter()
             .map(
@@ -27,27 +27,27 @@ fn test_component_names_are_the_blackjack_spec_names() {
     let at = |component: &str| {
         names
             .iter()
-            .find(|n| n.0 == format!("io.angzarr.examples.v1.{component}"))
+            .find(|n| n.0 == format!("courier.v1.{component}"))
             .unwrap_or_else(|| panic!("{component}: {names:?}"))
     };
     let s = |v: &str| v.to_string();
     assert_eq!(
-        at("TableAggregate"),
+        at("DepotAggregate"),
         &(
-            s("io.angzarr.examples.v1.TableAggregate"),
+            s("courier.v1.DepotAggregate"),
             NameKind::Aggregate,
-            s("table"),
-            s("table")
+            s("depot"),
+            s("depot")
         )
     );
     // The name is the declared one, not a formula of the kind and aggregates.
-    assert_eq!(at("BuyInAggregate").2, "buy-in");
-    assert_eq!(at("BuyInAggregate").1, NameKind::Aggregate);
-    assert_eq!(at("TablePlayerPolicy").2, "policy-table-player");
-    assert_eq!(at("TablePlayerPolicy").3, "");
-    assert_eq!(at("WalletLedgerProjector").2, "projector-wallet-ledger");
-    assert_eq!(at("TableLedgerProjector").2, "projector-table-ledger");
-    assert_eq!(at("TableLedgerProjector").1, NameKind::Projector);
+    assert_eq!(at("PickUpAggregate").2, "pick-up");
+    assert_eq!(at("PickUpAggregate").1, NameKind::Aggregate);
+    assert_eq!(at("DepotCarrierPolicy").2, "policy-depot-carrier");
+    assert_eq!(at("DepotCarrierPolicy").3, "");
+    assert_eq!(at("CarrierBoardProjector").2, "projector-carrier-board");
+    assert_eq!(at("DepotBoardProjector").2, "projector-depot-board");
+    assert_eq!(at("DepotBoardProjector").1, NameKind::Projector);
 }
 
 #[test]

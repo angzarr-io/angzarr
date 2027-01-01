@@ -1,7 +1,7 @@
 //! The Python scaffold: one aggregate's uv project, the user's logic
 //! interface and implementation written once over the aggregate's plain types,
-//! the plain types, the dispatch and the harness glue the CLI's. Pinned by golden files (`tests/golden/python/player`), the
-//! blackjack player of spec decision 14.38, and run, ignored: its user's
+//! the plain types, the dispatch and the harness glue the CLI's. Pinned by golden files (`tests/golden/python/carrier`), the
+//! carrier of the parcel service, and run, ignored: its user's
 //! tests (`tests/python_run`) against the client it pins.
 
 use crate::common;
@@ -14,19 +14,19 @@ use common::*;
 
 use test_dir::TestDir;
 
-const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/python/player");
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/python/carrier");
 
-fn player_app() -> PythonApp {
+fn carrier_app() -> PythonApp {
     PythonApp {
-        aggregate: "player".to_string(),
+        aggregate: "carrier".to_string(),
     }
 }
 
-/// The player's project, from player.proto alone: the rest of the
-/// blackjack protos are in the descriptor set (a policy and a projector
-/// name the player's events), not scaffolded.
-fn player() -> Vec<ScaffoldFile> {
-    scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &player_app()).unwrap()
+/// The carrier's project, from carrier.proto alone: the rest of the
+/// parcel service's protos are in the descriptor set (a policy and a projector
+/// name the carrier's events), not scaffolded.
+fn carrier() -> Vec<ScaffoldFile> {
+    scaffold_python(&descriptors(COURIER), &[CARRIER], &carrier_app()).unwrap()
 }
 
 fn file<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a ScaffoldFile {
@@ -36,8 +36,8 @@ fn file<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a ScaffoldFile {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
-const IMPL: &str = "src/angzarr_player/default_player_aggregate.py";
-const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
+const IMPL: &str = "src/angzarr_carrier/default_carrier_aggregate.py";
+const INTERFACE: &str = "src/angzarr_carrier/_gen/logic.py";
 
 /// The package's root holds the user's files alone, written once; every
 /// generated module is under `_gen` (the one path a gate excludes), and
@@ -47,25 +47,23 @@ const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
 #[test]
 fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
     let mut placed: Vec<(String, Owner)> =
-        player().into_iter().map(|f| (f.path, f.owner)).collect();
+        carrier().into_iter().map(|f| (f.path, f.owner)).collect();
     placed.sort_by(|a, b| a.0.cmp(&b.0));
-    let gen_dir = "src/angzarr_player/_gen";
-    let v1 = format!("{gen_dir}/io/angzarr/examples/v1");
+    let gen_dir = "src/angzarr_carrier/_gen";
+    let v1 = format!("{gen_dir}/courier/v1");
     let mut expected: Vec<(String, Owner)> = vec![
         ("pyproject.toml".to_string(), Owner::User),
-        ("src/angzarr_player/__init__.py".to_string(), Owner::User),
-        ("src/angzarr_player/__main__.py".to_string(), Owner::User),
-        ("src/angzarr_player/pod.py".to_string(), Owner::User),
+        ("src/angzarr_carrier/__init__.py".to_string(), Owner::User),
+        ("src/angzarr_carrier/__main__.py".to_string(), Owner::User),
+        ("src/angzarr_carrier/pod.py".to_string(), Owner::User),
         (IMPL.to_string(), Owner::User),
         ("tests/__init__.py".to_string(), Owner::User),
     ];
     for generated in [
         "__init__.py",
-        "io/__init__.py",
-        "io/angzarr/__init__.py",
-        "io/angzarr/examples/__init__.py",
-        "io/angzarr/examples/v1/__init__.py",
-        "io/angzarr/examples/v1/player_aggregate_angzarr.py",
+        "courier/__init__.py",
+        "courier/v1/__init__.py",
+        "courier/v1/carrier_aggregate_angzarr.py",
         "_descriptor.py",
         "_log.py",
         "_version.py",
@@ -75,24 +73,24 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
     ] {
         expected.push((format!("{gen_dir}/{generated}"), Owner::Generated));
     }
-    for proto in ["cards", "player"] {
+    for proto in ["parcels", "carrier"] {
         for ext in ["py", "pyi"] {
             expected.push((format!("{v1}/{proto}_pb2.{ext}"), Owner::External));
         }
     }
     for moved in ["domain", "logic", "main", "_version", "_descriptor"] {
-        expected.push((format!("src/angzarr_player/{moved}.py"), Owner::Obsolete));
+        expected.push((format!("src/angzarr_carrier/{moved}.py"), Owner::Obsolete));
     }
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(placed, expected);
 }
 
-/// Each file of the player's project against its golden file;
+/// Each file of the carrier's project against its golden file;
 /// `ANGZARR_BLESS=1` rewrites the golden files instead, as for the Rust
 /// scaffold's.
 #[test]
 fn test_scaffold_python_matches_the_golden_project() {
-    for f in player()
+    for f in carrier()
         .iter()
         .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
     {
@@ -115,7 +113,7 @@ fn test_scaffold_python_matches_the_golden_project() {
 /// the project's own is relative, and the logic is handed in (item S Q1).
 #[test]
 fn test_generated_files_carry_the_marker_and_import_no_user_module() {
-    for f in player().iter().filter(|f| f.owner == Owner::Generated) {
+    for f in carrier().iter().filter(|f| f.owner == Owner::Generated) {
         assert!(angzarr_codegen::is_generated(&f.source), "{}", f.path);
         if !f.path.ends_with(".py") {
             continue;
@@ -125,8 +123,8 @@ fn test_generated_files_carry_the_marker_and_import_no_user_module() {
             .lines()
             .filter(|l| l.starts_with("from ") || l.starts_with("import "))
         {
-            assert!(!import.contains("angzarr_player"), "{}: {import}", f.path);
-            assert!(!import.contains("default_player"), "{}: {import}", f.path);
+            assert!(!import.contains("angzarr_carrier"), "{}: {import}", f.path);
+            assert!(!import.contains("default_carrier"), "{}: {import}", f.path);
         }
     }
 }
@@ -137,27 +135,27 @@ fn test_generated_files_carry_the_marker_and_import_no_user_module() {
 /// and hands it.
 #[test]
 fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor() {
-    let files = player();
-    let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
+    let files = carrier();
+    let main = &file(&files, "src/angzarr_carrier/_gen/main.py").source;
     for expected in [
         "from ._descriptor import DESCRIPTOR\n",
-        "from .logic import PlayerAggregate\n",
-        "new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR",
-        "def run(*, player_aggregate: PlayerAggregate) -> None:",
+        "from .logic import CarrierAggregate\n",
+        "new_carrier_aggregate_dispatch(carrier_aggregate), DESCRIPTOR",
+        "def run(*, carrier_aggregate: CarrierAggregate) -> None:",
     ] {
         assert!(main.contains(expected), "{expected}:\n{main}");
     }
-    let dunder = &file(&files, "src/angzarr_player/__main__.py").source;
+    let dunder = &file(&files, "src/angzarr_carrier/__main__.py").source;
     for expected in [
         "from ._gen.main import run\n",
-        "from .default_player_aggregate import DefaultPlayerAggregate\n",
-        "    run(player_aggregate=DefaultPlayerAggregate())\n",
+        "from .default_carrier_aggregate import DefaultCarrierAggregate\n",
+        "    run(carrier_aggregate=DefaultCarrierAggregate())\n",
     ] {
         assert!(dunder.contains(expected), "{expected}:\n{dunder}");
     }
     let pyproject = &file(&files, "pyproject.toml").source;
     assert!(
-        pyproject.contains("angzarr-player = \"angzarr_player.__main__:main\""),
+        pyproject.contains("angzarr-carrier = \"angzarr_carrier.__main__:main\""),
         "{pyproject}"
     );
 }
@@ -166,16 +164,16 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
 /// So a pod is started by a script of its own, which ends at the signal alone.
 #[test]
 fn test_a_pod_is_started_by_a_script_of_its_own() {
-    let files = player();
-    let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
+    let files = carrier();
+    let main = &file(&files, "src/angzarr_carrier/_gen/main.py").source;
     let served =
-        "    host(player_aggregate=player_aggregate).run(f\"unix:{resolve_socket_path()}\")\n";
+        "    host(carrier_aggregate=carrier_aggregate).run(f\"unix:{resolve_socket_path()}\")\n";
     assert!(main.contains(served), "{main}");
-    let pod = &file(&files, "src/angzarr_player/pod.py").source;
-    let run = "    run_in_pod(player_aggregate=DefaultPlayerAggregate())\n";
+    let pod = &file(&files, "src/angzarr_carrier/pod.py").source;
+    let run = "    run_in_pod(carrier_aggregate=DefaultCarrierAggregate())\n";
     assert!(pod.contains(run), "{pod}");
     let pyproject = &file(&files, "pyproject.toml").source;
-    let script = "angzarr-player-pod = \"angzarr_player.pod:main\"";
+    let script = "angzarr-carrier-pod = \"angzarr_carrier.pod:main\"";
     assert!(pyproject.contains(script), "{pyproject}");
 }
 
@@ -186,33 +184,33 @@ fn test_a_pod_is_started_by_a_script_of_its_own() {
 /// no reference protocol of refusal callbacks.
 #[test]
 fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
-    let files = player();
+    let files = carrier();
     let logic = &file(&files, INTERFACE).source;
-    let abc = &logic[logic.find("class PlayerAggregate(ABC):").expect("the ABC")..];
+    let abc = &logic[logic.find("class CarrierAggregate(ABC):").expect("the ABC")..];
     assert!(
-        abc.contains("    @abstractmethod\n    def decide_move("),
+        abc.contains("    @abstractmethod\n    def plan_stop("),
         "{abc}"
     );
     assert!(
-        abc.contains("    @abstractmethod\n    def apply_move_decided("),
+        abc.contains("    @abstractmethod\n    def apply_stop_planned("),
         "{abc}"
     );
-    for gone in ["on_refused_", "Protocol", "PlayerRefusals"] {
+    for gone in ["on_refused_", "Protocol", "CarrierRefusals"] {
         assert!(!logic.contains(gone), "{gone}:\n{logic}");
     }
     let implementation = &file(&files, IMPL).source;
     assert!(
-        implementation.contains("class DefaultPlayerAggregate(PlayerAggregate):"),
+        implementation.contains("class DefaultCarrierAggregate(CarrierAggregate):"),
         "{implementation}"
     );
-    for gone in ["on_refused_", "PlayerRefusals", "optional"] {
+    for gone in ["on_refused_", "CarrierRefusals", "optional"] {
         assert!(!implementation.contains(gone), "{gone}:\n{implementation}");
     }
 }
 
 #[test]
 fn test_scaffold_python_pins_the_client_by_the_one_constant() {
-    let files = player();
+    let files = carrier();
     let pyproject = &file(&files, "pyproject.toml").source;
     assert!(
         pyproject.contains(&format!(
@@ -224,17 +222,17 @@ fn test_scaffold_python_pins_the_client_by_the_one_constant() {
     );
 }
 
-/// The tests a user writes in the player's project (`tests/python_run`):
+/// The tests a user writes in the carrier's project (`tests/python_run`):
 /// its generated host, dispatch and descriptor served over the client it
 /// pins.
-const PLAYER_TESTS: &str = include_str!("../python_run/test_player.py");
+const CARRIER_TESTS: &str = include_str!("../python_run/test_carrier.py");
 
 /// What compiles the project's message types: grpcio-tools' protoc, in the range
 /// the angzarr package builds its own with.
 const GRPCIO_TOOLS: &str = "grpcio-tools>=1.84,<1.85";
 
-/// Where the player's project keeps its generated modules.
-const PLAYER_GEN: &str = "src/angzarr_player/_gen";
+/// Where the carrier's project keeps its generated modules.
+const CARRIER_GEN: &str = "src/angzarr_carrier/_gen";
 
 /// `uv <args>` in `dir`, which succeeds.
 fn uv(dir: &std::path::Path, args: &[&str]) {
@@ -254,25 +252,26 @@ fn uv(dir: &std::path::Path, args: &[&str]) {
 }
 
 /// The protos protoc compiles for the project of `files`, each named by the
-/// message module the scaffold leaves to protoc: `io/angzarr/examples/v1/player`
-/// for `<_gen>/io/angzarr/examples/v1/player_pb2.py`.
+/// message module the scaffold leaves to protoc: `courier/v1/carrier`
+/// for `<_gen>/courier/v1/carrier_pb2.py`.
 fn proto_modules(files: &[ScaffoldFile]) -> Vec<String> {
     files
         .iter()
         .filter(|f| f.owner == Owner::External)
         .filter_map(|f| {
-            let module = f.path.strip_prefix(PLAYER_GEN)?.strip_prefix('/')?;
+            let module = f.path.strip_prefix(CARRIER_GEN)?.strip_prefix('/')?;
             Some(module.strip_suffix("_pb2.py")?.to_string())
         })
         .collect()
 }
 
 /// protoc's message types for `modules`, compiled into `root`'s `_gen` from
-/// the spec's protos (the ones the scaffold's descriptors are built from)
+/// the fixtures and the spec's protos (the ones the scaffold's descriptors are built from)
 /// and rerooted as angzarr-build's `scaffold_python_into` reroots them: the
 /// project's relative, angzarr's from `angzarr.proto`.
 fn write_message_types(root: &std::path::Path, modules: &[String]) {
     let spec = spec().display().to_string();
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     let protos: Vec<String> = modules.iter().map(|m| format!("{m}.proto")).collect();
     let mut protoc = vec![
         "run",
@@ -283,11 +282,13 @@ fn write_message_types(root: &std::path::Path, modules: &[String]) {
         "-m",
         "grpc_tools.protoc",
         "-I",
+        fixtures,
+        "-I",
         &spec,
         "--python_out",
-        PLAYER_GEN,
+        CARRIER_GEN,
         "--pyi_out",
-        PLAYER_GEN,
+        CARRIER_GEN,
     ];
     protoc.extend(protos.iter().map(String::as_str));
     uv(root, &protoc);
@@ -302,18 +303,18 @@ fn write_message_types(root: &std::path::Path, modules: &[String]) {
     let rules = python_reroots(&packages.iter().map(String::as_str).collect::<Vec<_>>());
     for module in modules {
         for ext in ["py", "pyi"] {
-            let path = root.join(format!("{PLAYER_GEN}/{module}_pb2.{ext}"));
+            let path = root.join(format!("{CARRIER_GEN}/{module}_pb2.{ext}"));
             let source = crate::common::read_to_string(&path).unwrap();
             crate::common::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
         }
     }
 }
 
-/// The player's project in `root` as `angzarr scaffold python` leaves it
+/// The carrier's project in `root` as `angzarr scaffold python` leaves it
 /// (the scaffold's files, then protoc's message types), and the user's tests
 /// in its `tests`.
-fn write_player_project(root: &std::path::Path) {
-    let files = player();
+fn write_carrier_project(root: &std::path::Path) {
+    let files = carrier();
     for f in files
         .iter()
         .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
@@ -323,11 +324,11 @@ fn write_player_project(root: &std::path::Path) {
         crate::common::write(path, &f.source).unwrap();
     }
     write_message_types(root, &proto_modules(&files));
-    crate::common::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
+    crate::common::write(root.join("tests/test_carrier.py"), CARRIER_TESTS).unwrap();
 }
 
 /// The codegen contract, proved from angzarr's side (owner
-/// ruling: proved on both sides). The player's project, generated,
+/// ruling: proved on both sides). The carrier's project, generated,
 /// runs its user's tests in an environment of its own, the angzarr package
 /// installed there from the commit its pyproject.toml pins
 /// ([`angzarr_codegen::CLIENT_PYTHON_REV`]): a pinned client lacking or
@@ -340,7 +341,7 @@ fn write_player_project(root: &std::path::Path) {
 #[ignore = "needs uv and the network: the client from GitHub, the rest from PyPI; `just test-ignored`"]
 fn test_the_generated_project_runs_its_tests_against_the_pinned_client() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-run"));
-    write_player_project(&root);
+    write_carrier_project(&root);
     uv(&root, &["run", "pytest", "-q", "-p", "no:cacheprovider"]);
 }
 
@@ -348,7 +349,7 @@ fn test_the_generated_project_runs_its_tests_against_the_pinned_client() {
 fn test_the_users_files_name_nothing_of_the_harness() {
     // pyproject.toml depends on angzarr and protobuf; the user's code
     // names neither.
-    for f in player()
+    for f in carrier()
         .iter()
         .filter(|f| f.owner == Owner::User && f.path.ends_with(".py"))
     {
@@ -393,8 +394,8 @@ fn test_the_users_files_name_nothing_of_the_harness() {
 /// refusal, never a raised untyped `Rejection` (decision 14.95).
 #[test]
 fn test_domain_py_gives_the_logic_its_bug_and_no_untyped_rejection() {
-    let files = player();
-    let domain = &file(&files, "src/angzarr_player/_gen/domain.py").source;
+    let files = carrier();
+    let domain = &file(&files, "src/angzarr_carrier/_gen/domain.py").source;
     for expected in [
         "# - Bug(key, **args):",
         "from angzarr.router import Bug as Bug\n",
@@ -435,10 +436,10 @@ fn test_a_message_keeps_its_name_beside_what_the_library_calls_so() {
 }
 
 /// The dispatch hands each decision the harness's context of the command;
-/// DecideMove refuses nothing, so its events go out as they are, a list.
+/// PlanStop refuses nothing, so its events go out as they are, a list.
 #[test]
 fn test_the_dispatch_hands_each_decision_its_context() {
-    let files = player();
+    let files = carrier();
     let dispatch = files
         .iter()
         .find(|f| f.path.ends_with("_angzarr.py"))
@@ -446,7 +447,7 @@ fn test_the_dispatch_hands_each_decision_its_context() {
     assert!(
         dispatch
             .source
-            .contains("return _wire(logic.decide_move(cmd, _to_PlayerState(state), ctx))"),
+            .contains("return _wire(logic.plan_stop(cmd, _to_CarrierState(state), ctx))"),
         "{}",
         dispatch.source
     );
@@ -458,7 +459,7 @@ fn test_scaffold_python_refuses_an_aggregate_the_protos_do_not_declare() {
         aggregate: "nowhere".to_string(),
     };
     assert_eq!(
-        scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &app),
+        scaffold_python(&descriptors(COURIER), &[CARRIER], &app),
         Err(CodegenError::Use(UseError::PythonNoAggregate {
             aggregate: "nowhere".to_string()
         }))
@@ -470,34 +471,34 @@ fn test_scaffold_python_refuses_an_aggregate_the_protos_do_not_declare() {
 /// The implementation as a user has it: the decision written, the fold not
 /// there yet, a handler of a message the protos no longer declare, and a
 /// helper of its own.
-const USER_IMPL: &str = r#""""The player bot."""
+const USER_IMPL: &str = r#""""The carrier bot."""
 
 from __future__ import annotations
 
 from ._gen.domain import (
-    DecideMove,
-    MoveAction,
-    MoveDecided,
-    PlayerState,
+    PlanStop,
+    Handover,
+    StopPlanned,
+    CarrierState,
 )
-from ._gen.logic import PlayerAggregate
+from ._gen.logic import CarrierAggregate
 
 
-class DefaultPlayerAggregate(PlayerAggregate):
-    def decide_move(self, cmd: DecideMove, state: PlayerState) -> list[MoveDecided]:
-        action = MoveAction.HIT if cmd.total < 17 else MoveAction.STAND
-        return [MoveDecided(table_root=cmd.table_root, round=cmd.round, seat=cmd.seat, action=action)]  # USER-WRITTEN
+class DefaultCarrierAggregate(CarrierAggregate):
+    def plan_stop(self, cmd: PlanStop, state: CarrierState) -> list[StopPlanned]:
+        handover = Handover.DOOR if cmd.weight < 17 else Handover.NEIGHBOUR
+        return [StopPlanned(depot_root=cmd.depot_root, tour=cmd.tour, stop=cmd.stop, handover=handover)]  # USER-WRITTEN
 
-    def record_move_refused(self, fact: RecordMoveRefused, state: PlayerState) -> list[MoveRefused]:
+    def record_plan_refused(self, fact: RecordPlanRefused, state: CarrierState) -> list[PlanRefused]:
         return []
 
-    def apply_move_refused(self, state: PlayerState, event: MoveRefused) -> PlayerState:
+    def apply_plan_refused(self, state: CarrierState, event: PlanRefused) -> CarrierState:
         return state
 
-    def apply_move_undone(self, state: PlayerState, event: MoveUndone) -> PlayerState:
+    def apply_plan_undone(self, state: CarrierState, event: PlanUndone) -> CarrierState:
         return state
 
-    def score(self, hand: Hand) -> int:
+    def score(self, van: Van) -> int:
         return 0
 
 
@@ -511,13 +512,13 @@ def helper() -> int:
 /// changes.
 #[test]
 fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     let completion = complete(&fresh, USER_IMPL, Existing::Complete).unwrap();
-    let fold = "\n    def apply_move_decided(\n        self, state: PlayerState, event: MoveDecided, page: PageContext\n    ) \
-                -> PlayerState:\n        raise NotImplementedError  # TODO: fold MoveDecided into the state\n";
+    let fold = "\n    def apply_stop_planned(\n        self, state: CarrierState, event: StopPlanned, page: PageContext\n    ) \
+                -> CarrierState:\n        raise NotImplementedError  # TODO: fold StopPlanned into the state\n";
     assert!(fresh.source.contains(fold), "{}", fresh.source);
     let expected = USER_IMPL.replace("        return 0\n", &format!("        return 0\n{fold}"));
-    let imports = "from ._gen.logic import PlayerAggregate\n";
+    let imports = "from ._gen.logic import CarrierAggregate\n";
     let expected = expected.replace(
         imports,
         &format!("{imports}from ._gen.domain import (\n    PageContext,\n)\n"),
@@ -526,21 +527,21 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     assert_eq!(completion.notes.lacks, Vec::<String>::new());
     // The user's helper is not the scaffold's; a fold of a message the
     // protos no longer declare is.
-    assert_eq!(completion.notes.obsolete, ["apply_move_undone"]);
+    assert_eq!(completion.notes.obsolete, ["apply_plan_undone"]);
 }
 
 /// Kept, the file is never written: what it lacks is reported.
 #[test]
 fn test_complete_of_a_kept_class_reports_what_it_lacks() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     let completion = complete(&fresh, USER_IMPL, Existing::Keep).unwrap();
     assert_eq!(completion.completed, None);
-    assert_eq!(completion.notes.lacks, ["apply_move_decided"]);
+    assert_eq!(completion.notes.lacks, ["apply_stop_planned"]);
 }
 
 #[test]
 fn test_complete_of_a_complete_python_file_changes_nothing() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     let completion = complete(&fresh, &fresh.source, Existing::Complete).unwrap();
     assert_eq!(completion.completed, None);
     assert_eq!(completion.notes, Notes::default());
@@ -548,14 +549,14 @@ fn test_complete_of_a_complete_python_file_changes_nothing() {
 
 #[test]
 fn test_complete_refuses_a_command_taken_as_a_fact() {
-    let fresh = file(&player(), IMPL).clone();
-    let as_fact = fresh.source.replace("cmd: DecideMove", "fact: DecideMove");
+    let fresh = file(&carrier(), IMPL).clone();
+    let as_fact = fresh.source.replace("cmd: PlanStop", "fact: PlanStop");
     assert_ne!(as_fact, fresh.source);
     assert_eq!(
         complete(&fresh, &as_fact, Existing::Keep),
         Err(CodegenError::Use(UseError::InputMismatch {
             path: IMPL.to_string(),
-            message: "io.angzarr.examples.v1.DecideMove".to_string(),
+            message: "courier.v1.PlanStop".to_string(),
             expected: "cmd".to_string(),
             found: "fact".to_string(),
         }))
@@ -564,16 +565,16 @@ fn test_complete_refuses_a_command_taken_as_a_fact() {
 
 #[test]
 fn test_complete_refuses_a_python_file_without_the_class() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     assert_eq!(
         complete(
             &fresh,
-            "\"\"\"Not the player any more.\"\"\"\n",
+            "\"\"\"Not the carrier any more.\"\"\"\n",
             Existing::Keep
         ),
         Err(CodegenError::Use(UseError::ScaffoldImplNotFound {
             path: IMPL.to_string(),
-            component: "io.angzarr.examples.v1.PlayerAggregate".to_string(),
+            component: "courier.v1.CarrierAggregate".to_string(),
         }))
     );
 }
@@ -585,30 +586,30 @@ fn test_complete_refuses_a_python_file_without_the_class() {
 /// relative within `_gen`: from the importing module's own package.
 #[test]
 fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() {
-    let rules = python_reroots(&["io.angzarr.examples.v1", "io.angzarr.examples.v2"]);
+    let rules = python_reroots(&["io.angzarr.parcels.v1", "io.angzarr.parcels.v2"]);
     let pb2 = "from google.protobuf import descriptor as _descriptor\n\
-               from io.angzarr.examples.v1 import cards_pb2 as io_dot_angzarr_dot_examples_dot_v1_dot_cards__pb2\n\
-               from io.angzarr.examples.v2 import deck_pb2 as _deck\n\
+               from io.angzarr.parcels.v1 import sizes_pb2 as io_dot_angzarr_dot_parcels_dot_v1_dot_sizes__pb2\n\
+               from io.angzarr.parcels.v2 import route_pb2 as _route\n\
                from io.angzarr.v1 import options_pb2 as io_dot_angzarr_dot_v1_dot_options__pb2\n\
                import io.angzarr.v1.types_pb2\n\
-               import io.angzarr.examples.v1.table_pb2\n\
+               import io.angzarr.parcels.v1.depot_pb2\n\
                x = 'from io.angzarr.v1 import y'\n";
-    let rerooted = reroot_python(pb2, &rules, "io.angzarr.examples.v1");
+    let rerooted = reroot_python(pb2, &rules, "io.angzarr.parcels.v1");
     let (header, rest) = rerooted.split_once('\n').unwrap();
     assert!(angzarr_codegen::is_generated(header), "{header}");
     assert_eq!(
         rest,
         "from google.protobuf import descriptor as _descriptor\n\
-         from . import cards_pb2 as io_dot_angzarr_dot_examples_dot_v1_dot_cards__pb2\n\
-         from ..v2 import deck_pb2 as _deck\n\
+         from . import sizes_pb2 as io_dot_angzarr_dot_parcels_dot_v1_dot_sizes__pb2\n\
+         from ..v2 import route_pb2 as _route\n\
          from angzarr.proto.io.angzarr.v1 import options_pb2 as io_dot_angzarr_dot_v1_dot_options__pb2\n\
          import angzarr.proto.io.angzarr.v1.types_pb2\n\
-         from . import table_pb2\n\
+         from . import depot_pb2\n\
          x = 'from io.angzarr.v1 import y'\n"
     );
     // Headed once: a module rerooted again keeps its one header.
     assert_eq!(
-        reroot_python(&rerooted, &rules, "io.angzarr.examples.v1"),
+        reroot_python(&rerooted, &rules, "io.angzarr.parcels.v1"),
         rerooted
     );
 }
@@ -655,35 +656,35 @@ fn test_reroot_python_reroots_a_module_in_no_folder_and_one_of_a_python_word() {
 
 #[test]
 fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
-    let files = player();
+    let files = carrier();
     let logic = &file(&files, INTERFACE).source;
-    assert!(logic.contains("class PlayerAggregate(ABC):"), "{logic}");
+    assert!(logic.contains("class CarrierAggregate(ABC):"), "{logic}");
     assert!(
         logic.contains(
-            "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    ) -> list[MoveDecided]: ..."
+            "    def plan_stop(\n        self, cmd: PlanStop, state: CarrierState, ctx: CommandContext\n    ) -> list[StopPlanned]: ..."
         ),
         "a decision: the command, the state and its context in, its events out:\n{logic}"
     );
     assert!(
-        logic.contains("from .domain import (\n    CommandContext,\n"),
+        logic.contains("from .domain import (\n    CarrierState,\n    CommandContext,\n"),
         "the context comes through the generated domain module:\n{logic}"
     );
     assert!(
-        logic.contains("self, state: PlayerState, event: MoveDecided, page: PageContext\n    ) -> PlayerState: ..."),
+        logic.contains("self, state: CarrierState, event: StopPlanned, page: PageContext\n    ) -> CarrierState: ..."),
         "a fold: the state and the event in, the next state out:\n{logic}"
     );
-    let domain = &file(&files, "src/angzarr_player/_gen/domain.py").source;
+    let domain = &file(&files, "src/angzarr_carrier/_gen/domain.py").source;
     assert!(
         domain.contains("from angzarr.router import CommandContext as CommandContext\n"),
         "domain.py re-exports the harness's context:\n{domain}"
     );
     for plain in [
-        "class MoveAction(enum.IntEnum):",
-        "    DOUBLE_DOWN = 3",
-        "@dataclass(frozen=True, kw_only=True)\nclass DecideMove:",
-        "    dealer_up: Card | None = None",
-        "    cards: tuple[Card, ...] = ()",
-        "    action: MoveAction = MoveAction.UNSPECIFIED",
+        "class Handover(enum.IntEnum):",
+        "    TAKE_BACK = 3",
+        "@dataclass(frozen=True, kw_only=True)\nclass PlanStop:",
+        "    heaviest: Parcel | None = None",
+        "    parcels: tuple[Parcel, ...] = ()",
+        "    handover: Handover = Handover.UNSPECIFIED",
     ] {
         assert!(domain.contains(plain), "{plain}:\n{domain}");
     }
@@ -707,15 +708,15 @@ fn test_reroot_python_takes_the_longest_package_a_line_names() {
 
 #[test]
 fn test_complete_adds_an_absent_method_that_is_not_the_classes_last() {
-    let fresh = file(&player(), IMPL).clone();
-    let decide = "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    ) \
-                  -> list[MoveDecided]:\n        raise NotImplementedError  # TODO: decide DecideMove\n";
+    let fresh = file(&carrier(), IMPL).clone();
+    let decide = "    def plan_stop(\n        self, cmd: PlanStop, state: CarrierState, ctx: CommandContext\n    ) \
+                  -> list[StopPlanned]:\n        raise NotImplementedError  # TODO: decide PlanStop\n";
     let user = fresh.source.replace(&format!("{decide}\n"), "");
     assert_ne!(user, fresh.source);
     let completed = complete(&fresh, &user, Existing::Complete)
         .unwrap()
         .completed
-        .expect("decide_move is absent");
+        .expect("plan_stop is absent");
     assert_eq!(completed, format!("{user}\n{decide}"));
 }
 
@@ -723,8 +724,8 @@ fn test_complete_adds_an_absent_method_that_is_not_the_classes_last() {
 /// calls it `_`, is not added a second time.
 #[test]
 fn test_complete_takes_a_method_leaving_its_input_unannotated_as_present() {
-    let fresh = file(&player(), IMPL).clone();
-    let unnamed = fresh.source.replace("event: MoveDecided", "_");
+    let fresh = file(&carrier(), IMPL).clone();
+    let unnamed = fresh.source.replace("event: StopPlanned", "_");
     assert_ne!(unnamed, fresh.source);
     for mode in [Existing::Complete, Existing::Keep] {
         let read = complete(&fresh, &unnamed, mode).unwrap();
@@ -734,10 +735,10 @@ fn test_complete_takes_a_method_leaving_its_input_unannotated_as_present() {
 
 #[test]
 fn test_complete_takes_a_method_naming_its_event_otherwise_as_present() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     let renamed = fresh
         .source
-        .replace("event: MoveDecided", "decided: MoveDecided");
+        .replace("event: StopPlanned", "decided: StopPlanned");
     assert_ne!(renamed, fresh.source);
     assert_eq!(
         complete(&fresh, &renamed, Existing::Complete)
@@ -754,18 +755,18 @@ fn test_complete_takes_a_method_naming_its_event_otherwise_as_present() {
 /// subscript's comma) moves it.
 #[test]
 fn test_complete_reads_a_signature_written_otherwise_as_present() {
-    let fresh = file(&player(), IMPL).clone();
-    let header = "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    )";
+    let fresh = file(&carrier(), IMPL).clone();
+    let header = "    def plan_stop(\n        self, cmd: PlanStop, state: CarrierState, ctx: CommandContext\n    )";
     assert!(fresh.source.contains(header));
     for written in [
         // A default calling a constructor: its `)` is not the list's.
-        "    def decide_move(\n        self, cmd: DecideMove = DecideMove(), state: PlayerState = PlayerState(), ctx: CommandContext = None\n    )",
+        "    def plan_stop(\n        self, cmd: PlanStop = PlanStop(), state: CarrierState = CarrierState(), ctx: CommandContext = None\n    )",
         // A comment holding a `)` before the input.
-        "    def decide_move(\n        self,  # the logic (its own)\n        cmd: DecideMove,\n        state: PlayerState,\n        ctx: CommandContext,\n    )",
+        "    def plan_stop(\n        self,  # the logic (its own)\n        cmd: PlanStop,\n        state: CarrierState,\n        ctx: CommandContext,\n    )",
         // A quoted (forward) annotation.
-        "    def decide_move(\n        self, cmd: \"DecideMove\", state: PlayerState, ctx: CommandContext\n    )",
+        "    def plan_stop(\n        self, cmd: \"PlanStop\", state: CarrierState, ctx: CommandContext\n    )",
         // The state first, a subscript with a comma in its annotation.
-        "    def decide_move(\n        self, state: dict[str, int], cmd: DecideMove, ctx: CommandContext\n    )",
+        "    def plan_stop(\n        self, state: dict[str, int], cmd: PlanStop, ctx: CommandContext\n    )",
     ] {
         let user = fresh.source.replace(header, written);
         assert_ne!(user, fresh.source);
@@ -783,17 +784,17 @@ fn test_complete_reads_a_signature_written_otherwise_as_present() {
 /// command is refused however its signature is written.
 #[test]
 fn test_complete_refuses_a_command_taken_as_a_fact_behind_a_default() {
-    let fresh = file(&player(), IMPL).clone();
+    let fresh = file(&carrier(), IMPL).clone();
     let user = fresh.source.replace(
-        "cmd: DecideMove, state: PlayerState, ctx: CommandContext",
-        "fact: DecideMove = DecideMove(), state: PlayerState = None, ctx: CommandContext = None",
+        "cmd: PlanStop, state: CarrierState, ctx: CommandContext",
+        "fact: PlanStop = PlanStop(), state: CarrierState = None, ctx: CommandContext = None",
     );
     assert_ne!(user, fresh.source);
     assert_eq!(
         complete(&fresh, &user, Existing::Keep),
         Err(CodegenError::Use(UseError::InputMismatch {
             path: IMPL.to_string(),
-            message: "io.angzarr.examples.v1.DecideMove".to_string(),
+            message: "courier.v1.PlanStop".to_string(),
             expected: "cmd".to_string(),
             found: "fact".to_string(),
         }))
@@ -966,49 +967,49 @@ fn test_scaffold_python_scaffolds_a_command_with_a_typed_refusal() {
 
 // ------------------------------------------------------- event helpers
 
-const PLAYER_DOMAIN: &str = "src/angzarr_player/_gen/domain.py";
-const MOVE_DECIDED_FROM_COMMAND: &str = r#"    @classmethod
+const CARRIER_DOMAIN: &str = "src/angzarr_carrier/_gen/domain.py";
+const STOP_PLANNED_FROM_COMMAND: &str = r#"    @classmethod
     def from_command(
         cls,
-        cmd: DecideMove,
+        cmd: PlanStop,
         /,
         *,
-        action: MoveAction,
-    ) -> MoveDecided:
+        handover: Handover,
+    ) -> StopPlanned:
         """This event from ``cmd``: every field they share copied, the rest given.
 
         A missing keyword, or one naming a copied field, is a TypeError.
         """
         return cls(
-            table_root=cmd.table_root,
-            round=cmd.round,
-            seat=cmd.seat,
-            action=action,
-            cards=cmd.cards,
-            total=cmd.total,
-            soft=cmd.soft,
-            dealer_up=cmd.dealer_up,
+            depot_root=cmd.depot_root,
+            tour=cmd.tour,
+            stop=cmd.stop,
+            handover=handover,
+            parcels=cmd.parcels,
+            weight=cmd.weight,
+            late=cmd.late,
+            heaviest=cmd.heaviest,
         )
 "#;
 
 #[test]
 fn test_domain_py_gives_an_event_its_commands_from_command() {
-    let files = player();
-    let domain = &file(&files, PLAYER_DOMAIN).source;
+    let files = carrier();
+    let domain = &file(&files, CARRIER_DOMAIN).source;
     let class = domain
         .split("\n\n\n")
-        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass MoveDecided:"))
-        .expect("class MoveDecided");
+        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass StopPlanned:"))
+        .expect("class StopPlanned");
     assert!(
         // The class's last newline is the split's.
-        format!("{class}\n").ends_with(&format!("\n\n{MOVE_DECIDED_FROM_COMMAND}")),
+        format!("{class}\n").ends_with(&format!("\n\n{STOP_PLANNED_FROM_COMMAND}")),
         "{class}"
     );
     // A command gets none: only an emitted event does.
     let command = domain
         .split("\n\n\n")
-        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass DecideMove:"))
-        .expect("class DecideMove");
+        .find(|c| c.starts_with("@dataclass(frozen=True, kw_only=True)\nclass PlanStop:"))
+        .expect("class PlanStop");
     assert!(!command.contains("from_"), "{command}");
 }
 
@@ -1039,9 +1040,9 @@ fn test_an_event_several_commands_emit_gets_a_helper_named_for_each() {
     assert!(!domain.contains("def from_command("), "{domain}");
 }
 
-/// Runs `script` with python3 beside the player's `domain.py`, an
+/// Runs `script` with python3 beside the carrier's `domain.py`, an
 /// `angzarr.router` stub standing in for the client.
-fn run_player_aggregate(script: &str) -> std::process::Output {
+fn run_carrier_aggregate(script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-from-command"));
     let client = dir.join("angzarr");
     crate::common::create_dir_all(&client).unwrap();
@@ -1049,7 +1050,7 @@ fn run_player_aggregate(script: &str) -> std::process::Output {
     crate::common::write(client.join("router.py"), crate::python_components::ROUTER).unwrap();
     crate::common::write(
         dir.join("domain.py"),
-        &file(&player(), PLAYER_DOMAIN).source,
+        &file(&carrier(), CARRIER_DOMAIN).source,
     )
     .unwrap();
     let main = dir.join("check.py");
@@ -1070,15 +1071,15 @@ fn run_player_aggregate(script: &str) -> std::process::Output {
 
 #[test]
 fn test_from_command_copies_the_shared_fields_and_takes_the_rest() {
-    let out = run_player_aggregate(
-        "cmd = DecideMove(table_root=b't', round=2, seat=3, cards=(Card(rank=1, suit=Suit.CLUBS),), \
-         total=11, soft=True, dealer_up=Card(rank=5, suit=Suit.HEARTS), can_double=True, stack=9, wager=4)\n\
-         e = MoveDecided.from_command(cmd, action=MoveAction.HIT)\n\
-         assert e == MoveDecided(table_root=b't', round=2, seat=3, action=MoveAction.HIT, \
-         cards=(Card(rank=1, suit=Suit.CLUBS),), total=11, soft=True, dealer_up=Card(rank=5, suit=Suit.HEARTS)), e\n\
-         for bad in ({}, {'action': MoveAction.HIT, 'total': 12}, {'action': MoveAction.HIT, 'nope': 1}):\n\
+    let out = run_carrier_aggregate(
+        "cmd = PlanStop(depot_root=b't', tour=2, stop=3, parcels=(Parcel(weight=1, handling=Handling.NORMAL),), \
+         weight=11, late=True, heaviest=Parcel(weight=5, handling=Handling.COLD), may_take_back=True, room=9)\n\
+         e = StopPlanned.from_command(cmd, handover=Handover.DOOR)\n\
+         assert e == StopPlanned(depot_root=b't', tour=2, stop=3, handover=Handover.DOOR, \
+         parcels=(Parcel(weight=1, handling=Handling.NORMAL),), weight=11, late=True, heaviest=Parcel(weight=5, handling=Handling.COLD)), e\n\
+         for bad in ({}, {'handover': Handover.DOOR, 'weight': 12}, {'handover': Handover.DOOR, 'nope': 1}):\n\
          \x20   try:\n\
-         \x20       MoveDecided.from_command(cmd, **bad)\n\
+         \x20       StopPlanned.from_command(cmd, **bad)\n\
          \x20   except TypeError:\n\
          \x20       continue\n\
          \x20   raise AssertionError(bad)\n\

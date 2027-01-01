@@ -85,8 +85,8 @@ fn test_a_refusal_key_is_its_full_name_then_its_reason_in_kebab_case() {
         "refusals-v1-betrefused-already-bet"
     );
     assert_eq!(
-        refusal_key("io.angzarr.examples.v1.SeatNotConfirmable", None),
-        "io-angzarr-examples-v1-seatnotconfirmable"
+        refusal_key("courier.v1.BayNotConfirmable", None),
+        "courier-v1-baynotconfirmable"
     );
 }
 

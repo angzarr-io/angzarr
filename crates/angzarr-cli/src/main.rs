@@ -28,7 +28,6 @@ use file_system::{Fs, Os};
 
 mod args;
 mod error;
-mod example;
 mod lint;
 mod output;
 mod probe;
