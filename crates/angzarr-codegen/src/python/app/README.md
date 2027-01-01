@@ -8,7 +8,10 @@ An [angzarr](https://angzarr.io) application in Python.
   [git](https://git-scm.com/downloads).
 - `angzarr-app`, the program that runs the application, on your `PATH`.
 - Only to change a message: `angzarr` and [protoc](https://protobuf.dev/installation/), 3.20 or
-  newer, on your `PATH` too. Debian 12, Ubuntu 24.04 and what came after them have one that does.
+  newer, on your `PATH` too. The protoc of Debian 12, of Ubuntu 24.04 and of their later
+  releases is new enough. `pyright` finds fault with the classes that it writes, which work:
+  `ignore = ["src/{package}/_gen/_pb"]` under `[tool.pyright]` in `pyproject.toml` leaves
+  them out.
 
 `angzarr-app` and `angzarr` are built from their source, which takes
 [Rust](https://rustup.rs) and protoc:
