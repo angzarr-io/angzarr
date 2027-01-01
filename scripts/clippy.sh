@@ -24,13 +24,10 @@
 # It reads lines, not Rust: a path by another name (`type Maybe = Option<u8>`) or
 # a method's name handed to a macro passes it.
 #
-# Not held: the crate of `waiting` below, whose places are still there.
-#
 # Usage: clippy.sh ARGS... (from `just lint` and scripts/plain-lint.sh).
 # Prints a line per diagnostic, `VERBOSE=1` the whole of each. CLIPPY_JSON: a
 # file to leave cargo's messages in.
 set -euo pipefail
-waiting='["angzarr-codegen"]'
 not_production='\.test\.rs$|^crates/angzarr-(ports|bus)/src/([a-z_]+_)?contract(\.rs$|/)|^crates/angzarr-embedded/src/testing\.rs$'
 
 format=json-diagnostic-short
@@ -55,21 +52,21 @@ rc=0
 cargo clippy -q --message-format="$format" "$@" -- -D warnings \
     --force-warn clippy::unwrap_used --force-warn clippy::expect_used > "$json" || rc=$?
 
-jq -c --argjson waiting "$waiting" --arg not_production "$not_production" --slurpfile test_only "$work/test-only" --slurpfile metadata "$work/metadata" '
+jq -c --arg not_production "$not_production" --slurpfile test_only "$work/test-only" --slurpfile metadata "$work/metadata" '
     ($metadata[0].packages | map({(.id): .name}) | add) as $name
     | select(.reason == "compiler-message")
     | (.message.code.code // "" | IN("clippy::unwrap_used", "clippy::expect_used")) as $stops
     | if $stops | not then .message.rendered
       else
         select(.target.kind | inside(["lib", "rlib", "cdylib", "staticlib", "proc-macro", "bin"]))
-        | select($name[.package_id] as $n | $test_only[0] + $waiting | index($n) | not)
+        | select($name[.package_id] as $n | $test_only[0] | index($n) | not)
         | select(.message.spans | map(select(.is_primary).file_name
             | test($not_production)) | any | not)
         | .message.rendered | sub("warning"; "error")
       end' "$json" | awk '!seen[$0]++' | jq -rj . > "$work/shown"
 
-jq -r --argjson waiting "$waiting" --slurpfile test_only "$work/test-only" '(.workspace_root + "/") as $root
-    | .packages[] | select(.name as $n | $test_only[0] + $waiting | index($n) | not)
+jq -r --slurpfile test_only "$work/test-only" '(.workspace_root + "/") as $root
+    | .packages[] | select(.name as $n | $test_only[0] | index($n) | not)
     | .manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml") + "src"' "$work/metadata" \
     | xargs -I{} find {} -name '*.rs' | { grep -vE "$not_production" || true; } | xargs -r awk '
     FNR == 1 { within = 0 }
