@@ -62,3 +62,13 @@ events, and there is no error.
    fails until you write it. Nothing else of yours is changed: where it is not sure how a
    file of yours is to be completed, it says what to add.
 4. A new component also needs a line in `__main__.py`, which the command says too.
+
+## Release it
+
+Raise the version each time, which also writes it into `uv.lock`:
+
+    uv version --bump minor
+
+Every event says which version decided it. **Warning:** a saved state of an aggregate, a
+snapshot, is used for as long as the version stays the same, even if you have mended the rule
+that made it.

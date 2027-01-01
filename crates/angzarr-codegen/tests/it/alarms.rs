@@ -2,7 +2,7 @@
 //! is the one aggregate that an application has and does not declare.
 
 use angzarr_codegen::{
-    AppSeed, RetrySeed, ScaffoldFile, Warning, adapters_with, app, in_process_components,
+    AppSeed, RetrySeed, ScaffoldFile, Warning, adapters_with, app, in_process_components, lint_app,
     markup_domain_with, register_only, scaffold_with, skipped,
 };
 
@@ -172,4 +172,73 @@ message Told {}
         aggregate: "desk".to_string(),
     };
     assert_eq!(skipped(&set, &[OFFER]).unwrap(), [left_out]);
+}
+
+const PARCEL: &str = "parcel/v1/parcel.proto";
+
+/// The application of the parcel's protos in Rust, with each of `parts` in Python.
+fn mixed(parts: &[&str]) -> Vec<ScaffoldFile> {
+    let in_python = |part: &&str| (part.to_string(), "python".to_string());
+    let seed = AppSeed {
+        languages: parts.iter().map(in_python).collect(),
+        ..seed()
+    };
+    app(&descriptors(&[PARCEL]), &[PARCEL], &seed, None, None, false).unwrap()
+}
+
+/// Why: the scheduler runs in the application's own program, whatever language the policy is
+/// in that sets the alarm. Without it the alarm is never known of, and nothing says so.
+#[test]
+fn an_application_has_the_scheduler_for_a_policy_in_python_too() {
+    let files = mixed(&["policy-parcel-deadline"]);
+    let main = source(&files, "src/main.rs");
+    assert!(
+        main.contains(".with_package(angzarr_scheduler::package)"),
+        "{main}"
+    );
+    assert!(source(&files, "Cargo.toml").contains("angzarr-scheduler = "));
+    let config = source(&files, "angzarr.yaml");
+    assert!(config.contains("\n  agg-scheduler: {}\n"), "{config}");
+    let linted = lint_app("angzarr.yaml", config, &descriptors(&[PARCEL]), &[PARCEL]).unwrap();
+    assert_eq!(linted.lints, []);
+    assert!(!linted.warnings.contains(&unscheduled()), "{linted:?}");
+}
+
+/// Why: a reactor may be in Python as any other part: its author has his library there.
+#[test]
+fn a_reactor_of_an_application_in_rust_may_be_in_python() {
+    let files = mixed(&["reactor-parcel-label"]);
+    let config = source(&files, "angzarr.yaml");
+    let entry = "  reactor-parcel-label:\n    \
+                 launch: [uv, run, --locked, angzarr-reactor-parcel-label]\n    \
+                 dir: reactor-parcel-label\n";
+    assert!(config.contains(entry), "{config}");
+    assert!(!config.contains("reactor-parcel-bell"), "{config}");
+    let main = source(&files, "src/main.rs");
+    assert!(
+        main.contains("parcel_bell:") && !main.contains("parcel_label:"),
+        "{main}"
+    );
+    let linted = lint_app("angzarr.yaml", config, &descriptors(&[PARCEL]), &[PARCEL]).unwrap();
+    assert_eq!(linted.lints, []);
+}
+
+fn unscheduled() -> Warning {
+    Warning::NoScheduler {
+        component: POLICY_OF_PARCEL.to_string(),
+        entry: "agg-scheduler: {}",
+    }
+}
+
+const POLICY_OF_PARCEL: &str = "policy-parcel-deadline";
+
+/// Why: an alarm that nothing lets go off is missed long after it was set. The file does not
+/// show whether a program in Rust has the scheduler; once it is listed, a program without it
+/// does not start.
+#[test]
+fn a_file_that_does_not_list_the_scheduler_is_warned_of_where_alarms_are_set() {
+    let files = mixed(&[POLICY_OF_PARCEL]);
+    let config = source(&files, "angzarr.yaml").replace("  agg-scheduler: {}\n", "");
+    let linted = lint_app("angzarr.yaml", &config, &descriptors(&[PARCEL]), &[PARCEL]).unwrap();
+    assert!(linted.warnings.contains(&unscheduled()), "{linted:?}");
 }

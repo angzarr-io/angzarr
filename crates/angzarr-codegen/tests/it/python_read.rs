@@ -25,7 +25,7 @@ fn seed() -> AppSeed {
 
 /// The application of `files`.
 fn app(files: &[&str]) -> Vec<ScaffoldFile> {
-    python_app(&descriptors(files), files, &seed(), "0.1.0", None).unwrap()
+    python_app(&descriptors(files), files, &seed(), None).unwrap()
 }
 
 /// `script` in the application `project`, after what each such script begins with: it ends

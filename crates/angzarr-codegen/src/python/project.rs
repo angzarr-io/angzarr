@@ -18,20 +18,22 @@ use super::{
 };
 
 /// `_descriptor.py`: the unit's generated `ComponentDescriptor`, named by
-/// its name in an application, `app.program_version` its program version, as
-/// the bytes its child answers `Describe` with, unchanged.
+/// its name in an application, as the bytes its child answers `Describe` with, its
+/// program version `_version`'s.
 pub(super) fn descriptor_py(
-    program_version: &str,
     descriptor_set: &[u8],
     files: &[&str],
     unit: &Unit,
 ) -> Result<String, CodegenError> {
     let marker = unit.component.marker.full_name();
-    let encoded = crate::descriptor::descriptors(descriptor_set, files, program_version)?
+    let encoded = crate::descriptor::descriptors(descriptor_set, files, "")?
         .into_iter()
         .find(|d| d.component == marker)
         .map(|d| d.encoded)
         .unwrap_or_default();
+    let module = unit.place.module("_descriptor");
+    let package = &module[..module.len() - 1];
+    let version = import_of(package, &["_version".to_string()], "__version__");
     let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
     let lines: String = hex
         .as_bytes()
@@ -40,12 +42,14 @@ pub(super) fn descriptor_py(
         .collect();
     Ok(format!(
         "{GENERATED}\"\"\"{}'s ComponentDescriptor, generated from its protos.\n\n\
-         Its program_version is ``_version``'s. The child answers ``Describe`` with it,\n\
-         unchanged (decision 14.42).\n\
+         Its program_version is ``_version``'s. The child answers ``Describe`` with it\n\
+         (decision 14.42).\n\
          \"\"\"\n\n\
          from __future__ import annotations\n\n\
          from angzarr.proto.io.angzarr.v1 import types_pb2 as _t\n\n\
-         DESCRIPTOR = _t.ComponentDescriptor.FromString(\n    bytes.fromhex(\n{lines}    )\n)\n",
+         {version}\n\
+         DESCRIPTOR = _t.ComponentDescriptor.FromString(\n    bytes.fromhex(\n{lines}    )\n)\n\
+         DESCRIPTOR.program_version = __version__\n",
         capital(&unit.served),
     ))
 }
@@ -214,6 +218,10 @@ pub(super) fn started(app: &PythonApp, served: &str, units: &[Unit], start: Star
     )
 }
 
+/// What stands above the version of a project.
+pub(super) const RAISED: &str =
+    "# Raise it with each release: a snapshot of another version is not used.\n";
+
 /// The script that starts a project in a pod.
 fn pod_script(app: &PythonApp) -> String {
     format!("{}-pod", app.script())
@@ -229,6 +237,7 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
          # of its own that angzarr calls.\n\n\
          [project]\n\
          name = \"{script}\"\n\
+         {RAISED}\
          version = \"0.1.0\"\n\
          description = \"{Served}, served to angzarr\"\n\
          requires-python = \">=3.11\"\n\

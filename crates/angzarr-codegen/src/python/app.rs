@@ -30,14 +30,13 @@ use super::dispatch::{dispatch, named};
 use super::domain::{imported_py, messages_py};
 use super::logic::{default_class, implementation, interface, logic_name};
 use super::names::{self, class, enum_class, file_module};
-use super::project::{add, descriptor_py, proto_paths};
+use super::project::{RAISED, add, descriptor_py, proto_paths};
 use super::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, GEN, GENERATED, LOG, PB, PROTOBUF, Place, Types, Unit,
-    reached, refuse_unwritten_types, unit,
+    VERSION, reached, refuse_unwritten_types, unit,
 };
 
-/// The project of the application `seed`, every component declared in `files`, whose
-/// program version is `program_version`: the files listed in the module's doc, their paths
+/// The project of the application `seed`, every component declared in `files`: the files listed in the module's doc, their paths
 /// relative to its root. `config` is its `angzarr.yaml` where it has one, which is the
 /// author's: one with lints is refused ([`crate::lint_app`]), as a new one is that `seed`
 /// makes wrong.
@@ -45,7 +44,6 @@ pub fn python_app(
     descriptor_set: &[u8],
     files: &[&str],
     seed: &AppSeed,
-    program_version: &str,
     config: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let app = App::of(descriptor_set, files, (&seed.name, &again(seed, files)))?;
@@ -62,16 +60,10 @@ pub fn python_app(
     out.extend(app.files(seed, sets_alarms(&components)));
     for unit in &app.units {
         out.extend(app.part(unit));
-        let descriptor = descriptor_py(program_version, descriptor_set, files, unit)?;
+        let descriptor = descriptor_py(descriptor_set, files, unit)?;
         out.push(app.generated(&unit.place.module("_descriptor").join("/"), descriptor));
     }
-    out.push(app.generated(
-        "_version",
-        format!(
-            "{GENERATED}\"\"\"The version that the application's components report.\"\"\"\n\n\
-             __version__ = {program_version:?}\n"
-        ),
-    ));
+    out.push(app.generated("_version", format!("{GENERATED}{VERSION}")));
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(crate::headed_files(out))
 }
@@ -503,6 +495,7 @@ impl App {
         text.replace("{git}", CLIENT_PYTHON_GIT)
             .replace("{rev}", CLIENT_PYTHON_REV)
             .replace("{protobuf}", PROTOBUF)
+            .replace("{raised}", RAISED)
     }
 
     fn readme(&self, seed: &AppSeed, alarms: bool) -> String {

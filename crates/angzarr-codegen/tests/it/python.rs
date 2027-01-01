@@ -19,7 +19,6 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/python/p
 fn player_app() -> PythonApp {
     PythonApp {
         aggregate: "player".to_string(),
-        program_version: "0.1.0".to_string(),
     }
 }
 
@@ -422,7 +421,6 @@ fn test_a_message_keeps_its_name_beside_what_the_library_calls_so() {
     let things = |file: &str| {
         let app = PythonApp {
             aggregate: "things".to_string(),
-            ..player_app()
         };
         scaffold_python(&descriptors(&[file]), &[file], &app).unwrap_or_else(|e| panic!("{e:?}"))
     };
@@ -458,7 +456,6 @@ fn test_the_dispatch_hands_each_decision_its_context() {
 fn test_scaffold_python_refuses_an_aggregate_the_protos_do_not_declare() {
     let app = PythonApp {
         aggregate: "nowhere".to_string(),
-        ..player_app()
     };
     assert_eq!(
         scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &app),
@@ -810,7 +807,6 @@ const BASKET: &[&str] = &["pyshop/v1/mood.proto", "pyshop/v1/basket.proto"];
 fn basket_app() -> PythonApp {
     PythonApp {
         aggregate: "store".to_string(),
-        program_version: "0.1.0".to_string(),
     }
 }
 
@@ -959,7 +955,6 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
 fn test_scaffold_python_scaffolds_a_command_with_a_typed_refusal() {
     let app = PythonApp {
         aggregate: "wallet".to_string(),
-        ..basket_app()
     };
     let files = scaffold_python(&descriptors(BUYIN), &["buyin/v1/wallet.proto"], &app).unwrap();
     let logic = &file(&files, "src/angzarr_wallet/_gen/logic.py").source;

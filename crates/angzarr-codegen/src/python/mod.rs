@@ -121,8 +121,6 @@ pub struct PythonApp {
     /// `angzarr_<aggregate>`, the distribution and its script
     /// `angzarr-<aggregate>`.
     pub aggregate: String,
-    /// The build version the component reports as its program_version.
-    pub program_version: String,
 }
 
 impl PythonApp {
@@ -438,6 +436,9 @@ fn refuse_unwritten(
 /// `_gen/_log.py`: how a component logs.
 const LOG: &str = include_str!("log.py");
 
+/// `_gen/_version.py`: the version that a component reports.
+const VERSION: &str = include_str!("version.py");
+
 /// The project being written: its app, its units (the first the one it
 /// is named for) and what every file of it shares.
 struct Project<'a> {
@@ -505,10 +506,7 @@ impl<'a> Project<'a> {
             ),
             file(
                 format!("{gen_dir}/_version.py"),
-                format!(
-                    "{GENERATED}\"\"\"The build version {served} reports as its program_version.\"\"\"\n\n__version__ = {:?}\n",
-                    app.program_version
-                ),
+                format!("{GENERATED}{VERSION}"),
                 Owner::Generated,
             ),
             file(
@@ -523,7 +521,7 @@ impl<'a> Project<'a> {
             ),
             file(
                 format!("{gen_dir}/_descriptor.py"),
-                descriptor_py(&app.program_version, descriptor_set, files, &units[0])?,
+                descriptor_py(descriptor_set, files, &units[0])?,
                 Owner::Generated,
             ),
             file("tests/__init__.py".to_string(), String::new(), Owner::User),

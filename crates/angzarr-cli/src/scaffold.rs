@@ -15,7 +15,7 @@ use file_system::{Fs, normalize_lexically};
 use presentation::Typed;
 use serde::Serialize;
 
-use crate::args::{App, Components, PROGRAM_VERSION, Protos, Python};
+use crate::args::{App, Components, Protos, Python};
 use crate::error::CliError;
 use crate::example;
 use crate::output::{Answer, Shown, table};
@@ -221,7 +221,7 @@ fn app_in_python(args: &App, world: &World<'_>) -> Result<Answer<Files>, CliErro
         &dir,
         (&strs(&protos), &world.protoc(imports.includes(&own))),
         &seed,
-        (PROGRAM_VERSION, existing(args.missing)),
+        existing(args.missing),
         match is_new {
             true => example::begun,
             false => |files| files,
@@ -338,7 +338,6 @@ fn python_parts(
                 .strip_prefix(&root)
                 .map_or_else(|_| dir.clone(), |own| args.dir.join(own)),
             component: project,
-            program_version: PROGRAM_VERSION.to_string(),
             missing: false,
             no_lock: false,
         })
@@ -469,7 +468,6 @@ pub(crate) fn python(args: &Python, world: &World<'_>) -> Result<Answer<Files>, 
 fn python_project(args: &Python, world: &World<'_>) -> Result<Vec<Scaffolded>, CliError> {
     let app = &PythonApp {
         aggregate: args.component.clone(),
-        program_version: args.program_version.clone(),
     };
     let imports = Imports::of(world.fs, &world.scratch, &args.protos.includes)?;
     let own = imports.own();

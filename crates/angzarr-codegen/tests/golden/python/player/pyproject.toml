@@ -5,6 +5,7 @@
 
 [project]
 name = "angzarr-player"
+# Raise it with each release: a snapshot of another version is not used.
 version = "0.1.0"
 description = "The player aggregate, served to angzarr"
 requires-python = ">=3.11"

@@ -33,7 +33,7 @@ pub fn python_app_into(
     root: &Path,
     (protos, protoc): (&[&str], &Protoc<'_>),
     seed: &AppSeed,
-    (program_version, existing): (&str, Existing),
+    existing: Existing,
     begun: impl FnOnce(Vec<ScaffoldFile>) -> Vec<ScaffoldFile>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     python_protoc_fits(fs, root, protoc.program)?;
@@ -44,7 +44,7 @@ pub fn python_app_into(
         false => None,
     };
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let files = python_app(&bytes, protos, &seed, program_version, config.as_deref());
+    let files = python_app(&bytes, protos, &seed, config.as_deref());
     let files = headed_files(begun(files.map_err(BuildError::Codegen)?));
     written(fs, root, (files, existing), (&bytes, protos, protoc), &seed)
 }

@@ -40,7 +40,6 @@ fn adapters() -> String {
 fn python(component: &str) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let app = PythonApp {
         aggregate: component.to_string(),
-        program_version: "0.1.0".to_string(),
     };
     scaffold_python(&descriptors(FILES), &FILES[1..], &app)
 }

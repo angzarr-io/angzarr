@@ -20,7 +20,6 @@ fn written(root: &Path, scratch: &Path, program: &Path) -> Result<(), BuildError
     };
     let app = PythonApp {
         aggregate: "player".to_string(),
-        program_version: "0.1.0".to_string(),
     };
     let player = ["io/angzarr/examples/v1/player.proto"];
     let fs = crate::disk::real();

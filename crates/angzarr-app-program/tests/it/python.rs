@@ -73,7 +73,6 @@ fn project(folder: &Path, (name, module, logic): (&str, &str, &str)) {
     };
     let app = PythonApp {
         aggregate: name.to_string(),
-        program_version: "0.1.0".to_string(),
     };
     scaffold_python_into(&fs, &root, &[PROTO], &protoc, &app, Existing::Keep).unwrap();
     lock_python(&fs, &root).unwrap();

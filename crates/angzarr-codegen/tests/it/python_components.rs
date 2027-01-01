@@ -30,7 +30,6 @@ const ADDRESSED: &[&str] = &["addressed/v1/addressed.proto"];
 fn app(aggregate: &str) -> PythonApp {
     PythonApp {
         aggregate: aggregate.to_string(),
-        program_version: "0.1.0".to_string(),
     }
 }
 

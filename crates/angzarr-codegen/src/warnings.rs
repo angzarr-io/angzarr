@@ -23,6 +23,13 @@ pub enum Warning {
     /// ([`crate::lint_app`]; a warning, since a package may bring it, or a hand-written
     /// component have it).
     Undeclared { component: String },
+    /// A component of the application sets alarms, and angzarr.yaml does not list the
+    /// scheduler, by which alone they go off (a warning, since a program in Rust may have
+    /// its package without that). `entry` is what lists it.
+    NoScheduler {
+        component: String,
+        entry: &'static str,
+    },
     /// ANZ103: an aggregate that takes nothing (C-0517).
     Idle { component: String },
     /// A command with no Refuses: it is never refused, so it may
@@ -51,6 +58,7 @@ impl Diagnostic for Warning {
         match self {
             Warning::EventElsewhere { .. } => code!("event-elsewhere"),
             Warning::Undeclared { .. } => code!("undeclared-component"),
+            Warning::NoScheduler { .. } => code!("no-scheduler"),
             Warning::Idle { .. } => code!("idle-component"),
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
@@ -63,6 +71,10 @@ impl Diagnostic for Warning {
             Warning::EventElsewhere { handler, event } => texts![handler, event],
             Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
             Warning::Undeclared { component } | Warning::Idle { component } => texts![component],
+            Warning::NoScheduler { component, entry } => vec![
+                ("component", component.as_str().into()),
+                ("entry", (*entry).into()),
+            ],
             Warning::NeverRefused { command } => texts![command],
             Warning::Cycle { cycle } => texts![cycle],
         }
@@ -281,6 +293,10 @@ pub(crate) fn samples() -> Vec<Warning> {
         },
         Warning::Undeclared {
             component: text("component"),
+        },
+        Warning::NoScheduler {
+            component: text("component"),
+            entry: "entry",
         },
         Warning::Idle {
             component: text("component"),

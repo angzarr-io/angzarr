@@ -974,4 +974,23 @@ fn the_python_application_that_the_scaffold_writes_passes_its_own_tests() {
         .env_remove("VIRTUAL_ENV");
     let (_, told, err) = ended(tests);
     assert!(told.contains("13 passed"), "{told}{err}");
+
+    // As the README has a release made, its version is the one that is reported.
+    for (line, says) in [
+        ("version --bump minor", "0.2.0"),
+        ("run --locked python -c", "0.2.0"),
+    ] {
+        let mut uv = Command::new("uv");
+        uv.args(line.split(' '));
+        if line.ends_with("-c") {
+            uv.arg(
+                "from shop._gen.order._descriptor import DESCRIPTOR as d; print(d.program_version)",
+            );
+        }
+        let uv = uv
+            .current_dir(dir.path().join("shop"))
+            .env_remove("VIRTUAL_ENV");
+        let (_, told, err) = ended(uv);
+        assert!(told.contains(says), "{line}: {told}{err}");
+    }
 }

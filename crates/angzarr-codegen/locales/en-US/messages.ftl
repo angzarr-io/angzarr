@@ -33,6 +33,7 @@ id-part-on-non-fact = the field { $field } of { $message } is marked (id_part), 
 id-part-field-type = the field { $field } of { $message } is marked (id_part), but it is a list or a map, an Any, or a message that holds one, which no id can be made from
 event-elsewhere = { $handler } follows { $event }, whose aggregate is generated elsewhere
 undeclared-component = no proto declares { $component }, which the file lists: that is right for one that is written by hand or that a package brings; check the name
+no-scheduler = { $component } sets alarms, which go off by the scheduler alone, and the file does not list it: add `{ $entry }` below its `components:`. A program of yours in Rust also needs `.with_package(angzarr_scheduler::package)` in its main, and does not start without that once it is listed
 idle-component = { $component } takes nothing
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a cycle that ends by itself is fine, so check that this one is meant to be there

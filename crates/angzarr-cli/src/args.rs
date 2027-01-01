@@ -8,9 +8,6 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
 use presentation::Format;
 
-/// The version that a Python project reports of itself, unless another is said.
-pub(crate) const PROGRAM_VERSION: &str = "0.1.0";
-
 /// Starts an angzarr project, checks it, and probes its child processes.
 #[derive(Debug, Parser)]
 #[command(name = "angzarr", version)]
@@ -157,9 +154,6 @@ pub(crate) struct Python {
     /// The project's directory.
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub(crate) dir: PathBuf,
-    /// The version that the component reports of itself.
-    #[arg(long, value_name = "VERSION", default_value = PROGRAM_VERSION)]
-    pub(crate) program_version: String,
     /// Add the functions that an existing file lacks, and change nothing else.
     #[arg(long)]
     pub(crate) missing: bool,

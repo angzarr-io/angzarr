@@ -267,7 +267,6 @@ fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
 fn order_app() -> PythonApp {
     PythonApp {
         aggregate: "order".to_string(),
-        program_version: VERSION.to_string(),
     }
 }
 
@@ -284,7 +283,7 @@ fn python_bytes(source: &str) -> Vec<u8> {
 }
 
 // C-0565: what the business process answers Describe with is the
-// generated descriptor, unchanged.
+// generated descriptor, but for the version, which is its project's and known when it runs.
 #[test]
 fn the_python_project_holds_its_components_generated_descriptor() {
     let files = scaffold_python(&descriptors_set(), &[ORDERS], &order_app()).unwrap();
@@ -299,8 +298,11 @@ fn the_python_project_holds_its_components_generated_descriptor() {
         "{}",
         file.source
     );
-    let order = generated().into_iter().find(|d| d.name == "order").unwrap();
+    let unversioned = descriptors(&descriptors_set(), &[ORDERS], "").unwrap();
+    let order = unversioned.into_iter().find(|d| d.name == "order").unwrap();
     assert_eq!(python_bytes(&file.source), order.encoded);
+    let set = "\nDESCRIPTOR.program_version = __version__\n";
+    assert!(file.source.ends_with(set), "{}", file.source);
     // The licence header is the one line past it: a comment, which Black
     // leaves as it is (owner ruling).
     for line in file.source.lines().skip(1) {

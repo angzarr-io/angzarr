@@ -195,7 +195,7 @@ pub fn app(
     // what an existing one's pins are judged against.
     let served: Vec<&Component> = in_this_process(&components, host.as_ref()).collect();
     let uses = Uses {
-        alarms: sets_alarms(&served),
+        alarms: sets_alarms(&application(&components)),
         googles: imports_googles(descriptor_set, files)?,
         profiles: !in_workspace,
     };
@@ -238,7 +238,10 @@ pub fn app(
         ),
         user(
             "src/main.rs",
-            crate::headed_once(".rs", main_rs(seed, &library, &served, host.is_some())),
+            crate::headed_once(
+                ".rs",
+                main_rs(seed, &library, (&served, uses.alarms), host.is_some()),
+            ),
         ),
     ];
     if let Some(config) = config_text {
@@ -252,17 +255,26 @@ pub fn app(
 }
 
 /// Refused: a name that `seed` gives a language or exposes, and that none of `components`
-/// has, whether as its own name or as its aggregate's.
+/// has, whether as its own name or as its aggregate's. An ingester is in no config, and a
+/// reactor is never exposed.
 fn are_there(components: &[Component], seed: &AppSeed) -> Result<(), AppError> {
-    let entries = listed_ones(components);
-    let its = |name: &str| entries.iter().any(|c| c.component_name == name);
+    let mut runs = by_kind(components);
+    let its = |name: &str| runs.iter().any(|c| c.component_name == name);
     let mut spoken = seed.languages.iter().map(|(name, _)| name);
-    let mut exposed = seed.expose.iter().map(|(name, _)| name);
     let unknown = spoken.find(|name| !its(name) && model::owner(components, name).is_none());
-    let Some(name) = unknown.or_else(|| exposed.find(|name| !its(name))) else {
+    is_none(unknown, &runs)?;
+    runs.retain(|c| c.kind != ComponentKind::Reactor);
+    let its = |name: &str| runs.iter().any(|c| c.component_name == name);
+    let mut exposed = seed.expose.iter().map(|(name, _)| name);
+    is_none(exposed.find(|name| !its(name)), &runs)
+}
+
+/// Refused: the `name`, if there is one, as none of the `known`.
+fn is_none(name: Option<&String>, known: &[&Component]) -> Result<(), AppError> {
+    let Some(name) = name else {
         return Ok(());
     };
-    let known = entries.iter().map(|c| c.component_name.as_str());
+    let known = known.iter().map(|c| c.component_name.as_str());
     Err(AppError::NoSuchComponent {
         name: name.clone(),
         known: known.collect::<Vec<_>>().join(", "),
@@ -276,7 +288,6 @@ fn in_python(descriptor_set: &[u8], files: &[&str], seed: &AppSeed) -> Result<()
     for (name, _) in seed.languages.iter().filter(python) {
         let app = crate::PythonApp {
             aggregate: name.clone(),
-            program_version: String::new(),
         };
         crate::python::servable(descriptor_set, files, &app)?;
     }
@@ -594,6 +605,7 @@ pub fn lint_app(
     let config = read(path, config)?;
     let mut warnings = crate::warnings::warnings(descriptor_set, files)?;
     warnings.extend(undeclared(&config, &components));
+    warnings.extend(unscheduled(&config, &components));
     Ok(Linted {
         warnings,
         lints: lint(&config, &components),
@@ -615,6 +627,21 @@ fn undeclared(config: &HostConfig, components: &[Component]) -> Vec<Warning> {
         component: name.clone(),
     };
     unknown.map(warning).collect()
+}
+
+/// A warning of the first of `components` that sets alarms, where `config` does not list the
+/// scheduler.
+fn unscheduled(config: &HostConfig, components: &[Component]) -> Option<Warning> {
+    if config.component(SCHEDULER).is_some() {
+        return None;
+    }
+    let setting = application(components)
+        .into_iter()
+        .find(|c| !c.alarms.is_empty())?;
+    Some(Warning::NoScheduler {
+        component: setting.component_name.clone(),
+        entry: "agg-scheduler: {}",
+    })
 }
 
 /// The component of `components` whose upcaster the entry `name` launches, going by its
@@ -768,8 +795,11 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
          # `{KEY}`.\n",
         seed.name
     );
-    let entries = listed_ones(components).into_iter();
-    let entries = entries.map(|component| entry(component, seed)).collect();
+    let listed = listed_ones(components, seed);
+    let mut entries: Vec<_> = listed.iter().map(|c| entry(c, seed)).collect();
+    if sets_alarms(&application(components)) {
+        entries.push(pair(SCHEDULER, Value::Map(Vec::new())));
+    }
     header + &written(entries, seed)
 }
 
@@ -841,16 +871,28 @@ fn pair(key: &str, value: Value) -> (String, Value) {
     (key.to_string(), value)
 }
 
-/// The components of `components` that a seeded config lists, in its order: every
-/// aggregate, policy and projector; no reactor, which may go unlisted, and no ingester,
-/// which the config has no word for.
-fn listed_ones(components: &[Component]) -> Vec<&Component> {
+/// The components of `components` that the config of `seed` lists: every aggregate, policy
+/// and projector, and each reactor in another language, as any other may go unlisted.
+fn listed_ones<'a>(components: &'a [Component], seed: &AppSeed) -> Vec<&'a Component> {
+    let apart = |c: &Component| {
+        let mut spoken = seed.languages.iter();
+        spoken.any(|(name, language)| *name == c.component_name && language != "rust")
+    };
+    let mut listed = by_kind(components);
+    listed.retain(|c| c.kind != ComponentKind::Reactor || apart(c));
+    listed
+}
+
+/// The components that the application of `components` runs, kind by kind, in a config's
+/// order; no ingester, which the config has no word for.
+fn by_kind(components: &[Component]) -> Vec<&Component> {
     let runs = application(components);
     let of = |kind| runs.iter().copied().filter(move |c| c.kind == kind);
     let kinds = [
         ComponentKind::Aggregate,
         ComponentKind::Policy,
         ComponentKind::Projector,
+        ComponentKind::Reactor,
     ];
     kinds.into_iter().flat_map(of).collect()
 }
@@ -1128,8 +1170,14 @@ fn using(library: &str, names: &[String]) -> String {
 
 /// The user's main, written once: an async `main` that starts the components `served`
 /// in process, which are `library`'s, by the host config that the application has where
-/// it is `configured`, or without one.
-fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: bool) -> String {
+/// it is `configured`, or without one; with the scheduler where a component of the
+/// application, in process or not, sets `alarms`.
+fn main_rs(
+    seed: &AppSeed,
+    library: &str,
+    (served, alarms): (&[&Component], bool),
+    configured: bool,
+) -> String {
     let mut taken = vec!["Components".to_string()];
     taken.extend(modules(served));
     let taken = using(library, &taken);
@@ -1148,7 +1196,7 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
         none if none.is_empty() => none,
         given => format!("\n{given}        "),
     };
-    let package = match sets_alarms(served) {
+    let package = match alarms {
         true => {
             "        // The alarms that a policy sets go off by it.\n        \
                  .with_package(angzarr_scheduler::package)\n"
@@ -1175,7 +1223,7 @@ fn main_rs(seed: &AppSeed, library: &str, served: &[&Component], configured: boo
         ),
         false => ("[`work`]", "work(&app)", "", work(served)),
     };
-    let facts = match sets_alarms(served) {
+    let facts = match alarms {
         true => "nothing refuses, such as that an\n/// alarm went off.",
         false => "nothing refuses.",
     };

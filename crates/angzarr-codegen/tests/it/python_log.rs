@@ -16,7 +16,6 @@ fn a_component_logs_by_name_as_text_in_a_terminal_and_else_as_json() {
     let file = "parcel/v1/parcel.proto";
     let app = PythonApp {
         aggregate: "agg-parcel".to_string(),
-        program_version: "0.1.0".to_string(),
     };
     let project = scaffold_python(&descriptors(&[file]), &[file], &app).unwrap();
     let log = |path: &str| path.ends_with("_gen/_log.py");

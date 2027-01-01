@@ -30,7 +30,7 @@ fn seed(name: &str) -> AppSeed {
 
 /// The application `seed` of `files`, fixtures.
 fn app(files: &[&str], seed: &AppSeed) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    python_app(&descriptors(files), files, seed, "0.1.0", None)
+    python_app(&descriptors(files), files, seed, None)
 }
 
 /// The application of the protos `sources`, each by its name and its text.
@@ -40,7 +40,6 @@ fn app_of(sources: &[(&str, &str)]) -> Result<Vec<ScaffoldFile>, CodegenError> {
         &descriptors_of(sources, &files),
         &files,
         &seed("shop"),
-        "0.1.0",
         None,
     )
 }
@@ -78,7 +77,7 @@ fn every_application_that_is_written_defines_each_name_that_it_uses() {
         let files: Vec<&str> = set.iter().map(String::as_str).collect();
         let bytes = descriptors(&files);
         let seed = seed("shop");
-        match python_app(&bytes, &files, &seed, "0.1.0", None) {
+        match python_app(&bytes, &files, &seed, None) {
             Ok(project) => {
                 written += 1;
                 let protos = python_app_protos(&bytes, &files).unwrap();
@@ -176,7 +175,7 @@ fn protos_of_any_names_make_one_application() {
     ];
     let files: Vec<&str> = sources.iter().map(|(name, _)| *name).collect();
     let bytes = descriptors_of(sources, &files);
-    let project = python_app(&bytes, &files, &seed("calendar"), "0.1.0", None).unwrap();
+    let project = python_app(&bytes, &files, &seed("calendar"), None).unwrap();
     let protos = python_app_protos(&bytes, &files).unwrap();
     lay(&dir.join("shop"), "calendar", (sources, protos), &project);
     assert_eq!(wrong(&dir), Vec::<String>::new());
@@ -266,15 +265,7 @@ fn a_component_that_is_not_listed_is_told_with_the_line_to_add() {
         .replace(&entry(board), "")
         .replace(&entry(policy), "");
     assert_ne!(config, without);
-    let of = |config: &str| {
-        python_app(
-            &descriptors(&files),
-            &files,
-            &seed("post"),
-            "0.1.0",
-            Some(config),
-        )
-    };
+    let of = |config: &str| python_app(&descriptors(&files), &files, &seed("post"), Some(config));
     let lines = [policy, board].map(|name| format!("\n  {name}: {{launch: {}}}", launch(name)));
     let error = UseError::PythonUnlisted {
         lines: lines.concat(),
