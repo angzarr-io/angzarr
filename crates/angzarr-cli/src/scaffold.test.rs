@@ -60,7 +60,12 @@ fn the_language_is_said_once_and_by_name_for_a_part_that_differs() {
     assert_eq!(said(""), Err(CliError::LanguageUnsaid));
     assert_eq!(said("counter=python"), Err(CliError::LanguageUnsaid));
     assert_eq!(said("rust rust"), Err(CliError::LanguageTwice));
-    assert_eq!(said("python"), Err(CliError::LanguageNotWhole));
+    assert_eq!(said("python"), Ok(Vec::new()));
+    // Nothing in an application in Python starts a component that is compiled.
+    let mixed = CliError::LanguageMixed {
+        name: "game".to_string(),
+    };
+    assert_eq!(said("python game=rust"), Err(mixed));
     // One of the two would be dropped, and nobody told which.
     let twice = CliError::LanguageOfPartTwice {
         name: "counter".to_string(),
@@ -204,7 +209,7 @@ fn each_file_is_shown_with_what_is_to_do_in_it() {
             lacks: vec!["add".to_string(), "drop".to_string()],
             obsolete: vec!["hold".to_string()],
             drift: vec![PinDrift {
-                dependency: "angzarr-client".to_string(),
+                dependency: "angzarr".to_string(),
                 pinned: "abc".to_string(),
                 cli: "def".to_string(),
             }],
@@ -232,7 +237,7 @@ deleted      d
 kept         src/default_player.rs
                lacks: add, drop
                no longer declared: hold
-               angzarr-client is pinned at abc; this program generates for def
+               angzarr is pinned at abc; this program generates for def
 ";
     assert_eq!(String::from_utf8(out).unwrap(), expected);
 }

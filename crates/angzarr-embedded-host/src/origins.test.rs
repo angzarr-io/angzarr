@@ -91,8 +91,9 @@ fn a_short_value_leaves_whatever_else_the_error_says_as_it_is() {
         variables: String::new(),
         cause,
     };
+    let args = shown.to_string();
+    assert!(args.contains("$V_TIMEOUT"), "the setting's own: {args}");
     let shown = format!("{shown:?}");
-    assert!(shown.contains("$V_TIMEOUT"), "the setting's own: {shown}");
     assert!(shown.contains("status 3"), "the child's: {shown}");
 }
 

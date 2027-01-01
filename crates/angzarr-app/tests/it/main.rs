@@ -2,11 +2,15 @@
 //! application, the buy-in, started as its author starts it.
 
 mod choices;
+mod observed;
 mod package;
 mod ports;
+#[path = "../../../angzarr-otel/tests/it/received.rs"]
+mod received;
 mod run;
 mod settings;
 mod start;
+mod stop;
 
 use angzarr_app::Starting;
 use angzarr_build_buyin_app::Components;

@@ -2727,10 +2727,15 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
                 component: "player".to_string(),
                 status: status.to_string(),
                 timeout_ms: START_LIMIT_MS,
-                exited: None,
+                exited: Some(Report::of(&HostError::NeverReady {
+                    component: "player".to_string(),
+                    status: status.to_string(),
+                })),
             }
         );
         assert_eq!(refused.code(), "EMBEDDED_REASON_CHILD_NOT_SERVING");
+        let told = format!("{refused:?}");
+        assert!(told.contains("ANGZARR_SOCKET"), "what to look at: {told}");
         assert_eq!(running_with_tag(&tag), 0, "the child is stopped: {status}");
         assert_eq!(
             files_in(&sockets),
@@ -2893,6 +2898,49 @@ fn a_restarted_child_describing_another_component_is_refused() {
     assert_eq!(seen.losses(), ["unhealthy", "refused"]);
     let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
+}
+
+/// Why: a start that says nothing for half a minute looks like one that hangs, and whoever
+/// waits does not know for whom. He is told once, after five seconds.
+#[test]
+fn a_child_that_takes_long_is_named_while_it_is_waited_for() {
+    const SECOND: Duration = Duration::from_secs(1);
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let sockets = for_sockets("angzarr-start-long");
+    let mut config = config(vec![player(mode::SILENT)]);
+    config.supervision.start_poll_ms = millis(SECOND);
+    config.supervision.handshake_timeout_ms = millis(HOUR);
+    let clock = crate::clock::ManualClock::new();
+    let logged = angzarr_embedded::testing::Logged::new();
+    let hooks = Hooks {
+        clock: Some(clock.clone()),
+        logged: Some(logged.clone()),
+        ..Hooks::default()
+    };
+    let dir = sockets.to_path_buf();
+    let starting = std::thread::spawn(move || Host::start_with(config, &dir, hooks));
+    let waits = || {
+        let lines = logged.of(angzarr_embedded::log::CHILD).into_iter();
+        let waits = lines.filter(|line| line.field("waited_ms").is_some());
+        waits.collect::<Vec<_>>()
+    };
+    let began = Instant::now();
+    while waits().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "nobody is told");
+        clock.advance(SECOND);
+    }
+    clock.advance(SECOND);
+    clock.advance(HOUR);
+    let refused = starting.join().unwrap().err();
+    assert!(refused.is_some(), "it never serves");
+    let waits = waits();
+    assert_eq!(waits.len(), 1, "once");
+    assert_eq!(waits[0].field("component"), Some("player"));
+    let waited = waits[0].field("waited_ms").expect("how long");
+    assert!(
+        waited.parse::<u64>().expect("a number") >= 5_000,
+        "{waited}"
+    );
 }
 
 /// C-0870: a child that exits before it reports SERVING fails its start at

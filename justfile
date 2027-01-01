@@ -31,7 +31,7 @@ mutation_thresholds := "crates=90 crates/angzarr-codegen=100 tools=90"
 # (.cargo/mutants.<family>.toml; the crates of no family use .cargo/mutants.toml):
 # "<family>=<crate>,<crate> ...". embedded tests the whole workspace against each
 # mutant and carries equivalent-mutant excludes.
-mutation_families := "embedded=angzarr-app,angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-serve,angzarr-store-sql,angzarr-store-sqlite"
+mutation_families := "embedded=angzarr-app,angzarr-app-program,angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-serve,angzarr-store-sql,angzarr-store-sqlite"
 
 # The crates the Windows and macOS CI jobs build and test: the ones that name an
 # operating system or sit on its filesystem.
@@ -338,7 +338,7 @@ test-ignored: (_require-nextest "test-ignored")
 
 # Ignored tests that need what neither a hosted runner nor a checkout has, as a
 # nextest filterset: uv and the Python player's checkout (`ANGZARR_PLAYER_DIR`).
-ignored_needs_host := "package(angzarr-embedded-host) & (test(/::client_pythons_child_shim_passes_every_step$/) | test(/::the_python_player_comes_up_by_its_default_launch$/))"
+ignored_needs_host := "package(angzarr-embedded-host) & (test(/::client_pythons_child_shim_passes_every_step$/) | test(/::the_python_player_comes_up_by_its_launch$/))"
 
 # `test-ignored`'s run: the test binaries built (a build failure is cargo's
 # 101), then the ignored tests, minus `ignored_needs_host` and the

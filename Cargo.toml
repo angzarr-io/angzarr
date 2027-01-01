@@ -6,6 +6,7 @@
 [workspace]
 members = [
     "crates/angzarr-app",
+    "crates/angzarr-app-program",
     "crates/angzarr-build",
     "crates/angzarr-build-alarms-app",
     "crates/angzarr-build-buyin-app",
@@ -121,9 +122,9 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 # OpenTelemetry's SDK, angzarr-otel's; and the tests', which turn on its `testing`, the
 # exporter that keeps traces in memory, as what an application installs.
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
-# The listener of `tracing`'s steps and lines: angzarr-otel's layer, the coordinator
-# program's log (rulings 734 and 736), a scaffolded application's, whose main is its
-# program, and the tests'. No other library takes it.
+# The listener of `tracing`'s steps and lines: angzarr-otel's layer, the log of the
+# coordinator's program and of angzarr-app (rulings 734 and 736), and the tests'. No other
+# library takes it.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 # Every crate opts in with `[lints] workspace = true` (router's crates now

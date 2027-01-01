@@ -11,12 +11,12 @@ use std::collections::BTreeSet;
 use prost_reflect::{EnumDescriptor, FieldDescriptor, MessageDescriptor};
 
 use crate::common::{enum_name, message_name, snake, wire_name};
-use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model;
+use crate::error::{CodegenError, UseError};
+use crate::model::{Component, Input};
 
 use super::logic::{logic_name, methods, named_types};
 use super::project::proto_files;
-use super::{Unit, domain, own_class, reached};
+use super::{Types, Unit, domain, reached};
 
 /// Python's own words, which are no names.
 const KEYWORDS: &[&str] = &[
@@ -52,19 +52,26 @@ const BESIDE_TYPES: &[&str] = &[
 const BESIDE_LOGIC: &[&str] = &[
     "ComponentHost",
     "Exception",
-    "KeyboardInterrupt",
-    "RuntimeError",
-    "SystemExit",
-    "asyncio",
+    "UUID",
+    "ValueError",
     "configure_logging",
     "host",
     "importlib",
+    "inspect",
+    "resolve_socket_path",
     "run",
     "run_child",
-    "threading",
+    "run_in_pod",
+    "vars",
 ];
 /// What `main.py`'s functions read beside their arguments.
-const BESIDE_ARGUMENTS: &[&str] = &["configure_logging", "host", "name", "run_child"];
+const BESIDE_ARGUMENTS: &[&str] = &[
+    "configure_logging",
+    "host",
+    "name",
+    "resolve_socket_path",
+    "run_child",
+];
 /// The names of protobuf's own on a message's class that the generated Python or the
 /// client calls: a field of one takes its place.
 const PROTOBUFS: &[&str] = &[
@@ -74,12 +81,8 @@ const PROTOBUFS: &[&str] = &[
     "ParseFromString",
     "SerializeToString",
 ];
-/// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context, and a
-/// refusal callback's.
-const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext"];
 /// The generated modules beside the folders of the message types.
-const BESIDE_FOLDERS: [&str; 5] = ["_descriptor", "_version", "domain", "logic", "main"];
+const BESIDE_FOLDERS: [&str; 6] = ["_descriptor", "_log", "_version", "domain", "logic", "main"];
 
 /// `name`, an underscore after it where it is a keyword or one of `used`.
 fn free(name: &str, used: &[&str]) -> String {
@@ -99,9 +102,91 @@ pub(super) fn enum_class(e: &EnumDescriptor) -> String {
     free(&enum_name(e), BESIDE_TYPES)
 }
 
+/// The class that `types` have for `message` in the module that declares it: its own name,
+/// after its package's where another of the project has that too (`ShopV1Opened`).
+pub(super) fn declared_class(types: &Types, message: &MessageDescriptor) -> String {
+    types.apart(class(message), message.package_name())
+}
+
+/// The class of an enum's plain type in the module that declares it, as
+/// [`declared_class`].
+pub(super) fn declared_enum(types: &Types, e: &EnumDescriptor) -> String {
+    types.apart(enum_class(e), e.package_name())
+}
+
 /// The class of the interface of the component named `component`.
 pub(super) fn interface(component: &str) -> String {
     free(component, &[BESIDE_TYPES, BESIDE_LOGIC].concat())
+}
+
+/// The name that the modules of the project of `unit` have for `name`, one of the angzarr
+/// library's or Python's `UUID`: its own, but where a message, an enum, a choice or the
+/// component has that, which keeps it. Then it is `AngzarrSkip`, `angzarr_alarm` or
+/// `PythonUUID`.
+pub(super) fn given(unit: &Unit, name: &str) -> String {
+    if !declared(unit).iter().any(|(_, theirs)| theirs == name) {
+        return name.to_string();
+    }
+    match name {
+        "UUID" => "PythonUUID".to_string(),
+        _ if name.starts_with(char::is_uppercase) => format!("Angzarr{name}"),
+        _ => format!("angzarr_{name}"),
+    }
+}
+
+/// Every class that the modules of the project of `unit` have of its protos, each with
+/// what it is of: its messages, enums and choices, its interface and the class of that.
+fn declared(unit: &Unit) -> Vec<(String, String)> {
+    let marker = unit.component.marker.full_name();
+    let logic = [logic_name(unit), super::logic::default_class(unit)];
+    let mut declared = classes(unit);
+    declared.extend(logic.map(|class| (marker.to_string(), class)));
+    declared
+}
+
+/// The classes of `domain.py`: its messages, enums and choices, each with what it is of.
+fn classes(unit: &Unit) -> Vec<(String, String)> {
+    let (messages, enums) = reached(unit);
+    (messages.iter())
+        .map(|m| (m.full_name().to_string(), class(m)))
+        .chain((enums.iter()).map(|e| (e.full_name().to_string(), enum_class(e))))
+        .chain((domain::choices(unit).into_iter()).map(|choice| (choice.of, choice.name)))
+        .collect()
+}
+
+/// The module of the component `component` of an application, and its folder below `_gen`.
+pub(super) fn part_module(component: &Component) -> String {
+    free(&snake(&component.name), &["pod"])
+}
+
+/// The method of an aggregate's client that sends `message`.
+pub(super) fn client_method(message: &MessageDescriptor) -> String {
+    free(&snake(message.name()), &["close", "connect"])
+}
+
+/// Whether `name` is a word of Python's own.
+pub(super) fn is_a_word(name: &str) -> bool {
+    KEYWORDS.contains(&name)
+}
+
+/// Refuses two of the components of an application, `units`, of one module.
+pub(super) fn refuse_parts(units: &[Unit]) -> Result<(), CodegenError> {
+    let marker = |unit: &Unit| unit.component.marker.full_name().to_string();
+    distinct((units.iter()).map(|unit| (marker(unit), unit.place.logic.clone())))
+}
+
+/// Refuses two of the types of an application that one name is left for, each after its
+/// package's name.
+pub(super) fn refuse_declared(
+    types: &Types,
+    messages: &[MessageDescriptor],
+    enums: &[EnumDescriptor],
+) -> Result<(), CodegenError> {
+    let messages = (messages.iter()).map(|m| (m.full_name().to_string(), declared_class(types, m)));
+    let enums = enums
+        .iter()
+        .map(|e| (e.full_name().to_string(), declared_enum(types, e)));
+    distinct(messages.chain(enums))
 }
 
 /// The argument of `main.py`'s functions for the logic of `interface`.
@@ -113,6 +198,23 @@ pub(super) fn argument(interface: &str) -> String {
 pub(super) fn method(prefix: &str, message: &MessageDescriptor) -> String {
     let name = format!("{prefix}{}", snake(message.name()));
     free(&name, &["abstractmethod"])
+}
+
+/// The method that answers with a reactor's verdict on `act`, a method's name.
+pub(super) fn verdict(act: &str) -> String {
+    format!("{act}_verdict")
+}
+
+/// The name of the choice of the events that `component` may record of `input`, where
+/// there are several, as Rust has it.
+pub(super) fn emits(component: &Component, input: &Input) -> String {
+    crate::common::emits_name(component, input)
+}
+
+/// The name of the choice of the refusals that `command` names, where there are several, as
+/// Rust has it.
+pub(super) fn refuses(command: &MessageDescriptor) -> String {
+    crate::common::refusal_choice_name(command)
 }
 
 /// The member of an enum's class for its value `value`: `MOVE_ACTION_HIT` of
@@ -133,15 +235,15 @@ fn is_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The fields of `message`'s plain type in the project of `unit`, each with its name:
+/// The fields of `message`'s plain type among `types`, each with its name:
 /// what the class has or reads itself is none of theirs.
-pub(super) fn fields(unit: &Unit, message: &MessageDescriptor) -> Vec<(FieldDescriptor, String)> {
+pub(super) fn fields(types: &Types, message: &MessageDescriptor) -> Vec<(FieldDescriptor, String)> {
     let mut used = vec!["classmethod".to_string()];
-    used.extend(commands(unit, message).into_iter().map(|(_, from)| from));
-    if is_refusal(unit, message) {
+    used.extend(commands(types, message).into_iter().map(|(_, from)| from));
+    if is_refusal(types, message) {
         used.extend(["args".to_string(), "key".to_string()]);
     }
-    used.extend(message.fields().filter_map(|f| domain::read(&f)));
+    used.extend(message.fields().filter_map(|f| domain::read(types, &f)));
     let used: Vec<&str> = used.iter().map(String::as_str).collect();
     (message.fields())
         .map(|f| {
@@ -151,16 +253,25 @@ pub(super) fn fields(unit: &Unit, message: &MessageDescriptor) -> Vec<(FieldDesc
         .collect()
 }
 
-/// Whether `unit`'s aggregate refuses a command with `message`, whose class has a
-/// diagnostic key and args then.
-pub(super) fn is_refusal(unit: &Unit, message: &MessageDescriptor) -> bool {
-    (unit.component.inputs.iter()).any(|input| input.refuses.contains(message))
+/// Whether `message` is one of `messages`: by its name, as a component has its own reading
+/// of the protos.
+pub(super) fn has(messages: &[MessageDescriptor], message: &MessageDescriptor) -> bool {
+    (messages.iter()).any(|m| m.full_name() == message.full_name())
 }
 
-/// The commands of `unit`'s aggregate that emit `event`, each with the class method that
+/// Whether an aggregate of `types` refuses a command with `message`, whose class has a
+/// diagnostic key and args then.
+pub(super) fn is_refusal(types: &Types, message: &MessageDescriptor) -> bool {
+    (types.inputs.iter()).any(|input| has(&input.refuses, message))
+}
+
+/// The commands of the aggregates of `types` that emit `event`, each with the class method that
 /// makes one of it: `from_command`, or, of several, one by each command's name.
-pub(super) fn commands(unit: &Unit, event: &MessageDescriptor) -> Vec<(MessageDescriptor, String)> {
-    let emitting = (unit.component.inputs.iter()).filter(|input| input.emits.contains(event));
+pub(super) fn commands(
+    types: &Types,
+    event: &MessageDescriptor,
+) -> Vec<(MessageDescriptor, String)> {
+    let emitting = (types.inputs.iter()).filter(|input| has(&input.emits, event));
     let emitting: Vec<_> = emitting.map(|input| input.message.clone()).collect();
     let alone = emitting.len() == 1;
     (emitting.into_iter())
@@ -272,6 +383,12 @@ pub(super) fn import_as(from: &[String], module: &[String], alias: &str) -> Stri
     }
 }
 
+/// The line that imports `name` of `module`, one of the generator's own, into a module of
+/// the package `from`.
+pub(super) fn import_line(from: &[String], module: &[String], name: &str) -> String {
+    format!("from {} import {name}\n", relative_module(from, module))
+}
+
 /// The lines that import `name` of `module` into a module of the package `from`.
 pub(super) fn import_of(from: &[String], module: &[String], name: &str) -> String {
     match by_call(from, module) {
@@ -316,6 +433,12 @@ fn modules(units: &[Unit]) -> Result<(), CodegenError> {
             return Err(invalid(file.name(), part));
         }
     }
+    // In an application protoc's modules have a folder of their own.
+    let apart = units.iter().any(|unit| unit.place.home.is_some());
+    if apart {
+        let modules = files.into_iter();
+        return distinct(modules.map(|(file, module)| (file, module.join("."))));
+    }
     let generated = BESIDE_FOLDERS.map(|name| (format!("_gen/{name}.py"), name.to_string()));
     let folders = (files.iter())
         .filter(|(_, module)| module.len() > 1)
@@ -328,8 +451,8 @@ fn modules(units: &[Unit]) -> Result<(), CodegenError> {
     distinct((files.into_iter()).map(|(file, module)| (file, module.join("."))))
 }
 
-/// Refuses a type that `unit` reaches whose name Python cannot say, the generated domain
-/// layer has for another, or two of them have: one module declares them all.
+/// Refuses a type that `unit` reaches whose name Python cannot say, and one of the name of
+/// another, or of what the library gives beside it: one module declares them all.
 fn types(unit: &Unit) -> Result<(), CodegenError> {
     let (messages, enums) = reached(unit);
     let declared: Vec<(&str, &str)> = (messages.iter().chain([&unit.component.marker]))
@@ -343,21 +466,9 @@ fn types(unit: &Unit) -> Result<(), CodegenError> {
             return Err(invalid(full, part));
         }
     }
-    let locals = (messages.iter().map(|m| (m.full_name(), message_name(m))))
-        .chain(enums.iter().map(|e| (e.full_name(), enum_name(e))));
-    let locals: Vec<(&str, String)> = locals.collect();
-    model::refuse_reserved(locals.iter().cloned())?;
-    let reserved = |(_, local): &&(&str, String)| PYTHON_RESERVED.contains(&local.as_str());
-    if let Some((full, local)) = locals.iter().find(reserved) {
-        return Err(ProtoError::ReservedName {
-            message: full.to_string(),
-            name: local.clone(),
-        }
-        .into());
-    }
-    let classes = (messages.iter().map(|m| (m.full_name(), class(m))))
-        .chain(enums.iter().map(|e| (e.full_name(), enum_class(e))));
-    distinct(classes.map(|(full, class)| (full.to_string(), class)))
+    let library = domain::library(unit).into_iter();
+    let library = library.map(|name| (format!("angzarr.router.{name}"), given(unit, name)));
+    distinct(classes(unit).into_iter().chain(library))
 }
 
 /// Refuses a field or an enum's value of the types that `unit` reaches whose name Python
@@ -365,7 +476,7 @@ fn types(unit: &Unit) -> Result<(), CodegenError> {
 fn members(unit: &Unit) -> Result<(), CodegenError> {
     let (messages, enums) = reached(unit);
     for message in &messages {
-        let fields = fields(unit, message);
+        let fields = fields(&unit.types, message);
         let unsaid = |f: &&(FieldDescriptor, String)| {
             !is_name(f.0.name()) || PROTOBUFS.contains(&f.0.name())
         };
@@ -395,7 +506,7 @@ fn interfaces(unit: &Unit) -> Result<(), CodegenError> {
     let marker = unit.component.marker.full_name();
     let interface = logic_name(unit);
     let own = [super::logic::default_class(unit), interface];
-    let named = named_types(&methods(unit));
+    let named = named_types(unit, &methods(unit));
     let (messages, _) = reached(unit);
     let mut both = (messages.iter()).filter(|m| named.contains(&class(m)));
     match both.find(|m| own.contains(&class(m))) {
@@ -433,9 +544,9 @@ fn invalid(declared: &str, name: &str) -> CodegenError {
 
 /// What a typed refusal's diagnostic calls otherwise than its class does, by the class's
 /// name: a field by the proto's, and an enum's member by its value's name on the wire.
-pub(super) fn renamed(unit: &Unit, refusal: &MessageDescriptor) -> Vec<(String, String)> {
+pub(super) fn renamed(types: &Types, refusal: &MessageDescriptor) -> Vec<(String, String)> {
     let mut names = Vec::new();
-    for (field, name) in fields(unit, refusal) {
+    for (field, name) in fields(types, refusal) {
         if name != field.name() {
             names.push((name, field.name().to_string()));
         }
@@ -445,7 +556,10 @@ pub(super) fn renamed(unit: &Unit, refusal: &MessageDescriptor) -> Vec<(String, 
         for value in e.values() {
             let member = member(&e, value.name());
             let wire = wire_name(&e, value.name());
-            let entry = (format!("{}.{member}", enum_class(&e)), wire.to_string());
+            let entry = (
+                format!("{}.{member}", declared_enum(types, &e)),
+                wire.to_string(),
+            );
             if member != wire && !names.contains(&entry) {
                 names.push(entry);
             }
@@ -457,7 +571,7 @@ pub(super) fn renamed(unit: &Unit, refusal: &MessageDescriptor) -> Vec<(String, 
 /// Every module that `unit`'s dispatch reads a class of.
 pub(super) fn imported(unit: &Unit) -> BTreeSet<Vec<String>> {
     let (messages, _) = reached(unit);
-    (messages.iter().chain(own_class(&unit.component)))
+    (messages.iter())
         .filter(|m| !super::is_the_clients(m))
         .map(pb2_module)
         .collect()

@@ -8,7 +8,7 @@ unchanged (decision 14.42).
 
 from __future__ import annotations
 
-from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t
+from angzarr.proto.io.angzarr.v1 import types_pb2 as _t
 
 DESCRIPTOR = _t.ComponentDescriptor.FromString(
     bytes.fromhex(

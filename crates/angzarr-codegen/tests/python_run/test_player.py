@@ -1,10 +1,10 @@
 """The generated player project's own tests, the ones a user writes: its
-generated host, dispatch and descriptor served over the angzarr-client its
+generated host, dispatch and descriptor served over the angzarr package its
 pyproject.toml pins (angzarr-codegen's ``CLIENT_PYTHON_REV``).
 
-Why it exists: every generated module stands on angzarr-client's public API
+Why it exists: every generated module stands on the package's public API
 alone (``ComponentHost.add_aggregate``, ``run_child``, the router's dispatch
-tables, contexts and ``Bug``). A client that renames, removes or reshapes any
+tables, contexts and ``Bug``). A package that renames, removes or reshapes any
 of it breaks every project the generator writes, and only running one against
 the pinned client shows it. angzarr-codegen's tests/it/python.rs writes this file
 into a freshly generated project and runs it there, weekly.
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import grpc
 import pytest
-from angzarr_client.proto.io.angzarr.component.v1 import (
+from angzarr.proto.io.angzarr.component.v1 import (
     command_handler_pb2,
     command_handler_pb2_grpc,
     component_pb2,
@@ -44,7 +44,7 @@ class Standing(DefaultPlayerAggregate):
             )
         ]
 
-    def apply_move_decided(self, state, event):
+    def apply_move_decided(self, state, event, page):
         return PlayerState(decisions=state.decisions + 1, hands_seen=state.hands_seen)
 
 
@@ -67,14 +67,22 @@ def test_describe_answers_the_generated_descriptor(channel):
 
 
 def test_a_decision_answers_its_events_and_the_folded_state(channel):
-    # The generated dispatch converts the wire command to the plain types,
-    # calls the logic, and converts its events and the state it folds back.
-    request = command_handler_pb2.HandleRequest()
-    request.command.cover.aggregate = "player"
-    request.command.page.payload.Pack(player_pb2.DecideMove(round=3, seat=2, total=17))
-    request.command.page.client.SetInParent()
+    # The generated dispatch folds the history through the logic, converts the wire
+    # command to the plain types, calls the logic, and converts its events and the
+    # state it folds back.
+    def parts():
+        decided = command_handler_pb2.HandleRequest()
+        decided.event.sequence.SetInParent()
+        decided.event.event.Pack(player_pb2.MoveDecided(round=2))
+        yield decided
+        decide = command_handler_pb2.HandleRequest()
+        book = decide.command.command
+        book.cover.aggregate = "player"
+        book.page.payload.Pack(player_pb2.DecideMove(round=3, seat=2, total=17))
+        yield decide
+
     stub = command_handler_pb2_grpc.CommandHandlerServiceStub(channel)
-    answer = stub.Handle(request, timeout=30)
+    answer = stub.Handle(parts(), timeout=30)
     assert answer.WhichOneof("answer") == "accepted", answer
     events = [
         unpacked(event, player_pb2.MoveDecided()) for event in answer.accepted.events
@@ -85,7 +93,5 @@ def test_a_decision_answers_its_events_and_the_folded_state(channel):
         )
     ]
     state = unpacked(answer.accepted.state, player_pb2.PlayerState())
-    assert state == player_pb2.PlayerState(decisions=1)
-    # The program version, under the field's name in the messages that the pinned client
-    # ships, which are its own spec's.
-    assert answer.rules_version == "0.1.0"
+    assert state == player_pb2.PlayerState(decisions=2)
+    assert answer.program_version == "0.1.0"

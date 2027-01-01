@@ -9,8 +9,9 @@
 //! report SERVING on the socket the host chose, within the start limit (there
 //! is no handshake line: decision 14.80); describe it, its descriptor valid and by the
 //! name of its entry; hand it one input ([`Input`]: a command for
-//! an aggregate, an event for a policy or a projector), which it must
-//! answer, not refuse; and stop it, after which it must have exited by itself,
+//! an aggregate, an event for any other), which it must
+//! answer, not refuse, a reactor with its verdict and then, on DELIVER, by its act; and
+//! stop it, after which it must have exited by itself,
 //! with status 0, on its stdin's end. A step that fails ends the probe: the
 //! child is stopped, and every step after it is not run. An upcaster sidecar is
 //! described, its descriptor the upcaster arm, of its component (its rules are checked against
@@ -24,7 +25,10 @@ use std::time::Duration;
 
 use angzarr_embedded::{KernelError, Misconfigured, Spawn, Time};
 use angzarr_proto::v1::{self as pb, component_descriptor::Kind};
-use angzarr_router::cpb::{self, CommandHandlerService, PolicyService, ProjectorService};
+use angzarr_router::cpb::{
+    self, CommandHandlerService, PolicyService, ProjectorService, ReactorService,
+};
+use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 use file_system::Fs;
@@ -34,7 +38,8 @@ use crate::error::HostError;
 use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
 use crate::remote::{
-    Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, Timed,
+    Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteReactorHandler,
+    Timed,
 };
 
 /// One step of the child protocol, as the probe takes it.
@@ -70,7 +75,8 @@ pub enum Outcome {
 }
 
 /// What the probe hands the child to handle: a command for an aggregate,
-/// as its `HandleCall`; an event for a policy or a projector. One of no aggregate is of the
+/// as its `HandleCall`; an event for a policy, a projector or a reactor, whose act is done
+/// for real. One of no aggregate is of the
 /// child's own, or of the first that it reads.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -419,6 +425,11 @@ async fn handle(name: &str, up: &Up, timed: Timed, input: Input) -> Result<(), R
                 .await
                 .map(drop)
         }
+        (Some(Kind::Reactor(own)), Input::Event(mut event)) => {
+            named(&mut event.cover, &own.input_aggregates);
+            let reactor = RemoteReactorHandler::new(name.clone(), descriptor, link, timed);
+            reacted(&name, &reactor, *event).await
+        }
         _ => {
             let kind = angzarr_embedded::kind_of(&descriptor).as_str_name();
             let kind = kind.trim_start_matches("COMPONENT_KIND_");
@@ -429,6 +440,58 @@ async fn handle(name: &str, up: &Up, timed: Timed, input: Input) -> Result<(), R
         }
     };
     answered.map_err(|coded| Report::of(&KernelError::Router(coded)))
+}
+
+/// `event` handled by `reactor`, the one of `name`, as the application has it handled: its
+/// verdict, unless it is declared idempotent, and its act on DELIVER.
+async fn reacted(
+    name: &str,
+    reactor: &RemoteReactorHandler,
+    event: cpb::EventCall,
+) -> Result<(), CodedError> {
+    let cause = pb::EventRef {
+        stream: Some(event.cover.clone()),
+        sequence: event.event.sequence,
+    };
+    let trigger = cpb::ReactorTrigger {
+        key: angzarr_proto::ids::trigger_key(&cause, name).ok(),
+        trigger: Some(pb::EventBook {
+            cover: Some(event.cover),
+            pages: vec![event.event],
+        }),
+    };
+    if reactor.is_idempotent() || delivers(name, reactor, &trigger).await? {
+        reactor.react(&trigger, Deadline::NONE).await?;
+    }
+    Ok(())
+}
+
+/// Whether the verdict of `reactor` on `trigger` has it act. One that is unset, and one to
+/// act that brings outputs, are its bug.
+async fn delivers(
+    name: &str,
+    reactor: &RemoteReactorHandler,
+    trigger: &cpb::ReactorTrigger,
+) -> Result<bool, CodedError> {
+    use angzarr_proto::v1::{reason_args, AngzarrReason};
+    use cpb::ReactorVerdict::{Deliver, Skip};
+    let cause = cpb::verdict_request::Cause::Trigger(trigger.clone());
+    let request = cpb::VerdictRequest { cause: Some(cause) };
+    let answer = reactor.verdict(&request, Deadline::NONE).await?;
+    match answer.verdict() {
+        Skip => Ok(false),
+        Deliver if answer.outputs.is_empty() => Ok(true),
+        verdict => Err(angzarr_embedded::spec_coded(
+            AngzarrReason::ReactorVerdictInvalid,
+            [
+                (reason_args::COMPONENT.to_string(), name.to_string()),
+                (
+                    reason_args::VERDICT.to_string(),
+                    verdict.as_str_name().to_string(),
+                ),
+            ],
+        )),
+    }
 }
 
 /// `cover`, if it names no aggregate, of the first that a component `reads` or owns.

@@ -195,6 +195,7 @@
 
 use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::trace::Traces;
@@ -1162,6 +1163,19 @@ pub fn child_launched(component: &str) {
         parent: None,
         component = %component,
         "a child process was launched",
+    );
+}
+
+/// `component`'s child is not ready after `waited`, and is waited for until `limit`, under
+/// [`CHILD`].
+pub fn child_waited_for(component: &str, waited: Duration, limit: Duration) {
+    tracing::info!(
+        target: CHILD,
+        parent: None,
+        component = %component,
+        waited_ms = waited.as_millis() as u64,
+        limit_ms = limit.as_millis() as u64,
+        "a child process is not ready yet, and is waited for",
     );
 }
 

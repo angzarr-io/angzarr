@@ -2,8 +2,9 @@
 
 use std::future::Future;
 
-use angzarr_embedded::Spawn as _;
-use angzarr_embedded_host::{Signals, TokioSpawn};
+use angzarr_embedded_host::Signals;
+use tokio::runtime::Builder;
+use tokio::sync::oneshot;
 
 use crate::App;
 
@@ -18,23 +19,34 @@ impl App {
     /// for nobody: a child process is killed, with all that it started. What was recorded is
     /// kept; a client whose answer was under way does not get it.
     ///
+    /// A thread of its own hears both, until the program ends: also once the application has
+    /// stopped, and while every other thread is held up.
+    ///
     /// # Errors
     ///
     /// The system's, where they cannot be heard.
-    ///
-    /// # Panics
-    ///
-    /// Outside a tokio runtime.
     pub fn terminated(&self) -> std::io::Result<impl Future<Output = ()> + use<>> {
-        let mut signals = Signals::heard()?;
+        let hears = Builder::new_current_thread().enable_io().build()?;
+        let mut signals = {
+            let _on = hears.enter();
+            Signals::heard()?
+        };
         let children = self.host().children();
-        Ok(async move {
+        let (tells, told) = oneshot::channel();
+        let heard = async move {
             signals.told().await;
-            TokioSpawn::current().spawn(Box::pin(async move {
-                signals.told().await;
-                children.kill();
-                std::process::exit(AT_ONCE)
-            }));
+            tracing::info!("stopping: Ctrl-C again ends it now");
+            // Nobody may wait for it any more.
+            let _ = tells.send(());
+            signals.told().await;
+            children.kill();
+            std::process::exit(AT_ONCE)
+        };
+        let thread = std::thread::Builder::new().name("angzarr-signals".to_string());
+        thread.spawn(move || hears.block_on(heard))?;
+        Ok(async move {
+            // The thread ends with the program alone.
+            let _ = told.await;
         })
     }
 }

@@ -158,7 +158,8 @@ mod shop {
     use crate::hung::hangs;
     use crate::ports::free;
     use crate::program::health;
-    use crate::receiver::{Collector, Does, Got, Step};
+    use crate::received::{Got, Step};
+    use crate::receiver::{Collector, Does};
     use crate::world::{Broker, World};
 
     /// `order`'s coordinator started anew in `world`, told `settings` besides, and `n`
@@ -181,14 +182,17 @@ mod shop {
         told.map(|point| point.value).collect()
     }
 
-    /// Who sent the collector the step of a command, in which no line of the log is.
+    /// Who sent the collector the step of a command, in which no line of the log is, nor a
+    /// path of whoever built the coordinator.
     fn who_was_asked(got: &[Got]) -> Option<String> {
         let mut got = got.iter();
         let got = got.find(|got| {
             let steps = got.steps();
             let is_it = |step: &Step| {
                 let is_of_order = step.attributes["angzarr.aggregate"] == "order";
-                step.name == "command" && step.lines == 0 && is_of_order
+                let has_a_path = step.attributes.contains_key("code.file.path");
+                let is_bare = step.lines == 0 && !has_a_path && step.trace.len() == 16;
+                step.name == "command" && is_bare && is_of_order
             };
             steps.iter().any(is_it)
         })?;

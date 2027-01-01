@@ -1,5 +1,13 @@
 //! Starts an angzarr application that is written in Rust.
 //!
+//! **OpenTelemetry is built in, and on by default** (feature `opentelemetry`, and
+//! [`Starting::observed`], which the generated `main` calls). Once
+//! `OTEL_EXPORTER_OTLP_ENDPOINT` is set, for this program or for the whole shell, measures
+//! and traces are sent there; until then nothing is, and no thread or connection is made.
+//! Sent are times, outcomes, names, ids and roots; never what a message says, nor the log.
+//! `tracing` spans of your own are sent with what they hold. To switch it off:
+//! `OTEL_SDK_DISABLED=true` at run time, `default-features = false` in the build.
+//!
 //! ```no_run
 //! # use angzarr_build_buyin_app::domain::{WalletClient, WalletRoot};
 //! # use angzarr_embedded::{Answer, markup::AggregateRoot as _};
@@ -20,6 +28,7 @@
 //! # };
 //! let app = angzarr_app::on_file("angzarr.yaml")
 //!     .env(std::env::vars_os())
+//!     .observed("casino") // its log on stderr, its measures to OpenTelemetry
 //!     .with(components) // the generated `Components { .. }`
 //!     .start()
 //!     .await?;
@@ -63,6 +72,7 @@
 //! | the time | tokio's timer, and the system's clock | [`Starting::time`] |
 //! | how long a client's call may take | 30 seconds, as any client's ([`Client`]) | [`Starting::calls_within`]; for one call, `SendOptions::within` |
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
+//! | the log, measures and traces | the log on stderr, the others to where OpenTelemetry's standard variables say, and nowhere without them; but none of it without [`Starting::observed`] | leaving that out, for a listener of your own; for measures also [`Starting::settings`] |
 //! | components with tables or a clock of their own, as alarms are | none | [`Starting::with_package`] |
 //! | a port for clients, and one for whoever runs it | none | the settings `listen` and `management_listen` |
 //! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
@@ -120,6 +130,8 @@ use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 struct Settled;
 
 mod beside;
+mod observed;
+use observed::Observed;
 mod stop;
 pub use beside::Work;
 use beside::Working;
@@ -176,6 +188,8 @@ pub struct Starting {
     /// A client's own until said.
     calls_within: Option<TimeLimit>,
     stop_within: TimeLimit,
+    /// What it is called where its measures go, if it is observed.
+    observed: Option<String>,
     settings: Change,
 }
 
@@ -191,6 +205,7 @@ impl Starting {
             time: None,
             calls_within: None,
             stop_within: STOP_WITHIN.into(),
+            observed: None,
             settings: Box::new(|app| app),
         }
     }
@@ -285,6 +300,27 @@ impl Starting {
         self
     }
 
+    /// Its log is written to stderr, and its measures and traces are sent to where
+    /// OpenTelemetry's standard variables say, as those of `name`. The generated `main` asks
+    /// for it; without this call there is neither.
+    ///
+    /// All of it goes by the variables that [`Starting::env`] was given:
+    ///
+    /// - `ANGZARR_LOG`: from which level on the log is written, `error`, `warn`, `info` (the
+    ///   default), `debug`, `trace` or `off`. Any other ends the start.
+    /// - `OTEL_EXPORTER_OTLP_ENDPOINT`: the collector's address. Without one nothing is sent,
+    ///   and no thread or connection is made. `OTEL_SERVICE_NAME` goes before `name`, and
+    ///   `OTEL_SDK_DISABLED=true` sends nothing. The others are in angzarr-otel's documentation.
+    ///
+    /// For that it puts in the one listener of `tracing` that a program can have. **Where
+    /// yours is there already it stays**, for the log too; the measures are sent, but no
+    /// trace. To have those, leave this call out, and use angzarr-otel as your program's
+    /// own: its layer in your listener, and the rest by [`Starting::settings`].
+    pub fn observed(mut self, name: impl Into<String>) -> Starting {
+        self.observed = Some(name.into());
+        self
+    }
+
     /// Everything else that an application can be told, as `App::builder` names it:
     /// `.settings(|app| app.max_hops(20))`. What is said here goes before the file and the
     /// environment. Called again, it changes more.
@@ -304,10 +340,31 @@ impl Starting {
     /// and an entry of a component that is nowhere before a child is started; but with a
     /// package, which might bring that, once the store is open. Where a variable gave what is wrong, it is
     /// told by the variable's name, and never with what that held.
-    pub async fn start(self) -> Result<App, HostError> {
-        let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
-        let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
+    pub async fn start(mut self) -> Result<App, HostError> {
+        let time = self.time.take();
+        let time = time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let fs = files();
+        let Some(name) = self.observed.take() else {
+            return self.begun(time, fs).await;
+        };
+        let (observed, measured) = Observed::begun(&name, &self.variables, &*fs, &time)?;
+        let said = self.settings;
+        self.settings = Box::new(move |app| said(measured(app)));
+        let within = self.stop_within;
+        match self.begun(time, fs).await {
+            Ok(app) => Ok(App {
+                observed: Arc::new(observed),
+                ..app
+            }),
+            Err(refused) => {
+                observed.stop(within.into()).await;
+                Err(refused)
+            }
+        }
+    }
+
+    async fn begun(self, time: Arc<dyn Time>, fs: Arc<dyn Fs>) -> Result<App, HostError> {
+        let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
         let file = config::File::at(&*fs, self.file.as_deref())?;
         let registry = registered(self.components)?;
         let here = match file.lists_components() {
@@ -468,6 +525,7 @@ pub struct App {
     working: Arc<Working>,
     /// Likewise, the ports that it answers on.
     ports: Arc<Ports>,
+    observed: Arc<Observed>,
     time: Arc<dyn Time>,
 }
 
@@ -487,6 +545,7 @@ impl App {
                 stop_within,
                 working: Arc::default(),
                 ports: Arc::default(),
+                observed: Arc::default(),
                 time: Arc::clone(time),
             }),
             Err(refused) => {
@@ -535,7 +594,9 @@ impl App {
     /// Stops it in order: the clients' port is closed, what its packages do ends, no call is
     /// taken any more, what is under way is finished, for as long as
     /// [`Starting::stop_within`] says (10 seconds for one that [`run`] started), of which
-    /// the port has half at most; then the operator's port and the store are closed.
+    /// the port has half at most; then the operator's port and the store are closed, and
+    /// what was measured last is sent, in the time that is left, of which it has two seconds at
+    /// most.
     ///
     /// **Warning:** a program that ends without it, by a `?` in `main` before the stop,
     /// loses nothing that it recorded, but leaves its handlers where they were: what they
@@ -547,13 +608,18 @@ impl App {
     /// [`App::stop`], with as long as `within` for what is under way. Answers how each
     /// child process ended too, for whoever has any.
     pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
-        let left = self.ports.close_to_clients(within.into(), &*self.time);
+        let within = within.into();
+        let began = self.time.steady();
+        let left = self.ports.close_to_clients(within, &*self.time);
         let left = left.await;
         self.working.end().await;
         let mut stopped = self.app.shutdown(left).await;
         self.ports.close_to_operators().await;
         let closed = self.app.store().close().await;
         stopped.stores = stopped.stores.and(closed);
+        let took = self.time.steady().saturating_sub(began);
+        let left = Duration::from(within).saturating_sub(took);
+        self.observed.stop(left).await;
         stopped
     }
 }

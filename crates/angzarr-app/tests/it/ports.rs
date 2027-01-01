@@ -201,6 +201,8 @@ async fn a_port_that_is_taken_ends_the_start_before_a_database_is_opened() {
         };
         assert_eq!(variables, variable);
         assert_eq!(cause.code(), "angzarr-embedded-host-port");
+        let told = format!("{refused:?}");
+        assert!(told.contains(&address), "which port: {told}");
         assert!(!folder.join("angzarr.db").exists(), "{variable}");
     }
 }

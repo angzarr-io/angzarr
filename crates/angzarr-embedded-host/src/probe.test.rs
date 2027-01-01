@@ -12,7 +12,7 @@ use super::*;
 use crate::config::ComponentConfig;
 use crate::fake_child::{
     aggregate, config, health, kind, mode, with, Entry, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV,
-    HUNG, INPUT_ENV, KIND_ENV, SOCKETS,
+    HUNG, IDEMPOTENT_ENV, INPUT_ENV, KIND_ENV, LOG_ENV, SOCKETS,
 };
 
 fn any(type_url: &str) -> Any {
@@ -216,6 +216,66 @@ fn a_conforming_policy_and_projector_pass_every_step() {
     );
     let probed_projector = probed(projector, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_projector), expect(6, None));
+}
+
+/// The probe of a reactor of `table`'s events, handed one of type `event`: what it
+/// found, and the calls that the reactor had.
+fn reactor_probed(event: &str, more: &[(&str, &str)]) -> (Probed, Vec<String>) {
+    let dir = test_dir::TestDir::new("angzarr-embedded-host-probed-reactor");
+    let calls = dir.join("calls");
+    let mut env = vec![
+        (KIND_ENV, kind::REACTOR),
+        (INPUT_ENV, "table"),
+        (LOG_ENV, calls.to_str().unwrap()),
+    ];
+    env.extend(more);
+    let mailer = with(aggregate("mailer", "reactor-mailer", mode::SERVE), &env);
+    let probed = probed(mailer, events("", any(event)));
+    let calls = crate::disk::read_to_string(&calls).unwrap_or_default();
+    (probed, calls.lines().map(str::to_string).collect())
+}
+
+/// Why: a reactor's author checks both halves of it with one event, as the application
+/// takes it through them: the verdict first, then the act under the event's key, which is
+/// the same however often the event comes. One that finds its act done does not act, and
+/// that is an answer too; one declared idempotent has no verdict to give.
+#[test]
+fn a_reactor_is_asked_for_its_verdict_and_acts_on_deliver() {
+    let handed = pb::EventRef {
+        stream: Some(probe_cover("table")),
+        sequence: Some(pb::Sequence::at(0)),
+    };
+    let key = angzarr_proto::ids::trigger_key(&handed, "reactor-mailer").ok();
+    let act = format!("act /test.table.v1.Seated {key:?}");
+    let (probed, calls) = reactor_probed("/test.table.v1.Seated", &[]);
+    assert_eq!(outcomes(&probed), expect(6, None));
+    assert_eq!(calls, ["verdict /test.table.v1.Seated", &act]);
+
+    let (probed, calls) = reactor_probed("/test.table.v1.Done", &[]);
+    assert_eq!(outcomes(&probed), expect(6, None));
+    assert_eq!(calls, ["verdict /test.table.v1.Done"]);
+
+    let idempotent = [(IDEMPOTENT_ENV, "1")];
+    let (probed, calls) = reactor_probed("/test.table.v1.Seated", &idempotent);
+    assert_eq!(outcomes(&probed), expect(6, None));
+    assert_eq!(calls, [act]);
+}
+
+/// Why: a reactor that gives no verdict, or outputs beside one that has it act, would be
+/// refused at its first event in the application: its probe says so, under the same key.
+/// So does one whose act fails.
+#[test]
+fn a_reactor_that_answers_wrongly_fails_the_handle_step() {
+    let invalid = "ANGZARR_REASON_REACTOR_VERDICT_INVALID";
+    for (event, code, calls) in [
+        ("/test.table.v1.Unsure", invalid, 1),
+        ("/test.table.v1.Both", invalid, 1),
+        ("/test.table.v1.Break", "PLAYER_BROKE", 2),
+    ] {
+        let (probed, had) = reactor_probed(event, &[]);
+        assert_eq!(outcomes(&probed), expect(3, Some(code)), "{event}");
+        assert_eq!(had.len(), calls, "{had:?}");
+    }
 }
 
 /// A program that cannot be started fails the launch, and nothing after

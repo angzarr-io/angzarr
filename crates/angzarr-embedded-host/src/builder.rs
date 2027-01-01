@@ -152,8 +152,10 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// ```ignore
     /// let tracer = provider.tracer("shop"); // opentelemetry_sdk's, on the exporter
+    /// // Without its location, a step holds no source path of whoever built the program.
+    /// let steps = tracing_opentelemetry::layer().with_location(false);
     /// tracing_subscriber::registry()
-    ///     .with(tracing_opentelemetry::layer().with_tracer(tracer))
+    ///     .with(steps.with_tracer(tracer))
     ///     .init();
     /// let app = App::builder(store, registry, TokioTime::new())
     ///     .traces(Arc::new(angzarr_ports::trace::OpenTelemetry));

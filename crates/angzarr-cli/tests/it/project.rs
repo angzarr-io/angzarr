@@ -38,12 +38,17 @@ fn scaffolded(dir: &Path, more: &str) {
     assert_eq!(exit, Some(0), "{err}");
 }
 
-/// `command` with stand-ins for buf and uv, which note that they ran, and where.
+/// `command` with stand-ins for buf and uv, which note that they ran, and where; the one
+/// for uv runs Python where it is asked to.
 fn with_tools<'a>(dir: &Path, command: &'a mut Command) -> &'a mut Command {
     let bin = dir.join("bin");
-    for tool in ["buf", "uv"] {
-        disk::write_script(&bin.join(tool), &format!("echo \"$@\" >>{tool}.ran"));
-    }
+    disk::write_script(&bin.join("buf"), "echo \"$@\" >>buf.ran");
+    // `uv run --quiet --no-project --python >=3.11 python ARGS` is Python.
+    let uv = "case \"$1\" in\n\
+              run) shift 6; exec python3 \"$@\" ;;\n\
+              *) echo \"$@\" >>uv.ran ;;\n\
+              esac";
+    disk::write_script(&bin.join("uv"), uv);
     let path = std::env::var_os("PATH").unwrap();
     let path = std::iter::once(bin).chain(std::env::split_paths(&path));
     command.env("PATH", std::env::join_paths(path).unwrap())
@@ -425,7 +430,7 @@ fn an_application_with_a_part_in_python_is_written_with_its_project() {
     assert_eq!(disk::read(&logic), mine);
 }
 
-/// Why: a time has no form in Python yet. The author is told so, by the field, and finds
+/// Why: a null has no form in Python. The author is told so, by the field, and finds
 /// no half of a project, whichever command he wrote it by.
 #[test]
 fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
@@ -433,8 +438,8 @@ fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
     let include = fixtures.display().to_string();
     for command in [
-        "scaffold python --component kettle",
-        "scaffold app --lang rust --lang kettle=python",
+        "scaffold python --component grill",
+        "scaffold app --lang rust --lang grill=python",
     ] {
         let line = command
             .split(' ')
@@ -444,33 +449,9 @@ fn a_part_that_python_cannot_have_is_refused_before_anything_is_written() {
             .collect();
         let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
         assert_eq!(exit, Some(48), "{err}");
-        let told = "the field taken_at of pytypes.v1.Reading is a google.protobuf.Timestamp";
+        let told = "the field nothing of pytypes.v1.Seared is a google.protobuf.NullValue";
         assert!(err.contains(told), "{err}");
         assert!(!dir.path().join("made").exists(), "{command}");
-    }
-}
-
-/// Why: in Rust an aggregate's state is its author's own. In Python the one he declares
-/// is all there is, and without it his commands are decided on nothing: he was not told,
-/// and looked for the functions that bring a state up to date. Whichever command he wrote
-/// the project by, he is.
-#[test]
-fn an_aggregate_in_python_that_declares_no_state_is_warned_of() {
-    let dir = TestDir::new("angzarr-cli-python-stateless");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
-    let include = fixtures.display().to_string();
-    let told = "lone.v1.Slot declares no state, so in Python it has none";
-    for command in [
-        "scaffold python --component slots --no-lock",
-        "scaffold app --lang rust --lang slots=python",
-    ] {
-        let line = command
-            .split(' ')
-            .chain(["--format", "text", "--dir", "made", "-I"]);
-        let line: Vec<&str> = line.chain([&*include, "lone/v1/lone.proto"]).collect();
-        let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
-        assert_eq!(exit, Some(0), "{err}");
-        assert_eq!(err.matches(told).count(), 1, "{err}");
     }
 }
 
@@ -521,20 +502,191 @@ fn a_python_project_that_was_moved_is_written_where_the_config_has_it() {
     assert!(!dir.path().join("shop/wallet").exists());
 }
 
+/// Why: a name alone is the first line that a Python author runs, in a folder of nothing:
+/// it has to answer a whole application, in a folder of that name. Run again in there, as
+/// its README says, after a change of a message, it finds the protos itself, writes what is
+/// generated, and leaves alone what is his; a component that he adds is told of where his
+/// own files lack it. A folder that was given another name since has the same application.
+#[test]
+fn a_name_alone_starts_an_application_in_python_which_follows_its_protos_from_then_on() {
+    let dir = TestDir::new("angzarr-cli-python-app");
+    let ran = |at: &str, line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        let mut command = angzarr(&dir.path().join(at), &line);
+        let (exit, out, err) = ended(with_tools(dir.path(), &mut command));
+        assert_eq!(exit, Some(0), "{err}");
+        out
+    };
+    ran("", "scaffold app shop --lang python");
+    let read = |path: &str| disk::read(&dir.path().join(path));
+    assert!(read("shop/angzarr.yaml").contains("-m, shop, agg-order]"));
+    assert!(!read("shop/src/shop/order.py").contains("NotImplementedError"));
+    assert_eq!(read("shop/uv.ran"), "lock\n");
+    let handed = read("shop/buf.ran");
+    assert!(handed.ends_with("--path shop/v1/order.proto\n"), "{handed}");
+
+    let proto = dir.path().join("shop/proto/shop/v1/order.proto");
+    let gift = "message OrderGift {\n  option (io.angzarr.v1.component) = {\n    \
+                component_name: \"reactor-order-gift\"\n    reactor: {}\n  };\n  \
+                message Follows {\n    OrderPaid order_paid = 1;\n  }\n}\n";
+    let changed = disk::read(&proto).replace(
+        "    PayOrder pay_order = 2;\n",
+        "    PayOrder pay_order = 2;\n    DropOrder drop_order = 4;\n",
+    ) + "\nmessage DropOrder {\n  option (io.angzarr.v1.command) = {};\n}\n"
+        + gift;
+    disk::write(&proto, &changed);
+    let (shop, store) = (dir.path().join("shop"), dir.path().join("store"));
+    disk::real().rename(&shop, &store).unwrap();
+    let out = ran(
+        "store",
+        "scaffold app --lang python --missing --format text",
+    );
+    let logic = read("store/src/shop/order.py");
+    assert!(
+        logic.contains("def drop_order(") && logic.contains("A_DAY"),
+        "{logic}"
+    );
+    assert!(read("store/src/shop/order_gift.py").contains("class DefaultOrderGift"));
+    let entry =
+        "reactor-order-gift: {launch: [uv, run, --locked, python, -m, shop, reactor-order-gift]}";
+    assert!(out.contains(&format!("lacks: {entry}")), "{out}");
+    assert!(out.contains("lacks: order_gift=DefaultOrderGift,"), "{out}");
+    assert!(!dir.path().join("store/src/store").exists());
+}
+
+/// Why: whoever says where his protos are has his own application written, without the name
+/// of each, and never the example beside them; a folder without any is a slip in its name.
+#[test]
+fn a_folder_of_protos_is_an_application_of_these() {
+    let dir = workspace();
+    let run = |line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)))
+    };
+    let (exit, _, err) = run("scaffold app till --lang python -I protos");
+    assert_eq!(exit, Some(0), "{err}");
+    let read = |path: &str| disk::read(&dir.path().join("till").join(path));
+    let config = read("angzarr.yaml");
+    assert!(
+        config.contains("till, wallet]") && !config.contains("order"),
+        "{config}"
+    );
+    let again = format!("--missing -I ../protos {}", sorted(PROTOS).join(" "));
+    assert!(read("README.md").contains(&again), "{}", read("README.md"));
+    assert!(!dir.path().join("till/proto").exists());
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    for none in ["proto", "empty"] {
+        let (exit, _, err) = run(&format!(
+            "--format text scaffold app shop --lang python -I {none}"
+        ));
+        assert_eq!(exit, Some(48), "{err}");
+        let told = format!("{none} has no .proto file");
+        assert!(err.contains(&told) && !err.contains("build.rs"), "{err}");
+        assert!(!dir.path().join("shop").exists());
+    }
+}
+
+fn sorted<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    names
+}
+
+/// Why: the example's folders are gone from `_gen` with it. One that stays, empty or with
+/// what Python compiled, is a package that reads as a component still there.
+#[test]
+fn nothing_of_the_example_stays_once_it_is_replaced() {
+    let dir = workspace();
+    let run = |line: &str| {
+        let line: Vec<&str> = line.split(' ').collect();
+        let (exit, _, err) = ended(with_tools(dir.path(), &mut angzarr(dir.path(), &line)));
+        assert_eq!(exit, Some(0), "{err}");
+    };
+    run("scaffold app shop --lang python");
+    let shop = dir.path().join("shop");
+    disk::write(&shop.join("src/shop/_gen/order/__pycache__/x.pyc"), "x");
+    for gone in ["angzarr.yaml", "src/shop/__main__.py"] {
+        std::fs::remove_file(shop.join(gone)).unwrap();
+    }
+    run("scaffold app --lang python --dir shop -I protos");
+    let folders = std::fs::read_dir(shop.join("src/shop/_gen")).unwrap();
+    let folders = folders.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<String> = folders.filter(|name| name.starts_with("order")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(shop.join("src/shop/_gen/wallet/domain.py").exists());
+}
+
+/// Why: a program that is not there is told by where to get it: an author who starts with
+/// Python has heard of neither.
+#[test]
+fn a_program_that_is_not_there_is_told_with_its_address() {
+    let dir = workspace();
+    let tools = dir.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let mut protoc = std::env::split_paths(&path).map(|at| at.join("protoc"));
+    let protoc = protoc.find(|at| at.exists()).unwrap();
+    std::os::unix::fs::symlink(protoc, tools.join("protoc")).unwrap();
+    let told = |address: &str| {
+        let line = [
+            "--format", "text", "scaffold", "app", "shop", "--lang", "python",
+        ];
+        let mut command = angzarr(dir.path(), &line);
+        let (_, _, err) = ended(command.env("PATH", &tools));
+        assert!(err.contains(address), "{err}");
+    };
+    told("https://buf.build/docs/cli/installation/");
+    disk::write_script(&tools.join("buf"), "");
+    told("https://docs.astral.sh/uv/");
+}
+
+/// Why: a folder without a proto has no application to write anew, and a line that names
+/// none does not ask for the example: it would write one into the author's home.
+#[test]
+fn a_python_application_without_a_proto_or_a_name_is_refused() {
+    let dir = TestDir::new("angzarr-cli-python-nothing");
+    let line = ["scaffold", "app", "--lang", "python", "--format", "text"];
+    let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+    assert_eq!(exit, Some(48), "{err}");
+    assert!(
+        err.contains("angzarr scaffold app shop --lang python"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// Why (ruling 805): a line without a language is told what to say, in the words that it
 /// is to be said in; and a name that no part has, which there are.
 #[test]
 fn what_is_said_wrong_of_a_language_is_told_with_what_to_say() {
     let dir = workspace();
-    let list = "say --lang rust, and --lang <name>=python for each component in Python";
+    let list = "say --lang python or --lang rust, and with rust --lang <name>=python for each \
+                component in Python";
     let from = "--format text -I protos";
     for (line, told) in [
         (format!("scaffold app {from}"), list),
         (format!("scaffold components {from}"), list),
         (format!("scaffold app --lang go {from}"), list),
         (
-            format!("scaffold app --lang python {from}"),
-            "--lang <name>=python",
+            format!("scaffold app --lang python --lang wallet=rust {from}"),
+            "\"wallet\"",
+        ),
+        (
+            format!("scaffold app --lang python --domain-crate words {from}"),
+            "--domain-crate",
+        ),
+        (
+            format!("scaffold app --lang rust --missing {from}"),
+            "--missing",
+        ),
+        (
+            format!("scaffold components --lang python {from}"),
+            "`scaffold app --lang python`",
+        ),
+        ("scaffold app --lang rust --format text".to_string(), "-I"),
+        (
+            format!("scaffold app --lang python {from} shop store"),
+            "shop and store",
         ),
         (
             format!("scaffold app --lang rust --lang nobody=python {from}"),
@@ -571,7 +723,7 @@ fn buf_generates_the_messages_of_protos_that_import_angzarrs() {
         assert_eq!(exit, Some(0), "{project}: {err}");
         let messages = format!("{project}/src/angzarr_wallet/_gen/buyin/v1/wallet_pb2.py");
         let messages = disk::read(&dir.path().join(messages));
-        assert!(messages.contains("angzarr_client.proto"), "{messages}");
+        assert!(messages.contains("angzarr.proto"), "{messages}");
     }
 }
 
