@@ -380,7 +380,7 @@ or the start, says is missing.
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
 | An unwritten delete, end or shred *(planned)* fails when it is first needed | A build error; pass it over | A copy that was not erased is never overlooked. The cost: its author learns so only then, and one that has nothing to do must say so. |
-| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
+| Another language's project gets a file for the supplied program | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and the start does not say so; `angzarr scaffold app` and `angzarr lint app` do. |
 | Starter files are written once, by a command | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |
 

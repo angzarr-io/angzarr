@@ -7,7 +7,7 @@ An event-sourcing framework: an application's business logic, and everything aro
 You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs. When a part of your code goes down, angzarr stays up: the other parts go on, whoever sends that part a command is told to try again, and events for it wait until it is back ([where this ends](docs/intent/platform/platform-design.md#one-process-or-many)).
 
 - **Now**: on one machine, with SQLite as its store. Components in Python run as processes of their own, which angzarr starts and reaches over gRPC. Components in Rust can do the same, or be compiled into the application's program.
-- **The launcher takes over the integration, the business logic is the author's alone.** `angzarr.yaml` is a configuration file that lists the processes to be launched. There is no logic in it ([Settings of an application](docs/embedded/configuration.md)).
+- **`angzarr.yaml` is a configuration file that lists the processes to be launched.** There is no logic in it. The program `angzarr-app` reads it and takes over the integration: it starts the processes, connects them, stores the events, brings them on and tries again. The business logic is the author's alone ([Settings of an application](docs/embedded/configuration.md)).
 - **Now, for tests or a closed network**: components spread over machines, each beside a coordinator of its own, with Postgres as their store and NATS JetStream or RabbitMQ between them ([what it does not do yet](#images-chart-and-test-cluster)).
 - **Planned**: more languages.
 
@@ -256,17 +256,22 @@ dead letters, puts one back, sees how a component stands and resumes it:
 ## The `angzarr` command
 
 It starts a project from its protos, checks it, and tests a component that a
-child process serves. Install it from a commit of this repository, with `protoc`
-on `PATH`, which it runs too:
+child process serves. Install it from a commit of this repository. That takes Rust, and
+`protoc` on `PATH`, which the command runs too:
 
 ```bash
 cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit> angzarr-cli
 ```
 
+For Python, install `angzarr-app-program` in the same way: it is the program `angzarr-app`,
+which starts the application. Such a project also needs [`uv`](https://docs.astral.sh/uv/),
+which brings Python, and [`buf`](https://buf.build/docs/cli/installation/).
+
 ```bash
 # An application in Python: angzarr.yaml, which lists its processes, and a project to fill in.
 angzarr scaffold app --lang python -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# The same without protos: an example that runs, with a component of each kind and its tests.
+# The same without protos: an example that runs, with an aggregate, a policy,
+# a projector, a reactor and their tests.
 angzarr scaffold app shop --lang python
 # What the protos gained later: files and functions that are lacking. Yours stay.
 angzarr scaffold app --lang python --missing -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
@@ -295,8 +300,7 @@ angzarr probe reactor-mail --config till/angzarr.yaml --event /shop.v1.CartPaid
 ```
 
 An application in Python is started by the program [`angzarr-app`](crates/angzarr-app-program),
-in the folder of its `angzarr.yaml`: `uv run angzarr-app`. It is installed as the `angzarr`
-command is, by the name `angzarr-app-program`.
+in the folder of its `angzarr.yaml`: `uv run angzarr-app`.
 
 The parts of an application in Rust are a library (`lib.rs`), so that a second program and a test in
 `tests` use them too. Its `main` starts it with [`angzarr-app`](crates/angzarr-app),

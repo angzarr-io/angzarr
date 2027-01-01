@@ -19,11 +19,8 @@ crates.
 > - **Never sent by angzarr:** what a message says, and your log. So put nothing personal
 >   in a root. `tracing` spans of your own, or of a library, are sent with what they hold.
 > - **Off for one run:** `OTEL_SDK_DISABLED=true`.
-> - **Not even built in:** `angzarr-app = { .., default-features = false }`.
-> - **Your own in its place:** leave `.observed(..)` out of `main`.
-
-`angzarr.yaml` is a configuration file that lists the processes to be launched. Whoever
-launches them takes over the integration; the business logic is the author's alone.
+> - **In Rust, not even built in:** `angzarr-app = { .., default-features = false }`.
+> - **In Rust, your own in its place:** leave `.observed(..)` out of `main`.
 
 An application whose components are all in other languages, Python say, is launched by the
 program `angzarr-app` (crate angzarr-app-program): `angzarr-app` in the folder of its

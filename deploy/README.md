@@ -5,9 +5,6 @@ The images, the charts and the test cluster are told of in the
 
 ## What an operator calls
 
-An application on one machine takes the same calls on the port that it is given by
-[`ANGZARR_MANAGEMENT_LISTEN`](../docs/embedded/configuration.md#ports): there leave out `kubectl`.
-
 Each component's coordinator answers an operator on port 50052 of its pod, by gRPC. No Service
 leads there, and nobody is asked who he is: whoever reaches the port may call all of it.
 
@@ -28,6 +25,11 @@ git checkout "v${chart#angzarr-}"
 git clone https://github.com/angzarr-io/angzarr-project target/angzarr-project
 git -C target/angzarr-project checkout "$(sed -n 's/^angzarr-project = .*rev = "\([^"]*\)".*/\1/p' Cargo.toml)"
 ```
+
+**An application on one machine** takes the same calls on the port that it is given by
+[`ANGZARR_MANAGEMENT_LISTEN`](../docs/embedded/configuration.md#ports), such as
+`127.0.0.1:50052`. It needs no `kubectl`. For the protos, go to the commit that you installed
+`angzarr-app` from in place of the release, run the last two lines above, and leave out the next step.
 
 In a terminal of its own, which stays open. It ends with the pod: begin it again after a release.
 
