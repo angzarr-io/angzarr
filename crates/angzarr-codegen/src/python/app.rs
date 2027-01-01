@@ -51,14 +51,7 @@ pub fn python_app(
     program_version: &str,
     config: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let said = [
-        "{about}",
-        "{try}",
-        "{own}",
-        "{data_said}",
-        "{data_env}",
-        "{written}",
-    ];
+    let said = ["{about}", "{try}", "{own}", "{written}"];
     let nothing = said.map(|what| (what, ""));
     let of = (descriptor_set, files);
     project(of, seed, (program_version, config), &nothing)
@@ -432,6 +425,7 @@ impl App {
         let mut types = Types {
             inputs,
             shared: BTreeSet::new(),
+            states: super::states(&all),
         };
         let (messages, enums) = declared(&written(&Rc::new(Types::default()))?);
         types.shared = shared(&messages, &enums);

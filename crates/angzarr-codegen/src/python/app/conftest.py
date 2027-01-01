@@ -25,7 +25,7 @@ class Application:
     """The running application."""
 
     address: str  # Where it takes calls.
-    folder: Path  # Where its log is{data_said}.
+    folder: Path  # Where its log is, and what its components write.
     process: subprocess.Popen[bytes]
 
     def runs(self) -> bool:
@@ -45,7 +45,8 @@ def application(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Applicatio
     env = {
         **os.environ,
         "ANGZARR_LISTEN": address,
-        "ANGZARR_STORE_IN_MEMORY": "true",{data_env}
+        "ANGZARR_STORE_IN_MEMORY": "true",
+        "{PACKAGE}_DATA": str(folder),
     }
     with (folder / "log").open("wb") as log:
         process = subprocess.Popen([program], cwd=PROJECT, env=env, stderr=log)

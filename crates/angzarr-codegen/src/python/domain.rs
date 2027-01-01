@@ -35,8 +35,9 @@ fn value_type(types: &Types, kind: &Kind) -> (String, Option<String>) {
     }
 }
 
-/// A field's plain type and its default.
-fn field_type(types: &Types, field: &prost_reflect::FieldDescriptor) -> (String, String) {
+/// A field's plain type and its default; none of one that its message always has, which
+/// whoever makes the message gives.
+fn field_type(types: &Types, field: &prost_reflect::FieldDescriptor) -> (String, Option<String>) {
     if let Kind::Message(entry) = field.kind()
         && entry.is_map_entry()
     {
@@ -44,16 +45,19 @@ fn field_type(types: &Types, field: &prost_reflect::FieldDescriptor) -> (String,
         let (value, _) = value_type(types, &entry.map_entry_value_field().kind());
         return (
             format!("dict[{key}, {value}]"),
-            "_field(default_factory=dict)".to_string(),
+            Some("_field(default_factory=dict)".to_string()),
         );
     }
     let (ty, zero) = value_type(types, &field.kind());
     if field.is_list() {
-        return (format!("tuple[{ty}, ...]"), "()".to_string());
+        return (format!("tuple[{ty}, ...]"), Some("()".to_string()));
+    }
+    if types.always_there(field) {
+        return (ty, None);
     }
     match zero {
-        Some(zero) if !field.supports_presence() => (ty, zero),
-        _ => (format!("{ty} | None"), "None".to_string()),
+        Some(zero) if !field.supports_presence() => (ty, Some(zero)),
+        _ => (format!("{ty} | None"), Some("None".to_string())),
     }
 }
 
@@ -64,7 +68,8 @@ pub(super) fn read(types: &Types, field: &prost_reflect::FieldDescriptor) -> Opt
         return Some("dict".to_string());
     }
     let (ty, default) = field_type(types, field);
-    (matches!(field.kind(), Kind::Enum(_)) && default.contains('.')).then_some(ty)
+    let of_its_class = default.is_some_and(|default| default.contains('.'));
+    (matches!(field.kind(), Kind::Enum(_)) && of_its_class).then_some(ty)
 }
 
 /// The client's names that `domain.py` re-exports for the logic of `unit`: what its
@@ -101,7 +106,9 @@ fn reexports(unit: &Unit) -> String {
          # module.\n\
          # - {bug}(key, **args): no repeat mends it.\n\
          # - {retryable}(key, status, **args): it may pass, as a database that is down\n\
-         #   does; its status is one of {status}.\n",
+         #   does; its status is one of {status}.\n\
+         # Neither is a kind of the other, so an `except` of one lets the other through; and\n\
+         # any other exception that leaves a function is a crash, which no repeat mends.\n",
     );
     if unit.kind() == ComponentKind::Aggregate {
         out.push_str(
@@ -425,7 +432,8 @@ impl<'a> Classes<'a> {
         }
         for (f, name) in fields {
             let (ty, default) = field_type(types, &f);
-            out.push_str(&format!("    {name}: {ty} = {default}\n"));
+            let default = default.map_or(String::new(), |default| format!(" = {default}"));
+            out.push_str(&format!("    {name}: {ty}{default}\n"));
         }
         if !oneofs.is_empty() {
             out.push_str(&checks(&oneofs));

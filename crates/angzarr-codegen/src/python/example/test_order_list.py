@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 from {package}._gen.order_list.domain import (
@@ -22,7 +23,8 @@ def test_an_event_that_comes_twice_is_in_the_list_once(tmp_path: Path) -> None:
     of one, nor a paid one that is open again."""
     path = tmp_path / "orders.db"
     orders = DefaultOrderList(path=path)
-    placed = OrderPlaced(item="tea", quantity=2)
+    pay_by = datetime(2027, 1, 1, 12, tzinfo=UTC)
+    placed = OrderPlaced(item="tea", quantity=2, pay_by=pay_by)
     orders.order_placed(placed, CTX)
     orders.order_paid(OrderPaid(item="tea", quantity=2), CTX)
     orders.order_placed(placed, CTX)

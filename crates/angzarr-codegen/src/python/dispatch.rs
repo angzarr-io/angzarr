@@ -6,7 +6,9 @@ use prost_reflect::MessageDescriptor;
 use crate::common::snake;
 use crate::model::{ComponentKind, ENDS, Input};
 
-use super::convert::{MEMBER, NUMBER, converter_pair, converters, pb2_class, table, wire_table};
+use super::convert::{
+    MEMBER, NUMBER, THERE, converter_pair, converters, pb2_class, table, wire_table,
+};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::names::{import_as, import_line, imported, method, module_alias, verdict};
@@ -209,6 +211,10 @@ pub(super) fn dispatch(unit: &Unit) -> String {
     if !enums.is_empty() {
         out.push_str(MEMBER);
         out.push_str(NUMBER);
+    }
+    let mut fields = messages.iter().flat_map(MessageDescriptor::fields);
+    if fields.any(|field| unit.types.always_there(&field)) {
+        out.push_str(THERE);
     }
     if refuses_async(unit.kind()) {
         out.push_str(&plain(&logic));

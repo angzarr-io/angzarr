@@ -179,10 +179,12 @@ class _StandIns(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def create_module(self, spec):
         module = types.ModuleType(spec.name)
 
+        of = types.SimpleNamespace
+
         def made(name):
             if name.startswith("__") or name.endswith("_pb2"):
                 raise AttributeError(name)
-            return vars(module).setdefault(name, type(name, (Message,), {}))
+            return vars(module).setdefault(name, type(name, (Message,), {"DESCRIPTOR": of(full_name=name)}))
 
         module.__getattr__ = made
         if spec.name == "angzarr.router":

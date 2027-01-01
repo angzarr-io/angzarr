@@ -18,6 +18,8 @@ from typing import Any as _Any
 # - Bug(key, **args): no repeat mends it.
 # - RetryableBug(key, status, **args): it may pass, as a database that is down
 #   does; its status is one of RetryableStatus.
+# Neither is a kind of the other, so an `except` of one lets the other through; and
+# any other exception that leaves a function is a crash, which no repeat mends.
 # A business "no" is not raised: a decision returns one of its typed refusals.
 from angzarr.router import Bug as Bug
 from angzarr.router import CommandContext as CommandContext

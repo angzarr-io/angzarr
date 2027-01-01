@@ -11,7 +11,7 @@ use angzarr_build::{
     proto_gen_python, python_example_into, scaffold_python_into,
 };
 use angzarr_embedded::{CommandBookExt as _, Time as _, WireTime as _};
-use angzarr_proto::v1::{CommandBook, Cover, Uuid};
+use angzarr_proto::v1::{CommandBook, Cover, FactOrigin, FactPage, ReferenceBook, Uuid, fact_page};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::command_result::Answer;
 use test_dir::TestDir;
@@ -135,6 +135,40 @@ async fn sent(port: u16, by: prost_types::Timestamp) {
     assert!(accepted, "{answered:?}");
 }
 
+/// Why: a client in another language, or of an older proto, may leave a time out. Its alarm
+/// would be taken for one of no matter which time: the author's function finds it is none
+/// of the parcel's and records nothing, and the sender is told that it was. Rust refuses
+/// to read it, and so does Python.
+async fn an_alarm_without_its_time_is_refused(port: u16) {
+    let cover = Cover {
+        aggregate: "parcel".to_string(),
+        root: Some(Uuid::from([9; 16])),
+        edition: None,
+    };
+    let payload = angzarr_embedded::Any {
+        type_url: "/io.angzarr.scheduler.v1.RecordAlarm".to_string(),
+        value: Vec::new().into(),
+    };
+    let origin = FactOrigin {
+        external_id: "test".to_string(),
+        ..FactOrigin::default()
+    };
+    let page = FactPage {
+        payload: Some(payload),
+        provenance: Some(fact_page::Provenance::External(origin)),
+        ..FactPage::default()
+    };
+    let fact = ReferenceBook {
+        cover: Some(cover),
+        page: Some(page),
+    };
+    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{port}")).expect("a uri");
+    let channel = endpoint.connect().await.expect("it connects");
+    let mut client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let refused = client.record(fact).await.expect_err("it is refused");
+    assert_eq!(refused.message(), "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+}
+
 /// The line that the projector has of the event at `sequence`, once it is there.
 async fn shown(board: &Path, sequence: u64) -> String {
     let line = async {
@@ -191,6 +225,7 @@ async fn every_kind_of_part_in_python_takes_its_turn_on_one_stream() {
     written(&file);
     let mut running = Program::run(&mut program(folder.path(), &[port]));
     let by = TokioTime::new().now() + COLLECTED_WITHIN;
+    an_alarm_without_its_time_is_refused(running.port()).await;
     sent(running.port(), prost_types::Timestamp::of(by)).await;
 
     let root = "07070707-0707-0707-0707-070707070707";

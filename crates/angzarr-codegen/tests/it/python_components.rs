@@ -1160,17 +1160,17 @@ fn test_a_time_and_a_span_are_pythons_own_in_every_shape() {
         &[
             "from datetime import datetime as _datetime",
             "from datetime import timedelta as _timedelta",
-            "datetime: _datetime | None = None",
+            "datetime: _datetime\n",
             "all: tuple[_datetime, ...] = ()",
             "steps: dict[str, _timedelta] = _field(default_factory=dict)",
-            "timedelta: _timedelta | None = None",
+            "timedelta: _timedelta\n",
         ],
     );
     assert_has(
         source(&files, "box_angzarr.py"),
         &[
-            "datetime=_az.from_timestamp(pb.datetime) if pb.HasField(\"datetime\") else None,",
-            "datetime=None if value.datetime is None else _az.to_timestamp(value.datetime),",
+            "datetime=_az.from_timestamp(_there(pb, \"datetime\")),",
+            "datetime=_az.to_timestamp(value.datetime),",
             "all=tuple(_az.from_timestamp(v) for v in pb.all),",
             "all=[_az.to_timestamp(v) for v in value.all],",
             "steps={k: _az.from_duration(v) for k, v in pb.steps.items()},",

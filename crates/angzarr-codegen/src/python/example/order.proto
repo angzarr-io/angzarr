@@ -39,7 +39,7 @@ message PlaceOrder {
   }
   string item = 1;
   uint32 quantity = 2;
-  google.protobuf.Duration pay_within = 3; // A day unless set
+  optional google.protobuf.Duration pay_within = 3; // A day unless set
 }
 
 message PayOrder {
